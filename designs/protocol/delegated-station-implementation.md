@@ -859,8 +859,10 @@ work. This path requires Atem's same-generation challenge hook for the joint che
 
 If the host leaves a fresh challenge unanswered, the Mac waits another 30
 seconds before retrying. After the host answers a retry challenge, it retires
-a proof with no verdict at 35 seconds. If the Station verdict is lost or its
-write to the host fails, the Mac closes that upstream connection and waits
+a proof with no verdict at 35 seconds. The Mac keeps that deadline until the
+local write of the Station verdict completes, including a repeated suspension.
+If the verdict is lost, the local write fails, or the write is still pending
+at the deadline, the Mac retires the upstream connection and waits
 until 65 seconds from receipt of the proof before opening a fresh connection.
 It ignores verdicts from the retired connection. The host can answer one fresh
 challenge on the same local generation, and the direct channels stay open.
