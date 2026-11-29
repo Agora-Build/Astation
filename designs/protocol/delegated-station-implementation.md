@@ -858,9 +858,12 @@ must verify the new route and finish its control sync before accepting delegated
 work. This path requires Atem's same-generation challenge hook for the joint check.
 
 If the host leaves a fresh challenge unanswered, the Mac waits another 30
-seconds before retrying. If the host returns a proof and the Station verdict
-is lost upstream or its write to the host fails, the Mac holds the attempt
-until the local authentication generation changes.
+seconds before retrying. After the host answers a retry challenge, it retires
+a proof with no verdict at 35 seconds. If the Station verdict is lost or its
+write to the host fails, the Mac closes that upstream connection and waits
+until 65 seconds from receipt of the proof before opening a fresh connection.
+It ignores verdicts from the retired connection. The host can answer one fresh
+challenge on the same local generation, and the direct channels stay open.
 An ordinary proof refusal also ends the attempt. On other upstream reconnects,
 the local server's existing authentication rules apply. A replacement local
 generation closes the previous channels before issuing its authentication request.

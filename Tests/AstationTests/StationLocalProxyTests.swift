@@ -221,7 +221,15 @@ final class StationLocalProxyTests: XCTestCase {
         await checkSuspensionRetry(.failedLocalVerdict)
     }
 
-    private enum RetryOutcome { case accepted, lostVerdict, unanswered, failedLocalVerdict }
+    func testRetiredVerdictCannotOpenForwarding() async {
+        await checkSuspensionRetry(.lateVerdict)
+    }
+
+    func testFailedLocalSuspensionDeliveryAfterRetryWaitsForProofRetirement() async {
+        await checkSuspensionRetry(.failedLocalSuspension)
+    }
+
+    private enum RetryOutcome { case accepted, lostVerdict, unanswered, failedLocalVerdict, failedLocalSuspension, lateVerdict }
 
     private func checkSuspensionRetry(_ outcome: RetryOutcome) async {
         let f = Fixture()
@@ -273,22 +281,46 @@ final class StationLocalProxyTests: XCTestCase {
         }
         let nextProof = Data(#"{"type":"relay","op":"host_route","v":1,"proof":{"sig":"second"}}"#.utf8)
         XCTAssertTrue(f.proxy.receiveHost(nextProof))
+        XCTAssertTrue(f.proxy.receiveHost(nextProof))
         await drain()
         XCTAssertEqual(f.reconnected.sent, [nextProof])
-        if outcome == .lostVerdict || outcome == .failedLocalVerdict {
-            if outcome == .failedLocalVerdict {
+        if outcome != .accepted {
+            f.now += outcome == .lateVerdict ? 35 : 10
+            if outcome == .failedLocalVerdict || outcome == .failedLocalSuspension {
                 f.holdLocalWrites = true
-                f.proxy.receiveStation(oldOK)
-                XCTAssertEqual(f.local.last, oldOK)
+                let verdict = outcome == .failedLocalVerdict ? oldOK : refused
+                f.proxy.receiveStation(verdict)
+                XCTAssertEqual(f.local.last, verdict)
                 f.localCompletions.last?(URLError(.networkConnectionLost))
+                f.holdLocalWrites = false
+            } else if outcome == .lateVerdict {
+                f.proxy.receiveStation(oldOK)
+                XCTAssertNotEqual(f.local.last, oldOK)
             } else {
                 f.reconnected.reader?(.failure(URLError(.networkConnectionLost)))
             }
             await drain()
-            XCTAssertEqual(f.proxy.phase, .refused)
-            XCTAssertEqual(f.retryIntervals, [30])
-            XCTAssertEqual(f.connections, 2)
+            XCTAssertEqual(f.retryIntervals, [30, outcome == .lateVerdict ? 30 : 55])
+            XCTAssertEqual(f.connections, 3)
+            XCTAssertTrue(f.reconnected.cancelled)
+            XCTAssertEqual(f.proxy.phase, .native)
             XCTAssertFalse(f.proxy.receiveHost(Data(#"{"type":"channel","event":"frame","channel":"native_1","frame":{}}"#.utf8)))
+            f.authenticateNative()
+            let third = Data(#"{"type":"relay","op":"host_challenge","v":1,"room":"native","nonce":"third"}"#.utf8)
+            f.proxy.receiveStation(third)
+            await drain()
+            XCTAssertTrue(f.replacement.sent.isEmpty)
+            let thirdProof = Data(#"{"type":"relay","op":"host_route","v":1,"proof":{"sig":"third"}}"#.utf8)
+            XCTAssertTrue(f.proxy.receiveHost(thirdProof))
+            await drain()
+            XCTAssertEqual(f.replacement.sent, [thirdProof])
+            f.reconnected.reader?(.success(.string(String(decoding: oldOK, as: UTF8.self))))
+            await drain()
+            XCTAssertEqual(f.proxy.phase, .proof)
+            XCTAssertEqual(f.retryChallenges.count, 2)
+            f.replacement.reader?(.success(.string(String(decoding: oldOK, as: UTF8.self))))
+            await drain()
+            XCTAssertEqual(f.proxy.phase, .ready)
         } else {
             f.proxy.receiveStation(oldOK)
             await drain()
@@ -371,6 +403,8 @@ final class StationLocalProxyTests: XCTestCase {
         var current = true
         let socket = ProxySocket()
         let reconnected = ProxySocket()
+        let replacement = ProxySocket()
+        var now: TimeInterval = 1_000
         var connections = 0
         var retryIntervals: [TimeInterval] = []
         var retryChallenges: [Data] = []
@@ -381,7 +415,11 @@ final class StationLocalProxyTests: XCTestCase {
         lazy var proxy = StationLocalProxy(current: { [weak self] in self?.current == true },
             connect: { [unowned self] in
                 self.connections += 1
-                return self.connections == 1 ? self.socket : self.reconnected
+                switch self.connections {
+                case 1: return self.socket
+                case 2: return self.reconnected
+                default: return self.replacement
+                }
             }, sign: { _ in #"{"type":"relayAuth"}"# },
             writeLocal: { [unowned self] bytes, retryChallenge, done in
                 self.local.append(bytes)
@@ -389,6 +427,7 @@ final class StationLocalProxyTests: XCTestCase {
                 if self.holdLocalWrites { self.localCompletions.append(done) }
                 else { done(nil) }
             }, closeLocal: { [unowned self] bytes in self.local.append(bytes) },
+            now: { [unowned self] in self.now },
             waitBeforeRetry: { [weak self] seconds in
                 self?.retryIntervals.append(seconds)
                 if self?.completeRetryImmediately != true {

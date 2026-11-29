@@ -32,7 +32,9 @@ final class StationLocalProxy {
     private var pending: (call: String, membership: Bool, deadline: TimeInterval)?
     private var feeds: [String: String] = [:]
     private var challengeForwarded = false
-    private var proofForwarded = false
+    private var proofForwardedAt: TimeInterval?
+    private static let verdictTimeout: TimeInterval = 35
+    private static let retryInterval: TimeInterval = 30
     private var retryAfterSuspension = false
     private var queue: [Data] = []
     private var queuedBytes = 0
@@ -122,18 +124,24 @@ final class StationLocalProxy {
         guard let fields = try? AtemSessionJSON.validatePacket(bytes), case .object(let object) = fields else { return }
         if fields["type"]?.string == "relay" {
             let op = fields["op"]?.string
+            if phase == .proof, retryAfterSuspension, let proofForwardedAt,
+               now() >= proofForwardedAt + Self.verdictTimeout,
+               op == "host_route_ok" || op == "host_route_refused" {
+                failed()
+                return
+            }
             if phase == .proof, op == "host_challenge", !challengeForwarded {
                 challengeForwarded = true
                 forwardLocal(bytes, kind: retryAfterSuspension ? .retryChallenge : .packet)
                 return
             }
-            if phase == .proof, proofForwarded, op == "host_route_ok" {
+            if phase == .proof, proofForwardedAt != nil, op == "host_route_ok" {
                 phase = .ready; retryCount = 0; timer?.cancel()
                 forwardLocal(bytes, kind: retryAfterSuspension ? .retryAcceptance : .packet)
                 return
             }
             if phase == .proof, op == "host_route_refused" {
-                let suspended = proofForwarded && bytes.count <= 1024 && fields["v"] == .integer(1)
+                let suspended = proofForwardedAt != nil && bytes.count <= 1024 && fields["v"] == .integer(1)
                     && Set(object.keys) == ["type", "op", "v", "code", "text"]
                     && fields["code"]?.string == "service_suspended" && Self.validServiceText(fields["text"]?.string)
                 refuse(finalLocal: bytes, retryAfterDelivery: suspended); return
@@ -198,7 +206,17 @@ final class StationLocalProxy {
         }
         guard fields["type"]?.string == "relay" else { return false }
         if phase == .proof, challengeForwarded, fields["op"]?.string == "host_route" {
-            proofForwarded = true
+            guard proofForwardedAt == nil else { return true }
+            proofForwardedAt = now()
+            if retryAfterSuspension {
+                let generation = attempt
+                timer?.cancel()
+                timer = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(Self.verdictTimeout))
+                    guard !Task.isCancelled, let self, self.attempt == generation, self.phase == .proof else { return }
+                    self.failed()
+                }
+            }
             enqueue(bytes); return true
         }
         guard phase == .ready, let call = try? relayDecodeToStation(message: text) else { return true }
@@ -273,7 +291,7 @@ final class StationLocalProxy {
         queuedSuspension = nil
         timer?.cancel(); timer = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
-        pending = nil; feeds.removeAll(); challengeForwarded = false; proofForwarded = false
+        pending = nil; feeds.removeAll(); challengeForwarded = false; proofForwardedAt = nil
         queue.removeAll(); queuedBytes = 0; sending = false
         localQueue.removeAll(); localBytes = 0; localSending = false
         // Closing old channels remains necessary after account/Station authority
@@ -298,32 +316,42 @@ final class StationLocalProxy {
     }
 
     private func refuse(finalLocal: Data? = nil, retryAfterDelivery: Bool = false) {
+        let previousRetryProof = retryAfterSuspension ? proofForwardedAt : nil
         attempt = UUID(); phase = .refused; clearTransport()
         guard let finalLocal, current() else { return }
         let generation = attempt
         writeLocal(finalLocal, false) { [weak self] error in
-            guard retryAfterDelivery, error == nil else { return }
+            guard retryAfterDelivery else { return }
             Task { @MainActor in
                 guard let self, self.attempt == generation, self.current() else { return }
-                self.retryAfterSuspension = true
-                self.scheduleRetry(after: 30)
+                if error == nil {
+                    self.retryAfterSuspension = true
+                    self.scheduleRetry(after: Self.retryInterval)
+                } else if let previousRetryProof {
+                    self.scheduleAfterLostVerdict(since: previousRetryProof)
+                }
             }
         }
     }
 
     private func failed() {
         guard phase != .closed, phase != .refused else { return }
-        // A host can ignore a challenge that arrives before its own timer
-        // elapses. Once it answers, a missing verdict leaves the proof pending.
-        let unansweredRetry = retryAfterSuspension && phase == .proof && challengeForwarded && !proofForwarded
-        if retryAfterSuspension, proofForwarded {
+        // The host retires an unanswered proof after 35s and accepts a new
+        // challenge 30s later. Retire the old upstream socket before waiting.
+        if retryAfterSuspension, let proofForwardedAt {
             refuse()
+            if current() { scheduleAfterLostVerdict(since: proofForwardedAt) }
             return
         }
+        let unansweredRetry = retryAfterSuspension && phase == .proof && challengeForwarded
         attempt = UUID(); clearTransport(suspension: current() ? queuedSuspension : nil); phase = .connecting
         guard current() else { close(); return }
         retryCount = min(retryCount + 1, 6)
-        scheduleRetry(after: unansweredRetry ? 30 : min(pow(2, Double(retryCount)), 30))
+        scheduleRetry(after: unansweredRetry ? Self.retryInterval : min(pow(2, Double(retryCount)), 30))
+    }
+
+    private func scheduleAfterLostVerdict(since proofTime: TimeInterval) {
+        scheduleRetry(after: max(0, proofTime + Self.verdictTimeout + Self.retryInterval - now()))
     }
 
     private func scheduleRetry(after delay: TimeInterval) {
