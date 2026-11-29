@@ -101,12 +101,16 @@ impl IntegrationPolicy {
         matches!(scope, "agent.launch" | "agent.message" | "agent.notify")
     }
 
-    fn supported_by_build(&self) -> bool {
+    pub(crate) fn supported_by_build(&self) -> bool {
         cfg!(feature = "host-work-api") || !self.scopes.iter().any(|s| Self::host_work_scope(s))
     }
 
     pub(crate) fn grant_unexpired(&self, now: i64) -> bool {
         self.expires_at().is_ok_and(|expiry| now < expiry)
+    }
+
+    pub(crate) fn unheld_and_unexpired(&self, now: i64) -> bool {
+        self.held != Some(true) && self.grant_unexpired(now)
     }
 
     pub(crate) fn confirms_control_release(&self, now: i64) -> bool {
@@ -121,9 +125,8 @@ impl IntegrationPolicy {
     }
 
     fn permits_external_verifier(&self, now: i64) -> bool {
-        self.supported_by_build() && self.r9_svc.is_some() && self.held != Some(true)
+        self.supported_by_build() && self.r9_svc.is_some() && self.unheld_and_unexpired(now)
             && matches!(self.state.as_str(), "provisioning" | "ready" | "waiting_for_host")
-            && self.grant_unexpired(now)
     }
 
     fn same_verifier(&self, prior: &Self) -> bool {
@@ -744,7 +747,7 @@ impl PolicyCheckpoint {
 
     pub fn current(&self, id: &str, owner: &str, now: i64) -> Result<&IntegrationPolicy, ()> {
         let policy = self.owned(id, owner, now)?;
-        if !policy.supported_by_build() || policy.held == Some(true) || !policy.grant_unexpired(now) {
+        if !policy.supported_by_build() || !policy.unheld_and_unexpired(now) {
             return Err(());
         }
         Ok(policy)

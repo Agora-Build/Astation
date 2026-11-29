@@ -194,7 +194,13 @@ async fn postgres_provisioning_binds_owner_root_exact_scope_and_durable_key() {
         assert_eq!(body["member"]["scope"]["ops"],
             json!(["approval", "launch", "message", "notify", "prompt", "rule_revoke", "view"]));
     } else {
-        assert_eq!(prepared.unwrap_err().status(), StatusCode::CONFLICT);
+        let refusal = prepared.unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(refusal.into_body(), 1024).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"error":{"code":"host_work_not_verified"}}));
+        let other_owner = runtime.prepare(peer, "ab99999999999999999999999999", request(&f)).await;
+        assert_eq!(other_owner.unwrap_err().status(), StatusCode::CONFLICT);
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM station_integration_provisioning WHERE integration_id=$1"
         ).bind(peer).fetch_one(&db.pool).await.unwrap();
