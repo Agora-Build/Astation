@@ -422,8 +422,11 @@ The editor shows this Mac's identifier when reviewing its member. For a remote
 process, the operator supplies the identifier obtained from that process.
 
 The final review shows the Station, member, device-list revision, proposed
-rows and removed entries. A manager confirms with Touch ID or their Mac
-password. The coordinator rereads the signed list, checks the existing
+rows and removed entries. The five-minute confirmation window starts when the
+manager clicks **Confirm with Mac**. The manager can take time to edit and read
+the draft. A changed list or superseded draft requires a new review.
+A manager confirms with Touch ID or their Mac password. The coordinator
+rereads the signed list, checks the existing
 manager keys and saves the exact rows in the protected account checkpoint.
 Changing the selected Station or device-list head invalidates the review.
 On a later head the previous rows are available for editing, including offline

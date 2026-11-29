@@ -1488,7 +1488,6 @@ extension AstationRecoveryCoordinator {
         let genesis: String
         let head: LogHead
         let previous: AstationProcessRoster?
-        let started: UInt64
     }
 
     var processReviewAvailable: Bool { confirmProcessRoster != nil }
@@ -1565,7 +1564,7 @@ extension AstationRecoveryCoordinator {
             _ = try previous.slots()
         }
         let review = ProcessReview(id: UUID(), member: member, origin: relayURL, genesis: kit.genesisHash,
-            head: log.head(), previous: previous, started: verifierTime())
+            head: log.head(), previous: previous)
         processReview = review
         return review
     }
@@ -1588,14 +1587,18 @@ extension AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         guard let confirmProcessRoster, processReview == review else { throw ProcessReviewError.replaced }
         processReview = nil
+        // The editor holds an unsigned draft. Start the deadline when the owner requests Mac confirmation.
+        let started = verifierTime()
+        func checkDeadline(_ tick: UInt64) throws {
+            guard started <= tick, tick - started < 300_000 else { throw ProcessReviewError.expired }
+        }
         let slots = try AstationProcessRoster.rows(member: review.member, text: lines.joined(separator: "\n"))
         guard lines == slots.map({ $0.slot + " " + $0.process }) else { throw RemoteVerifierGateError.invalidRoster }
         func check(_ log: MembershipLog) throws {
-            let tick = verifierTime()
             guard current(), !Task.isCancelled, review.origin == relayURL else { throw ProcessReviewError.contextChanged }
             guard log.frozen() == nil, log.genesisHash() == review.genesis, log.head() == review.head,
                   saved.processRosters?[relayURL]?[review.member] == review.previous else { throw ProcessReviewError.membershipChanged }
-            guard review.started <= tick, tick - review.started < 300_000 else { throw ProcessReviewError.expired }
+            try checkDeadline(verifierTime())
             try requireManager(log, createKeys: false)
         }
         guard current(), !Task.isCancelled else { throw ProcessReviewError.contextChanged }
@@ -1627,6 +1630,7 @@ extension AstationRecoveryCoordinator {
             roots[relayURL] = review.genesis
         }
         let finished = verifierTime()
+        try checkDeadline(finished)
         guard finished >= confirmedAt, finished - confirmedAt < 30_000 else { throw ProcessReviewError.confirmationExpired }
         try persist { $0.version = 9; $0.processRosters = rosters; $0.verifierHistoryRoots = roots }
         verifierReportGeneration = UUID()

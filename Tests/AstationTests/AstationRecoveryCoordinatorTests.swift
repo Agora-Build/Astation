@@ -1244,6 +1244,35 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.identityCryptography.signingCalls, before)
     }
 
+    func testProcessReviewCanRemainOpenUntilOwnerRequestsConfirmation() async throws {
+        for headChanged in [false, true] {
+            let h = RecoveryCoordinatorHarness()
+            var time: UInt64 = 1, confirmations = 0
+            let coordinator = try h.coordinator(confirmProcessRoster: { confirmations += 1; return true },
+                verifierTime: { time })
+            _ = try await coordinator.setup()
+            let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
+            time += 720_000
+            if headChanged { _ = try await addSecondManager(harness: h) }
+            let process = verifierReportProcess()
+            if headChanged {
+                do {
+                    try await coordinator.acceptProcessReview(review, lines: ["truck " + process], current: { true })
+                    XCTFail("The device list changed while the editor was open")
+                } catch { XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .membershipChanged) }
+                XCTAssertEqual(confirmations, 0)
+            } else {
+                try await coordinator.acceptProcessReview(review, lines: ["truck " + process], current: { true })
+                XCTAssertEqual(confirmations, 1)
+                let restarted = try h.coordinator()
+                let log = try await restarted.hostSenderMembership()
+                let slots = try restarted.reviewedProcessSlots(member: coordinator.managerID, log: log)
+                XCTAssertEqual(slots.map(\.slot), ["truck"])
+                XCTAssertEqual(slots.map(\.process), [process])
+            }
+        }
+    }
+
     func testProcessReviewRefusesDeniedStaleOrSupersededConfirmation() async throws {
         for fault in ["denied", "head", "selection", "expiry", "superseded"] {
             let h = RecoveryCoordinatorHarness()
@@ -1254,12 +1283,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                     do { _ = try await self.addSecondManager(harness: h) } catch { XCTFail("membership fixture failed") }
                 }
                 if fault == "selection" { active = false }
+                if fault == "expiry" { time += 300_000 }
                 return fault != "denied"
             }, verifierTime: { time })
             _ = try await coordinator.setup()
             let review = try await coordinator.prepareProcessReview(member: "manager-a", current: { active })
             if fault == "superseded" { _ = try await coordinator.prepareProcessReview(member: "manager-a", current: { active }) }
-            if fault == "expiry" { time += 300_000 }
             do {
                 try await coordinator.acceptProcessReview(review, lines: ["mac " + verifierReportProcess()], current: { active })
                 XCTFail("accepted " + fault)
@@ -1273,7 +1302,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 default: XCTFail("Unexpected fault")
                 }
             }
-            XCTAssertEqual(confirmations, ["expiry", "superseded"].contains(fault) ? 0 : 1)
+            XCTAssertEqual(confirmations, fault == "superseded" ? 0 : 1)
             let log = try await coordinator.hostSenderMembership()
             XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-a", log: log))
         }
