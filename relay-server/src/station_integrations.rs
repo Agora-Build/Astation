@@ -518,11 +518,11 @@ impl StationIntegrations {
             .await
             .map_err(|_| unavailable())?;
         let now = chrono::Utc::now().timestamp();
-        let policy = checkpoint.current(id, owner, now).map_err(|_| denied())?;
-        if policy.state != "awaiting_approval" || policy.r9_svc.is_some() {
+        let policy = checkpoint.owned(id, owner, now).map_err(|_| denied())?;
+        if !policy.unheld_and_unexpired(now) || policy.state != "awaiting_approval" || policy.r9_svc.is_some() {
             return Err(denied());
         }
-        if request.mark_tasks && !cfg!(feature = "host-work-api") {
+        if !policy.supported_by_build() || (request.mark_tasks && !cfg!(feature = "host-work-api")) {
             return Err(error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "host_work_not_verified",
