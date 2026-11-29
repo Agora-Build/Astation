@@ -1,12 +1,12 @@
 # Delegated Station database recovery
 
-Implementation requirements for Astation #79. The deployment-generation fence,
-operator inspection/fencing and operation/write-boundary checks are implemented.
-Durable preparation now retains a recovery checkpoint and replacement feed
-identity behind the closed fence. Complete snapshot recovery and reopening are not yet
-implemented or approved as joint-test evidence. Delegated activation remains
-disabled. Ordinary process or replica restarts keep the existing feed identity;
-restoring a backup or losing history requires a new identity.
+Ordinary Station restarts keep each feed's identity. After a database restore
+or history loss, the operator fences the new deployment generation and prepares
+a replacement feed for each device list. `review-publication` verifies every
+list against the retained evidence and the independent signing store. Given
+the exact review hash, `publish` installs the feeds, records their receipts
+and reopens the generation in one primary database transaction. An unresolved
+author, service or clock obligation keeps the generation closed.
 
 ## Why a restored UUID is insufficient
 
@@ -50,7 +50,8 @@ Recovery Copies can request a Station challenge and submit a signed report
 when the delegated signing gate permits it. A retry can deliver a previously
 exposed signature. The Mac checks the authenticated terminal receipt for abandonment or publication.
 The operator verifies historical author coverage during generation-wide publication.
-The two-replica dev rehearsal and joint host check are pending.
+Both deployed Station-dev replicas passed the two-list publication rehearsal.
+The live joint host check is tracked separately in [Astation #79](https://github.com/Agora-Build/Astation/issues/79).
 
 Recovery Copies can review this Mac's retained evidence offline. The coordinator
 holds the account checkpoint and the member key's journal lock while reading
@@ -1337,5 +1338,17 @@ Current isolated coverage exercises lost service holds, native revocation and
 signing reservations after a backup; stale and restarted replicas; missing
 guard history; a backup predating all roots; failed fence commit; the actual
 socket sink with a queued frame; fencing behind an in-flight HTTP report; and
-preserving report IDs, account state and a stopped report client. No test yet
-claims complete snapshot reconstruction, re-sign completion or live VII.A.
+preserving report IDs, account state and a stopped report client.
+
+Two deployed Station-dev replicas reviewed the same signed two-list fixture
+on disposable primary and signing stores. A wrong review hash left both lists
+closed. One replica published the reviewed snapshot and the other refused a
+replay. Both returned the exact receipts. [Replica rehearsal](https://github.com/Agora-Build/Astation/issues/79#issuecomment-7238289633)
+
+The process-crash rehearsal used the same fixture with two fresh PostgreSQL
+clusters. Killing the publisher during the final primary update left both
+lists closed with no receipts. Withholding the successful primary commit reply
+and killing the publisher left both lists open with their exact receipts.
+In each case the independent signing store refused reservations until a new
+operator process reconciled the hold for the matching generation. Replaying
+the committed publication preserved both receipt row versions.
