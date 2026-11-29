@@ -73,8 +73,10 @@ All routes are under
 Auth-issued integration JWTs bound to issuer, Station audience, owner,
 integration, approved service-key fingerprint, expiry and current Portal policy.
 The three new scopes are confirmed by Auth #14 and Portal #25 and deployed to
-dev (Auth `ad12f8a`, Portal `26e97ed`). They are accepted by Station policy
-readers only in a `host-work-api` build.
+dev (Auth `ad12f8a`, Portal `26e97ed`). All Station builds retain the exact
+scopes in the Portal feed so a pending request can share a page with another
+integration's revocation. Provisioning or using a grant containing any of
+these scopes requires the `host-work-api` build.
 
 | Method / suffix | Body | Token scope |
 | --- | --- | --- |
