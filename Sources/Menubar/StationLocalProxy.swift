@@ -47,6 +47,7 @@ final class StationLocalProxy {
     private var attempt = UUID()
     private var retryCount = 0
     private var timer: Task<Void, Never>?
+    private var verdictTimer: Task<Void, Never>?
     private let current: () -> Bool
     private let connect: () async throws -> IdentityRelaySocket
     private let sign: (String) throws -> String
@@ -54,8 +55,9 @@ final class StationLocalProxy {
     private let closeLocal: (Data) -> Void
     private let now: () -> TimeInterval
     private let waitBeforeRetry: (TimeInterval) async throws -> Void
+    private let waitForVerdict: (TimeInterval) async throws -> Void
 
-    deinit { timer?.cancel(); socket?.cancel(with: .goingAway, reason: nil) }
+    deinit { timer?.cancel(); verdictTimer?.cancel(); socket?.cancel(with: .goingAway, reason: nil) }
 
     init(current: @escaping () -> Bool, connect: @escaping () async throws -> IdentityRelaySocket,
          sign: @escaping (String) throws -> String,
@@ -64,10 +66,12 @@ final class StationLocalProxy {
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          waitBeforeRetry: @escaping (TimeInterval) async throws -> Void = {
              try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000))
-         }) {
+         },
+         waitForVerdict: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.current = current; self.connect = connect; self.sign = sign
         self.writeLocal = writeLocal; self.closeLocal = closeLocal; self.now = now
         self.waitBeforeRetry = waitBeforeRetry
+        self.waitForVerdict = waitForVerdict
     }
 
     func start() {
@@ -207,15 +211,11 @@ final class StationLocalProxy {
         guard fields["type"]?.string == "relay" else { return false }
         if phase == .proof, challengeForwarded, fields["op"]?.string == "host_route" {
             guard proofForwardedAt == nil else { return true }
-            proofForwardedAt = now()
+            let proofTime = now()
+            proofForwardedAt = proofTime
             if retryAfterSuspension {
-                let generation = attempt
                 timer?.cancel()
-                timer = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(Self.verdictTimeout))
-                    guard !Task.isCancelled, let self, self.attempt == generation, self.phase == .proof else { return }
-                    self.failed()
-                }
+                watchVerdictDelivery(since: proofTime)
             }
             enqueue(bytes); return true
         }
@@ -270,7 +270,12 @@ final class StationLocalProxy {
             Task { @MainActor in
                 guard let self, self.attempt == generation else { return }
                 if error != nil { self.failed(); return }
-                if write.kind == .retryAcceptance { self.retryAfterSuspension = false }
+                if write.kind == .retryAcceptance {
+                    guard let proofTime = self.proofForwardedAt,
+                          self.now() < proofTime + Self.verdictTimeout else { self.failed(); return }
+                    self.verdictTimer?.cancel(); self.verdictTimer = nil
+                    self.retryAfterSuspension = false
+                }
                 // Keep a closing channel until the write completes so queue
                 // rejection or a failed write still closes it during retirement.
                 if case .close(let handle, _) = try? RemoteChannelEnvelope.readHost(bytes) {
@@ -290,6 +295,7 @@ final class StationLocalProxy {
         }
         queuedSuspension = nil
         timer?.cancel(); timer = nil
+        verdictTimer?.cancel(); verdictTimer = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
         pending = nil; feeds.removeAll(); challengeForwarded = false; proofForwardedAt = nil
         queue.removeAll(); queuedBytes = 0; sending = false
@@ -320,16 +326,38 @@ final class StationLocalProxy {
         attempt = UUID(); phase = .refused; clearTransport()
         guard let finalLocal, current() else { return }
         let generation = attempt
+        if retryAfterDelivery, let previousRetryProof {
+            watchVerdictDelivery(since: previousRetryProof)
+        }
         writeLocal(finalLocal, false) { [weak self] error in
             guard retryAfterDelivery else { return }
             Task { @MainActor in
                 guard let self, self.attempt == generation, self.current() else { return }
+                if let previousRetryProof, self.now() >= previousRetryProof + Self.verdictTimeout { return }
+                self.verdictTimer?.cancel(); self.verdictTimer = nil
                 if error == nil {
                     self.retryAfterSuspension = true
                     self.scheduleRetry(after: Self.retryInterval)
                 } else if let previousRetryProof {
                     self.scheduleAfterLostVerdict(since: previousRetryProof)
                 }
+            }
+        }
+    }
+
+    // The host's deadline continues while a verdict is queued on the local socket.
+    // Channel and control-call timers have their own lifetimes.
+    private func watchVerdictDelivery(since proofTime: TimeInterval) {
+        let generation = attempt
+        let remaining = max(0, proofTime + Self.verdictTimeout - now())
+        verdictTimer?.cancel()
+        verdictTimer = Task { [weak self, waitForVerdict] in
+            do { try await waitForVerdict(remaining) } catch { return }
+            guard !Task.isCancelled, let self, self.attempt == generation else { return }
+            if self.phase == .refused {
+                if self.current() { self.scheduleAfterLostVerdict(since: proofTime) }
+            } else {
+                self.failed()
             }
         }
     }

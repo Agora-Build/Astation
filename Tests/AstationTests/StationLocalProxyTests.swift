@@ -229,7 +229,22 @@ final class StationLocalProxyTests: XCTestCase {
         await checkSuspensionRetry(.failedLocalSuspension)
     }
 
-    private enum RetryOutcome { case accepted, lostVerdict, unanswered, failedLocalVerdict, failedLocalSuspension, lateVerdict }
+    func testPendingLocalAcceptanceExpiresAtOriginalProofDeadline() async {
+        await checkSuspensionRetry(.pendingAcceptance)
+    }
+
+    func testPendingLocalSuspensionExpiresAtOriginalProofDeadline() async {
+        await checkSuspensionRetry(.pendingSuspension)
+    }
+
+    func testLateLocalAcceptanceCompletionCannotConfirmTheRetry() async {
+        await checkSuspensionRetry(.lateLocalAcceptance)
+    }
+
+    private enum RetryOutcome {
+        case accepted, lostVerdict, unanswered, failedLocalVerdict, failedLocalSuspension, lateVerdict
+        case pendingAcceptance, pendingSuspension, lateLocalAcceptance
+    }
 
     private func checkSuspensionRetry(_ outcome: RetryOutcome) async {
         let f = Fixture()
@@ -285,22 +300,46 @@ final class StationLocalProxyTests: XCTestCase {
         await drain()
         XCTAssertEqual(f.reconnected.sent, [nextProof])
         if outcome != .accepted {
+            var expectedDelay: TimeInterval = 55
             f.now += outcome == .lateVerdict ? 35 : 10
-            if outcome == .failedLocalVerdict || outcome == .failedLocalSuspension {
+            switch outcome {
+            case .failedLocalVerdict, .failedLocalSuspension:
                 f.holdLocalWrites = true
                 let verdict = outcome == .failedLocalVerdict ? oldOK : refused
                 f.proxy.receiveStation(verdict)
                 XCTAssertEqual(f.local.last, verdict)
                 f.localCompletions.last?(URLError(.networkConnectionLost))
                 f.holdLocalWrites = false
-            } else if outcome == .lateVerdict {
+            case .pendingAcceptance, .pendingSuspension, .lateLocalAcceptance:
+                f.holdLocalWrites = true
+                f.proxy.receiveStation(outcome == .pendingSuspension ? refused : oldOK)
+                let completion = f.localCompletions.last
+                await drain()
+                if outcome == .lateLocalAcceptance {
+                    f.now += 30
+                    expectedDelay = 25
+                    completion?(nil)
+                } else {
+                    XCTAssertEqual(f.verdictWait, outcome == .pendingSuspension ? 25 : 35)
+                    f.now += 25
+                    expectedDelay = 30
+                    f.verdictAlarm?.yield(())
+                    await drain()
+                    XCTAssertEqual(f.connections, 3, "The deadline must work without a local callback")
+                    completion?(nil)
+                }
+                f.holdLocalWrites = false
+            case .lateVerdict:
+                expectedDelay = 30
                 f.proxy.receiveStation(oldOK)
                 XCTAssertNotEqual(f.local.last, oldOK)
-            } else {
+            case .lostVerdict:
                 f.reconnected.reader?(.failure(URLError(.networkConnectionLost)))
+            case .accepted, .unanswered:
+                XCTFail("Unexpected retry outcome")
             }
             await drain()
-            XCTAssertEqual(f.retryIntervals, [30, outcome == .lateVerdict ? 30 : 55])
+            XCTAssertEqual(f.retryIntervals, [30, expectedDelay])
             XCTAssertEqual(f.connections, 3)
             XCTAssertTrue(f.reconnected.cancelled)
             XCTAssertEqual(f.proxy.phase, .native)
@@ -407,6 +446,8 @@ final class StationLocalProxyTests: XCTestCase {
         var now: TimeInterval = 1_000
         var connections = 0
         var retryIntervals: [TimeInterval] = []
+        var verdictWait: TimeInterval?
+        var verdictAlarm: AsyncStream<Void>.Continuation?
         var retryChallenges: [Data] = []
         var completeRetryImmediately = false
         var local: [Data] = []
@@ -433,6 +474,13 @@ final class StationLocalProxyTests: XCTestCase {
                 if self?.completeRetryImmediately != true {
                     try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 }
+            }, waitForVerdict: { [weak self] seconds in
+                try Task.checkCancellation()
+                let (stream, alarm) = AsyncStream<Void>.makeStream()
+                self?.verdictWait = seconds
+                self?.verdictAlarm = alarm
+                for await _ in stream { return }
+                throw CancellationError()
             })
 
         func start() async {
