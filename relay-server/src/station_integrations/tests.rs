@@ -178,6 +178,28 @@ async fn postgres_provisioning_binds_owner_root_exact_scope_and_durable_key() {
     let mut overbroad = request(&f);
     overbroad.hosts = vec!["unknown-host".into()];
     assert!(runtime.prepare(ID, OWNER, overbroad).await.is_err());
+
+    let peer = "i-11234567890123456789012345";
+    let before = runtime.policies.load(&runtime.binding).await.unwrap();
+    let mut next = before.clone();
+    let mut policy = before.integrations[ID].clone();
+    policy.scopes.extend(["agent.launch", "agent.message", "agent.notify"].map(String::from));
+    next.integrations.insert(peer.into(), policy);
+    next.revision += 1;
+    runtime.policies.commit(&before, &next).await.unwrap();
+    let prepared = runtime.prepare(peer, OWNER, request(&f)).await;
+    if cfg!(feature = "host-work-api") {
+        let draft = prepared.unwrap();
+        let body: Value = serde_json::from_str(draft["bodyJSON"].as_str().unwrap()).unwrap();
+        assert_eq!(body["member"]["scope"]["ops"],
+            json!(["approval", "launch", "message", "notify", "prompt", "rule_revoke", "view"]));
+    } else {
+        assert_eq!(prepared.unwrap_err().status(), StatusCode::CONFLICT);
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM station_integration_provisioning WHERE integration_id=$1"
+        ).bind(peer).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(count, 0);
+    }
     runtime.policies.deny(&runtime.binding).await.unwrap();
     assert!(runtime.prepare(ID, OWNER, request(&f)).await.is_err());
     drop(runtime);

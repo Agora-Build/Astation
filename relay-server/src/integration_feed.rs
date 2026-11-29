@@ -97,12 +97,21 @@ pub(crate) struct IntegrationPolicy {
 }
 
 impl IntegrationPolicy {
+    fn host_work_scope(scope: &str) -> bool {
+        matches!(scope, "agent.launch" | "agent.message" | "agent.notify")
+    }
+
+    fn supported_by_build(&self) -> bool {
+        cfg!(feature = "host-work-api") || !self.scopes.iter().any(|s| Self::host_work_scope(s))
+    }
+
     pub(crate) fn grant_unexpired(&self, now: i64) -> bool {
         self.expires_at().is_ok_and(|expiry| now < expiry)
     }
 
     pub(crate) fn confirms_control_release(&self, now: i64) -> bool {
-        if !matches!(self.state.as_str(), "provisioning" | "waiting_for_host" | "ready" | "expired") {
+        if !self.supported_by_build()
+            || !matches!(self.state.as_str(), "provisioning" | "waiting_for_host" | "ready" | "expired") {
             return false;
         }
         match self.held {
@@ -112,7 +121,7 @@ impl IntegrationPolicy {
     }
 
     fn permits_external_verifier(&self, now: i64) -> bool {
-        self.r9_svc.is_some() && self.held != Some(true)
+        self.supported_by_build() && self.r9_svc.is_some() && self.held != Some(true)
             && matches!(self.state.as_str(), "provisioning" | "ready" | "waiting_for_host")
             && self.grant_unexpired(now)
     }
@@ -158,7 +167,7 @@ impl IntegrationPolicy {
                     | "revoked"
             )
             || self.scopes.is_empty()
-            || self.scopes.len() > if cfg!(feature = "host-work-api") { 8 } else { 5 }
+            || self.scopes.len() > 8
             || self.scopes.iter().any(|s| {
                 !(matches!(
                     s.as_str(),
@@ -167,8 +176,7 @@ impl IntegrationPolicy {
                         | "agent.approve"
                         | "agent.interrupt"
                         | "agent.terminal"
-                ) || (cfg!(feature = "host-work-api")
-                    && matches!(s.as_str(), "agent.launch" | "agent.message" | "agent.notify")))
+                ) || Self::host_work_scope(s))
             })
             || self.scopes.iter().collect::<BTreeSet<_>>().len() != self.scopes.len()
             || !self.scopes.iter().any(|s| s == "agent.view")
@@ -736,7 +744,9 @@ impl PolicyCheckpoint {
 
     pub fn current(&self, id: &str, owner: &str, now: i64) -> Result<&IntegrationPolicy, ()> {
         let policy = self.owned(id, owner, now)?;
-        if policy.held == Some(true) || !policy.grant_unexpired(now) { return Err(()); }
+        if !policy.supported_by_build() || policy.held == Some(true) || !policy.grant_unexpired(now) {
+            return Err(());
+        }
         Ok(policy)
     }
 
@@ -1000,19 +1010,59 @@ mod tests {
             let mut value = policy("ready");
             value["scopes"] = json!(scopes);
             let row: IntegrationPolicy = serde_json::from_value(value).unwrap();
-            assert_eq!(row.validate().is_ok(), cfg!(feature = "host-work-api"));
+            assert!(row.validate().is_ok());
         }
         for scopes in [
             vec!["agent.launch"],
             vec!["agent.view", "agent.notify"],
             vec!["agent.view", "agent.prompt", "agent.notify"],
             vec!["agent.view", "agent.message", "agent.notify"],
+            vec!["agent.view", "agent.message", "agent.message"],
+            vec!["agent.view", "agent.unknown"],
         ] {
             let mut value = policy("ready");
             value["scopes"] = json!(scopes);
             let row: IntegrationPolicy = serde_json::from_value(value).unwrap();
             assert!(row.validate().is_err());
         }
+    }
+
+    #[test]
+    fn host_work_requests_do_not_block_other_integrations_or_authorize_partial_grants() {
+        let peer = "i-11234567890123456789012345";
+        let mut pending = policy("awaiting_approval");
+        pending["id"] = json!(peer);
+        pending["r9Svc"] = Value::Null;
+        pending["scopes"] = json!(["agent.view", "agent.prompt", "agent.approve",
+            "agent.launch", "agent.message", "agent.notify"]);
+        let mut ordinary = policy("ready");
+        ordinary["id"] = json!(ID);
+        let snapshot = serde_json::from_value(json!({
+            "changes": [], "integrations": [ordinary, pending], "cursor": 56
+        })).unwrap();
+        let saved = PolicyCheckpoint::empty(binding()).unwrap().apply(0, snapshot, 100).unwrap();
+        let enabled = cfg!(feature = "host-work-api");
+        assert_eq!(saved.current(peer, OWNER, 100).is_ok(), enabled);
+        assert!(saved.current(ID, OWNER, 100).is_ok());
+
+        let mut ready = pending;
+        ready["state"] = json!("ready");
+        ready["r9Svc"] = json!("b".repeat(64));
+        let update = serde_json::from_value(json!({
+            "cursor": 59, "changes": [
+                {"id":57, "kind":"integration_updated", "integrationId":peer, "integration":ready},
+                {"id":59, "kind":"integration_revoked", "integrationId":ID, "integration":policy("revoking")}
+            ]
+        })).unwrap();
+        let next = saved.apply(56, update, 101).unwrap();
+        let reloaded = PolicyStore::decode_checkpoint(&binding(), Some(serde_json::to_string(&next).unwrap())).unwrap();
+        assert_eq!(reloaded.cursor, 59);
+        assert!(reloaded.revoking(ID, OWNER, 101).is_ok());
+        assert_eq!(reloaded.current(peer, OWNER, 101).is_ok(), enabled);
+        let observed = reloaded.owned(peer, OWNER, 101).unwrap();
+        assert_eq!(observed.scopes.len(), 6);
+        assert_eq!(observed.confirms_control_release(101), enabled);
+        assert_eq!(observed.permits_external_verifier(101), enabled);
     }
 
     #[test]
