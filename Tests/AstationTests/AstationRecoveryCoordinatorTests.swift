@@ -8,7 +8,27 @@ import Vision
 import XCTest
 @testable import Menubar
 
-private actor ApprovalReportMailbox: RemoteVerifierReportTransport {
+private actor ApprovalReportMailbox: AstationRecoveryCoordinator.EnrollmentTransport {
+    private let station: RecoveryMemoryRelay?
+    private let serviceKey: PublicKeyData?
+
+    init(station: RecoveryMemoryRelay? = nil, serviceKey: PublicKeyData? = nil) {
+        self.station = station
+        self.serviceKey = serviceKey
+    }
+
+    func stationVerifiers(genesisHash: String) async throws -> RemoteStationVerifierSnapshot {
+        try await XCTUnwrap(station).stationVerifiers(genesisHash: genesisHash)
+    }
+
+    func managedServiceVerifiers(genesisHash: String, memberIDs: [String], expected: LogHead) async throws -> RemoteManagedServiceVerifierSnapshot {
+        let snapshot = try await stationVerifiers(genesisHash: genesisHash)
+        XCTAssertEqual(snapshot.head, expected)
+        XCTAssertEqual(memberIDs, ["service-test"])
+        return RemoteManagedServiceVerifierSnapshot(station: snapshot,
+            services: ["service-test": try XCTUnwrap(serviceKey)], memberIDs: memberIDs)
+    }
+
     private var reports: [String: [String]] = [:]
     private(set) var reads: [String] = []
     var discardOnRead = false
@@ -526,7 +546,7 @@ private final class RecoveryCoordinatorHarness {
     var serviceOwnerConfirmation: ((RemoteServiceApproval, SignRequest) async -> Bool)?
 
     func coordinator(relayURL: String = "https://configured.example", transport: RemoteRecoveryTransport? = nil,
-        checkpointStore: AstationRecoveryCheckpointStorage? = nil,
+        checkpointStore: AstationRecoveryCheckpointStorage? = nil, enrollmentTestStation: String? = nil,
         authorizeDelegatedControl: ((MembershipLog) throws -> Void)? = nil,
         controlRecoveryAuthority: RemoteControlRecoveryAuthorizing? = nil,
         authorizeNewMembership: ((SignRequest, MembershipLog) throws -> Void)? = nil,
@@ -553,7 +573,7 @@ private final class RecoveryCoordinatorHarness {
                 return try RemoteControlSigningJournal(log: log, memberID: member, read: { self.authorBytes[member] },
                     persist: { self.authorBytes[member] = $0 })
             },
-            authorizeNewMembership: authorizeNewMembership, additionalControlStations: additionalControlStations,
+            authorizeNewMembership: authorizeNewMembership, enrollmentTestStation: enrollmentTestStation, additionalControlStations: additionalControlStations,
             retainedControlTransport: retainedControlTransport,
             confirmVerifierRoster: confirmVerifierRoster, confirmProcessRoster: confirmProcessRoster,
             verifierHistory: { [unowned self] log, origin, creating in
@@ -1243,7 +1263,16 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             do {
                 try await coordinator.acceptProcessReview(review, lines: ["mac " + verifierReportProcess()], current: { active })
                 XCTFail("accepted " + fault)
-            } catch {}
+            } catch {
+                switch fault {
+                case "denied": XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired)
+                case "head": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .membershipChanged)
+                case "selection": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .contextChanged)
+                case "expiry": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .expired)
+                case "superseded": XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .replaced)
+                default: XCTFail("Unexpected fault")
+                }
+            }
             XCTAssertEqual(confirmations, ["expiry", "superseded"].contains(fault) ? 0 : 1)
             let log = try await coordinator.hostSenderMembership()
             XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-a", log: log))
@@ -2100,6 +2129,71 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
     }
 
+    func testReviewedEnrollmentUsesEveryCarrierWithoutAnInjectedSigningOverride() async throws {
+        enum Scenario: CaseIterable { case healthy, wrongStation, differentApproval, missingReplica, lostProcess, lostHostAtKey }
+        let origin = "https://configured.example"
+        for scenario in Scenario.allCases {
+            let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
+            let key = P256.Signing.PrivateKey().publicKey
+            let mailbox = ApprovalReportMailbox(station: h.relay, serviceKey: PublicKeyData(alg: .p256, raw: key.x963Representation))
+            var confirmations = 0
+            h.serviceOwnerConfirmation = { _, _ in
+                confirmations += 1
+                if scenario == .lostProcess { await mailbox.discardReports() }
+                return true
+            }
+            let coordinator = try h.coordinator(enrollmentTestStation: scenario == .wrongStation ? nil : origin,
+                confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
+            _ = try await coordinator.setup()
+            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-a")
+            let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+            _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+            await h.relay.setVerifierConnection(scenario == .missingReplica ? nil : 1)
+            let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
+            try await coordinator.acceptStationVerifierRoster(roster, current: { true })
+            let member = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
+            try await coordinator.acceptProcessReview(member, lines: ["truck " + verifierReportProcess()], current: { true })
+            let approval = try await service(coordinator, operations: ["launch", "view"], stationKey: key)
+            let shown = scenario == .differentApproval ? try await service(coordinator, operations: ["message", "view"], stationKey: key) : approval
+            let log = try await coordinator.serviceMembership()
+            let review = try coordinator.enrollmentParticipants(for: shown, log: log)
+            XCTAssertTrue(review.rows.contains("Enrolled hosts: host-a"))
+            XCTAssertTrue(review.rows.contains(coordinator.managerID + " / truck / " + verifierReportProcess()))
+            try await coordinator.prepareService(approval)
+            await server.setScopes(["agent.launch", "agent.view"])
+            let generation = UUID(), signs = h.identityCryptography.signingCalls, before = await h.relay.appends.count
+            var hostReads = 0
+            do {
+                _ = try await coordinator.approveReviewedService(approval, portal: portal(server), participants: review,
+                    validateScope: { _ in }, channels: { _, requirement in
+                        XCTAssertEqual(requirement.action, "add")
+                        hostReads += 1
+                        return scenario == .lostHostAtKey && hostReads == 3 ? [:] : ["host-a": [generation]]
+                    }, transport: { target, current in
+                        XCTAssertEqual(target, origin)
+                        XCTAssertTrue(current())
+                        return mailbox
+                    }, verifierCurrent: { true }, current: { true })
+                XCTAssertEqual(scenario, .healthy)
+            } catch {
+                switch scenario {
+                case .healthy: XCTFail("Complete reviewed reports must authorize the exact service: \(error)")
+                case .wrongStation: XCTAssertTrue(error is AstationDelegatedControlError)
+                case .differentApproval: XCTAssertEqual(error as? RemoteVerifierGateError, .staleMembership)
+                case .missingReplica: XCTAssertTrue(error is RemoteVerifierGateError)
+                case .lostProcess: XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse)
+                case .lostHostAtKey: XCTAssertTrue(error is AtemError)
+                }
+            }
+            let signed = scenario == .healthy ? 1 : 0
+            let appends = await h.relay.appends.count, approvals = await server.count()
+            XCTAssertEqual(confirmations, [.healthy, .lostProcess, .lostHostAtKey].contains(scenario) ? 1 : 0)
+            XCTAssertEqual(h.identityCryptography.signingCalls, signs + signed)
+            XCTAssertEqual(appends, before + signed)
+            XCTAssertEqual(approvals, signed)
+        }
+    }
+
     func testServiceApprovalChecksProtectedKeyAndBothReplicaProcessesThroughSigning() async throws {
         enum Scenario: CaseIterable { case healthy, missingKey, missingExistingService, replacedReplica, expiredAtKey, renewedPastReview }
         for scenario in Scenario.allCases {
@@ -2403,15 +2497,20 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await coordinator.prepareService(approval)
         let initialSigns = h.identityCryptography.signingCalls
         let tick = OSAllocatedUnfairLock(initialState: UInt64(10))
-        var checks = 0
-        do {
-            _ = try await coordinator.approveService(approval, portal: portal(transport), authorizeNewOperations: { _ in
-                checks += 1
-                if checks == 2 { tick.withLock { $0 += 30_000 } }
-            }, confirmationClock: { tick.withLock { $0 } }, current: { true })
-            XCTFail("The post-confirmation checks consumed the approval window")
-        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
-        XCTAssertEqual(checks, 2)
+        for expiryCheck in [2, 3] {
+            var checks = 0
+            do {
+                _ = try await coordinator.approveService(approval, portal: portal(transport), authorizeNewOperations: { _ in
+                    checks += 1
+                    if checks == expiryCheck { tick.withLock { $0 += 30_000 } }
+                }, confirmationClock: { tick.withLock { $0 } }, current: { true })
+                XCTFail("The post-confirmation checks consumed the approval window")
+            } catch {
+                if expiryCheck == 2 { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+                else { XCTAssertTrue(error is AtemError, "The key refused an expired confirmation") }
+            }
+            XCTAssertEqual(checks, expiryCheck)
+        }
         XCTAssertEqual(h.identityCryptography.signingCalls, initialSigns)
         XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
     }

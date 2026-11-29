@@ -226,7 +226,7 @@ and new-action signer remain unset pending complete production sources.
 It sends no network report, signs no capability claim and establishes no evidence
 for another process. No ordinary signing or verification ceremony is changed.
 
-The production native constructor still supplies no all-participant provider.
+The general membership signer remains disabled by default. The scoped service enrollment path is described below.
 The shared `required_version` classifier and verifier-report primitives are
 available in the Apple, Android and Station pin `atem-client-sdk-ee3352e1c05e`.
 Complete protected participant enumeration and production polling remain required.
@@ -466,7 +466,7 @@ list. Every current session and policy channel for each host must report
 the required action and version. The Mac compares the channel generations
 and reviewed Station roster before and after owner confirmation and at the
 signing key. Delivery of an already signed append uses its saved bytes.
-The independent all-participant check is still required for a new signature.
+The Mac also checks the reviewed participant list and its live evidence at the private key.
 
 For a proposed Station-managed service, the approval also queries the selected
 Station for the proposed key and its replica reports before and after owner
@@ -522,7 +522,25 @@ journal. Once pinned, a missing journal stops a live check before any challenge
 is sent. Account changes, sleep, roster changes and membership changes invalidate
 in-flight work. The check uses existing keys without interaction.
 
-The review covers one member at one Station. The production provider must
-establish coverage for every active member, host and Station replica, and
-obtain independent evidence from every required process. Third-party service
-carriage, continuous evidence at the protected signing boundary and VII.A are still open.
+### Native service enrollment during VII.A
+
+A debug build can run the native grant check for one exact Station. Launch the
+provisioned app with `ASTATION_ENROLLMENT_TEST_STATION=https://station-dev.agora.build`
+for the dev joint run. Release builds leave this opt-in closed. Saved signed
+appends and existing view/prompt approvals retain their normal delivery path.
+
+The grant review lists the Station origins, reviewed replica revisions and
+slots, all enrolled hosts, active service keys and every reviewed member
+process. The manager checks that the roster includes every participating
+Station and SDK process, including offline ones. If an origin or process is
+missing, the manager updates its protected review and reloads the request.
+The approved roster is tied to this grant and the signed device-list head.
+
+Before owner confirmation the coordinator checks selected-host permissions,
+the current channels of every enrolled host, replica and service-key reports,
+and the signed responses from each reviewed SDK process. It reads the reports
+again after confirmation and repeats the synchronous checks on the exact
+request in the key provider. Replacing a channel, process, roster, or grant,
+or reaching a report deadline, requires a fresh review. A Station that cannot
+attest an existing service key keeps the operation pending. General delegated
+activation and the physical VII.A checks are tracked in #79.

@@ -81,6 +81,14 @@ final class AstationRecoveryCoordinator {
     private let authorizeDelegatedControl: ((MembershipLog) throws -> Void)?
     private let controlSigningJournal: @MainActor (MembershipLog, String) throws -> RemoteControlSigningJournal
     private let controlRecoveryAuthority: RemoteControlRecoveryAuthorizing?
+    private let enrollmentTestStation: String?
+    nonisolated static var configuredEnrollmentTestStation: String? {
+#if DEBUG
+        ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
+#else
+        nil
+#endif
+    }
     private let authorizeNewMembership: ((SignRequest, MembershipLog) throws -> Void)?
     private let confirmVerifierRoster: ((VerifierRosterReview) async -> Bool)?
     private let confirmProcessRoster: (() async -> Bool)?
@@ -190,6 +198,7 @@ final class AstationRecoveryCoordinator {
         controlRecoveryAuthority: RemoteControlRecoveryAuthorizing? = nil,
         controlSigningJournal: @escaping @MainActor (MembershipLog, String) throws -> RemoteControlSigningJournal = RemoteControlSigningJournal.init(log:memberID:),
         authorizeNewMembership: ((SignRequest, MembershipLog) throws -> Void)? = nil,
+        enrollmentTestStation: String? = AstationRecoveryCoordinator.configuredEnrollmentTestStation,
         additionalControlStations: ((MembershipLog) throws -> [String: RemoteControlStationTransport])? = nil,
         retainedControlTransport: ((String) throws -> RemoteControlStationTransport)? = nil,
         confirmVerifierRoster: ((VerifierRosterReview) async -> Bool)? = nil,
@@ -211,6 +220,7 @@ final class AstationRecoveryCoordinator {
         self.authorizeDelegatedControl = authorizeDelegatedControl
         self.controlRecoveryAuthority = controlRecoveryAuthority
         self.controlSigningJournal = controlSigningJournal
+        self.enrollmentTestStation = enrollmentTestStation
         self.authorizeNewMembership = authorizeNewMembership
         self.additionalControlStations = additionalControlStations
         self.retainedControlTransport = retainedControlTransport
@@ -797,6 +807,25 @@ final class AstationRecoveryCoordinator {
         refreshServiceReports: ((MembershipLog) async throws -> ((MembershipLog) throws -> Void))? = nil,
         confirmationClock: @escaping @Sendable () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
         current: @escaping () -> Bool) async throws -> (record: PortalIntegrationRecord, membership: MembershipLog) {
+        try await approveService(approval, portal: portal, checkHosts: authorizeNewOperations,
+            collect: { log in
+                let reports = try await refreshServiceReports?(log)
+                guard let authorize = self.authorizeNewMembership else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                return { request, latest in
+                    try reports?(latest)
+                    try authorize(request, latest)
+                }
+            }, confirmationClock: confirmationClock, current: current)
+    }
+
+    private typealias EnrollmentCheck = (SignRequest, MembershipLog) throws -> Void
+
+    @discardableResult
+    private func approveService(_ approval: RemoteServiceApproval, portal: PortalIntegrationHTTP,
+        checkHosts: ((MembershipLog) throws -> Void)?,
+        collect: (MembershipLog) async throws -> EnrollmentCheck,
+        confirmationClock: @escaping @Sendable () -> UInt64,
+        current: @escaping () -> Bool) async throws -> (record: PortalIntegrationRecord, membership: MembershipLog) {
         try begin(); defer { busy = false }
         guard current(), try pendingServiceApproval() == approval, let checkpoint = saved.publication else {
             throw RemoteChannelError.staleLink
@@ -816,20 +845,19 @@ final class AstationRecoveryCoordinator {
             else {
                 let review = try RemoteServiceReview(approval: approval)
                 let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: approval.bodyJSON, keyID: managerID)
-                let authorizeInventory: ((SignRequest, MembershipLog) throws -> Void)?
-                var checkServiceReports: ((MembershipLog) throws -> Void)?
+                var evidence: EnrollmentCheck?
+                let authorizeInventory: EnrollmentCheck?
                 if !review.requiredHostFeatures.isEmpty {
-                    guard let authorizeNewOperations else { throw StationIntegrationError.hostUpgradeRequired }
-                    try authorizeNewOperations(committed)
-                    checkServiceReports = try await refreshServiceReports?(committed)
-                    try checkServiceReports?(committed)
+                    guard let checkHosts else { throw StationIntegrationError.hostUpgradeRequired }
+                    try checkHosts(committed)
+                    let initial = try await collect(committed)
+                    evidence = initial
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-                    guard let authorizeNewMembership else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-                    try authorizeNewMembership(request, committed)
-                    authorizeInventory = { request, log in
-                        try authorizeNewOperations(log)
-                        try checkServiceReports?(log)
-                        try authorizeNewMembership(request, log)
+                    try initial(request, committed)
+                    authorizeInventory = { signing, log in
+                        guard signing == request, let evidence else { throw RemoteVerifierGateError.unsupportedEntry }
+                        try checkHosts(log)
+                        try evidence(signing, log)
                     }
                 } else { authorizeInventory = nil }
                 guard await confirmServiceOwner(approval, request), current() else { throw RemoteRecoveryError.confirmationRequired }
@@ -838,7 +866,7 @@ final class AstationRecoveryCoordinator {
                 try requireManager(latest)
                 guard current(), latest.head() == publication.head else { throw RemoteRecoveryError.requiresReview }
                 if authorizeInventory != nil {
-                    checkServiceReports = try await refreshServiceReports?(latest)
+                    evidence = try await collect(latest)
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
                 }
                 try authorizeInventory?(request, latest)
@@ -846,7 +874,13 @@ final class AstationRecoveryCoordinator {
                 let signer = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
                     publicKey: try identity.remotePublicKeys(create: false).signing,
                     authorizeNewMembership: authorizeInventory.map { authorize in
-                        { request in try authorize(request, snapshot) }
+                        { request in
+                            try authorize(request, snapshot)
+                            let finished = confirmationClock()
+                            guard current(), !Task.isCancelled, finished >= stamp, finished - stamp < 30_000 else {
+                                throw RemoteRecoveryError.confirmationRequired
+                            }
+                        }
                     })
                 append = try approval.sign(publication: publication, provider: signer, managerID: managerID,
                     validationClock: now(), confirmedAt: stamp, now: confirmationClock, current: current)
@@ -1536,21 +1570,35 @@ extension AstationRecoveryCoordinator {
         return review
     }
 
+    enum ProcessReviewError: LocalizedError, Equatable {
+        case replaced, contextChanged, membershipChanged, expired, confirmationExpired
+
+        var errorDescription: String? {
+            switch self {
+            case .replaced: return "A newer process review is open. Review the current list again."
+            case .contextChanged: return "The account, Station, or review window changed. Open a new process review."
+            case .membershipChanged: return "The device list or its reviewed processes changed. Review the updated list."
+            case .expired: return "The process review expired. Open a new review."
+            case .confirmationExpired: return "The Mac confirmation expired before the process list could be saved. Review it again."
+            }
+        }
+    }
+
     func acceptProcessReview(_ review: ProcessReview, lines: [String], current: () -> Bool) async throws {
         try begin(); defer { busy = false }
-        guard let confirmProcessRoster, processReview == review else { throw RemoteRecoveryError.requiresReview }
+        guard let confirmProcessRoster, processReview == review else { throw ProcessReviewError.replaced }
         processReview = nil
         let slots = try AstationProcessRoster.rows(member: review.member, text: lines.joined(separator: "\n"))
         guard lines == slots.map({ $0.slot + " " + $0.process }) else { throw RemoteVerifierGateError.invalidRoster }
         func check(_ log: MembershipLog) throws {
             let tick = verifierTime()
-            guard current(), !Task.isCancelled, review.origin == relayURL, log.frozen() == nil,
-                  log.genesisHash() == review.genesis, log.head() == review.head, review.started <= tick,
-                  tick - review.started < 300_000, saved.processRosters?[relayURL]?[review.member] == review.previous
-            else { throw RemoteRecoveryError.requiresReview }
+            guard current(), !Task.isCancelled, review.origin == relayURL else { throw ProcessReviewError.contextChanged }
+            guard log.frozen() == nil, log.genesisHash() == review.genesis, log.head() == review.head,
+                  saved.processRosters?[relayURL]?[review.member] == review.previous else { throw ProcessReviewError.membershipChanged }
+            guard review.started <= tick, tick - review.started < 300_000 else { throw ProcessReviewError.expired }
             try requireManager(log, createKeys: false)
         }
-        guard current(), !Task.isCancelled else { throw RemoteRecoveryError.requiresReview }
+        guard current(), !Task.isCancelled else { throw ProcessReviewError.contextChanged }
         try check(try await refreshedLog(genesis: review.genesis))
         var rosters = saved.processRosters ?? [:]
         var candidate = AstationProcessRoster(origin: relayURL, member: review.member,
@@ -1579,7 +1627,7 @@ extension AstationRecoveryCoordinator {
             roots[relayURL] = review.genesis
         }
         let finished = verifierTime()
-        guard finished >= confirmedAt, finished - confirmedAt < 30_000 else { throw RemoteRecoveryError.requiresReview }
+        guard finished >= confirmedAt, finished - confirmedAt < 30_000 else { throw ProcessReviewError.confirmationExpired }
         try persist { $0.version = 9; $0.processRosters = rosters; $0.verifierHistoryRoots = roots }
         verifierReportGeneration = UUID()
         deliveredVerifierChallenges.removeAll()
@@ -1641,6 +1689,76 @@ extension AstationRecoveryCoordinator {
             if let checked, checked.links != live { throw RemoteVerifierGateError.staleConnection }
             checked = (roster, gate, live)
         }
+    }
+
+    struct EnrollmentParticipants: Equatable {
+        let approval: RemoteServiceApproval
+        let head: LogHead
+        let rows: [String]
+    }
+
+    /// The manager reviews the full set, including offline slots and previously selected Stations.
+    func enrollmentParticipants(for approval: RemoteServiceApproval, log: MembershipLog) throws -> EnrollmentParticipants {
+        guard log.accountId() == accountID, log.genesisHash() == approval.genesisHash, relayURL == approval.stationOrigin,
+              log.frozen() == nil, log.head() == membershipLog?.head() else { throw RemoteVerifierGateError.staleMembership }
+        try requireDurableRecoveryCheckpoint()
+        let members = log.members().filter { $0.status == .active }.sorted { $0.deviceId < $1.deviceId }
+        var rows: [String] = []
+        for origin in try verifierStationOrigins(log).sorted() {
+            guard let accepted = saved.verifierRosters?[origin], accepted.genesis == approval.genesisHash,
+                  accepted.roster.origin == origin else { throw RemoteVerifierGateError.invalidRoster }
+            rows.append("Station " + origin + " (revision " + String(accepted.roster.generation) + ")")
+            rows.append("Servers: " + accepted.roster.replicas.joined(separator: ", "))
+            if origin == relayURL {
+                let gate = try RemoteVerifierSigningGate(log: log, station: accepted.roster)
+                rows.append("Enrolled hosts: " + gate.enrolledHostIDs.joined(separator: ", "))
+            }
+            for member in members {
+                let id = member.deviceId
+                if origin == relayURL && member.kind == "service" { rows.append("Station service: " + id) }
+                if (origin == relayURL && member.kind == "native") || saved.processRosters?[origin]?[id] != nil {
+                    for slot in try reviewedProcessSlots(member: id, log: log, stationOrigin: origin) {
+                        rows.append(id + " / " + slot.slot + " / " + slot.process)
+                    }
+                }
+            }
+        }
+        return EnrollmentParticipants(approval: approval, head: log.head(), rows: rows)
+    }
+
+    typealias EnrollmentTransport = RemoteStationVerifierTransport & RemoteManagedServiceVerifierTransport & RemoteVerifierReportTransport
+
+    /// The UI supplies authenticated carriers. Only the coordinator assembles signing authority.
+    func approveReviewedService(_ approval: RemoteServiceApproval, portal: PortalIntegrationHTTP,
+        participants: EnrollmentParticipants?, validateScope: @escaping (MembershipLog) throws -> Void,
+        channels: @escaping (RemoteVerifierSigningGate, VerifierRequirement) -> [String: Set<UUID>],
+        transport: @escaping (String, @escaping @MainActor @Sendable () -> Bool) throws -> any EnrollmentTransport,
+        verifierCurrent: @escaping @MainActor @Sendable () -> Bool, current: @escaping () -> Bool
+    ) async throws -> (record: PortalIntegrationRecord, membership: MembershipLog) {
+        let hosts = try serviceHostVerifier(for: approval, current: verifierCurrent, channels: channels)
+        let station = serviceStationVerifier(for: approval, current: verifierCurrent) { active in
+            try transport(approval.stationOrigin, active)
+        }
+        let others = serviceAdditionalStationVerifier(for: approval, current: verifierCurrent) { try transport($0, $1) }
+        let processes = serviceMemberProcessVerifier(for: approval, current: verifierCurrent) { try transport($0, $1) }
+        return try await approveService(approval, portal: portal, checkHosts: { log in
+            guard self.enrollmentTestStation == approval.stationOrigin else { throw AstationDelegatedControlError.notVerified }
+            try validateScope(log)
+            try hosts(log)
+            guard let participants, participants == (try self.enrollmentParticipants(for: approval, log: log)) else {
+                throw RemoteVerifierGateError.staleMembership
+            }
+        }, collect: { log in
+            let selected = try await station(log)
+            let additional = try await others(log)
+            let members = try await processes(log)
+            return { request, latest in
+                try members(latest)
+                try additional(latest)
+                try selected(latest)
+                try self.authorizeNewMembership?(request, latest)
+            }
+        }, confirmationClock: { RemoteVerifierSigningGate.evidenceTimeMilliseconds() }, current: current)
     }
 
     func serviceStationVerifier(for approval: RemoteServiceApproval, current: @escaping @MainActor @Sendable () -> Bool,

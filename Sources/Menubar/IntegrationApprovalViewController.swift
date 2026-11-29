@@ -37,6 +37,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private var coordinator: AstationRecoveryCoordinator?
     private var log: MembershipLog?
     private var approval: RemoteServiceApproval?
+    private var enrollmentParticipants: AstationRecoveryCoordinator.EnrollmentParticipants?
     private var approvedScope: ApprovedScope?
     private var task: Task<Void, Never>?
     private var revocationRefresh: Task<Void, Never>?
@@ -424,28 +425,10 @@ final class IntegrationApprovalViewController: NSViewController {
             do {
                 let review = try RemoteServiceReview(approval: approval)
                 let context = try? hub.verifierContext(for: coordinator)
-                let verifyHosts = try coordinator.serviceHostVerifier(for: approval,
-                    current: { context?() == true }, channels: hub.verifierHostChannels(_:requirement:))
-                let verifyStation = coordinator.serviceStationVerifier(for: approval,
-                    current: { context?() == true }, transport: hub.verifierTransport(current:))
-                let verifyAdditionalStations = coordinator.serviceAdditionalStationVerifier(for: approval,
-                    current: { context?() == true }, transport: hub.verifierTransport(for:current:))
-                let verifyMembers = coordinator.serviceMemberProcessVerifier(for: approval,
-                    current: { context?() == true }, transport: hub.verifierTransport(for:current:))
-                let result = try await coordinator.approveService(approval, portal: portal,
-                    authorizeNewOperations: { [hub] log in
-                        try hub.validateServiceHosts(review, log: log)
-                        try verifyHosts(log)
-                    }, refreshServiceReports: { log in
-                        let station = try await verifyStation(log)
-                        let otherStations = try await verifyAdditionalStations(log)
-                        let members = try await verifyMembers(log)
-                        return { latest in
-                            try members(latest)
-                            try otherStations(latest)
-                            try station(latest)
-                        }
-                    },
+                let result = try await coordinator.approveReviewedService(approval, portal: portal,
+                    participants: enrollmentParticipants, validateScope: { [hub] log in try hub.validateServiceHosts(review, log: log) },
+                    channels: hub.verifierHostChannels(_:requirement:), transport: { [hub] in try hub.verifierTransport(for: $0, current: $1) },
+                    verifierCurrent: { context?() == true },
                     current: { [weak self] in self?.contextCurrent?() == true && !Task.isCancelled })
                 guard epoch == generation, let current = contextCurrent, current() else { return }
                 self.approval = nil; reviewText.stringValue = ""
@@ -626,8 +609,17 @@ final class IntegrationApprovalViewController: NSViewController {
         let value = try RemoteServiceReview(approval: approval)
         showScope(hosts: value.hosts, sessions: value.sessions, projects: value.projects, approved: false)
         reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nProjects: \(value.projects?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
+        enrollmentParticipants = nil
         if !value.requiredHostFeatures.isEmpty {
-            reviewText.stringValue += "\n\nRequires Atem 0.8.2 or later on every selected host. Upgrade all other devices that verify this account before approving these permissions."
+            do {
+                guard let coordinator, let log else { throw RemoteVerifierGateError.staleMembership }
+                let participants = try coordinator.enrollmentParticipants(for: approval, log: log)
+                enrollmentParticipants = participants
+                reviewText.stringValue += "\n\nConfirm these are all the Stations and verifier processes for this account. Include offline devices.\n"
+                    + participants.rows.joined(separator: "\n")
+            } catch {
+                reviewText.stringValue += "\n\nOpen Security > Manage Host Senders to review Station servers and member processes, then load requests again."
+            }
         }
     }
 
