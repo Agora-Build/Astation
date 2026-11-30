@@ -1610,6 +1610,78 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertNil(f.client.target(sessionId: sessionID, process: processID))
     }
 
+    func testHistoricalReceiptRefusalDoesNotReloadLiveSessionsAndRecoveryResumesWhenVisible() throws {
+        let original = SessionFixture()
+        try original.ready(); try original.takeControl()
+        let request = try XCTUnwrap(original.client.submit(original.target, kind: "prompt", text: "run once"))
+        try original.receipt(request, state: .executing)
+
+        let f = SessionFixture(disk: original.disk)
+        try f.handshake()
+        let query = try XCTUnwrap(f.sent.last(where: { $0.op == "receipt_query" }))
+
+        let live = try SessionFixture.descriptor(session: "ses-bbbbbbbbbbbb")
+        try f.snapshot(sequence: 2, descriptors: [live])
+        let liveStatus = f.client.connectionStatus
+        let listCount = f.sent.filter { $0.op == "list" }.count
+        var error = AtemSessionMessage(op: "error")
+        error.re = query.id; error.code = "unknown_session"
+        try f.receive(error)
+        for time in [5, 10, 15, 20] {
+            f.time = Double(time); f.client.tick()
+            XCTAssertEqual(f.client.connectionStatus, liveStatus)
+            XCTAssertNotNil(f.client.target(sessionId: live.session_id, process: live.process_gen))
+        }
+        XCTAssertEqual(f.sent.filter { $0.op == "list" }.count, listCount)
+        XCTAssertEqual(f.sent.filter { $0.op == "receipt_query" }.count, 1)
+        XCTAssertEqual(f.disk.state.requests.first?.receipt?.state, .executing)
+
+        let replacement = try SessionFixture.descriptor(process: "77777777-7777-4777-8777-777777777777")
+        try f.snapshot(sequence: 3, descriptors: [live, replacement])
+        f.time = 25; f.client.tick()
+        let retry = try XCTUnwrap(f.sent.last(where: { $0.op == "receipt_query" }))
+        XCTAssertNotEqual(retry.id, query.id)
+        XCTAssertEqual(retry.binding?.target, f.target)
+        XCTAssertEqual(retry.request_ids, [request])
+        var reply = AtemSessionMessage(op: "receipts")
+        reply.re = retry.id
+        reply.receipts = [AtemSessionReceipt(request_id: request, target: f.target, kind: "prompt",
+            state: .completed, detail: nil, updated_at: 101)]
+        try f.receive(reply)
+        XCTAssertEqual(f.disk.state.requests.first?.receipt?.state, .completed)
+        XCTAssertFalse(f.sent.contains { $0.op == "submit" })
+    }
+
+    func testLateReceiptQueryRefusalPreservesControlOfReplacementProcess() throws {
+        let f = SessionFixture()
+        try f.ready(); try f.takeControl()
+        _ = try XCTUnwrap(f.client.submit(f.target, kind: "prompt", text: "run once"))
+        f.time = 5; f.client.tick()
+        let query = try XCTUnwrap(f.sent.last(where: { $0.op == "receipt_query" }))
+        let replacement = try SessionFixture.descriptor(process: "77777777-7777-4777-8777-777777777777")
+        try f.snapshot(sequence: 2, descriptors: [replacement])
+        let current = try XCTUnwrap(f.client.target(sessionId: sessionID, process: replacement.process_gen))
+        XCTAssertTrue(f.client.acquire(current))
+        var lease = AtemSessionMessage(op: "lease")
+        lease.re = try XCTUnwrap(f.sent.last?.id)
+        lease.binding = AtemSessionBinding(target: current, attachment_gen: attachmentID, lease_epoch: 2)
+        lease.ms_left = 15_000
+        try f.receive(lease)
+
+        var error = AtemSessionMessage(op: "error")
+        error.re = query.id; error.code = "stale_target"
+        try f.receive(error)
+        XCTAssertTrue(f.client.hasRegistrySnapshot)
+        XCTAssertTrue(f.client.controls(current))
+
+        f.time = 10; f.client.tick()
+        error.re = try XCTUnwrap(f.sent.last(where: { $0.op == "receipt_query" })).id
+        error.code = "unauthorized"
+        try f.receive(error)
+        XCTAssertEqual(f.client.phase, .reconnecting)
+        XCTAssertFalse(f.client.controls(current))
+    }
+
     func testMissingReceiptsAreQueriedAgainWithoutResubmission() throws {
         let f = SessionFixture()
         try f.ready(); try f.takeControl()
