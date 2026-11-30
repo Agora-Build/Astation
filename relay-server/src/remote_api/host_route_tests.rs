@@ -17,7 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 #[cfg(feature = "delegated-host-work")]
 #[path = "host_suspension_tests.rs"]
-mod suspension;
+mod delegated_suspension;
 
 #[path = "host_verification_tests.rs"]
 mod verification;

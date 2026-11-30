@@ -63,6 +63,8 @@ impl StationIntegrations {
         let context = self.context(id).await.map_err(|_| ())?;
         let principal = self.owner_principal(&context.owner).await.map_err(|_| ())?;
         let mut tx = self.policies.0.begin().await.map_err(|_| ())?;
+        // Route readers take the recovery fence, then the policy, then the root.
+        self.app.recovery.lock_delegated_recovery(&mut tx).await.map_err(|_| ())?;
         // Serialize with authenticated policy replacement. A delayed resume
         // cannot sign a release after a newer pause or revoke was committed.
         let saved: String = sqlx::query_scalar(

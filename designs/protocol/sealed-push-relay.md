@@ -68,8 +68,10 @@ building durable signed ingestion, sealed payload adapters or isolated tests.
 The Station worker reads the shared outbox in pages of 32. For each receipt
 it verifies the original sealed alert against the host's current signing key,
 trust generation and membership. The signed recipient must still be a native
-controller with the same encryption key. The built-in Station also checks the
-current Portal owner, account availability and room policy.
+controller with the same encryption key. The built-in Station waits for the
+current Portal policy before locking membership, so a concurrent policy refresh
+can finish updating the device list. It then checks ownership, account
+availability and room policy against the committed checkpoint.
 
 PostgreSQL keeps a separate claim for each recipient and provider stage.
 The SDK determines the stages and cutoff from signed times. An attempt holds

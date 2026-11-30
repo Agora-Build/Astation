@@ -240,6 +240,7 @@ async fn authorized_alert(
     attempt: Option<&str>,
 ) -> Result<Option<CurrentAlert>, sqlx::Error> {
     store.lock_delegated_recovery(db).await?;
+    let policy = store.lock_route_policy(db).await?;
     let Some(alert) = current_alert(&mut *db, candidate, attempt).await? else {
         return Ok(None);
     };
@@ -247,6 +248,7 @@ async fn authorized_alert(
     let allowed = store
         .allows_outcome_delivery(
             db,
+            policy.as_ref(),
             &alert.owner,
             &key.account_id,
             &key.genesis_hash,
