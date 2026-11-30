@@ -124,7 +124,7 @@ impl IntegrationPolicy {
         }
     }
 
-    fn permits_external_verifier(&self, now: i64) -> bool {
+    fn active_service_grant(&self, now: i64) -> bool {
         self.supported_by_build() && self.r9_svc.is_some() && self.unheld_and_unexpired(now)
             && matches!(self.state.as_str(), "provisioning" | "ready" | "waiting_for_host")
     }
@@ -442,7 +442,7 @@ impl PolicyCheckpoint {
                     }
                 }
                 let continuous = change.integration.as_ref().zip(next.integrations.get(id))
-                    .is_some_and(|(new, old)| new.same_verifier(old) && new.permits_external_verifier(now));
+                    .is_some_and(|(new, old)| new.same_verifier(old) && new.active_service_grant(now));
                 if !continuous || matches!(change.kind.as_str(), "integration_paused" | "integration_revoked" | "integration_reconciled")
                     || change.state.as_ref().and_then(serde_json::Value::as_str)
                         .is_some_and(|state| matches!(state, "paused" | "expired" | "revoking" | "revoked"))
@@ -491,7 +491,7 @@ impl PolicyCheckpoint {
             self.integrations.get(id).is_some_and(|old| row.same_verifier(old)
                 && old.grant_unexpired(now))));
         for (id, row) in &next.integrations {
-            if cfg!(feature = "delegated-host-work") && row.permits_external_verifier(now) {
+            if cfg!(feature = "delegated-host-work") && row.active_service_grant(now) {
                 next.verifier_grants.entry(id.clone()).or_insert(next.revision);
             } else {
                 next.verifier_grants.remove(id);
@@ -551,7 +551,7 @@ impl PolicyCheckpoint {
         // A checkpoint can reveal a disable or changed key before ordinary polling catches up.
         if snapshot.cursor >= self.cursor {
             next.verifier_grants.retain(|id, _| snapshot.integrations.get(id).is_some_and(|row|
-                row.policy.permits_external_verifier(now)
+                row.policy.active_service_grant(now)
                     && self.integrations.get(id).is_some_and(|old| row.policy.same_verifier(old))
                     && snapshot.accounts.as_ref().is_none_or(|accounts| accounts.enabled(&row.policy.owner_account))));
         }
@@ -596,14 +596,14 @@ impl PolicyCheckpoint {
         let row = self.current(id, owner, now_ms / 1000).ok()?;
         let age = now_ms.checked_sub(self.feed_read_started_ms?)?;
         if !(0..60_000).contains(&age) || row.r9_svc.as_deref() != Some(fingerprint)
-            || !row.permits_external_verifier(now_ms / 1000)
+            || !row.active_service_grant(now_ms / 1000)
             || (crate::integration_checkpoint::PortalCheckpoint::built_in(&self.binding) && !self.recent_d27_read(now_ms))
         {
             return None;
         }
         if let Some(cut) = self.portal_snapshot.as_ref().filter(|cut| cut.cursor == self.cursor) {
             let observed = &cut.integrations.get(id)?.policy;
-            if !observed.same_verifier(row) || !observed.permits_external_verifier(now_ms / 1000) {
+            if !observed.same_verifier(row) || !observed.active_service_grant(now_ms / 1000) {
                 return None;
             }
         }
@@ -691,6 +691,24 @@ impl PolicyCheckpoint {
     pub(crate) fn policy_current(&self, now: i64) -> bool {
         !self.denied && self.revision != 0
             && now.checked_sub(self.received_at).is_some_and(|age| (0..MAX_POLICY_AGE_SECS).contains(&age))
+    }
+
+    /// A newer authenticated checkpoint may have observed a hold, a shorter
+    /// grant or narrower permissions before ordinary polling catches up.
+    pub(crate) fn allows_service_renewal(&self, id: &str, owner: &str, now: i64) -> bool {
+        let Ok(live) = self.owned(id, owner, now) else { return false };
+        if !live.active_service_grant(now) ||
+            (self.availability.is_some() && self.route_account_disabled(Some(owner)) != Some(false)) {
+            return false;
+        }
+        self.portal_snapshot.as_ref().filter(|cut| cut.cursor >= self.cursor).is_none_or(|cut| {
+            cut.integrations.get(id).is_some_and(|row| {
+                let observed = &row.policy;
+                observed.same_verifier(live) && observed.active_service_grant(now)
+                    && observed.expires_at() == live.expires_at()
+                    && live.scopes.iter().all(|scope| observed.scopes.contains(scope))
+            })
+        })
     }
 
     pub(crate) fn allows_control_release(&self, id: &str, owner: &str, now: i64) -> bool {
@@ -1065,7 +1083,39 @@ mod tests {
         let observed = reloaded.owned(peer, OWNER, 101).unwrap();
         assert_eq!(observed.scopes.len(), 6);
         assert_eq!(observed.confirms_control_release(101), enabled);
-        assert_eq!(observed.permits_external_verifier(101), enabled);
+        assert_eq!(observed.active_service_grant(101), enabled);
+    }
+
+    #[test]
+    fn renewal_requires_consistent_live_authority_at_an_equal_or_newer_portal_checkpoint() {
+        use crate::integration_checkpoint::{CheckpointIntegration, PortalCheckpoint};
+        let mut row = policy("ready");
+        row["id"] = json!(ID);
+        row["scopes"] = json!(["agent.view", "agent.prompt"]);
+        let page = serde_json::from_value(json!({"cursor": 7, "changes": [], "integrations": [row]})).unwrap();
+        let mut saved = PolicyCheckpoint::empty(binding()).unwrap().apply(0, page, 100).unwrap();
+        let current = CheckpointIntegration { policy: saved.integrations[ID].clone(), revoked_at: None };
+        let cut = PortalCheckpoint {
+            binding: binding(), cursor: 8, at: "2026-11-30T00:00:00.000Z".into(),
+            accounts: None, bindings: None, pending_releases: None,
+            integrations: BTreeMap::from([(ID.into(), current)]),
+        };
+        saved.portal_snapshot = Some(cut.clone());
+        assert!(saved.allows_service_renewal(ID, OWNER, 100));
+        for (field, value) in [
+            ("expiresAt", json!("2098-01-01T00:00:00.000Z")), ("r9Svc", json!("b".repeat(64))),
+            ("scopes", json!(["agent.view"])), ("state", json!("revoked")), ("held", json!(true)),
+        ] {
+            let mut changed = cut.clone();
+            let entry = changed.integrations.get_mut(ID).unwrap();
+            let mut fields = serde_json::to_value(&entry.policy).unwrap();
+            fields[field] = value;
+            entry.policy = serde_json::from_value(fields).unwrap();
+            saved.portal_snapshot = Some(changed);
+            assert!(!saved.allows_service_renewal(ID, OWNER, 100), "{field}");
+        }
+        saved.portal_snapshot.as_mut().unwrap().integrations.clear();
+        assert!(!saved.allows_service_renewal(ID, OWNER, 100));
     }
 
     #[test]

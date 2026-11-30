@@ -79,6 +79,14 @@ See [the public command result](https://github.com/Agora-Build/Portal/issues/21#
    `{genesisHash, managerId, expectedHead:{seq,hash}, signedAt, hosts,
    sessions?, projects?}`. The server verifies owner policy, anchored root,
    current manager/head, scope and time; it never signs membership.
+   After the owner extends an enrolled integration in the Portal, the same
+   endpoint accepts `{genesisHash, managerId, expectedHead, signedAt, renewal:true}`.
+   It loads the existing protected key and signed service and drafts an
+   expiry-only `set_roles` using the shared SDK. The signed scope supplies the
+   hosts, sessions, projects and operations. The SDK permits renewal 24 hours
+   after the last grant and returns `service_renewal_too_soon` through the
+   Station before that time. The draft still requires independent native
+   verification, owner confirmation and signed publication.
 4. The native shared verifier checks the draft against its independently
    anchored log. The screen shows account, root, key fingerprint, scope,
    operations, expiry and predecessor. Owner authentication confirms that
