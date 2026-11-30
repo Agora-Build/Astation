@@ -86,6 +86,7 @@ these scopes requires the `host-work-api` build.
 | POST `messages` | host, immutable message envelope | `agent.message` |
 | POST `messages/:message_id` | host | `agent.message` |
 | POST `tasks/:task_id` | host | `agent.notify` + `agent.message` + `agent.prompt` |
+| POST `tasks/:task_id/reply` | host | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `sessions/:session/marks` | exact target, PNG bytes and typed mark | existing `agent.prompt`; lookup uses `agent.view` |
 
 `agent.view` is required on every integration. `agent.notify` requires both
@@ -128,13 +129,20 @@ separate work. Task queries return an explicit result already recorded by an
 authorized coordinator; these adapters do not publish context or call
 `work_complete` on the coordinator's behalf.
 
-These are online adapters, not an offline delivery service. An accepted message
-is a durable host receipt, not a promise that an agent ran. Executable work needs
-the original principal to retain a live authorized channel. Clients should keep
-the existing authenticated host `events` WebSocket open while queued work runs,
-and use message/task queries for extension progress. Closing all of that
-principal's channels leaves queued work blocked until it reconnects. No stored
-encrypted record is replayed on a different channel.
+To read what the agent said, the original integration queries `tasks/:task_id/reply`.
+On hosts advertising `host.reply`, this sends the SDK's read-only `reply_query`.
+The result is `{"kind":"reply","reply":null}` until a reply exists. For a
+non-null reply the SDK verifies its deterministic result ID against the requested
+task before Station returns the host's text, context and publication state.
+Reading a reply leaves the task's completion state alone.
+
+Each HTTP call needs an online authorized host. On a host advertising
+`host.delegated`, work accepted from a covered integration can run after its
+sender disconnects or its grant expires, up to the task's original deadline.
+Queries stop at expiry. After a pure renewal, the same integration can use a
+fresh bearer to read the original task and reply. For session-v1 work, keep the
+authenticated `events` WebSocket open while work is queued. Closing all of
+that sender's channels blocks unstarted session-v1 work until it reconnects.
 
 ## Ownership and gates
 

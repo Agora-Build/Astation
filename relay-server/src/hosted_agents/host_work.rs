@@ -43,6 +43,10 @@ pub(super) fn routes() -> Router<IntegrationState> {
             "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task",
             post(work_query),
         )
+        .route(
+            "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/reply",
+            post(reply_query),
+        )
         .layer(DefaultBodyLimit::max(262_144))
         .route(
             "/api/agent/v1/integrations/:id/hosts/:host/sessions/:session/marks",
@@ -89,7 +93,7 @@ enum Operation {
     LaunchQuery,
     Publish,
     MessageQuery,
-    WorkQuery,
+    TaskQuery,
 }
 
 // Auth #14 / Portal #25 confirmed these scopes. The separate build gate
@@ -99,7 +103,7 @@ impl Operation {
         match self {
             Self::Profiles | Self::Launch | Self::LaunchQuery => "agent.launch",
             Self::Publish | Self::MessageQuery => "agent.message",
-            Self::WorkQuery => "agent.notify",
+            Self::TaskQuery => "agent.notify",
         }
     }
 }
@@ -187,7 +191,8 @@ macro_rules! query {
 }
 query!(launch_query, LaunchQuery, LaunchQuery, request_id);
 query!(message_query, MessageQuery, MessageQuery, message_id);
-query!(work_query, WorkQuery, WorkQuery, task_id);
+query!(work_query, TaskQuery, WorkQuery, task_id);
+query!(reply_query, TaskQuery, ReplyQuery, task_id);
 
 async fn execute(
     state: Option<std::sync::Arc<crate::station_integrations::StationIntegrations>>,
@@ -211,7 +216,7 @@ async fn execute(
     let mut admission = runtime
         .admit(&integration, &headers, operation.scope())
         .await?;
-    if matches!(operation, Operation::WorkQuery) {
+    if matches!(operation, Operation::TaskQuery) {
         admission
             .additional_operations
             .extend(["agent.message", "agent.prompt"]);
@@ -322,6 +327,11 @@ mod tests {
                 "messages/not-a-message",
                 json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1}}),
             ),
+            (
+                "POST",
+                "tasks/11111111-1111-4111-8111-111111111111/reply",
+                json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1}}),
+            ),
         ] {
             let response = router
                 .clone()
@@ -388,6 +398,6 @@ mod tests {
         assert_eq!(Operation::Launch.scope(), "agent.launch");
         assert_eq!(Operation::Profiles.scope(), "agent.launch");
         assert_eq!(Operation::Publish.scope(), "agent.message");
-        assert_eq!(Operation::WorkQuery.scope(), "agent.notify");
+        assert_eq!(Operation::TaskQuery.scope(), "agent.notify");
     }
 }
