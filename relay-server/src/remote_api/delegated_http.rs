@@ -474,6 +474,11 @@ mod tests {
                 json!({"record_id":body.record_id,"appended":appended})
             );
         }
+        // The only historical host was the sender. There is no receiver to wait for.
+        let (status, result) = http(&app, &genesis, "/status", Some("alice"),
+            Some(json!({"record_ids":[body.record_id],"expected":log.head().to_json()}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["records"], json!([{"record_id":body.record_id,"state":"effects_reported"}]));
         assert_eq!(
             http(&app, &genesis, "", Some("alice"), None).await.1["feeds"][0]["head"],
             1

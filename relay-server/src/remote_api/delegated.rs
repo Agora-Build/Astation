@@ -218,7 +218,24 @@ impl Stored {
         {
             return Err(Fault::Unavailable);
         }
-        Ok(ledger)
+        // Older Stations included the sending host in its own interrupt's
+        // recipient set. Repair only that set in the validated v1 snapshot.
+        // The next ledger write persists it, including after a rolling restart.
+        let mut repaired = None;
+        for (id, record) in self.ledger["records"].as_object().ok_or(Fault::Unavailable)? {
+            let Some(sender) = record["principal"].as_str().and_then(|p| p.strip_prefix("host:")) else {
+                continue;
+            };
+            let covered = record["covered"].as_array().ok_or(Fault::Unavailable)?;
+            if let Some(index) = covered.iter().position(|host| host.as_str() == Some(sender)) {
+                let state = repaired.get_or_insert_with(|| self.ledger.clone());
+                state["records"][id]["covered"].as_array_mut().ok_or(Fault::Unavailable)?.remove(index);
+            }
+        }
+        match repaired {
+            Some(state) => AckLedger::from_json(&state).map_err(|_| Fault::Unavailable),
+            None => Ok(ledger),
+        }
     }
 
     fn heads(&self, origin: &str, log: &Membership, now: u64) -> Result<Value, Fault> {
@@ -964,7 +981,7 @@ fn covered_hosts(log: &Membership, principal: &ControlPrincipal) -> Vec<String> 
                 },
                 ControlPrincipal::Service(id),
             ) if device_id == id => hosts.extend(scope.hosts.iter().cloned()),
-            (Action::AddHost { host }, ControlPrincipal::Host(_)) => {
+            (Action::AddHost { host }, ControlPrincipal::Host(sender)) if &host.host_id != sender => {
                 hosts.insert(host.host_id.clone());
             }
             _ => {}
@@ -1082,10 +1099,13 @@ pub(super) fn apply(
         Command::Publish {
             record,
             revoked_at,
-            covered,
+            mut covered,
         } => {
             if binding.is_some() {
                 return Err(Fault::Invalid);
+            }
+            if let ControlPrincipal::Host(sender) = record.principal() {
+                covered.retain(|host| host != sender);
             }
             let appended = publish(root, origin, log, &record, Some(revoked_at), &covered, now)?;
             Ok(serde_json::json!({"appended":appended}))
