@@ -30,6 +30,65 @@ fn test_portal() -> crate::integration_feed::FeedBinding {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
+async fn postgres_routed_host_waits_for_committed_policy_before_admission_and_delivery() {
+    use std::time::Duration;
+
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 5).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    store.configure_delegated(ORIGIN, 1).await.unwrap();
+    attach_test_room_owner(&store, ORIGIN).await;
+    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    f.publish(&store).await;
+    let portal = test_portal();
+    let key = portal.storage_key().unwrap();
+    let policy = PolicyStore(db.reconnect(2).await);
+    let before = policy.load(&portal).await.unwrap();
+    let mut snapshot = before.portal_snapshot.clone().unwrap();
+    snapshot.accounts.as_mut().unwrap().disabled = vec![OWNER.into()];
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut disabled = before.apply_checkpoint(snapshot, now / 1000).unwrap();
+    disabled.record_completed_read(now, now);
+
+    // The writer also needs the root during reconciliation. It must be able
+    // to acquire it while the reader waits for the policy decision.
+    let finish_poll = async |mut tx: sqlx::Transaction<'_, sqlx::Postgres>| {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar("SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+                    .fetch_one(&mut *tx).await.unwrap();
+                if blocked { break; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("route did not wait for the policy writer");
+        sqlx::query("SELECT 1 FROM remote_recovery_roots WHERE genesis_hash=$1 FOR UPDATE NOWAIT")
+            .bind(f.log.genesis_hash().to_hex()).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+
+    let mut writer = policy.0.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM station_integration_policy WHERE binding=$1 FOR UPDATE")
+        .bind(&key).fetch_one(&mut *writer).await.unwrap();
+    let ((binding, _), ()) = tokio::join!(super::admit(&store, &f, "same-host"), finish_poll(writer));
+
+    for (checkpoint, allowed) in [(&before, true), (&disabled, false)] {
+        let mut writer = policy.0.begin().await.unwrap();
+        sqlx::query("UPDATE station_integration_policy SET checkpoint=$2 WHERE binding=$1")
+            .bind(&key).bind(serde_json::to_string(checkpoint).unwrap())
+            .execute(&mut *writer).await.unwrap();
+        let (sent, ()) = tokio::join!(
+            store.with_host_route(&binding, || async { assert!(allowed); }),
+            finish_poll(writer)
+        );
+        assert_eq!(sent.is_some(), allowed);
+    }
+    assert_eq!(store.with_host_suspension(&binding, |reason| async move { reason }).await, Some(DISABLED));
+    policy.0.close().await;
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
 async fn postgres_proved_relay_and_proxy_receive_only_confirmed_suspensions() {
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 5).await;
     let store = RecoveryStore::postgres(db.pool.clone());

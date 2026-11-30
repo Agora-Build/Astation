@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
-use crate::{account_store::VerifyError, AppState};
+use crate::{account_store::VerifyError, integration_feed::{PolicyCheckpoint, PolicyStore}, AppState};
 
 const MAX_PAGE: usize = 262_144;
 const MAX_STATE: usize = 16 * 1024 * 1024;
@@ -718,6 +718,7 @@ impl RecoveryStore {
         let pool = self.pool.as_ref()?;
         let mut tx = pool.begin().await.ok()?;
         self.lock_delegated_recovery(&mut tx).await.ok()?;
+        let policy = self.lock_route_policy(&mut tx).await.ok()?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(genesis)
             .execute(&mut *tx)
@@ -733,7 +734,7 @@ impl RecoveryStore {
         let (principal,state) = saved?;
         let root: Root = serde_json::from_value(state).ok()?;
         let log = valid(&root)?;
-        let service = self.route_service(&mut tx, &principal, &root.account, genesis, room).await.ok()?;
+        let service = Self::route_service(&mut tx, policy.as_ref(), &principal, &root.account, genesis, room).await.ok()?;
         let suspended = match service {
             RouteService::Allowed => None,
             other => Some(other.suspension_text()?),
@@ -742,30 +743,34 @@ impl RecoveryStore {
         Some(action(&root, &log, suspended).await)
     }
 
-    async fn route_service(
-        &self,
-        db: &mut sqlx::PgConnection,
-        principal: &str,
-        account: &str,
-        genesis: &str,
-        room: &str,
-    ) -> Result<RouteService, sqlx::Error> {
+    // A Portal refresh can hold the policy row while reconciling this same root.
+    // Wait for committed policy before taking any room or root lock.
+    async fn lock_route_policy(
+        &self, db: &mut sqlx::PgConnection,
+    ) -> Result<Option<PolicyCheckpoint>, sqlx::Error> {
         let Some(origin) = self
             .delegated_origin
             .get()
             .filter(|s| crate::account_identity::built_in_station(s))
         else {
-            return Ok(RouteService::Allowed);
+            return Ok(None);
         };
-        let Some(station) = self
-            .verifier_portal
-            .get()
-            .filter(|s| &s.station_origin == origin)
-        else {
-            return Ok(RouteService::Unavailable);
-        };
+        let station = self.verifier_portal.get().filter(|s| &s.station_origin == origin)
+            .ok_or_else(|| sqlx::Error::Protocol("missing built-in Station route policy".into()))?;
+        let policy = tokio::time::timeout(std::time::Duration::from_secs(3),
+            PolicyStore::lock_before_route(db, station)).await
+            .map_err(|_| sqlx::Error::Protocol("Station route policy wait timed out".into()))?
+            .map_err(|_| sqlx::Error::Protocol("invalid Station route policy".into()))?;
+        Ok(Some(policy))
+    }
+
+    async fn route_service(
+        db: &mut sqlx::PgConnection, policy: Option<&PolicyCheckpoint>,
+        principal: &str, account: &str, genesis: &str, room: &str,
+    ) -> Result<RouteService, sqlx::Error> {
+        let Some(policy) = policy else { return Ok(RouteService::Allowed) };
         delegated_recovery::route_ownership::route_service(
-            db, station, principal, account, genesis, room,
+            db, policy, principal, account, genesis, room,
         )
         .await
     }
@@ -949,6 +954,12 @@ impl RecoveryStore {
     async fn database_apply(&self, connection: &mut sqlx::PgConnection, genesis: &str,
         subject: Option<&str>, hash: Hash32, operation: Operation) -> Result<Reply, sqlx::Error>
     {
+        let admitted_room = match &operation {
+            Operation::HostRoute { room, .. } => Some(room.clone()),
+            Operation::Delegated { binding: Some(binding), .. } => Some(binding.room.clone()),
+            _ => None,
+        };
+        let policy = if admitted_room.is_some() { self.lock_route_policy(connection).await? } else { None };
         if let (Operation::HostRoute { room, .. }, Some(_)) = (&operation, &self.room_ownership) {
             delegated_recovery::route_ownership::lock_rooms(connection, &[room]).await?;
         }
@@ -991,11 +1002,6 @@ impl RecoveryStore {
             _ => None,
         };
         let admitting_proof = matches!(&operation, Operation::HostRoute { .. });
-        let admitted_room = match &operation {
-            Operation::HostRoute { room, .. } => Some(room.clone()),
-            Operation::Delegated { binding: Some(binding), .. } => Some(binding.room.clone()),
-            _ => None,
-        };
         let proved_room = match (&operation, self.room_ownership.as_ref()) {
             (Operation::HostRoute { room, proxy, .. }, Some(scope)) => Some((scope, room.clone(), proxy.is_some())),
             _ => None,
@@ -1008,7 +1014,7 @@ impl RecoveryStore {
             verifier_reports::external::bind(connection, portal, &owner, hash, &mut root, &nonce, &id).await?;
         }
         if let Some(room) = admitted_room {
-            let service = self.route_service(connection, &owner, &root.account, genesis, &room).await?;
+            let service = Self::route_service(connection, policy.as_ref(), &owner, &root.account, genesis, &room).await?;
             if service != RouteService::Allowed {
                 // apply verified the exact route proof before the owner lookup.
                 if let Some(text) = service.suspension_text().filter(|_| admitting_proof) {
