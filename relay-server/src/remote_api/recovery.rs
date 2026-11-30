@@ -931,7 +931,7 @@ impl RecoveryStore {
         if matches!(&operation, Operation::Push(_) | Operation::Collect) {
             // These operations change pending seens. An eviction may touch another
             // root, so take the account lock before any one root's row lock.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(account_subject, 525909)) \
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(account_subject, tableoid::bigint)) \
                          FROM remote_recovery_roots WHERE genesis_hash = $1")
                 .bind(genesis).execute(&mut *tx).await?;
         }

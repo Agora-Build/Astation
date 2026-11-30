@@ -107,7 +107,7 @@ DECLARE
 BEGIN
     -- Current writers already own this lock. A rolling-upgrade writer can
     -- arrive holding a root row first; let its host retry without a false ACK.
-    IF NOT pg_try_advisory_xact_lock(hashtextextended(NEW.account_subject, 525909)) THEN
+    IF NOT pg_try_advisory_xact_lock(hashtextextended(NEW.account_subject, TG_RELID::bigint)) THEN
         RAISE serialization_failure USING MESSAGE = 'concurrent account pending-seen update';
     END IF;
     WITH pending AS MATERIALIZED (

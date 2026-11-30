@@ -174,7 +174,9 @@ async fn postgres_account_pending_seen_migrates_and_evicts_across_replicas() {
         .bind(second.log.genesis_hash().to_hex()).execute(&db.pool).await.unwrap();
     assert_eq!(indexed(&db, "alice").await, after);
     let mut owner_lock = db.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('alice', 525909))")
+    let lock_owner = "SELECT pg_advisory_xact_lock(hashtextextended('alice', \
+                      'remote_recovery_roots'::regclass::oid::bigint))";
+    sqlx::query(lock_owner)
         .execute(&mut *owner_lock)
         .await
         .unwrap();
@@ -196,12 +198,24 @@ async fn postgres_account_pending_seen_migrates_and_evicts_across_replicas() {
         Some("40001")
     );
     owner_lock.rollback().await.unwrap();
+    // A second Station schema on the same Postgres instance may use the
+    // same account subject without sharing this Station's pending-seen lock.
+    let mut isolated = db.pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE remote_recovery_roots (id integer) ON COMMIT DROP")
+        .execute(&mut *isolated)
+        .await
+        .unwrap();
+    sqlx::query(lock_owner)
+        .execute(&mut *isolated)
+        .await
+        .unwrap();
     sqlx::query(legacy_write)
         .bind(legacy_event)
         .bind(second.log.genesis_hash().to_hex())
         .execute(&db.pool)
         .await
         .unwrap();
+    isolated.rollback().await.unwrap();
     assert_eq!(indexed(&db, "alice").await.last(), Some(&approval_id(260)));
     drop((store, replica, restarted));
     db.cleanup().await;
