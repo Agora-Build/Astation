@@ -63,10 +63,13 @@ for token registration is required before enabling provider dispatch. This
 is a technical integration gap, tracked with Atem on #81; it does not prevent
 building durable signed ingestion, sealed payload adapters or isolated tests.
 
-Current ingress bounds are per recovery root. Before provider dispatch is
-enabled, enforce the contract's aggregate pending-seen bound across every root
-of an account, including historical roots. The current ingress cannot serve
-as the account-wide scheduling or stage-claim implementation.
+PostgreSQL retains up to 256 pending seens across an owning account's device
+lists. The oldest arrival is evicted from its signed event history in the same
+transaction as the new arrival. A retry preserves its original position while
+the seen is pending. A matching open or resolution frees the slot. During
+migration, Station orders existing seens by their recorded receipt time and
+breaks ties by root hash and event position. Subsequent arrivals use database
+order across replicas.
 
 ## Validation
 

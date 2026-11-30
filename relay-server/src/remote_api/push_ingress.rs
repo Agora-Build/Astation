@@ -2,10 +2,7 @@
 use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
-    push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS,
-        MAX_PENDING_SEENS, PENDING_SEEN_MS,
-    },
+    push::{Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS},
     SignedObject,
 };
 use serde::{Deserialize, Serialize};
@@ -160,7 +157,6 @@ impl PushState {
                 .max(now.saturating_add(10_000))
                 .min(now.saturating_add(1_500_000)),
         });
-        self.bound_pending_seen();
         if serde_json::to_vec(self).map_err(|_| ())?.len() > MAX_BYTES {
             return Err(());
         }
@@ -181,19 +177,6 @@ impl PushState {
                         || object.body().get("expires_at").is_none()
                         || event.object["body"]["expires_at"] == object.body()["expires_at"]))
         })
-    }
-
-    fn bound_pending_seen(&mut self) {
-        let pending: Vec<usize> = self.events.iter().enumerate().filter_map(|(index, event)| {
-            let Identity::Seen { key, device_id } = Identity::from_ack(&event.ack).ok()? else { return None };
-            let has_open = self.events.iter().filter(|e| e.accepted).any(|e| {
-                matches!(Identity::from_ack(&e.ack), Ok(Identity::Open { key: k, device_id: d }) if key == k && device_id == d)
-            });
-            (event.accepted && !has_open).then_some(index)
-        }).collect();
-        for index in pending.into_iter().rev().skip(MAX_PENDING_SEENS) {
-            self.events.remove(index);
-        }
     }
 }
 

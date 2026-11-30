@@ -7,6 +7,8 @@ use atem_client::{
 };
 use axum::http::StatusCode;
 
+mod pending_seens;
+
 pub(crate) struct Fixture {
     pub keys: SoftwareKeys,
     pub host_key: KeyId,
