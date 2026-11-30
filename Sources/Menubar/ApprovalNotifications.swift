@@ -203,7 +203,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         panel.contentView = NSHostingView(rootView: OutcomeBannerView(alert: first, count: work.alerts.count, review: { [weak self, weak hub] in
             guard let self, let hub else { return }
             self.outcomeBanner?.orderOut(nil)
-            self.showOutcomes(sourceID: sourceID, hub: hub)
+            self.showOutcomes(source: .connection(sourceID), hub: hub)
         }, dismiss: { [weak self] in self?.outcomeBanner?.orderOut(nil) }))
         if let frame = NSScreen.main?.visibleFrame {
             panel.setFrame(NSRect(x: frame.maxX - 424, y: frame.maxY - 256, width: 408, height: 240), display: true)
@@ -215,10 +215,10 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         }
     }
 
-    @MainActor func showOutcomes(sourceID: String, hub: AstationHubManager) {
+    @MainActor func showOutcomes(source: HostOutcomeView.Source, hub: AstationHubManager) {
         outcomeWindowController?.close()
         let window = NSWindow(contentViewController: NSHostingController(rootView:
-            HostOutcomeView(hub: hub, clientID: sourceID) { [weak self] in self?.outcomeWindowController?.close() }))
+            HostOutcomeView(hub: hub, source: source) { [weak self] in self?.outcomeWindowController?.close() }))
         window.title = "Host Outcomes"; window.styleMask = [.titled, .closable, .miniaturizable]
         window.center()
         outcomeWindowController = NSWindowController(window: window)

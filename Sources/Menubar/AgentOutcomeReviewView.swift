@@ -2,10 +2,14 @@ import AstationRemote
 import SwiftUI
 
 struct HostOutcomeView: View {
+    enum Source {
+        case connection(String)
+        case notification(OutcomePushHint)
+    }
+
     @ObservedObject var hub: AstationHubManager
-    let clientID: String
+    let source: Source
     let onClose: () -> Void
-    @State private var work: RemoteHostWork?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -14,7 +18,38 @@ struct HostOutcomeView: View {
                 Spacer()
                 Button("Done", action: onClose).keyboardShortcut(.cancelAction)
             }
-            ScrollView {
+            Group {
+                switch source {
+                case .connection(let id):
+                    HostOutcomeConnectionView(hub: hub, clientID: id, notification: nil)
+                case .notification(let notification):
+                    if !hub.isCurrentOutcomeNotification(notification) {
+                        Text("The account or Station for this notification has changed.")
+                            .foregroundStyle(.secondary)
+                    } else if let route = hub.outcomeConnection(for: notification) {
+                        HostOutcomeConnectionView(hub: hub, clientID: route.clientId, notification: notification)
+                            .id(route)
+                    } else {
+                        Text("Waiting for a verified connection to the host to check this outcome.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(24).frame(width: 600, height: 520)
+    }
+}
+
+private struct HostOutcomeConnectionView: View {
+    @ObservedObject var hub: AstationHubManager
+    let clientID: String
+    let notification: OutcomePushHint?
+    @State private var work: RemoteHostWork?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading) {
                 if let work {
                     if work.canReviewOutcomes {
                         AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
@@ -29,9 +64,13 @@ struct HostOutcomeView: View {
                     Text("This host's connection is unavailable.").foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(24).frame(width: 600, height: 520)
-        .task { work = hub.hostWorkClient(for: clientID) }
+        .task {
+            if let notification, hub.outcomeConnection(for: notification)?.clientId != clientID { return }
+            work = hub.hostWorkClient(for: clientID)
+            if notification != nil { work?.refreshAlerts() }
+        }
     }
 }
 
@@ -72,7 +111,7 @@ struct AgentOutcomeListView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            if !work.loadingAlerts && work.alerts.isEmpty && work.alertStatus == nil {
+            if work.alertsLoaded && !work.loadingAlerts && work.alerts.isEmpty && work.alertStatus == nil {
                 Text("No unresolved outcomes reported by this host.").foregroundStyle(.secondary)
             }
             if !work.alerts.isEmpty && !work.canResolveOutcomes {

@@ -1,5 +1,6 @@
 import Foundation
 import AtemClient
+import AstationRemote
 
 enum ApprovalPushPlatform: String, Codable {
     case apnsSandbox = "apns_sandbox"
@@ -103,4 +104,35 @@ struct ApprovalPushReconciliation {
     }
 
     var saved: Data? { try? JSONEncoder().encode(resolutions) }
+}
+
+struct OutcomePushHint {
+    let alert: AlertRef
+    let accountGeneration: UUID
+    let station: String
+    let memberID: String
+    let encryptionKey: PublicKeyData
+
+    @MainActor init?(hintJSON: String, log: MembershipLog, hints: RemotePushHints, now: UInt64,
+                     tapped: Bool, memberID: String, station: String, accountGeneration: UUID) throws {
+        guard case .alert(let target) = try hints.target(hintJSON: hintJSON, log: log, now: now),
+              let key = log.member(deviceId: memberID)?.encKey else { return nil }
+        if !tapped {
+            guard let received = try hints.receive(hintJSON: hintJSON, log: log, now: now),
+                  received.target == .alert(target) else { return nil }
+        }
+        self.alert = target
+        self.memberID = memberID
+        self.encryptionKey = key
+        self.station = station
+        self.accountGeneration = accountGeneration
+    }
+
+    func matches(_ log: MembershipLog) -> Bool {
+        guard log.accountId() == alert.accountId, log.genesisHash() == alert.genesisHash,
+              log.frozen() == nil, log.host(hostId: alert.hostId)?.hostTrustGen == alert.hostTrustGen,
+              let member = log.member(deviceId: memberID) else { return false }
+        return member.kind == "native" && member.status == .active &&
+            member.roles.contains("control") && member.encKey == encryptionKey
+    }
 }
