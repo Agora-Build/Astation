@@ -554,7 +554,8 @@ private final class RecoveryCoordinatorHarness {
         retainedControlTransport: ((String) throws -> RemoteControlStationTransport)? = nil,
         confirmVerifierRoster: ((AstationRecoveryCoordinator.VerifierRosterReview) async -> Bool)? = nil,
         confirmProcessRoster: (() async -> Bool)? = nil,
-        verifierTime: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() }) throws -> AstationRecoveryCoordinator {
+        verifierTime: @escaping () -> UInt64 = { RemoteVerifierSigningGate.evidenceTimeMilliseconds() },
+        now: @escaping () -> HostClock = { AstationRecoveryCoordinator.clock() }) throws -> AstationRecoveryCoordinator {
         try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: identity,
             relayURL: relayURL, store: checkpointStore ?? store, transport: transport ?? relay, dataKeys: keys,
             allowNewDataKey: { true }, confirmOwner: { [unowned self] request in
@@ -579,7 +580,7 @@ private final class RecoveryCoordinatorHarness {
             verifierHistory: { [unowned self] log, origin, creating in
                 try RemoteMemberVerifierJournal(log: log, origin: origin, creating: creating,
                     read: { self.verifierHistoryBytes[origin] }, persist: { self.verifierHistoryBytes[origin] = $0 })
-            }, verifierTime: verifierTime)
+            }, verifierTime: verifierTime, now: now)
     }
 }
 
@@ -2141,7 +2142,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         do {
             _ = try await coordinator.approveService(approval, portal: portal, authorizeNewOperations: incomplete, current: { true })
             XCTFail("An offline host outside this service's scope still verifies the account list")
-        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
+        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedHosts(["host-b"])) }
         XCTAssertEqual(h.ownerRequests.count, confirmations)
         var checks = 0
         let replaced = try coordinator.serviceHostVerifier(for: approval, current: { true }) { _, _ in
@@ -2155,6 +2156,52 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
         XCTAssertEqual(checks, 3)
         XCTAssertEqual(h.identityCryptography.signingCalls, before)
+        XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
+    }
+
+    func testEnrollmentNamesExpiredServiceBeforeCheckingHostsOrPrompting() async throws {
+        let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
+        let origin = "https://configured.example", oldID = "i-01234567890123456789012346"
+        let oldService = "svc-" + oldID
+        var wallFloor: UInt64 = 0
+        let coordinator = try h.coordinator(enrollmentTestStation: origin, confirmVerifierRoster: { _ in true }, now: {
+            var clock = AstationRecoveryCoordinator.clock()
+            clock.wallMs = max(wallFloor, clock.wallMs)
+            return clock
+        })
+        _ = try await coordinator.setup()
+        let oldKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        let expiry = AstationRecoveryCoordinator.clock().wallMs + 60_000
+        try await append(["action": "add", "member": ["device_id": oldService, "kind": "service", "roles": ["service"],
+            "auth_key": ["alg": "p256", "pub": recoveryTestBase64(oldKey)],
+            "scope": ["hosts": ["host-a"], "ops": ["view"]], "expires_at": expiry]], harness: h)
+        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
+        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
+        let approval = try await service(coordinator, operations: ["launch", "view"])
+        try await coordinator.prepareService(approval)
+        let log = try await coordinator.serviceMembership()
+        let oldMember = try XCTUnwrap(log.member(deviceId: oldService))
+        let portal = try portal(server)
+        let signs = h.identityCryptography.signingCalls, prompts = h.ownerRequests.count
+        wallFloor = expiry
+        do {
+            _ = try await coordinator.approveReviewedService(approval, portal: portal, participants: nil, validateScope: { _ in },
+                channels: { _, _ in XCTFail("Expiry is already known from the signed list"); return [:] },
+                transport: { _, _ in XCTFail("No verifier request is needed"); throw AccountLoginError.unavailable },
+                verifierCurrent: { true }, current: { true })
+            XCTFail("An expired service still on the signed list must block enrollment")
+        } catch {
+            XCTAssertEqual(error as? RemoteVerifierGateError, .expiredEnrolledService(oldService))
+            let record: [String: Any] = ["id": oldID, "name": "Previous test", "stationOrigin": origin, "state": "expired",
+                "scopes": ["agent.view"], "expiresAt": "2026-01-01T00:00:00Z", "role": "owner",
+                "r9Svc": try RemoteServiceKeyFingerprint.compute(oldMember.authKey)]
+            let old = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: record))
+            let message = IntegrationApprovalViewController.approvalFailureMessage(error, records: [old], log: log)
+            XCTAssertTrue(message.contains(old.name))
+            XCTAssertTrue(message.contains("Remove Revoked Access"))
+        }
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
         XCTAssertEqual(try coordinator.pendingServiceApproval(), approval)
     }
 

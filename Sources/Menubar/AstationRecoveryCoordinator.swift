@@ -1684,12 +1684,13 @@ extension AstationRecoveryCoordinator {
             try self.requireDurableRecoveryCheckpoint()
             guard let roster = try self.acceptedStationVerifierRoster() else { throw RemoteVerifierGateError.invalidRoster }
             if let checked, roster != checked.roster { throw RemoteVerifierGateError.staleMembership }
-            let gate = try checked?.gate ?? RemoteVerifierSigningGate(log: log, station: roster, now: self.verifierTime)
+            let gate = try checked?.gate ?? RemoteVerifierSigningGate(log: log, station: roster,
+                wall: { self.now().wallMs }, now: self.verifierTime)
             try gate.requireMembership(log)
+            try gate.requireUnexpiredEnrolledServices()
             let live = channels(gate, requirement)
-            guard gate.enrolledHostIDs.allSatisfy({ live[$0]?.isEmpty == false }) else {
-                throw RemoteVerifierGateError.unconfirmedVerifiers
-            }
+            let missing = gate.enrolledHostIDs.filter { live[$0]?.isEmpty != false }
+            guard missing.isEmpty else { throw RemoteVerifierGateError.unconfirmedHosts(missing) }
             if let checked, checked.links != live { throw RemoteVerifierGateError.staleConnection }
             checked = (roster, gate, live)
         }

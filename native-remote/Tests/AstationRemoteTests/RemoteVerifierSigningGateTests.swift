@@ -756,8 +756,13 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         try source.receive(snapshot(lifetime: 1_000), for: source.begin())
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
         wall += 1
-        XCTAssertThrowsError(try gate.authorize(request, log: f.log))
+        XCTAssertThrowsError(try gate.authorize(request, log: f.log)) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .expiredEnrolledService(service))
+        }
         wall = f.clock.wallMs
+        XCTAssertThrowsError(try gate.requireUnexpiredEnrolledServices()) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .expiredEnrolledService(service))
+        }
         XCTAssertThrowsError(try gate.authorize(request, log: f.log), "A wall clock correction cannot restore expired evidence")
         source.retire()
         XCTAssertThrowsError(try source.begin())
@@ -831,7 +836,9 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
         XCTAssertNoThrow(try gate.authorize(request, log: f.log))
         wall = f.clock.wallMs
         tick += 1
-        XCTAssertThrowsError(try gate.authorize(request, log: f.log), "Elapsed time exhausted the proposed membership before the replica leases")
+        XCTAssertThrowsError(try gate.authorize(request, log: f.log), "Elapsed time exhausted the proposed membership before the replica leases") {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .expiredProposedService)
+        }
         source.retire()
         XCTAssertThrowsError(try gate.authorize(request, log: f.log))
     }

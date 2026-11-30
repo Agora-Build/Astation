@@ -8,12 +8,21 @@ public enum RemoteVerifierGateError: LocalizedError, Equatable {
     case invalidInventory
     case downgradedInventory
     case unconfirmedVerifiers
+    case unconfirmedHosts([String])
+    case expiredEnrolledService(String)
+    case expiredProposedService
     case unsupportedEntry
 
     public var errorDescription: String? {
         switch self {
         case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory:
             return "All account devices and servers must confirm support before this change can be signed. Reconnect or upgrade them and try again."
+        case .unconfirmedHosts(let ids):
+            return "Waiting for a compatible session from these enrolled Atem hosts: " + ids.joined(separator: ", ") + "."
+        case .expiredEnrolledService(let id):
+            return "Service \(id) has expired and is still on the account device list. Retire its integration in Agora.Build, then remove its revoked access in Astation."
+        case .expiredProposedService:
+            return "This integration request has expired. Review a current request from Agora.Build."
         case .staleConnection, .staleMembership:
             return "Account access changed. Refresh the device list and review the change again."
         case .invalidRoster:
@@ -62,7 +71,7 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
     private let genesisHash: String
     private let head: LogHead
     private let hostGenerations: [String: UInt64]
-    private let firstServiceExpiry: UInt64?
+    private let firstServiceExpiry: (id: String, expiry: UInt64)?
     private let wall: () -> UInt64
     private var serviceClock: (wall: UInt64, tick: UInt64)
     private let now: () -> UInt64
@@ -90,7 +99,9 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
                  wall: @escaping () -> UInt64, now: @escaping () -> UInt64) throws {
         let members = log.members().filter { $0.status == .active }
         var required = Set(members.map { RemoteVerifierID.member($0.deviceId) })
-        firstServiceExpiry = members.filter { $0.kind == "service" }.map { $0.expiresAt ?? 0 }.min()
+        firstServiceExpiry = members.filter { $0.kind == "service" }
+            .map { (id: $0.deviceId, expiry: $0.expiresAt ?? 0) }
+            .min { ($0.expiry, $0.id) < ($1.expiry, $1.id) }
         var hosts: [String: UInt64] = [:]
         for entry in log.entries() {
             let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
@@ -233,6 +244,24 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
 
     public var enrolledHostIDs: [String] { hostGenerations.keys.sorted() }
 
+    public func requireUnexpiredEnrolledServices() throws {
+        lock.lock(); defer { lock.unlock() }
+        try checkServiceExpiry(at: now(), proposed: nil)
+    }
+
+    private func checkServiceExpiry(at tick: UInt64, proposed: UInt64?) throws {
+        guard firstServiceExpiry != nil || proposed != nil else { return }
+        // Fresh evidence and wall-clock rollback cannot extend a signed membership.
+        guard tick >= serviceClock.tick else { throw RemoteVerifierGateError.staleConnection }
+        let projected = serviceClock.wall.addingReportingOverflow(tick - serviceClock.tick)
+        guard !projected.overflow else { throw RemoteVerifierGateError.staleConnection }
+        serviceClock = (max(wall(), projected.partialValue), tick)
+        if let proposed, serviceClock.wall >= proposed { throw RemoteVerifierGateError.expiredProposedService }
+        if let service = firstServiceExpiry, serviceClock.wall >= service.expiry {
+            throw RemoteVerifierGateError.expiredEnrolledService(service.id)
+        }
+    }
+
     private func hostDeadline(_ welcome: WelcomeInfo, id: String, receivedAt: UInt64, current: UInt64) -> UInt64? {
         let deadline = receivedAt.addingReportingOverflow(welcome.authorizationMsLeft)
         guard welcome.atemDeviceId == id, welcome.accountId == accountID, welcome.head == head,
@@ -315,25 +344,17 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
               (body["seq"] as? NSNumber)?.uint64Value == head.seq + 1 else {
             throw RemoteVerifierGateError.staleMembership
         }
-        var expiry = firstServiceExpiry
+        var proposedExpiry: UInt64?
         if action == "add" {
             guard let member = body["member"] as? [String: Any], let id = member["device_id"] as? String,
-                  let proposedExpiry = member["expires_at"] as? UInt64,
+                  let expiry = member["expires_at"] as? UInt64,
                   states[.member(id)]?.prospectiveRequest == request else {
                 throw RemoteVerifierGateError.unconfirmedVerifiers
             }
-            expiry = min(expiry ?? proposedExpiry, proposedExpiry)
+            proposedExpiry = expiry
         }
         let current = now()
-        if let expiry {
-            // A fresh replica report cannot extend signed membership through expiry or a clock rollback.
-            guard current >= serviceClock.tick else { throw RemoteVerifierGateError.staleConnection }
-            let elapsed = current - serviceClock.tick
-            let projected = serviceClock.wall.addingReportingOverflow(elapsed)
-            guard !projected.overflow else { throw RemoteVerifierGateError.staleConnection }
-            serviceClock = (max(wall(), projected.partialValue), current)
-            guard serviceClock.wall < expiry else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-        }
+        try checkServiceExpiry(at: current, proposed: proposedExpiry)
         func supports(_ state: State) -> Bool {
             guard state.connection != nil, let inventory = state.confirmed else { return false }
             if let deadline = state.validBefore, current >= deadline { return false }

@@ -73,13 +73,14 @@ final class IntegrationApprovalViewController: NSViewController {
         pendingElsewhere.isHidden = true
         pendingElsewhere.isSelectable = true
         status.textColor = .secondaryLabelColor
+        status.isSelectable = true
         let actions = NSStackView(views: [loadButton, reviewButton, approveButton])
         actions.spacing = 10
         relayStatus.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [title, intro, relayOnlyButton, relayStatus, actions,
+        let stack = NSStackView(views: [title, intro, relayOnlyButton, relayStatus, actions, status,
             NSTextField(labelWithString: "Integration request"), picker,
             setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, reviewText, reviewAgainButton,
-            revokeButton, interruptButton, removeButton, status, pendingElsewhere])
+            revokeButton, interruptButton, removeButton, pendingElsewhere])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         let document = NSView(); scroll.documentView = document
@@ -419,6 +420,7 @@ final class IntegrationApprovalViewController: NSViewController {
 
     @objc private func approveAccess() {
         guard let approval, let coordinator, let portal, contextCurrent?() == true else { return }
+        status.stringValue = "Checking this integration before Mac confirmation…"
         let epoch = generation; render(busy: true)
         task = Task { [weak self] in
             guard let self else { return }
@@ -679,7 +681,21 @@ final class IntegrationApprovalViewController: NSViewController {
             status.stringValue = "Authorization needs to be renewed. Click Load Requests to sign in and refresh integration access."
             render(); return
         }
-        status.stringValue = error.localizedDescription; render()
+        status.stringValue = Self.approvalFailureMessage(error, records: records, log: log)
+        render()
+    }
+
+    static func approvalFailureMessage(_ error: Error, records: [PortalIntegrationRecord], log: MembershipLog?) -> String {
+        guard let gateError = error as? RemoteVerifierGateError, case .expiredEnrolledService(let id) = gateError,
+              let member = log?.member(deviceId: id), let fingerprint = try? RemoteServiceKeyFingerprint.compute(member.authKey),
+              let record = records.first(where: { "svc-" + $0.id == id && $0.r9Svc == fingerprint }) else {
+            return error.localizedDescription
+        }
+        var message = "“\(record.name)” has expired and is still on the account device list. "
+        if !["revoking", "revoked"].contains(record.state) {
+            message += "To retire it, revoke that integration in Agora.Build. "
+        }
+        return message + "Choose Review Changed Request to leave this draft, then select “\(record.name)” and choose Remove Revoked Access."
     }
     private func selectedRequestGuidance() -> String {
         guard records.indices.contains(picker.indexOfSelectedItem) else { return "No integrations are available on this Station." }
