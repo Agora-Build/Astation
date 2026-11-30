@@ -836,10 +836,30 @@ final class AstationRecoveryCoordinator {
                     try self.persist { $0.publication = bytes }
                 })
         }
-        guard let publication else { throw RemoteRecoveryError.notCommitted }
+        guard let publication, publication.operationContext == (try approval.checkpoint()) else {
+            throw RemoteRecoveryError.notCommitted
+        }
+        func portalRecord() async throws -> PortalIntegrationRecord {
+            guard current(), approval.issuer == portal.configuration.issuer, approval.ownerAccount == portal.ownerAccount,
+                  approval.stationOrigin == relayURL else { throw AccountLoginError.changed }
+            let records = try await portal.owned(stationOrigin: approval.stationOrigin)
+            guard current(), !Task.isCancelled, let record = records.first(where: { $0.id == approval.integrationID })
+            else { throw AccountLoginError.changed }
+            return record
+        }
+        func verifyRenewalPolicy() async throws {
+            guard approval.previousExpiry != nil else { return }
+            let record = try await portalRecord()
+            try approval.checkRenewal(record: record, now: now().wallMs)
+        }
         let committed = try publication.committedLog()
-        let exists = try committed.entries().contains { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }
+        // A lost Station reply can precede a Portal hold or revocation. First
+        // recognize the signed append on the verified log without sending it again.
+        let observed = approval.previousExpiry == nil ? committed : try await refreshedLog(genesis: approval.genesisHash)
+        let exists = try observed.entries().contains { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }
         if !exists {
+            guard current(), observed.head() == publication.head else { throw RemoteRecoveryError.requiresReview }
+            try await verifyRenewalPolicy()
             let append: AppendRequest
             if let retry = try publication.outstanding() { append = retry }
             else {
@@ -869,6 +889,7 @@ final class AstationRecoveryCoordinator {
                     evidence = try await collect(latest)
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
                 }
+                try await verifyRenewalPolicy()
                 try authorizeInventory?(request, latest)
                 let snapshot = latest.snapshot()
                 let signer = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
@@ -899,22 +920,29 @@ final class AstationRecoveryCoordinator {
         guard current() else { throw RemoteChannelError.staleLink }
         let latest = try await refreshedLog(genesis: approval.genesisHash)
         try requireManager(latest)
-        let review = try RemoteServiceReview(approval: approval)
-        let member = latest.member(deviceId: review.serviceID)
-        guard current(), latest.frozen() == nil, member?.status == .active,
-              member?.memberJson == (try publication.committedLog().member(deviceId: review.serviceID)?.memberJson),
-              member?.expiresAt.map({ $0 > now().wallMs }) == true else { throw RemoteRecoveryError.requiresReview }
-        // Listing reconciles an uncertain previous POST before any new POST.
-        let records = try await portal.owned(stationOrigin: approval.stationOrigin)
-        guard current(), let record = records.first(where: { $0.id == approval.integrationID }) else { throw AccountLoginError.changed }
+        guard current(), latest.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+        let record = try await portalRecord()
         let approved: PortalIntegrationRecord
-        if record.state == "awaiting_approval" {
-            approved = try await portal.approve(approval, publication: publication, current: current)
-        } else {
-            guard ["provisioning", "waiting_for_host", "ready"].contains(record.state), record.r9Svc == approval.fingerprint else {
-                throw AccountLoginError.changed
-            }
+        if approval.previousExpiry != nil {
+            guard try latest.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON })
+            else { throw RemoteRecoveryError.requiresReview }
+            // Portal has already processed the owner's renewal. Its current
+            // state may have moved on while we were recovering the append.
             approved = record
+        } else {
+            let review = try RemoteServiceReview(approval: approval)
+            let member = latest.member(deviceId: review.serviceID)
+            guard member?.status == .active,
+                  member?.memberJson == (try publication.committedLog().member(deviceId: review.serviceID)?.memberJson),
+                  member?.expiresAt.map({ $0 > now().wallMs }) == true else { throw RemoteRecoveryError.requiresReview }
+            if record.state == "awaiting_approval" {
+                approved = try await portal.approve(approval, publication: publication, current: current)
+            } else {
+                guard ["provisioning", "waiting_for_host", "ready"].contains(record.state), record.r9Svc == approval.fingerprint else {
+                    throw AccountLoginError.changed
+                }
+                approved = record
+            }
         }
         guard current() else { throw RemoteChannelError.staleLink }
         try persist { $0.publication = nil; $0.serviceApproval = nil }
@@ -1787,15 +1815,17 @@ extension AstationRecoveryCoordinator {
                 guard let roster = try self.acceptedStationVerifierRoster() else { throw RemoteVerifierGateError.invalidRoster }
                 reviewedRoster = roster
                 try checkContext(log)
-                let existing = log.members().filter { $0.kind == "service" && $0.status == .active }.map(\.deviceId).sorted()
-                // The proposed key binds every page to the same enrollment. Separate gates
-                // preserve each page's original deadline, even when later pages are fresh.
+                let enrolling = approval.previousExpiry == nil
+                let existing = log.members().filter {
+                    $0.kind == "service" && $0.status == .active && $0.deviceId != service
+                }.map(\.deviceId).sorted()
+                // Every page includes the reviewed service and keeps its original deadline.
                 sources = try stride(from: 0, to: max(1, existing.count), by: 63).map { start in
                     let ids = (existing[start..<min(start + 63, existing.count)] + [service]).sorted()
-                    let gate = try RemoteVerifierSigningGate(log: log, station: roster, prospectiveServiceID: service,
+                    let gate = try RemoteVerifierSigningGate(log: log, station: roster, prospectiveServiceID: enrolling ? service : nil,
                         wall: { self.now().wallMs }, now: self.verifierTime)
                     return try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-                        memberIDs: ids, prospectiveRequest: request)
+                        memberIDs: ids, prospectiveRequest: enrolling ? request : nil, renewalRequest: enrolling ? nil : request)
                 }
             }
             try checkContext(log)

@@ -445,6 +445,7 @@ private actor ServiceApprovalPortal: AccountOIDCHTTP {
     var posts = 0
     var loseReply = false
     var expired = false
+    var policyExpiry: Date?
     var interruptRunning = false
     var convergeInterrupt = true
     var revokeError: (String, Int)?
@@ -454,6 +455,7 @@ private actor ServiceApprovalPortal: AccountOIDCHTTP {
         if let fingerprint { self.fingerprint = fingerprint }
     }
     func setState(_ value: String) { state = value }
+    func renew(key: String, expiry: Date) { state = "ready"; fingerprint = key; policyExpiry = expiry }
     func setScopes(_ value: [String]) { scopes = value }
     func dropNextReply() { loseReply = true }
     func keepEarlierInterruptChoice() { convergeInterrupt = false }
@@ -483,7 +485,7 @@ private actor ServiceApprovalPortal: AccountOIDCHTTP {
             if loseReply { loseReply = false; throw AccountLoginError.unavailable }
         }
         var record: [String: Any] = ["id": "i-01234567890123456789012345", "name": "Test bot", "stationOrigin": "https://configured.example",
-            "state": state, "scopes": scopes, "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expired ? -3600 : 3600)), "role": "owner"]
+            "state": state, "scopes": scopes, "expiresAt": ISO8601DateFormatter().string(from: policyExpiry ?? Date().addingTimeInterval(expired ? -3600 : 3600)), "role": "owner"]
         if let fingerprint { record["r9Svc"] = fingerprint }
         if ["revoking", "revoked"].contains(state) { record["interruptRunning"] = interruptRunning }
         return (try JSONSerialization.data(withJSONObject: request.httpMethod == "POST" ? record : ["stale": false, "integrations": [record]]), 200)
@@ -3057,6 +3059,69 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(remote?.member(deviceId: "service-test")); XCTAssertEqual(count, 0)
     }
 
+    func testRenewalRechecksPortalAfterOwnerPresenceAndRecoversAcceptedAppendDuringPause() async throws {
+        let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal()
+        let id = "i-01234567890123456789012345", deviceID = "svc-" + id
+        let clock = AstationRecoveryCoordinator.clock()
+        var earlier = clock
+        earlier.wallMs -= 2 * 86_400_000
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(now: { earlier })
+        _ = try await coordinator!.setup()
+        let key = P256.Signing.PrivateKey().publicKey.x963Representation
+        try await append(["action": "add", "member": ["device_id": deviceID, "kind": "service", "roles": ["service"],
+            "auth_key": ["alg": "p256", "pub": recoveryTestBase64(key)],
+            "scope": ["hosts": ["host-a"], "ops": ["prompt", "view"]], "expires_at": earlier.wallMs + 3_600_000]],
+            harness: h, signedAt: earlier.wallMs + 1)
+        coordinator = try h.coordinator()
+        let live = try await coordinator!.serviceMembership()
+        let fingerprint = try RemoteServiceKeyFingerprint.compute(XCTUnwrap(live.member(deviceId: deviceID)).authKey)
+        let expiry = (clock.wallMs / 1_000 + 86_400) * 1_000
+        await server.renew(key: fingerprint, expiry: Date(timeIntervalSince1970: Double(expiry) / 1_000))
+        let portal = try portal(server), origin = coordinator!.relayURL
+        let records = try await portal.owned(stationOrigin: origin)
+        let record = try XCTUnwrap(records.first)
+        XCTAssertTrue(try record.extendsSignedService(in: live, at: clock.wallMs))
+        let action = try live.serviceRenewalAction(deviceId: deviceID, expiresAt: expiry, signedAt: clock.wallMs)
+        let approval = try RemoteServiceApproval(operationID: "same-service", integrationID: id, issuer: portal.configuration.issuer,
+            ownerAccount: portal.ownerAccount, stationOrigin: origin,
+            bodyJSON: live.draftEntry(signer: "manager-a", signedAt: clock.wallMs, actionJson: action),
+            log: live, managerID: "manager-a", now: clock, renewing: record)
+        try await coordinator!.prepareService(approval)
+        let before = await h.relay.appends.count
+        h.ownerConfirmation = { _ in await server.setState("paused"); return true }
+        do {
+            _ = try await coordinator!.approveService(approval, portal: portal, current: { true })
+            XCTFail("A pause during the owner's review must invalidate unsigned access")
+        } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        let refused = await h.relay.appends.count
+        XCTAssertEqual(before, refused)
+        XCTAssertEqual(try coordinator!.pendingServiceApproval(), approval)
+        h.ownerConfirmation = nil
+        await server.setState("ready")
+        await h.relay.dropNextAppendReply()
+        do {
+            _ = try await coordinator!.approveService(approval, portal: portal, current: { true })
+            XCTFail("Expected a lost Station reply")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        await server.setState("paused")
+        let confirmations = h.ownerRequests.count, signs = h.identityCryptography.signingCalls
+        coordinator = nil
+        coordinator = try h.coordinator()
+        let result = try await coordinator!.approveService(approval, portal: portal, current: { true })
+        XCTAssertEqual(result.record.state, "paused")
+        XCTAssertEqual(result.membership.member(deviceId: deviceID)?.expiresAt, expiry)
+        XCTAssertEqual(try RemoteServiceKeyFingerprint.compute(XCTUnwrap(result.membership.member(deviceId: deviceID)).authKey), fingerprint)
+        let appends = await h.relay.appends.count, posts = await server.count()
+        XCTAssertEqual(appends, before + 1)
+        XCTAssertEqual(posts, 0)
+        XCTAssertEqual(h.ownerRequests.count, confirmations)
+        XCTAssertEqual(h.identityCryptography.signingCalls, signs)
+        XCTAssertNil(try coordinator!.pendingServiceApproval())
+        let explanation = IntegrationApprovalViewController.approvalFailureMessage(
+            RemoteVerifierGateError.expiredEnrolledService(deviceID), records: records, log: live, renewing: id)
+        XCTAssertTrue(explanation.contains("fresh verifier evidence"))
+    }
+
     func testServiceApprovalLostRelayReplyRetriesItsDurablySavedSignature() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator(); _ = try await coordinator!.setup()
@@ -3243,12 +3308,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     }
 
     private func append(_ action: [String: Any], harness h: RecoveryCoordinatorHarness,
-        signer: String = "manager-a", identity: AtemE2EIdentity? = nil,
+        signer: String = "manager-a", identity: AtemE2EIdentity? = nil, signedAt: UInt64? = nil,
         authorizeNewMembership: ((SignRequest) throws -> Void)? = nil) async throws {
         let stored = await h.relay.log
         let log = try XCTUnwrap(stored)
         let publisher = RemoteMembershipPublication(log: log, persist: { _ in })
-        _ = try publisher.prepare(actionJSON: recoveryTestJSON(action), signer: signer, signedAt: AstationRecoveryCoordinator.clock().wallMs)
+        _ = try publisher.prepare(actionJSON: recoveryTestJSON(action), signer: signer, signedAt: signedAt ?? AstationRecoveryCoordinator.clock().wallMs)
         let identity = identity ?? h.identity
         let provider = AstationMembershipKeyProvider(identity: identity, keyID: signer, publicKey: try identity.remotePublicKeys().signing,
             authorizeNewMembership: authorizeNewMembership)

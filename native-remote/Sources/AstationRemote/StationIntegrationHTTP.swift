@@ -4,10 +4,14 @@ import Foundation
 public enum StationIntegrationError: Error, LocalizedError {
     case hostSelectionRequired
     case hostWorkNotEnabled
+    case renewalTooSoon(Date?)
     case hostUpgradeRequired
 
     public var errorDescription: String? {
         switch self {
+        case .renewalTooSoon(let date):
+            if let date { return "This service can be renewed on or after \(date.formatted())." }
+            return "This service can be renewed 24 hours after its last signed grant."
         case .hostSelectionRequired: return "Select at least one verified Atem host before reviewing access."
         case .hostWorkNotEnabled: return "Agent launch and messaging are not enabled on this Station yet."
         case .hostUpgradeRequired: return "Connect each selected host with Atem 0.8.2 or later, then retry. All devices that verify this account must also be upgraded before approving these permissions."
@@ -50,11 +54,36 @@ public struct StationIntegrationHTTP: Sendable {
         guard !markTasks || Set(record.scopes).isSuperset(of: ["agent.view", "agent.prompt"]) else {
             throw AccountLoginError.changed
         }
-        var body: [String: Any] = ["genesisHash": log.genesisHash(), "managerId": managerID,
-            "expectedHead": ["seq": log.head().seq, "hash": log.head().hash], "signedAt": signedAt, "hosts": hosts]
-        if let sessions { body["sessions"] = sessions }
-        if let projects { body["projects"] = projects }
-        if markTasks { body["markTasks"] = true }
+        var fields: [String: Any] = ["hosts": hosts]
+        if let sessions { fields["sessions"] = sessions }
+        if let projects { fields["projects"] = projects }
+        if markTasks { fields["markTasks"] = true }
+        return try await draft(record: record, ownerAccount: ownerAccount, issuer: issuer, log: log,
+            managerID: managerID, signedAt: signedAt, fields: fields)
+    }
+
+    @MainActor
+    public func prepareRenewal(record: PortalIntegrationRecord, ownerAccount: String, issuer: String,
+        log: MembershipLog, managerID: String, signedAt: UInt64) async throws -> StationServiceDraft {
+        try record.validate()
+        guard record.stationOrigin == origin, try record.extendsSignedService(in: log, at: signedAt)
+        else { throw AccountLoginError.changed }
+        let result = try await draft(record: record, ownerAccount: ownerAccount, issuer: issuer, log: log,
+            managerID: managerID, signedAt: signedAt, fields: ["renewal": true])
+        guard result.fingerprint == record.r9Svc,
+              let body = try JSONSerialization.jsonObject(with: Data(canonicalJson(json: result.bodyJSON).utf8)) as? [String: Any],
+              body["signed_at"] as? UInt64 == signedAt else { throw AccountLoginError.changed }
+        return result
+    }
+
+    @MainActor
+    private func draft(record: PortalIntegrationRecord, ownerAccount: String, issuer: String,
+        log: MembershipLog, managerID: String, signedAt: UInt64, fields: [String: Any]) async throws -> StationServiceDraft {
+        var body = fields
+        body["genesisHash"] = log.genesisHash()
+        body["managerId"] = managerID
+        body["expectedHead"] = ["seq": log.head().seq, "hash": log.head().hash] as [String: Any]
+        body["signedAt"] = signedAt
         var request = URLRequest(url: URL(string: origin + "/agora-build/v1/integrations/\(record.id)/provision")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -62,10 +91,10 @@ public struct StationIntegrationHTTP: Sendable {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (bytes, code) = try await http.send(request)
         guard code == 200 else {
-            if code == 503, bytes.count <= 65_536,
-               let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-               let error = value["error"] as? [String: Any], error["code"] as? String == "host_work_not_verified" {
-                throw StationIntegrationError.hostWorkNotEnabled
+            if bytes.count <= 65_536, let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+               let error = value["error"] as? [String: Any], let reason = error["code"] as? String {
+                if code == 503 && reason == "host_work_not_verified" { throw StationIntegrationError.hostWorkNotEnabled }
+                if code == 409 && reason == "service_renewal_too_soon" { throw StationIntegrationError.renewalTooSoon(nil) }
             }
             if code == 401 { throw AccountLoginError.signInRequired }
             if [403, 404, 409].contains(code) { throw AccountLoginError.changed }
@@ -76,6 +105,31 @@ public struct StationIntegrationHTTP: Sendable {
         guard draft.integrationId == record.id, draft.ownerAccount == ownerAccount, draft.issuer == issuer,
               draft.stationOrigin == origin, draft.genesisHash == log.genesisHash() else { throw AccountLoginError.changed }
         return draft
+    }
+}
+
+extension PortalIntegrationRecord {
+    var renewableService: Bool {
+        role == "owner" && stationRemoved != true && pendingHostRevocation != true && r9Svc != nil &&
+            ["provisioning", "waiting_for_host", "ready"].contains(state)
+    }
+
+    var serviceOperations: Set<String> {
+        let mapping: [String: [String]] = ["agent.view": ["view"], "agent.prompt": ["prompt"],
+            "agent.approve": ["approval", "rule_revoke"], "agent.interrupt": ["interrupt", "stop"], "agent.terminal": ["terminal"],
+            "agent.launch": ["launch"], "agent.message": ["message"], "agent.notify": ["notify"]]
+        return Set(scopes.flatMap { mapping[$0] ?? [] }).union(["view"])
+    }
+
+    @MainActor
+    public func extendsSignedService(in log: MembershipLog, at signedAt: UInt64) throws -> Bool {
+        guard renewableService, signedAt <= 9_007_199_254_740_991, log.frozen() == nil,
+              let expiry, expiry.timeIntervalSince1970 > 0,
+              let member = log.member(deviceId: "svc-" + id), member.kind == "service", member.status == .active,
+              let current = member.expiresAt, try RemoteServiceKeyFingerprint.compute(member.authKey) == r9Svc
+        else { return false }
+        let proposed = min(UInt64(expiry.timeIntervalSince1970) * 1_000, signedAt + 90 * 86_400_000)
+        return proposed > current && proposed > signedAt
     }
 }
 
@@ -92,10 +146,7 @@ public struct RemoteServiceReview: Equatable, Sendable {
 
     public func check(record: PortalIntegrationRecord, hosts: [String], sessions: [String]?, projects: [String]?, now: Date = Date(), markTasks: Bool = false) throws {
         try record.validate()
-        let mapping: [String: [String]] = ["agent.view": ["view"], "agent.prompt": ["prompt"],
-            "agent.approve": ["approval", "rule_revoke"], "agent.interrupt": ["interrupt", "stop"], "agent.terminal": ["terminal"],
-            "agent.launch": ["launch"], "agent.message": ["message"], "agent.notify": ["notify"]]
-        var expected = Set(record.scopes.flatMap { mapping[$0] ?? [] }).union(["view"])
+        var expected = record.serviceOperations
         if markTasks {
             guard Set(record.scopes).isSuperset(of: ["agent.view", "agent.prompt"]) else { throw AccountLoginError.changed }
             expected.formUnion(["message", "notify"])
@@ -113,8 +164,9 @@ public struct RemoteServiceReview: Equatable, Sendable {
     public init(approval: RemoteServiceApproval) throws {
         guard let body = try JSONSerialization.jsonObject(with: Data(approval.bodyJSON.utf8)) as? [String: Any],
               let account = body["account_id"] as? String, let manager = body["signer"] as? String,
-              let predecessor = body["prev_hash"] as? String,
-              let member = body["member"] as? [String: Any], let id = member["device_id"] as? String,
+              let predecessor = body["prev_hash"] as? String else { throw AccountLoginError.invalidResponse }
+        let subject = approval.previousExpiry == nil ? body["member"] as? [String: Any] : body
+        guard let member = subject, let id = member["device_id"] as? String,
               let expiry = member["expires_at"] as? NSNumber, let scope = member["scope"] as? [String: Any],
               let hosts = scope["hosts"] as? [String], let operations = scope["ops"] as? [String]
         else { throw AccountLoginError.invalidResponse }

@@ -277,9 +277,9 @@ final class RemoteMembershipPublicationTests: XCTestCase {
     @MainActor
     private func serviceApproval(_ f: PublicationFixture, station: String = "https://custom.example",
                                  issuer: String = "https://auth.example", markTasks: Bool = false,
-                                 operations: [String]? = nil) throws -> RemoteServiceApproval {
+                                 operations: [String]? = nil, deviceID: String = "service-a") throws -> RemoteServiceApproval {
         let action = try json(["action": "add", "member": [
-            "device_id": "service-a", "kind": "service", "roles": ["service"],
+            "device_id": deviceID, "kind": "service", "roles": ["service"],
             "auth_key": ["alg": "ed25519", "pub": b64u(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)],
             "scope": ["hosts": ["host-a"], "ops": operations ?? (markTasks ? ["message", "notify", "prompt", "view"] : ["prompt", "view"])],
             "expires_at": f.clock.wallMs + 60_000
@@ -288,6 +288,77 @@ final class RemoteMembershipPublicationTests: XCTestCase {
         return try RemoteServiceApproval(operationID: "setup-a", integrationID: "i-01234567890123456789012345",
             issuer: issuer, ownerAccount: "ab01234567890123456789012345",
             stationOrigin: station, bodyJSON: body, log: f.log, managerID: "manager-a", now: f.clock)
+    }
+
+    @MainActor
+    func testProtectedRenewalUsesTheExistingServiceAndRejectsChangedPolicyOrScope() async throws {
+        let f = try PublicationFixture()
+        let id = "i-01234567890123456789012345", service = "svc-" + id
+        let original = try serviceApproval(f, deviceID: service)
+        _ = try original.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
+        _ = try original.sign(publication: f.publication, provider: f.keys, managerID: "manager-a",
+            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true })
+        _ = try f.publication.relayStored(now: f.clock)
+        let log = try f.publication.committedLog()
+        let day: UInt64 = 86_400_000, signedAt = f.clock.wallMs + day
+        let clock = HostClock(wallMs: signedAt, monoMs: f.clock.monoMs + day, bootId: f.clock.bootId)
+        let expiry = signedAt + day
+        var policy: [String: Any] = ["id": id, "name": "Review", "state": "ready", "stationOrigin": original.stationOrigin,
+            "scopes": ["agent.view", "agent.prompt"], "r9Svc": original.fingerprint, "role": "owner",
+            "expiresAt": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(expiry) / 1_000))]
+        func record() throws -> PortalIntegrationRecord {
+            try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: policy))
+        }
+        func approval(_ body: String) throws -> RemoteServiceApproval {
+            try RemoteServiceApproval(operationID: "expiry-review", integrationID: id, issuer: original.issuer,
+                ownerAccount: original.ownerAccount, stationOrigin: original.stationOrigin, bodyJSON: body,
+                log: log, managerID: "manager-a", now: clock, renewing: record())
+        }
+        let action = try log.serviceRenewalAction(deviceId: service, expiresAt: expiry, signedAt: signedAt)
+        let body = try log.draftEntry(signer: "manager-a", signedAt: signedAt, actionJson: action)
+        let renewed = try approval(body)
+        XCTAssertEqual(renewed.fingerprint, original.fingerprint)
+        XCTAssertEqual(renewed.previousExpiry, log.member(deviceId: service)?.expiresAt)
+        let http = IntegrationApprovalTestHTTP()
+        let client = try StationIntegrationHTTP(origin: original.stationOrigin, http: http, accessToken: { "fixture-token" })
+        try await http.set(["integrationId": id, "issuer": original.issuer, "ownerAccount": original.ownerAccount,
+            "stationOrigin": original.stationOrigin, "genesisHash": log.genesisHash(), "bodyJSON": body, "fingerprint": renewed.fingerprint])
+        let draft = try await client.prepareRenewal(record: record(), ownerAccount: original.ownerAccount,
+            issuer: original.issuer, log: log, managerID: "manager-a", signedAt: signedAt)
+        XCTAssertEqual(draft.bodyJSON, body)
+        let posted = await http.last()
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posted?.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(sent.keys), ["genesisHash", "managerId", "expectedHead", "signedAt", "renewal"])
+        XCTAssertEqual(sent["renewal"] as? Bool, true)
+        for (field, value) in [("state", "paused"), ("state", "revoked"), ("r9Svc", String(repeating: "0", count: 64)),
+                               ("expiresAt", "2020-01-01T00:00:00Z")] {
+            let saved = policy[field]; policy[field] = value
+            XCTAssertThrowsError(try approval(body))
+            policy[field] = saved
+        }
+        policy["scopes"] = ["agent.view"]
+        XCTAssertThrowsError(try approval(body))
+        policy["scopes"] = ["agent.view", "agent.prompt"]
+        let widened = body.replacingOccurrences(of: "host-a", with: "other-host")
+        XCTAssertNotEqual(widened, body)
+        XCTAssertThrowsError(try approval(widened))
+        let early = try log.draftEntry(signer: "manager-a", signedAt: signedAt - 1, actionJson: action)
+        XCTAssertThrowsError(try approval(early)) { error in
+            guard case StationIntegrationError.renewalTooSoon(let retry) = error else { return XCTFail("Expected pacing refusal") }
+            XCTAssertEqual(retry, Date(timeIntervalSince1970: Double(signedAt) / 1_000))
+        }
+        let prepared = try renewed.prepare(publication: f.publication, managerID: "manager-a", now: clock)
+        XCTAssertEqual(prepared.purpose, .roles)
+        let recovered = try f.restore()
+        XCTAssertEqual(try JSONDecoder().decode(RemoteServiceApproval.self, from: XCTUnwrap(recovered.operationContext)), renewed)
+        let append = try renewed.sign(publication: recovered, provider: f.keys, managerID: "manager-a",
+            validationClock: clock, confirmedAt: 100, now: { 100 }, current: { true })
+        XCTAssertEqual(try recovered.outstanding(), append)
+        _ = try recovered.relayStored(now: clock)
+        let member = try XCTUnwrap(recovered.committedLog().member(deviceId: service))
+        XCTAssertEqual(member.expiresAt, expiry)
+        XCTAssertEqual(member.scopeJson, log.member(deviceId: service)?.scopeJson)
+        XCTAssertEqual(try RemoteServiceKeyFingerprint.compute(member.authKey), original.fingerprint)
     }
 
     func testAccessOverviewSeparatesSelectedIntegrationsFromOutstandingRemovedStationRevocations() async throws {

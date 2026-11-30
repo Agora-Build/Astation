@@ -61,6 +61,7 @@ public final class RemoteManagedServiceVerifierEvidence {
     private let members: [String]
     private let keys: [String: PublicKeyData]
     private let prospective: (id: String, request: SignRequest)?
+    private let reviewedRequest: SignRequest?
     private var poll: (id: Poll, station: RemoteStationVerifierEvidence.Poll)?
     private var connections: [RemoteVerifierSigningGate.Connection] = []
     private var retired = false
@@ -68,8 +69,23 @@ public final class RemoteManagedServiceVerifierEvidence {
     private var enrollmentDeadline: UInt64?
 
     public init(gate: RemoteVerifierSigningGate, roster: RemoteStationVerifierRoster, log: MembershipLog, memberIDs: [String],
-                prospectiveRequest: SignRequest? = nil) throws {
+                prospectiveRequest: SignRequest? = nil, renewalRequest: SignRequest? = nil) throws {
         try gate.requireMembership(log)
+        guard prospectiveRequest == nil || renewalRequest == nil else { throw RemoteVerifierGateError.unsupportedEntry }
+        if let request = renewalRequest {
+            guard let body = request.bodyJson,
+                  request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
+                  let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  let id = object["device_id"] as? String, memberIDs.contains(id),
+                  let expiry = object["expires_at"] as? UInt64, let signedAt = object["signed_at"] as? UInt64,
+                  let manager = log.member(deviceId: request.keyId), manager.status == .active, manager.roles.contains("manage")
+            else { throw RemoteVerifierGateError.staleMembership }
+            let action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil,
+                  try log.draftEntry(signer: request.keyId, signedAt: signedAt, actionJson: action) == body
+            else { throw RemoteVerifierGateError.staleMembership }
+        }
+        self.reviewedRequest = prospectiveRequest ?? renewalRequest
         var keys: [String: PublicKeyData] = [:]
         var prospective: (id: String, request: SignRequest)?
         if let request = prospectiveRequest {
@@ -113,7 +129,7 @@ public final class RemoteManagedServiceVerifierEvidence {
     /// sides of owner confirmation. The lease starts before token acquisition.
     public func refreshEnrollment(using transport: any RemoteManagedServiceVerifierTransport,
                                   current: () throws -> Void) async throws -> [UInt64] {
-        guard prospective != nil else { throw RemoteVerifierGateError.unsupportedEntry }
+        guard reviewedRequest != nil else { throw RemoteVerifierGateError.unsupportedEntry }
         let expected = try begin()
         do {
             try current()
@@ -137,8 +153,8 @@ public final class RemoteManagedServiceVerifierEvidence {
     }
 
     public func requireEnrollment(log: MembershipLog) throws {
-        guard !retired, poll == nil, let prospective else { throw RemoteVerifierGateError.staleConnection }
-        try gate.requireServiceReports(prospective.request, log: log,
+        guard !retired, poll == nil, let reviewedRequest else { throw RemoteVerifierGateError.staleConnection }
+        try gate.requireServiceReports(reviewedRequest, log: log,
             participants: roster.replicas.map(roster.verifierID) + members.map(RemoteVerifierID.member))
     }
 
@@ -160,7 +176,7 @@ public final class RemoteManagedServiceVerifierEvidence {
                   var lifetime = replicas.compactMap(\.authorizationMilliseconds).min() else { return }
             let actions = replicas.dropFirst().reduce(Set(first)) { $0.intersection($1.actions ?? []) }.sorted()
             guard !actions.isEmpty else { return }
-            if prospective != nil {
+            if reviewedRequest != nil {
                 // A later poll can shorten the lease reviewed for this unsigned request.
                 let start = snapshot.station.requestStartedAt
                 let end = start.addingReportingOverflow(lifetime)

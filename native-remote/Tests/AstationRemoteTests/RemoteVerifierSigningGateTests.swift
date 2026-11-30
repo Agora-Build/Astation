@@ -769,6 +769,44 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
     }
 
     @MainActor
+    func testGatedRenewalRequiresExistingServiceKeyAndStopsAtItsOriginalExpiry() throws {
+        let f = try VerifierFixture(), service = "svc-i-01234567890123456789012345"
+        let key = P256.Signing.PrivateKey().publicKey.x963Representation
+        let day: UInt64 = 86_400_000, expiry = f.clock.wallMs + 2 * day
+        try f.append(["action": "add", "member": ["device_id": service, "kind": "service", "roles": ["service"],
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(key)],
+            "scope": ["hosts": ["host"], "ops": ["message", "view"]], "expires_at": expiry]])
+        var wall = f.clock.wallMs + day
+        let roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])
+        let gate = try RemoteVerifierSigningGate(log: f.log, station: roster, wall: { wall }, now: { 100 })
+        let action = try f.log.serviceRenewalAction(deviceId: service, expiresAt: expiry + day, signedAt: wall)
+        let body = try f.log.draftEntry(signer: "manager", signedAt: wall, actionJson: action)
+        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: "manager")
+        let source = try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: f.log,
+            memberIDs: [service], renewalRequest: request)
+        let inventory = verifierInventory()
+        func observe(_ key: Data) throws {
+            let snapshot = try RemoteManagedServiceVerifierSnapshot.decode(JSONSerialization.data(withJSONObject: [
+                "origin": roster.origin, "roster_generation": 1, "account_id": f.log.accountId(),
+                "genesis_hash": f.log.genesisHash(), "head": ["seq": f.log.head().seq, "hash": f.log.head().hash],
+                "services": [["id": service, "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(key)]]],
+                "replicas": roster.replicas.map { ["id": $0, "connection_generation": 3, "authorization_ms_left": 500,
+                    "verifier": ["version": inventory.version, "actions": inventory.actions]] }]),
+                origin: roster.origin, genesis: f.log.genesisHash(), memberIDs: [service], startedAt: 100)
+            try source.receive(snapshot, for: source.begin())
+        }
+        XCTAssertThrowsError(try source.requireEnrollment(log: f.log))
+        try observe(P256.Signing.PrivateKey().publicKey.x963Representation)
+        XCTAssertThrowsError(try source.requireEnrollment(log: f.log))
+        try observe(key)
+        XCTAssertNoThrow(try source.requireEnrollment(log: f.log))
+        wall = expiry
+        XCTAssertThrowsError(try source.requireEnrollment(log: f.log)) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .expiredEnrolledService(service))
+        }
+    }
+
+    @MainActor
     func testManagedServiceSourcesCannotRepresentNativeMembersOrAnotherGateAnchor() throws {
         let f = try VerifierFixture()
         let roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])
