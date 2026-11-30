@@ -368,7 +368,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 guard confirm.runModal() == .alertFirstButtonReturn, active() else { return }
                 // The system authentication panel may temporarily own keyboard focus.
                 try await coordinator.acceptProcessReview(review, lines: lines, current: valid)
-                if current() { status.stringValue = "Process list saved for " + member + "." }
+                if current() {
+                    status.stringValue = "Process list saved for " + member + ". Choose Check Live Processes to see which hosts and processes have reported."
+                }
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()

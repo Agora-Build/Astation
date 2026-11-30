@@ -1972,13 +1972,29 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
             portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
         XCTAssertEqual(picker.titleOfSelectedItem, "Test bot · awaiting approval")
+        XCTAssertTrue(shows("Review saved for “Test bot”. Choose Approve on This Mac to sign it."))
         XCTAssertTrue(approve.isEnabled)
+        await h.relay.dropNextAppendReply()
+        approve.performClick(nil)
+        for _ in 0..<200 where !load.isEnabled { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(load.isEnabled)
+        let confirmations = h.ownerRequests.count
+        try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
+            portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
+        XCTAssertEqual(approve.title, "Continue Approval")
+        XCTAssertTrue(shows("This Mac signed the request for “Test bot”"))
+        let recorded = try await coordinator.serviceMembership()
+        try controller.presentRequests(records, membership: recorded, coordinator: coordinator,
+            portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
+        XCTAssertEqual(approve.title, "Continue Approval")
+        XCTAssertTrue(shows("The signed request for “Test bot” is on the account device list"))
         approve.performClick(nil)
         for _ in 0..<200 {
             if load.isEnabled { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertTrue(load.isEnabled, "Approval must complete")
+        XCTAssertEqual(h.ownerRequests.count, confirmations)
         XCTAssertEqual(picker.titleOfSelectedItem, "Test bot · provisioning", "Approval must not clear the integration selector")
         XCTAssertTrue(notice.stringValue.contains(retiredLabel), "Updating a selected integration preserves other Stations' notices")
         XCTAssertFalse(notice.isHidden)
@@ -3038,6 +3054,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let confirmations = h.ownerRequests.count
         coordinator = nil
         coordinator = try h.coordinator()
+        let committed = try await coordinator!.serviceMembership()
+        XCTAssertEqual(try coordinator!.serviceApprovalProgress(approval, membership: committed), .recorded)
         try await coordinator!.approveService(approval, portal: portal(transport), current: { true })
         XCTAssertNil(try coordinator!.pendingServiceApproval())
         XCTAssertEqual(h.ownerRequests.count, confirmations)
@@ -3127,11 +3145,18 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator(); _ = try await coordinator!.setup()
         let approval = try await service(coordinator!)
         try await coordinator!.prepareService(approval)
+        let initial = try await coordinator!.serviceMembership()
+        XCTAssertEqual(try coordinator!.serviceApprovalProgress(approval, membership: initial), .needsSignature)
         await h.relay.dropNextAppendReply()
         do { try await coordinator!.approveService(approval, portal: portal(transport), current: { true }); XCTFail("lost relay reply") }
         catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
         let first = await h.relay.appends.last, confirmations = h.ownerRequests.count
         coordinator = nil; coordinator = try h.coordinator()
+        let writesBeforeInspection = h.store.writes
+        XCTAssertEqual(try coordinator!.serviceApprovalProgress(approval, membership: initial), .signed)
+        XCTAssertEqual(h.store.writes, writesBeforeInspection)
+        let current = try await coordinator!.serviceMembership()
+        XCTAssertEqual(try coordinator!.serviceApprovalProgress(approval, membership: current), .recorded)
         XCTAssertThrowsError(try coordinator!.cancelUnsignedService(approval), "a signed retry must survive a new process")
         XCTAssertEqual(try coordinator!.pendingServiceApproval(), approval)
         try await coordinator!.approveService(approval, portal: portal(transport), current: { true })
@@ -3150,6 +3175,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await append(["action": "add_host", "host": ["host_id": "other-host", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]],
             harness: h, signer: "manager-b", identity: otherManager)
+        let changed = try await coordinator.serviceMembership()
+        XCTAssertEqual(try coordinator.serviceApprovalProgress(approval, membership: changed), .needsReview)
         try await coordinator.reviewServiceAgain(approval)
         XCTAssertNil(try coordinator.pendingServiceApproval())
         XCTAssertEqual((try checkpoint(h.store)["supersededServiceReviews"] as? [Data])?.count, 1)

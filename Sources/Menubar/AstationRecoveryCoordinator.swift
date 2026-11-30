@@ -779,6 +779,33 @@ final class AstationRecoveryCoordinator {
         return try saved.serviceApproval.map { try JSONDecoder().decode(RemoteServiceApproval.self, from: $0) }
     }
 
+    enum ServiceApprovalProgress { case needsSignature, signed, recorded, needsReview }
+
+    func serviceApprovalProgress(_ approval: RemoteServiceApproval, membership: MembershipLog) throws -> ServiceApprovalProgress {
+        guard try pendingServiceApproval() == approval, let bytes = saved.publication,
+              membership.accountId() == accountID, membership.genesisHash() == approval.genesisHash
+        else { throw RemoteRecoveryError.invalidCheckpoint }
+        // The live publisher owns the process-wide append slot. Only restore a
+        // snapshot for inspection after restart, without writing it back.
+        let stored = try publication ?? RemoteMembershipPublication(checkpoint: bytes, accountID: accountID,
+            genesisHash: approval.genesisHash, now: now(), persist: { _ in })
+        guard stored.operationContext == (try approval.checkpoint()) else { throw RemoteRecoveryError.invalidCheckpoint }
+        let review = try RemoteServiceReview(approval: approval)
+        guard !stored.requiresRefresh, membership.frozen() == nil else { return .needsReview }
+        if membership.head().hash != review.predecessor {
+            let recorded = try membership.entries().contains { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }
+            return recorded ? .recorded : .needsReview
+        }
+        guard stored.head.hash == review.predecessor else { return .needsReview }
+        if let request = try stored.outstanding() {
+            guard try signedObjectInfo(json: request.entryJson).bodyJcs == approval.bodyJSON else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            return .signed
+        }
+        return .needsSignature
+    }
+
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
         guard saved.hostBody == nil, saved.serviceRemoval == nil,
