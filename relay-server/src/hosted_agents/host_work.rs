@@ -3,7 +3,7 @@
 use super::{client::HostedConnection, invalid, lost, stale};
 use crate::station_integrations::{error, IntegrationState};
 use atem_client::session::{
-    host_work::{HostTarget, Request as WorkRequest},
+    host_work::{HostTarget, Request as WorkRequest, Resolution},
     messages::{Destination, Message as AgentMessage},
     new_id,
 };
@@ -47,6 +47,14 @@ pub(super) fn routes() -> Router<IntegrationState> {
             "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/reply",
             post(reply_query),
         )
+        .route(
+            "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/interrupt",
+            post(interrupt_task),
+        )
+        .route(
+            "/api/agent/v1/integrations/:id/hosts/:host/tasks/:task/resolve",
+            post(resolve_task),
+        )
         .layer(DefaultBodyLimit::max(262_144))
         .route(
             "/api/agent/v1/integrations/:id/hosts/:host/sessions/:session/marks",
@@ -86,6 +94,13 @@ struct Query {
     host: HostTarget,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resolve {
+    host: HostTarget,
+    resolution: Resolution,
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Profiles,
@@ -93,7 +108,8 @@ enum Operation {
     LaunchQuery,
     Publish,
     MessageQuery,
-    TaskQuery,
+    Task,
+    Interrupt,
 }
 
 // Auth #14 / Portal #25 confirmed these scopes. The separate build gate
@@ -103,7 +119,16 @@ impl Operation {
         match self {
             Self::Profiles | Self::Launch | Self::LaunchQuery => "agent.launch",
             Self::Publish | Self::MessageQuery => "agent.message",
-            Self::TaskQuery => "agent.notify",
+            Self::Task => "agent.notify",
+            Self::Interrupt => "agent.interrupt",
+        }
+    }
+
+    fn additional_scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::Task => &["agent.message", "agent.prompt"],
+            Self::Interrupt => &["agent.notify", "agent.message", "agent.prompt"],
+            _ => &[],
         }
     }
 }
@@ -162,7 +187,7 @@ async fn publish(
     .unwrap_or_else(|e| e)
 }
 
-macro_rules! query {
+macro_rules! request_by_id {
     ($handler:ident, $operation:ident, $request:ident, $field:ident) => {
         async fn $handler(
             State(state): State<IntegrationState>,
@@ -189,10 +214,29 @@ macro_rules! query {
         }
     };
 }
-query!(launch_query, LaunchQuery, LaunchQuery, request_id);
-query!(message_query, MessageQuery, MessageQuery, message_id);
-query!(work_query, TaskQuery, WorkQuery, task_id);
-query!(reply_query, TaskQuery, ReplyQuery, task_id);
+request_by_id!(launch_query, LaunchQuery, LaunchQuery, request_id);
+request_by_id!(message_query, MessageQuery, MessageQuery, message_id);
+request_by_id!(work_query, Task, WorkQuery, task_id);
+request_by_id!(reply_query, Task, ReplyQuery, task_id);
+request_by_id!(interrupt_task, Interrupt, WorkInterrupt, task_id);
+
+async fn resolve_task(
+    State(state): State<IntegrationState>,
+    Path((id, host, task_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(call): Json<Resolve>,
+) -> Response {
+    let request = WorkRequest::WorkResolve {
+        v: 1,
+        id: new_id(),
+        host: call.host,
+        task_id,
+        resolution: call.resolution,
+    };
+    execute(state.0, id, host, headers, Operation::Task, Some(request))
+        .await
+        .unwrap_or_else(|e| e)
+}
 
 async fn execute(
     state: Option<std::sync::Arc<crate::station_integrations::StationIntegrations>>,
@@ -216,10 +260,9 @@ async fn execute(
     let mut admission = runtime
         .admit(&integration, &headers, operation.scope())
         .await?;
-    if matches!(operation, Operation::TaskQuery) {
-        admission
-            .additional_operations
-            .extend(["agent.message", "agent.prompt"]);
+    let additional = operation.additional_scopes();
+    if !additional.is_empty() {
+        admission.additional_operations.extend_from_slice(additional);
         runtime.recheck(&admission).await?;
     }
     // An executable recipient additionally needs both token permissions. The
@@ -332,6 +375,17 @@ mod tests {
                 "tasks/11111111-1111-4111-8111-111111111111/reply",
                 json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1}}),
             ),
+            (
+                "POST",
+                "tasks/11111111-1111-4111-8111-111111111111/interrupt",
+                json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1}}),
+            ),
+            (
+                "POST",
+                "tasks/11111111-1111-4111-8111-111111111111/resolve",
+                json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1},
+                    "resolution":{"kind":"failed","detail":"Agent exited"}}),
+            ),
         ] {
             let response = router
                 .clone()
@@ -398,6 +452,7 @@ mod tests {
         assert_eq!(Operation::Launch.scope(), "agent.launch");
         assert_eq!(Operation::Profiles.scope(), "agent.launch");
         assert_eq!(Operation::Publish.scope(), "agent.message");
-        assert_eq!(Operation::TaskQuery.scope(), "agent.notify");
+        assert_eq!(Operation::Task.scope(), "agent.notify");
+        assert_eq!(Operation::Interrupt.scope(), "agent.interrupt");
     }
 }
