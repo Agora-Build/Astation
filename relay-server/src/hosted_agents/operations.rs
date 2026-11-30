@@ -587,7 +587,13 @@ pub(super) async fn event_socket(
             }
         }
     }
-    let _ = socket.close().await;
+    // Reading a peer close queues its reply. Closing the sink flushes that reply
+    // or initiates the handshake when Station ends the stream.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::SinkExt::close(&mut socket),
+    )
+    .await;
 }
 
 async fn send_event(socket: &mut WebSocket, message: Message) -> bool {
