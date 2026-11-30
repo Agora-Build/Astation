@@ -771,6 +771,7 @@ impl PolicyCheckpoint {
 pub(crate) struct PolicyStore(pub sqlx::PgPool);
 
 impl PolicyStore {
+    pub(crate) const ROUTE_POLICY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
     /// Global pacing across replicas; nudges carry no authority and cannot
     /// consume the Portal's per-Station quota faster than once per second.
     pub async fn claim_poll(&self, binding: &FeedBinding) -> Result<bool, ()> {
@@ -822,8 +823,22 @@ impl PolicyStore {
     pub(crate) async fn lock_before_route(
         db: &mut sqlx::PgConnection, binding: &FeedBinding,
     ) -> Result<PolicyCheckpoint, ()> {
-        Self::locked_binding(db, binding,
-            "SELECT checkpoint FROM station_integration_policy WHERE binding=$1 FOR SHARE").await
+        // Dropping a SQLx future leaves PostgreSQL executing the statement. Cap
+        // the SELECT on the backend too, preserving stricter caller deadlines.
+        let previous: Option<String> = sqlx::query_scalar(
+            "WITH prior AS MATERIALIZED (SELECT current_setting('statement_timeout') AS value)
+             SELECT value, set_config('statement_timeout', $1, true) FROM prior
+             WHERE value::interval = interval '0' OR value::interval > $1::interval",
+        )
+        .bind(format!("{}ms", Self::ROUTE_POLICY_WAIT.as_millis()))
+        .fetch_optional(&mut *db).await.map_err(|_| ())?;
+        let policy = Self::locked_binding(db, binding,
+            "SELECT checkpoint FROM station_integration_policy WHERE binding=$1 FOR SHARE").await?;
+        if let Some(previous) = previous {
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(previous).execute(db).await.map_err(|_| ())?;
+        }
+        Ok(policy)
     }
 
     async fn locked_binding(

@@ -89,6 +89,87 @@ async fn postgres_routed_host_waits_for_committed_policy_before_admission_and_de
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
+async fn postgres_route_policy_timeout_releases_the_waiting_backend() {
+    use tokio::time::{timeout, Duration};
+
+    // A single connection makes a still-blocked backend visible on the next checkout.
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 1).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    store.configure_delegated(ORIGIN, 1).await.unwrap();
+    attach_test_room_owner(&store, ORIGIN).await;
+    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    f.publish(&store).await;
+    let (binding, _) = super::admit(&store, &f, "same-host").await;
+    let portal = test_portal();
+    let writer_pool = db.reconnect(1).await;
+    let mut writer = writer_pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM station_integration_policy WHERE binding=$1 FOR UPDATE")
+        .bind(portal.storage_key().unwrap()).fetch_one(&mut *writer).await.unwrap();
+    for (statement_timeout, deadline) in [("0", Duration::from_secs(6)), ("125ms", Duration::from_secs(2))] {
+        sqlx::query("SELECT set_config('statement_timeout', $1, false)")
+            .bind(statement_timeout).execute(&db.pool).await.unwrap();
+        let reader: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&db.pool).await.unwrap();
+        let sent = timeout(deadline, store.with_host_route(&binding, || async { panic!("blocked delivery") }))
+            .await.expect("route exceeded the lock budget");
+        assert!(sent.is_none());
+        // SQLx may reuse or replace a connection after cancellation. In either
+        // case the pool must serve work and the original backend must release its locks.
+        timeout(Duration::from_secs(2), sqlx::query("SELECT 1").execute(&db.pool))
+            .await.expect("policy wait retained the only backend").unwrap();
+        let holds_locks: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND locktype <> 'virtualxid')",
+        ).bind(reader).fetch_one(&mut *writer).await.unwrap();
+        assert!(!holds_locks, "timed-out route retained transaction locks");
+    }
+    writer.rollback().await.unwrap();
+    assert!(store.with_host_route(&binding, || async {}).await.is_some());
+
+    for statement_timeout in ["0", "12s", "125ms"] {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(statement_timeout).execute(&mut *tx).await.unwrap();
+        PolicyStore::lock_before_route(&mut tx, &portal).await.unwrap();
+        let restored: String = sqlx::query_scalar("SHOW statement_timeout").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(restored, statement_timeout);
+        tx.commit().await.unwrap();
+    }
+    writer_pool.close().await;
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_builtin_route_requires_its_own_portal_binding() {
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 2).await;
+    let current = RecoveryStore::postgres(db.pool.clone());
+    current.configure_delegated(ORIGIN, 1).await.unwrap();
+    attach_test_room_owner(&current, ORIGIN).await;
+    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    f.publish(&current).await;
+    let (binding, _) = super::admit(&current, &f, "current").await;
+
+    let peer = RecoveryStore::postgres(db.pool.clone());
+    peer.configure_delegated(ORIGIN, 1).await.unwrap();
+    for portal in [None, Some("https://station.agora.build")] {
+        if let Some(origin) = portal {
+            let mut wrong = test_portal();
+            wrong.station_origin = origin.into();
+            peer.set_verifier_portal(&wrong).unwrap();
+        }
+        let challenge = HostChallenge::new("phone");
+        let signed = proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a").to_string();
+        let admission = peer.admit_host(&signed, challenge.nonce, "phone", "host-a", ConnRef::new("new", "peer")).await;
+        assert!(matches!(admission, Err(HostRouteError::Unavailable)));
+        assert!(peer.with_host_route(&binding, || async { panic!("unconfigured delivery") }).await.is_none());
+        assert!(peer.with_host_suspension(&binding, |reason| async move { reason }).await.is_none());
+    }
+    assert!(current.with_host_route(&binding, || async {}).await.is_some());
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
 async fn postgres_proved_relay_and_proxy_receive_only_confirmed_suspensions() {
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 5).await;
     let store = RecoveryStore::postgres(db.pool.clone());

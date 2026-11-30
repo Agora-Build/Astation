@@ -757,7 +757,7 @@ impl RecoveryStore {
         };
         let station = self.verifier_portal.get().filter(|s| &s.station_origin == origin)
             .ok_or_else(|| sqlx::Error::Protocol("missing built-in Station route policy".into()))?;
-        let policy = tokio::time::timeout(std::time::Duration::from_secs(3),
+        let policy = tokio::time::timeout(PolicyStore::ROUTE_POLICY_WAIT,
             PolicyStore::lock_before_route(db, station)).await
             .map_err(|_| sqlx::Error::Protocol("Station route policy wait timed out".into()))?
             .map_err(|_| sqlx::Error::Protocol("invalid Station route policy".into()))?;
