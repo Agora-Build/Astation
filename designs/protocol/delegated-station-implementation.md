@@ -735,11 +735,18 @@ authority generation. A refused resolution needs another scan and review; a
 lost response is recovered by queries, never an automatic resolution replay.
 Only the host's receipt settles the card. A late reply may instead move the task
 to awaiting_result, which is not success. Unknown task/message receipts continue
-polling so such a change is visible. Resolution remains disabled by default;
-production does not supply the opt-in used by isolated tests.
+polling so such a change is visible. To exercise both decisions in VII.A,
+start the provisioned Debug app with `ASTATION_OUTCOME_TEST_HOST` set to the
+disposable host's exact Atem ID and select `https://station-dev.agora.build`.
+The authenticated host must advertise both alerts and delegated work and grant
+the native member control. The Mac checks the selected Station, host and
+account generation again when the owner confirms. A Station or account switch
+requires a fresh review. Release builds keep outcome resolution disabled.
 
-Hosts advertising host.alerts are polled while the native channel is ready,
-independent of the Outcomes window. New outcomes and daily reminders use the
+The Mac lists outcomes on connect, reconnect and return to the foreground
+for hosts that advertise `host.alerts` and grant control. A foreground check
+shares any scan in progress. Periodic polling also runs while the native channel
+is ready, independent of the Outcomes window. New outcomes and daily reminders use the
 existing in-app notification preference. The reminder checkpoint is protected
 by the Data Protection Keychain, scoped to account/genesis/device and host trust
 generation, and committed before presentation. It retains identifiers and

@@ -93,6 +93,7 @@ public struct RemoteOutcomeReview: Equatable, Identifiable, Sendable {
     public let alert: RemoteOutcomeAlert
     public let id: UUID
     fileprivate let generation: UUID
+    fileprivate let authority: UUID
 }
 
 public struct RemoteMessageProgress: Decodable, Equatable, Identifiable, Sendable {
@@ -144,7 +145,7 @@ public final class RemoteHostWork {
     private var attachment: String?
     private var features: Set<String> = []
     private var hasControl = false
-    private let resolutionEnabled: Bool
+    private let resolutionAuthority: (RemoteWorkHost) -> UUID?
     private var alertScan: [RemoteOutcomeAlert] = []
     private var settledTasks: Set<String> = []
     private var lastAlertQuery: UInt64 = 0
@@ -158,13 +159,24 @@ public final class RemoteHostWork {
     private let clock: () -> UInt64
     private let makeID: () -> String
 
-    public init(load: () throws -> [RemoteLaunchRecord], save: @escaping ([RemoteLaunchRecord]) throws -> Void,
+    public convenience init(load: () throws -> [RemoteLaunchRecord], save: @escaping ([RemoteLaunchRecord]) throws -> Void,
                 clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
                 makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
                 resolutionEnabled: Bool = false,
                 send: @escaping (String) -> Bool) {
+        let authority = resolutionEnabled ? UUID() : nil
+        self.init(load: load, save: save, clock: clock, makeID: makeID, resolutionAuthority: { _ in authority }, send: send)
+    }
+
+    /// Return the current authority generation for this host, or nil to allow listing only.
+    /// A review captures the generation and must still match when the owner confirms.
+    public init(load: () throws -> [RemoteLaunchRecord], save: @escaping ([RemoteLaunchRecord]) throws -> Void,
+                clock: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+                makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
+                resolutionAuthority: @escaping (RemoteWorkHost) -> UUID?,
+                send: @escaping (String) -> Bool) {
         self.save = save; self.send = send; self.clock = clock; self.makeID = makeID
-        self.resolutionEnabled = resolutionEnabled
+        self.resolutionAuthority = resolutionAuthority
         do {
             let records = try load()
             guard records.count <= 4096, Set(records.map(\.requestID)).count == records.count,
@@ -205,17 +217,22 @@ public final class RemoteHostWork {
     public var canTrackTasks: Bool { canQueryReceipts && features.contains("host.work") }
     public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
     public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
-    public var canResolveOutcomes: Bool { canReviewOutcomes && resolutionEnabled && features.contains("host.delegated") }
+    private var currentResolutionAuthority: UUID? {
+        guard canReviewOutcomes, features.contains("host.delegated"), let host else { return nil }
+        return resolutionAuthority(host)
+    }
+    public var canResolveOutcomes: Bool { currentResolutionAuthority != nil }
     public func isCheckingOutcome(_ taskID: String) -> Bool {
         pending.values.contains { $0.identity == taskID && $0.op != "alert_list" && $0.op != "reply_query" }
     }
     public func canResolve(_ review: RemoteOutcomeReview) -> Bool {
-        canResolveOutcomes && alertsLoaded && review.generation == outcomeGeneration && alerts.contains(review.alert)
+        currentResolutionAuthority == review.authority && alertsLoaded && review.generation == outcomeGeneration && alerts.contains(review.alert)
             && !isCheckingOutcome(review.alert.task_id)
     }
     public func reviewOutcome(_ alert: RemoteOutcomeAlert) -> RemoteOutcomeReview? {
-        guard canResolveOutcomes, alertsLoaded, alerts.contains(alert), !isCheckingOutcome(alert.task_id) else { return nil }
-        return RemoteOutcomeReview(alert: alert, id: UUID(), generation: outcomeGeneration)
+        guard let authority = currentResolutionAuthority, alertsLoaded, alerts.contains(alert),
+              !isCheckingOutcome(alert.task_id) else { return nil }
+        return RemoteOutcomeReview(alert: alert, id: UUID(), generation: outcomeGeneration, authority: authority)
     }
     private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
