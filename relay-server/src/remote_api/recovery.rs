@@ -770,6 +770,19 @@ impl RecoveryStore {
         .await
     }
 
+    pub(super) async fn allows_outcome_delivery(
+        &self, db: &mut sqlx::PgConnection, owner: &str, account: &str, genesis: &str, room: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(origin) = self.delegated_origin.get() else { return Ok(false) };
+        if !crate::account_identity::built_in_station(origin) { return Ok(true); }
+        let Some(portal) = self.verifier_portal.get().filter(|p| p.station_origin == *origin)
+            else { return Ok(false) };
+        // The current room must be served, and this registration's owner
+        // must still be entitled to its list after any ownership transfer.
+        Ok(self.route_service(db, owner, account, genesis, room).await? == RouteService::Allowed
+            && verifier_reports::portal_allows(db, portal, owner, account, genesis).await?)
+    }
+
     pub fn disabled() -> Arc<Self> {
         Arc::new(Self {
             pool: None,

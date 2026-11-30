@@ -188,6 +188,12 @@ impl PushTransport for HttpPushTransport {
     }
 }
 
+pub(crate) struct PreparedPush<'a> {
+    token: &'a RegisteredPushToken,
+    notice: &'a PushNotice,
+    bearer: String,
+}
+
 pub struct PushDelivery {
     http: reqwest::Client,
     apns: Option<ApnsCredentials>,
@@ -437,26 +443,41 @@ impl PushDelivery {
         notice: &PushNotice,
         clock: impl Fn() -> i64 + Send + Sync,
     ) -> PushDeliveryResult {
-        let now = clock();
-        if !notice.valid() || !token.registration.valid() {
-            return PushDeliveryResult::Rejected;
+        match self.prepare(token, notice, clock()).await {
+            Ok(prepared) => self.deliver(prepared, clock()).await,
+            Err(result) => result,
         }
-        if !notice.addressed_to(&token.device_id) {
-            return PushDeliveryResult::Rejected;
+    }
+
+    pub(crate) async fn prepare<'a>(
+        &self,
+        token: &'a RegisteredPushToken,
+        notice: &'a PushNotice,
+        now: i64,
+    ) -> Result<PreparedPush<'a>, PushDeliveryResult> {
+        if !notice.valid() || !token.registration.valid() || !notice.addressed_to(&token.device_id) {
+            return Err(PushDeliveryResult::Rejected);
         }
         if notice.expiration() <= now {
-            return PushDeliveryResult::Expired;
+            return Err(PushDeliveryResult::Expired);
         }
         let bearer = match token.registration.platform {
-            PushPlatform::ApnsSandbox | PushPlatform::ApnsProduction => self.apns_bearer(now),
-            PushPlatform::Fcm => self.fcm_bearer(now).await,
+            PushPlatform::ApnsSandbox | PushPlatform::ApnsProduction => self.apns_bearer(now)?,
+            PushPlatform::Fcm => self.fcm_bearer(now).await?,
         };
-        let bearer = match bearer {
-            Ok(value) => value,
-            Err(result) => return result,
-        };
-        // OAuth refresh can cross the signed delivery deadline.
-        let now = clock();
+        Ok(PreparedPush {
+            token,
+            notice,
+            bearer,
+        })
+    }
+
+    pub(crate) async fn deliver(&self, prepared: PreparedPush<'_>, now: i64) -> PushDeliveryResult {
+        let PreparedPush {
+            token,
+            notice,
+            bearer,
+        } = prepared;
         if notice.expiration() <= now {
             return PushDeliveryResult::Expired;
         }
@@ -642,6 +663,8 @@ mod tests {
             },
         }
     }
+
+    mod outcome_dispatch;
 
     #[tokio::test]
     async fn fcm_oauth_signature_cache_refresh_and_delivery_use_the_injected_transport() {
