@@ -2151,7 +2151,13 @@ class AstationHubManager: ObservableObject {
         hostWorkClients[clientID]?.connected(host: nil, attachment: nil, features: [], control: false)
         let work = RemoteHostWork(load: { [hostWorkJournal] in
             try hostWorkJournal.load(account: context.account, device: context.device)
-        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, send: { [weak self] json in
+        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, resolutionAuthority: { [weak self] host in
+            guard let self, let current = self.sessionContext(for: clientID),
+                  current.account == host.account_id, current.device == host.atem_device_id,
+                  AccountServerEnvironment.permitsOutcomeTest(station: self.stationRelayUrl,
+                      configuredStation: self.configuredStationOrigin, host: host.atem_device_id) else { return nil }
+            return self.accountGeneration
+        }, send: { [weak self] json in
             guard let self, let current = self.sessionContext(for: clientID),
                   current.account == context.account, current.device == context.device else { return false }
             return self.r9Connections[clientID]?.sendHostWork(json) ?? false

@@ -4,6 +4,26 @@ import XCTest
 @testable import Menubar
 
 final class AccountAuthBoundaryTests: XCTestCase {
+    func testOutcomeResolutionOptInMatchesTheActiveDevStationAndExactHost() {
+        let dev = AccountServerEnvironment.development.stationURL
+        let prod = AccountServerEnvironment.production.stationURL
+        func permits(_ selected: String, _ configured: String, _ host: String, _ optIn: String?) -> Bool {
+            AccountServerEnvironment.permitsOutcomeTest(station: selected, configuredStation: configured,
+                                                        host: host, testHost: optIn)
+        }
+        #if DEBUG
+        XCTAssertTrue(permits(dev, dev, "host-a", "host-a"))
+        #else
+        XCTAssertFalse(permits(dev, dev, "host-a", "host-a"))
+        #endif
+        XCTAssertFalse(permits(dev, dev, "host-a", nil))
+        XCTAssertFalse(permits(dev, dev, "host-b", "host-a"))
+        XCTAssertFalse(permits(dev, dev, "", ""))
+        XCTAssertFalse(permits(prod, prod, "host-a", "host-a"))
+        XCTAssertFalse(permits(dev, prod, "host-a", "host-a"))
+        XCTAssertFalse(permits(prod, dev, "host-a", "host-a"))
+    }
+
     func testProvisionedProjectCacheIsDeviceLocalAndClearsOnlyItsOwnItem() throws {
         let storage = AccountKeychainDataStorage(service: "build.agora.astation.test-projects-\(UUID())", account: "linked-projects")
         let cache = PortalProjectCache(storage: storage)

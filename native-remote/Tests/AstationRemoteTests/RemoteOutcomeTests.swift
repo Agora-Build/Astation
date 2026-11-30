@@ -11,10 +11,12 @@ private final class OutcomeFixture {
     var failSend = false
     let enabled: Bool
     lazy var client = RemoteHostWork(load: { [] }, save: { _ in }, clock: { self.time },
-        resolutionEnabled: enabled, send: {
-            self.sent.append((try! JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any])["data"] as! [String: Any])
-            return !self.failSend
-        })
+        resolutionEnabled: enabled, send: send)
+
+    func send(_ json: String) -> Bool {
+        sent.append((try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any])["data"] as! [String: Any])
+        return !failSend
+    }
 
     init(enabled: Bool = true) { self.enabled = enabled }
     func connect(control: Bool = true, features: Set<String> = ["host.alerts", "host.delegated", "host.work"]) {
@@ -50,6 +52,30 @@ private final class OutcomeFixture {
 }
 
 final class RemoteOutcomeTests: XCTestCase {
+    @MainActor
+    func testChangingResolutionAuthorityRequiresFreshReviewOnTheSameAttachment() throws {
+        let f = OutcomeFixture()
+        var epoch: UUID? = UUID()
+        f.client = RemoteHostWork(load: { [] }, save: { _ in }, clock: { f.time }, resolutionAuthority: { host in
+            XCTAssertEqual(host, f.host)
+            return epoch
+        }, send: f.send)
+        f.connect()
+        XCTAssertTrue(f.page([f.alert()]))
+        let alert = try XCTUnwrap(f.client.alerts.first)
+        let old = try XCTUnwrap(f.client.reviewOutcome(alert))
+        let count = f.sent.count
+        epoch = nil
+        XCTAssertFalse(f.client.canResolveOutcomes)
+        XCTAssertFalse(f.client.resolve(old, failed: "Changed Station"))
+        epoch = UUID()
+        XCTAssertFalse(f.client.resolve(old, failed: "Returned to Station"))
+        XCTAssertEqual(f.sent.count, count)
+        let fresh = try XCTUnwrap(f.client.reviewOutcome(alert))
+        XCTAssertTrue(f.client.resolve(fresh, failed: "Operator confirmed failure"))
+        XCTAssertEqual(f.sent.last?["op"] as? String, "work_resolve")
+    }
+
     @MainActor
     func testRequiresAdvertisedAlertsAndCurrentControlAndResolutionGate() throws {
         let f = OutcomeFixture(enabled: false)

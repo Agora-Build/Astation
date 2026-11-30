@@ -18,4 +18,13 @@ enum AccountServerEnvironment: Int, CaseIterable {
     static func matching(portalURL: String, stationURL: String) -> Self? {
         allCases.first { $0.portalURL == portalURL && $0.stationURL == stationURL }
     }
+
+    static func permitsOutcomeTest(station: String, configuredStation: String, host: String,
+                                   testHost: String? = ProcessInfo.processInfo.environment["ASTATION_OUTCOME_TEST_HOST"]) -> Bool {
+        #if DEBUG
+        station == development.stationURL && configuredStation == station && !host.isEmpty && host == testHost
+        #else
+        false
+        #endif
+    }
 }
