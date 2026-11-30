@@ -2179,6 +2179,12 @@ class AstationHubManager: ObservableObject {
         return client.hasRegistrySnapshot && client.canReviewApprovals && client.features.contains("host.alerts")
     }
 
+    @MainActor func refreshHostOutcomeAlerts() {
+        for (id, work) in hostWorkClients where canReviewHostOutcomes(for: id) {
+            work.refreshAlerts()
+        }
+    }
+
     @MainActor private func updateHostWork(clientID: String) {
         let session = nativeSessionClients[clientID]
         guard let work = hostWorkClients[clientID] else {

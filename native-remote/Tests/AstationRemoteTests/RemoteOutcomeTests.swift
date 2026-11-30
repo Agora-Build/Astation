@@ -95,6 +95,26 @@ final class RemoteOutcomeTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshDuringPaginationFinishesTheExistingScanBeforeCheckingAgain() throws {
+        let f = OutcomeFixture()
+        f.connect()
+        let first = f.alert()
+        XCTAssertTrue(f.page([first], more: true))
+        let nextPage = try XCTUnwrap(f.sent.last)
+        XCTAssertEqual(nextPage["after"] as? String, first["alert_id"] as? String)
+        f.client.refreshAlerts()
+        XCTAssertEqual(f.sent.count, 2)
+        XCTAssertTrue(f.page([f.alert(2)], request: nextPage))
+        XCTAssertEqual(f.client.alerts.count, 2)
+        f.client.refreshAlerts()
+        XCTAssertEqual(f.sent.count, 3)
+        XCTAssertNil(f.sent.last?["after"])
+        XCTAssertEqual(f.client.alerts.count, 2)
+        XCTAssertTrue(f.page([]))
+        XCTAssertTrue(f.client.alerts.isEmpty)
+    }
+
+    @MainActor
     func testFullFourPageScanUsesSequenceNotWallTimeAndStopsAt256() {
         let f = OutcomeFixture(); f.connect()
         for page in 0..<4 {

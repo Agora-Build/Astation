@@ -315,6 +315,10 @@ class AstationApp: NSObject, NSApplicationDelegate {
         return address
     }
     
+    func applicationDidBecomeActive(_ notification: Notification) {
+        hubManager?.refreshHostOutcomeAlerts()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Log.info("Shutting down Astation...")
         hotkeyManager?.unregisterAll()

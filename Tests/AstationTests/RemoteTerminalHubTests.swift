@@ -176,6 +176,51 @@ final class TerminalHubFixture {
 
 @MainActor
 final class RemoteTerminalHubTests: XCTestCase {
+    func testForegroundRefreshesOutcomesOnlyOnCurrentControlSessions() async throws {
+        let f = try TerminalHubFixture()
+        try await f.start()
+        try await f.authenticate()
+        let session = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
+        let context = try XCTUnwrap(session.context)
+        let app = AstationApp()
+        app.hubManager = f.hub
+        let activation = Notification(name: NSApplication.didBecomeActiveNotification)
+
+        for permissions in [["view", "control"], ["view"]] {
+            session.channelMembershipRefreshed(context: context, reopenChannel: { _ in })
+            var welcome = AtemSessionMessage(op: "welcome")
+            welcome.revision = 9
+            welcome.account_id = context.account
+            welcome.atem_device_id = context.device
+            welcome.host_trust_gen = 1
+            welcome.client_kind = "native"
+            welcome.runtime_gen = f.generation.lowercased()
+            welcome.controller_session = UUID().uuidString.lowercased()
+            welcome.attachment_gen = UUID().uuidString.lowercased()
+            welcome.authorization_ms_left = 60_000
+            welcome.server_time = 1_760_500_000_000
+            welcome.features = ["host.alerts", "host.delegated"]
+            welcome.permissions = permissions
+            session.channelWelcomed(welcome, from: context.route)
+            var registry = AtemSessionMessage(op: "sessions")
+            registry.runtime_epoch = 1
+            registry.runtime_gen = welcome.runtime_gen
+            registry.seq = 1
+            registry.sessions = []
+            session.receive(registry, from: context.route)
+            XCTAssertTrue(session.hasRegistrySnapshot)
+            let canReview = permissions.contains("control")
+            XCTAssertEqual(f.hub.canReviewHostOutcomes(for: f.clientId), canReview)
+
+            var refreshed: [String] = []
+            f.hub.hostOutcomesDidChange = { id, _ in refreshed.append(id) }
+            app.applicationDidBecomeActive(activation)
+            XCTAssertEqual(refreshed, canReview ? [f.clientId] : [])
+            XCTAssertTrue(session.hasRegistrySnapshot)
+            f.hub.hostOutcomesDidChange = nil
+        }
+    }
+
     func testRelayOnlyRequiresEncryptedPolicyConfirmationAndNeverSendsPlaintext() async throws {
         let f = try TerminalHubFixture(relayOnly: true)
         try await f.start()

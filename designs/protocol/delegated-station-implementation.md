@@ -743,8 +743,10 @@ the native member control. The Mac checks the selected Station, host and
 account generation again when the owner confirms. A Station or account switch
 requires a fresh review. Release builds keep outcome resolution disabled.
 
-Hosts advertising host.alerts are polled while the native channel is ready,
-independent of the Outcomes window. New outcomes and daily reminders use the
+The Mac lists outcomes on connect, reconnect and return to the foreground
+for hosts that advertise `host.alerts` and grant control. A foreground check
+shares any scan in progress. Periodic polling also runs while the native channel
+is ready, independent of the Outcomes window. New outcomes and daily reminders use the
 existing in-app notification preference. The reminder checkpoint is protected
 by the Data Protection Keychain, scoped to account/genesis/device and host trust
 generation, and committed before presentation. It retains identifiers and
