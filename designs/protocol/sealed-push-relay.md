@@ -28,6 +28,11 @@ for the same identity are refused, retaining the original event. A resolution
 dominates delayed opens. Pending seen records remain bounded and survive
 restart, and a seen never changes an approval or a lease.
 
+An `outcome_unknown` hint uses the shared alert verifier. Its receipt names
+the account, genesis, host, trust generation, alert ID and recipient. Multiple
+recipients of one alert share its signed times. Each distinct alert has its own
+schedule. The relay persists the sealed envelope before acknowledging the host.
+
 ## Delivery boundary
 
 Provider payloads carry one original signed recipient envelope and generic

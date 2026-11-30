@@ -3,7 +3,7 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        Hint, Identity, Refusal, RelayLedger, Seen, Verdict, Verifier, CLIENT_SKEW_MS,
+        AlertHint, Hint, Identity, Refusal, RelayLedger, Seen, Verdict, Verifier, CLIENT_SKEW_MS,
         MAX_PENDING_SEENS, PENDING_SEEN_MS,
     },
     SignedObject,
@@ -116,8 +116,17 @@ impl PushState {
         let (identity, refusal) = if ingress.seen {
             (Seen::verify(object, log).map_err(|_| ())?.identity(), None)
         } else {
-            match Hint::verify_reporting(object, log, now, Verifier::Relay) {
-                Ok(hint) => (hint.identity(), None),
+            // Approval hints omit kind. The shared alert reader validates the
+            // kind and its signed fields before the relay can acknowledge it.
+            let verified = if object.body().get("kind").is_some() {
+                AlertHint::verify_reporting(object, log, now, Verifier::Relay)
+                    .map(|hint| hint.identity())
+            } else {
+                Hint::verify_reporting(object, log, now, Verifier::Relay)
+                    .map(|hint| hint.identity())
+            };
+            match verified {
+                Ok(id) => (id, None),
                 Err((reason, Some(id))) => (*id, Some(reason)),
                 Err(_) => return Err(()),
             }
@@ -168,7 +177,12 @@ impl PushState {
 
     fn times_match(&self, identity: &Identity, object: &SignedObject) -> bool {
         self.events.iter().filter(|e| e.accepted).all(|event| {
-            let same = Identity::from_ack(&event.ack).is_ok_and(|old| old.key() == identity.key());
+            let same = Identity::from_ack(&event.ack).is_ok_and(|old| match identity {
+                Identity::Alert { key, .. } => {
+                    matches!(old, Identity::Alert { key: prior, .. } if &prior == key)
+                }
+                _ => old.key() == identity.key(),
+            });
             !same
                 || (event.object["body"]["created_at"] == object.body()["created_at"]
                     && (event.object["body"].get("expires_at").is_none()
