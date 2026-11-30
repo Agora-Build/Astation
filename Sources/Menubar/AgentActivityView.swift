@@ -214,6 +214,9 @@ private struct AgentReceiptLookupView: View {
     let reconnect: () -> Void
     @State private var receiptID = ""
     @State private var trackMessage = true
+    @State private var requestedReplyID: String?
+
+    private var enteredID: String { receiptID.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -227,15 +230,23 @@ private struct AgentReceiptLookupView: View {
                 TextField(trackMessage ? "Message ID" : "Task ID", text: $receiptID)
                     .textFieldStyle(.roundedBorder)
                 Button("Track") {
-                    let id = receiptID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trackMessage { work.track(messageID: id) }
-                    else { work.track(taskID: id) }
-                }.disabled(receiptID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if trackMessage { work.track(messageID: enteredID) }
+                    else { work.track(taskID: enteredID) }
+                }.disabled(enteredID.isEmpty
                     || !(trackMessage ? work.canTrackMessages : work.canTrackTasks))
+                if !trackMessage && work.canReadReply {
+                    Button("Read Reply") {
+                        requestedReplyID = enteredID
+                        work.readReply(taskID: enteredID)
+                    }
+                    .disabled(enteredID.isEmpty || work.replyLookup?.state == .reading)
+                }
             }
+            if !trackMessage, let lookup = work.replyLookup, lookup.taskID == requestedReplyID,
+               lookup.taskID == enteredID { replyView(lookup.state) }
             if let status = work.trackingStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
             if work.needsReconnect { Button("Reconnect to Check", action: reconnect) }
-            if !work.canTrackMessages && !work.canTrackTasks && !work.needsReconnect {
+            if !work.canTrackMessages && !work.canTrackTasks && !work.canReadReply && !work.needsReconnect {
                 Text("Message and task receipt lookup is unavailable on this connection.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -264,6 +275,35 @@ private struct AgentReceiptLookupView: View {
                 }
                 .textSelection(.enabled)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func replyView(_ state: RemoteReplyLookup.State) -> some View {
+        switch state {
+        case .reading: ProgressView("Reading reply...").controlSize(.small)
+        case .failed(let detail): Text(detail).font(.callout)
+        case .answered(nil): Text("The host has no reply for this task yet.").font(.callout)
+        case .answered(let reply?):
+            VStack(alignment: .leading, spacing: 4) {
+                switch reply.state {
+                case .publishing: Text("The host is publishing the reply.").font(.callout)
+                case .refused: Text("The host refused the reply. Check the task receipt for the reason.").font(.callout)
+                case .submitted: Text("Agent Reply").font(.subheadline.weight(.semibold))
+                }
+                if reply.dropped {
+                    Text("The host no longer retains the reply content.").font(.caption)
+                } else {
+                    if !reply.text.isEmpty { Text(verbatim: reply.text) }
+                    ForEach(reply.context.indices, id: \.self) { index in
+                        let snapshot = reply.context[index]
+                        DisclosureGroup("\(snapshot.kind.capitalized) \(snapshot.id) (version \(snapshot.version))") {
+                            Text(verbatim: snapshot.text)
+                        }
+                    }
+                }
+            }
+            .textSelection(.enabled)
         }
     }
 
