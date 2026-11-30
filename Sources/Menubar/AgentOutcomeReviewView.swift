@@ -52,7 +52,8 @@ private struct HostOutcomeConnectionView: View {
             VStack(alignment: .leading) {
                 if let work {
                     if work.canReviewOutcomes {
-                        AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
+                        AgentOutcomeListView(work: work, revision: hub.hostWorkRevision,
+                                             notificationAlertID: notification?.alert.alertId)
                     } else {
                         Text("Reconnect with control permission to review this host's outcomes.")
                             .foregroundStyle(.secondary)
@@ -77,26 +78,32 @@ private struct HostOutcomeConnectionView: View {
 struct AgentOutcomeListView: View {
     let work: RemoteHostWork
     let revision: UInt64
+    var notificationAlertID: String? = nil
+    @State private var showingAll = false
     @State private var review: RemoteOutcomeReview?
 
     var body: some View {
         let _ = revision
+        let selectedID = showingAll ? nil : notificationAlertID
+        let alerts = selectedID.map { id in work.alerts.filter { $0.id == id } } ?? work.alerts
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Unknown Outcomes", systemImage: "exclamationmark.triangle")
+                Label(selectedID == nil ? "Unknown Outcomes" : "Task Outcome", systemImage: "exclamationmark.triangle")
                     .font(.headline)
                 Spacer()
                 Button("Refresh") { work.refreshAlerts() }
                     .disabled(!work.canReviewOutcomes || work.loadingAlerts)
             }
-            Text("These tasks may have run. Review the host before recording an outcome.")
-                .font(.caption).foregroundStyle(.secondary)
+            if selectedID == nil || !alerts.isEmpty {
+                Text("These tasks may have run. Review the host before recording an outcome.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if work.loadingAlerts { ProgressView("Checking host outcomes...").controlSize(.small) }
             if let status = work.alertStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if work.alerts.count >= 32 {
-                Text("\(work.alerts.count) tasks need review on this host.").font(.callout.weight(.semibold))
+            if alerts.count >= 32 {
+                Text("\(alerts.count) tasks need review on this host.").font(.callout.weight(.semibold))
             }
-            ForEach(work.alerts) { alert in
+            ForEach(alerts) { alert in
                 VStack(alignment: .leading, spacing: 6) {
                     Label(alert.reason, systemImage: "questionmark.circle")
                         .font(.callout.weight(.medium))
@@ -111,12 +118,17 @@ struct AgentOutcomeListView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            if work.alertsLoaded && !work.loadingAlerts && work.alerts.isEmpty && work.alertStatus == nil {
-                Text("No unresolved outcomes reported by this host.").foregroundStyle(.secondary)
+            if work.alertsLoaded && !work.loadingAlerts && alerts.isEmpty && work.alertStatus == nil {
+                Text(selectedID == nil ? "No unresolved outcomes reported by this host."
+                                       : "This outcome is no longer pending on the host.")
+                    .foregroundStyle(.secondary)
             }
-            if !work.alerts.isEmpty && !work.canResolveOutcomes {
+            if !alerts.isEmpty && !work.canResolveOutcomes {
                 Text("Outcome resolution is not enabled on this connection.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if selectedID != nil && work.alertsLoaded && work.alerts.count > alerts.count {
+                Button("Show All Host Outcomes") { showingAll = true }
             }
         }
         .sheet(item: $review) { review in
