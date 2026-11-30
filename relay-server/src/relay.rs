@@ -60,6 +60,10 @@ const CODE_CHARS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 /// At 100k connections, 60s pings produce ~1700 tiny frames/sec (~10KB/s total) — negligible.
 const WS_PING_INTERVAL_SECS: u64 = 60;
 
+// Atem retires an unanswered route proof after 35s, then waits 30s before
+// answering a new challenge on the same owner-present relay connection.
+const HOST_ROUTE_RETRY_DELAY: Duration = Duration::from_secs(65);
+
 /// An Astation must answer the relay-auth challenge within this window.
 pub(crate) const RELAY_AUTH_TIMEOUT_SECS: u64 = 10;
 
@@ -2863,7 +2867,9 @@ async fn handle_ws(
     if let Some(challenge) = &host_challenge {
         local.send(&connection_id, challenge.to_json().to_string());
     }
-    let host_deadline = Instant::now() + hub.auth_timeout();
+    let mut host_deadline = Instant::now() + hub.auth_timeout();
+    let mut host_retry_at = None;
+    let mut retry_nonce = None;
     let owner_present = if host_challenge.is_some() {
         matches!(hub.room(&code).await, Ok(Some(room)) if room.owner.is_some())
     } else {
@@ -2988,7 +2994,27 @@ async fn handle_ws(
                     }
                 }
             }
-            next = tokio::time::timeout(wait, ws_stream.next()) => next,
+            next = tokio::time::timeout(wait, async {
+                if let Some(retry_at) = host_retry_at {
+                    tokio::select! {
+                        biased;
+                        _ = tokio::time::sleep_until(retry_at) => {
+                            let challenge = atem_client::host_route::HostChallenge::new(&code);
+                            let frame = challenge.to_json();
+                            if !local.send_required(&connection_id, frame.to_string()) {
+                                flush_writer = true;
+                                return None;
+                            }
+                            retry_nonce = Some(frame["nonce"].clone());
+                            host_challenge = Some(challenge);
+                            host_deadline = Instant::now() + hub.auth_timeout();
+                            host_retry_at = None;
+                        }
+                        frame = ws_stream.next() => return frame,
+                    }
+                }
+                ws_stream.next().await
+            }) => next,
         };
         let msg_result = match next {
             Ok(Some(msg)) => msg,
@@ -3019,16 +3045,41 @@ async fn handle_ws(
                         );
                         break;
                     }
-                    let is_route = serde_json::from_str::<serde_json::Value>(&text)
+                    let route = serde_json::from_str::<serde_json::Value>(&text)
                         .ok()
-                        .is_some_and(|value| value["type"] == "relay" && value["op"] == "host_route");
-                    if is_route {
+                        .filter(|value| value["type"] == "relay" && value["op"] == "host_route");
+                    if let Some(route) = route {
+                        // A delayed response to a retired challenge must not consume the
+                        // replacement. Admission still verifies the entire signed proof.
+                        if retry_nonce.as_ref().is_some_and(|nonce| {
+                            route.pointer("/proof/body/nonce") != Some(nonce)
+                        }) {
+                            continue;
+                        }
                         let Some(challenge) = host_challenge.take() else {
                             // A challenge is single use; duplicate proofs cannot re-acquire a route.
                             continue;
                         };
+                        if retry_nonce.take().is_some() {
+                            // During backoff the room owner may have left or another
+                            // socket may have replaced this host on a different replica.
+                            match tokio::time::timeout(IDENTITY_STORE_TIMEOUT, hub.room(&code)).await {
+                                Ok(Ok(Some(room))) if room.owner.is_some()
+                                    && room.atems.get(&atem_id) == Some(&hub.me(&connection_id)) => {}
+                                Ok(Err(_)) | Err(_) => {
+                                    host_retry_at = Some(Instant::now() + HOST_ROUTE_RETRY_DELAY);
+                                    continue;
+                                }
+                                _ => {
+                                    local.close_with(&connection_id, CLOSE_TRY_AGAIN, "host route changed");
+                                    flush_writer = true;
+                                    break;
+                                }
+                            }
+                        }
                         if Instant::now() >= host_deadline {
                             if carrier_a {
+                                host_retry_at = Some(Instant::now() + HOST_ROUTE_RETRY_DELAY);
                                 continue;
                             } else {
                                 break;
@@ -3104,6 +3155,8 @@ async fn handle_ws(
                                     flush_writer = true;
                                     break;
                                 }
+                                tracing::debug!(connection = %connection_id, "Deferring host route proof while admission is unavailable");
+                                host_retry_at = Some(Instant::now() + HOST_ROUTE_RETRY_DELAY);
                             }
                         }
                         continue;

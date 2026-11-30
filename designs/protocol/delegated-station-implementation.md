@@ -777,6 +777,23 @@ The ordinary retry path persists its backoff and clears the marker only after
 settlement commits. No redirect is followed. Refused report IDs are retained
 for operator diagnostics rather than retried under a new ID.
 
+## Retrying relay host route admission
+
+When a host answers its relay challenge on an owner-present connection and
+Station storage is temporarily unavailable, the native channel can continue
+pairing and reconciling. Station waits 65 seconds before sending a fresh
+challenge on that socket. Atem's agreed window allows 35 seconds for the
+previous verdict and another 30 seconds before the next proof. The replacement
+has its own nonce and the ordinary proof deadline. Station checks that the host
+connection is still current and verifies the new proof before delivering heads.
+Replies for older challenges cannot consume the replacement. A suspended host
+receives its suspension response, and an ownerless connection must prove its
+route within the original deadline.
+
+This requires a host build that accepts the second challenge after native
+authentication. Atem 0.8.6 and the original VII.A test binary answer one
+challenge per relay connection. [Atem and Station agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7273981239)
+
 ## Local/LAN Station Proxy
 
 The local `:8080` and paired LAN connections remain owner-present transports.
