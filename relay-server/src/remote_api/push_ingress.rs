@@ -3,7 +3,7 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        AlertHint, Hint, Identity, Refusal, RelayLedger, Seen, Verdict, Verifier, CLIENT_SKEW_MS,
+        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS,
         MAX_PENDING_SEENS, PENDING_SEEN_MS,
     },
     SignedObject,
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{push_ack, recovery::RecoveryStore};
+use crate::push_delivery::PushNotice;
 
 const MAX_EVENTS: usize = 2048;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -116,17 +117,8 @@ impl PushState {
         let (identity, refusal) = if ingress.seen {
             (Seen::verify(object, log).map_err(|_| ())?.identity(), None)
         } else {
-            // Approval hints omit kind. The shared alert reader validates the
-            // kind and its signed fields before the relay can acknowledge it.
-            let verified = if object.body().get("kind").is_some() {
-                AlertHint::verify_reporting(object, log, now, Verifier::Relay)
-                    .map(|hint| hint.identity())
-            } else {
-                Hint::verify_reporting(object, log, now, Verifier::Relay)
-                    .map(|hint| hint.identity())
-            };
-            match verified {
-                Ok(id) => (id, None),
+            match PushNotice::verify_reporting(object, log, now) {
+                Ok(notice) => (notice.identity(), None),
                 Err((reason, Some(id))) => (*id, Some(reason)),
                 Err(_) => return Err(()),
             }

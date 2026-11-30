@@ -35,11 +35,12 @@ schedule. The relay persists the sealed envelope before acknowledging the host.
 
 ## Delivery boundary
 
-Provider payloads carry one original signed recipient envelope and generic
-notification text. The relay never decrypts tool/summary. Enforce the complete
-APNs/FCM payload budget, including provider wrappers, and use the approval ID
-as the collapse ID/tag. Notification taps obtain current actionable state
-from the authenticated r9 channel.
+Provider payloads carry the original signed envelope and generic notification
+text. An open approval or outcome alert can go only to its signed recipient.
+The APNs collapse ID and FCM notification tag use the approval ID for approvals
+and the alert ID for unknown outcomes. Outcome details stay encrypted. Both
+adapters enforce the complete provider payload budget and the delivery guard.
+On a tap, Astation reads current state from the authenticated host channel.
 
 Stage claims and outcomes must be durable and generation-fenced. Recheck the
 current host, recipient control role, encryption key, unresolved/unseen state,

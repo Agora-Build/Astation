@@ -108,7 +108,7 @@ impl Fixture {
         )
         .unwrap()
     }
-    fn alert(&self, alert_id: &str, created: u64, recipient: &str) -> SignedObject {
+    pub(crate) fn alert(&self, alert_id: &str, created: u64, recipient: &str) -> SignedObject {
         let key = AlertKey::new(&self.log, "host-a", 1, alert_id);
         push::alert_hint(
             &self.keys,
@@ -151,19 +151,6 @@ impl Fixture {
             host: "host-a".into(),
             connection: "accepted-socket".into(),
         }
-    }
-    pub fn verified(&self, resolved: bool) -> Hint {
-        Hint::verify(
-            &if resolved {
-                self.resolved()
-            } else {
-                self.open()
-            },
-            &self.log,
-            self.created,
-            Verifier::Client,
-        )
-        .unwrap()
     }
     pub async fn publish(&self, store: &RecoveryStore) {
         self.publish_for(store, "alice").await;
