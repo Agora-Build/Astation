@@ -1698,7 +1698,8 @@ extension AstationRecoveryCoordinator {
 
     /// One unsigned approval owns these channel generations until its key is used.
     /// An exact retry of a previously signed append never invokes this check.
-    func serviceHostVerifier(for approval: RemoteServiceApproval, current: @escaping () -> Bool,
+    func serviceHostVerifier(for approval: RemoteServiceApproval, builtInPortal: PortalIntegrationHTTP? = nil,
+        current: @escaping () -> Bool,
         channels: @escaping (RemoteVerifierSigningGate, VerifierRequirement) -> [String: Set<UUID>]
     ) throws -> (MembershipLog) throws -> Void {
         let requirement = try membershipRequiredVersion(bodyJson: approval.bodyJSON)
@@ -1715,7 +1716,7 @@ extension AstationRecoveryCoordinator {
             let gate = try checked?.gate ?? RemoteVerifierSigningGate(log: log, station: roster,
                 wall: { self.now().wallMs }, now: self.verifierTime)
             try gate.requireMembership(log)
-            try gate.requireUnexpiredEnrolledServices()
+            if builtInPortal == nil { try gate.requireUnexpiredEnrolledServices() }
             let live = channels(gate, requirement)
             let missing = gate.enrolledHostIDs.filter { live[$0]?.isEmpty != false }
             guard missing.isEmpty else { throw RemoteVerifierGateError.unconfirmedHosts(missing) }
@@ -1768,8 +1769,10 @@ extension AstationRecoveryCoordinator {
         transport: @escaping (String, @escaping @MainActor @Sendable () -> Bool) throws -> any EnrollmentTransport,
         verifierCurrent: @escaping @MainActor @Sendable () -> Bool, current: @escaping () -> Bool
     ) async throws -> (record: PortalIntegrationRecord, membership: MembershipLog) {
-        let hosts = try serviceHostVerifier(for: approval, current: verifierCurrent, channels: channels)
-        let station = serviceStationVerifier(for: approval, current: verifierCurrent) { active in
+        let builtInPortal = portal.confirmsBuiltInOrigin(for: approval) ? portal : nil
+        let hosts = try serviceHostVerifier(for: approval, builtInPortal: builtInPortal,
+            current: verifierCurrent, channels: channels)
+        let station = serviceStationVerifier(for: approval, builtInPortal: builtInPortal, current: verifierCurrent) { active in
             try transport(approval.stationOrigin, active)
         }
         let others = serviceAdditionalStationVerifier(for: approval, current: verifierCurrent) { try transport($0, $1) }
@@ -1794,7 +1797,8 @@ extension AstationRecoveryCoordinator {
         }, confirmationClock: { RemoteVerifierSigningGate.evidenceTimeMilliseconds() }, current: current)
     }
 
-    func serviceStationVerifier(for approval: RemoteServiceApproval, current: @escaping @MainActor @Sendable () -> Bool,
+    func serviceStationVerifier(for approval: RemoteServiceApproval, builtInPortal: PortalIntegrationHTTP? = nil,
+        current: @escaping @MainActor @Sendable () -> Bool,
         transport: @escaping (@escaping @MainActor @Sendable () -> Bool) throws -> any RemoteManagedServiceVerifierTransport
     ) -> (MembershipLog) async throws -> ((MembershipLog) throws -> Void) {
         var sources: [RemoteManagedServiceVerifierEvidence] = []
@@ -1832,7 +1836,8 @@ extension AstationRecoveryCoordinator {
             let carrier = try transport(current)
             var generations: [UInt64]?
             for source in sources {
-                let reported = try await source.refreshEnrollment(using: carrier) { try checkContext(log) }
+                let reported = try await source.refreshEnrollment(using: carrier,
+                    custody: builtInPortal.map { (approval, $0) }) { try checkContext(log) }
                 guard generations == nil || generations == reported else { throw RemoteVerifierGateError.staleConnection }
                 generations = reported
             }
