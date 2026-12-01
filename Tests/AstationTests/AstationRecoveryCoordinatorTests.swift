@@ -3148,6 +3148,52 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(remote?.member(deviceId: "service-test")?.roles, ["service"])
     }
 
+    func testIndependentSDKKeyRechecksOwnerPolicyAndRecoversItsPortalApproval() async throws {
+        let h = RecoveryCoordinatorHarness(), server = ServiceApprovalPortal(), portal = try portal(server)
+        await server.setScopes(["agent.view"])
+        var pauseDuringConfirmation = true
+        var confirmations = 0
+        h.serviceOwnerConfirmation = { _, _ in
+            confirmations += 1
+            if pauseDuringConfirmation { await server.setState("paused") }
+            return true
+        }
+        var manager: AstationRecoveryCoordinator? = try h.coordinator()
+        _ = try await manager!.setup()
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(await h.relay.hostPublicKey())]]], harness: h)
+        let log = try await manager!.serviceMembership()
+        let rows = try await portal.owned(stationOrigin: manager!.relayURL)
+        let record = try XCTUnwrap(rows.first)
+        let raw = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let key = try recoveryTestJSON(["alg": "ed25519", "pub": recoveryTestBase64(raw)])
+        let change = try RemoteServiceApproval(sdkPublicKeyJSON: key, record: record, issuer: portal.configuration.issuer,
+            ownerAccount: portal.ownerAccount, hosts: ["host-a"], sessions: nil, projects: nil, log: log,
+            managerID: manager!.managerID, now: AstationRecoveryCoordinator.clock())
+        try await manager!.prepareService(change)
+        do {
+            try await manager!.approveService(change, portal: portal, current: { true })
+            XCTFail("Policy changed during confirmation")
+        } catch AccountLoginError.changed {}
+        let refused = await h.relay.log
+        XCTAssertEqual(refused?.head(), log.head())
+        pauseDuringConfirmation = false
+        await server.setState("awaiting_approval")
+        await server.dropNextReply()
+        do {
+            try await manager!.approveService(change, portal: portal, current: { true })
+            XCTFail("Portal reply should be lost")
+        } catch AccountLoginError.unavailable {}
+        manager = nil
+        manager = try h.coordinator()
+        let result = try await manager!.approveService(change, portal: portal, current: { true })
+        XCTAssertEqual(result.membership.member(deviceId: "svc-" + record.id)?.authKey, PublicKeyData(alg: .ed25519, raw: raw))
+        XCTAssertEqual(result.record.r9Svc, change.fingerprint)
+        XCTAssertEqual(confirmations, 2)
+        let posts = await server.count()
+        XCTAssertEqual(posts, 1)
+    }
+
     func testServiceApprovalAccountChangeDuringConfirmationSendsNoEntryOrPortalRequest() async throws {
         let h = RecoveryCoordinatorHarness(), transport = ServiceApprovalPortal()
         let coordinator = try h.coordinator(); _ = try await coordinator.setup()

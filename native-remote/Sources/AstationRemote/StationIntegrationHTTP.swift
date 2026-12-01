@@ -4,12 +4,16 @@ import Foundation
 public enum StationIntegrationError: Error, LocalizedError {
     case hostSelectionRequired
     case invalidSessionRestriction
+    case invalidSDKKey
+    case sdkKeyInUse
     case hostWorkNotEnabled
     case renewalTooSoon(Date?)
     case hostUpgradeRequired
 
     public var errorDescription: String? {
         switch self {
+        case .invalidSDKKey: return "Enter the SDK's R9 public signing key as JSON with alg and pub."
+        case .sdkKeyInUse: return "This key already belongs to an account member. Use a dedicated service key for this integration."
         case .invalidSessionRestriction: return "Enter the session IDs to keep. They must narrow the integration's current access."
         case .renewalTooSoon(let date):
             if let date { return "This service can be renewed on or after \(date.formatted())." }
@@ -111,6 +115,11 @@ public struct StationIntegrationHTTP: Sendable {
 }
 
 extension PortalIntegrationRecord {
+    public var acceptsSDKViewKey: Bool {
+        role == "owner" && state == "awaiting_approval" && scopes == ["agent.view"]
+            && stationRemoved != true && pendingHostRevocation != true && r9Svc == nil
+    }
+
     var renewableService: Bool {
         role == "owner" && stationRemoved != true && pendingHostRevocation != true && r9Svc != nil &&
             ["provisioning", "waiting_for_host", "ready"].contains(state)

@@ -349,6 +349,50 @@ final class RemoteMembershipPublicationTests: XCTestCase {
     }
 
     @MainActor
+    func testIndependentSDKEnrollmentRetainsTheHoldersKeyAndOnlyGrantsView() throws {
+        let f = try PublicationFixture()
+        try f.prepare()
+        _ = try f.publication.sign(provider: f.keys, keyID: "manager-a")
+        _ = try f.publication.relayStored(now: f.clock)
+        let log = try f.publication.committedLog()
+        let source = try serviceApproval(f), record = try integrationRecord(source, scopes: ["agent.view"])
+        let holder = Curve25519.Signing.PrivateKey(), raw = holder.publicKey.rawRepresentation
+        let publicJSON = try json(["alg": "ed25519", "pub": b64u(raw)])
+        let sessions = ["ses-aaaaaaaaaaaa"]
+        func review(_ key: String, record: PortalIntegrationRecord = record, hosts: [String] = ["host-a"]) throws -> RemoteServiceApproval {
+            try RemoteServiceApproval(sdkPublicKeyJSON: key, record: record, issuer: source.issuer,
+                ownerAccount: source.ownerAccount, hosts: hosts, sessions: sessions, projects: nil,
+                log: log, managerID: "manager-a", now: f.clock)
+        }
+        let optedIn = try review(publicJSON)
+        XCTAssertEqual(optedIn.fingerprint, try serviceKeyFingerprint(authKey: PublicKeyData(alg: .ed25519, raw: raw)))
+        let p256 = P256.Signing.PrivateKey().publicKey.x963Representation
+        XCTAssertEqual(try review(json(["alg": "p256", "pub": b64u(p256)])).fingerprint,
+            try serviceKeyFingerprint(authKey: PublicKeyData(alg: .p256, raw: p256)))
+        XCTAssertThrowsError(try review(json(["alg": "ed25519", "pub": b64u(f.keys.key.publicKey.rawRepresentation)])))
+        XCTAssertThrowsError(try review(publicJSON, record: integrationRecord(source, scopes: ["agent.view", "agent.prompt"])))
+        XCTAssertThrowsError(try review(publicJSON, hosts: ["unlisted"]))
+        for bad in [
+            try json(["alg": "ed25519", "pub": b64u(raw), "d": "private"]),
+            try json(["alg": "x25519", "pub": b64u(raw)]),
+            try json(["alg": "p256", "pub": b64u(Data(repeating: 0, count: 65))]),
+            #"{"alg":"ed25519","pub":"","pub":"duplicate"}"#,
+            "{}"
+        ] { XCTAssertThrowsError(try review(bad)) }
+        _ = try optedIn.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
+        let recovered = try f.restore()
+        let restored = try JSONDecoder().decode(RemoteServiceApproval.self, from: XCTUnwrap(recovered.operationContext))
+        XCTAssertEqual(restored, optedIn)
+        _ = try restored.sign(publication: recovered, provider: f.keys, managerID: "manager-a",
+            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true })
+        _ = try recovered.relayStored(now: f.clock)
+        let committed = try recovered.committedLog()
+        let grant = try XCTUnwrap(committed.serviceGrant(deviceId: "svc-" + record.id))
+        XCTAssertEqual(committed.member(deviceId: "svc-" + record.id)?.authKey, PublicKeyData(alg: .ed25519, raw: raw))
+        XCTAssertEqual(grant.scope, ServiceScopeInfo(hosts: ["host-a"], projects: nil, sessions: sessions, ops: ["view"]))
+    }
+
+    @MainActor
     func testProtectedRenewalUsesTheExistingServiceAndRejectsChangedPolicyOrScope() async throws {
         let f = try PublicationFixture()
         let id = "i-01234567890123456789012345", service = "svc-" + id
