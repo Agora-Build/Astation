@@ -29,6 +29,14 @@ pub(super) struct Ingress {
     pub seen: bool,
 }
 
+fn host_room<'a>(log: &'a Membership, host_id: &str) -> Option<&'a str> {
+    let host = log.host(host_id)?;
+    log.entries().iter().rev().find_map(|entry| match &entry.action {
+        Action::AddHost { host: record } if record == host => Some(entry.signer.as_str()),
+        _ => None,
+    })
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct PushState {
     events: Vec<Event>,
@@ -85,17 +93,7 @@ impl PushState {
         {
             return Err(());
         }
-        let host = log.host(&context.host).ok_or(())?;
-        let room = log
-            .entries()
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.action {
-                Action::AddHost { host: record } if record == host => Some(entry.signer.as_str()),
-                _ => None,
-            })
-            .ok_or(())?;
-        if room != context.room {
+        if host_room(log, &context.host) != Some(&context.room) {
             return Err(());
         }
 
@@ -182,6 +180,8 @@ impl PushState {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub(crate) mod outcome_stages;
 
 /// Consume relay-control frames from a current host socket. Every ACK follows
 /// a committed root transaction; malformed/unidentified or failed writes get none.

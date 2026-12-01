@@ -712,7 +712,6 @@ impl super::RecoveryStore {
         checkpoint: &crate::integration_feed::PolicyCheckpoint,
     ) -> Result<ServiceReconciliation, ()> {
         let origin = self.delegated_origin.get().ok_or(())?;
-        self.lock_delegated_recovery(tx).await.map_err(|_| ())?;
         let (subject, state) = Self::locked_root(tx, &context.genesis)
             .await
             .map_err(|_| ())?
