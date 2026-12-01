@@ -3,12 +3,14 @@ import Foundation
 
 public enum StationIntegrationError: Error, LocalizedError {
     case hostSelectionRequired
+    case invalidSessionRestriction
     case hostWorkNotEnabled
     case renewalTooSoon(Date?)
     case hostUpgradeRequired
 
     public var errorDescription: String? {
         switch self {
+        case .invalidSessionRestriction: return "Enter the session IDs to keep. They must narrow the integration's current access."
         case .renewalTooSoon(let date):
             if let date { return "This service can be renewed on or after \(date.formatted())." }
             return "This service can be renewed 24 hours after its last signed grant."

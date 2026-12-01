@@ -22,6 +22,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private let approveButton = NSButton(title: "Approve on This Mac…", target: nil, action: nil)
     private let reviewAgainButton = NSButton(title: "Review Changed Request", target: nil, action: nil)
     private let removeButton = NSButton(title: "Remove Revoked Access…", target: nil, action: nil)
+    private let restrictButton = NSButton(title: "Restrict Sessions…", target: nil, action: nil)
     private let revokeButton = NSButton(title: "Revoke Access…", target: nil, action: nil)
     private let interruptButton = NSButton(title: "Interrupt Running Tasks…", target: nil, action: nil)
     private let setupButton = NSButton(title: "Set Up Account Security…", target: nil, action: nil)
@@ -81,7 +82,7 @@ final class IntegrationApprovalViewController: NSViewController {
         let stack = NSStackView(views: [title, intro, relayOnlyButton, relayStatus, actions, status,
             NSTextField(labelWithString: "Integration request"), picker,
             setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, reviewText, reviewAgainButton,
-            revokeButton, interruptButton, removeButton, pendingElsewhere])
+            restrictButton, revokeButton, interruptButton, removeButton, pendingElsewhere])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         let document = NSView(); scroll.documentView = document
@@ -107,6 +108,7 @@ final class IntegrationApprovalViewController: NSViewController {
         approveButton.target = self; approveButton.action = #selector(approveAccess)
         reviewAgainButton.target = self; reviewAgainButton.action = #selector(reviewAgain)
         removeButton.target = self; removeButton.action = #selector(removeRevokedAccess)
+        restrictButton.target = self; restrictButton.action = #selector(restrictSessions)
         revokeButton.target = self; revokeButton.action = #selector(revokeAccess)
         interruptButton.target = self; interruptButton.action = #selector(interruptRunningTasks)
         relayOnlyButton.target = self; relayOnlyButton.action = #selector(changeRelayPolicy)
@@ -163,6 +165,8 @@ final class IntegrationApprovalViewController: NSViewController {
         } == true
         removeButton.isHidden = !revoking || (removed && !pendingRemoval)
         removeButton.isEnabled = !busy && removable && approval == nil && contextCurrent?() == true
+        restrictButton.isHidden = approvedScope?.canRestrictSessions != true || approval != nil
+        restrictButton.isEnabled = !busy && !controlWorking && contextCurrent?() == true
         let controlsAvailable = coordinator?.delegatedControlsAvailable == true
             && records.indices.contains(picker.indexOfSelectedItem) && records[picker.indexOfSelectedItem].r9Svc != nil
         revokeButton.isHidden = !controlsAvailable || revoking
@@ -449,6 +453,41 @@ final class IntegrationApprovalViewController: NSViewController {
         }
     }
 
+    @objc private func restrictSessions() {
+        guard records.indices.contains(picker.indexOfSelectedItem), let scope = approvedScope, scope.canRestrictSessions, approval == nil,
+              let coordinator, let portal, let log, let current = contextCurrent, current() else { return }
+        let record = records[picker.indexOfSelectedItem]
+        let dialog = NSAlert()
+        dialog.messageText = "Restrict sessions for “\(record.name)”?"
+        dialog.informativeText = "Enter the session IDs this integration may keep, separated by commas."
+        let field = NSTextField(string: scope.sessions?.joined(separator: ", ") ?? "")
+        field.frame.size = NSSize(width: 360, height: 24)
+        field.placeholderString = "Session IDs"
+        field.setAccessibilityLabel("Session IDs to keep")
+        dialog.accessoryView = field
+        dialog.window.initialFirstResponder = field
+        dialog.addButton(withTitle: "Review Restriction"); dialog.addButton(withTitle: "Cancel")
+        guard dialog.runModal() == .alertFirstButtonReturn, current() else { return }
+        let epoch = generation
+        render(busy: true)
+        task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let candidate = try RemoteServiceApproval(restrictingSessions: Self.items(field.stringValue) ?? [],
+                    record: record, issuer: portal.configuration.issuer, ownerAccount: portal.ownerAccount,
+                    log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock())
+                guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+                try await coordinator.prepareService(candidate)
+                guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+                approvalProgress = .needsSignature
+                approval = candidate
+                try showReview(candidate)
+                status.stringValue = "Review the sessions to keep, then approve the restriction on this Mac."
+                render()
+            } catch { fail(error, epoch: epoch) }
+        }
+    }
+
     @objc private func approveAccess() {
         guard let approval, let coordinator, let portal, contextCurrent?() == true else { return }
         status.stringValue = approvalProgress == .needsSignature
@@ -643,7 +682,9 @@ final class IntegrationApprovalViewController: NSViewController {
         let value = try RemoteServiceReview(approval: approval)
         showScope(hosts: value.hosts, sessions: value.sessions, projects: value.projects, approved: false)
         reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nProjects: \(value.projects?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
-        if let previous = approval.previousExpiry {
+        if approval.restrictedSessions != nil {
+            reviewText.stringValue = "Restrict session access.\n\n" + reviewText.stringValue
+        } else if let previous = approval.previousExpiry {
             let prior = Date(timeIntervalSince1970: Double(previous) / 1_000)
             reviewText.stringValue = "Renew service access. Previous expiration " + prior.formatted() + ".\n\n" + reviewText.stringValue
         }
@@ -665,6 +706,7 @@ final class IntegrationApprovalViewController: NSViewController {
         let hosts: [String]
         let sessions: [String]?
         let projects: [String]?
+        var canRestrictSessions: Bool { sessions.map { $0.count > 1 } ?? true }
     }
 
     /// Resolve the Portal fingerprint against active membership verified by the
@@ -718,7 +760,7 @@ final class IntegrationApprovalViewController: NSViewController {
             render(); return
         }
         status.stringValue = Self.approvalFailureMessage(error, records: records, log: log,
-            renewing: approval?.previousExpiry != nil ? approval?.integrationID : nil)
+            renewing: approval?.previousExpiry != nil && approval?.restrictedSessions == nil ? approval?.integrationID : nil)
         render()
     }
 

@@ -291,6 +291,64 @@ final class RemoteMembershipPublicationTests: XCTestCase {
     }
 
     @MainActor
+    func testSessionRestrictionSurvivesRestartAndOnlyNarrowsTheSameGrant() throws {
+        let f = try PublicationFixture()
+        let id = "i-01234567890123456789012345", service = "svc-" + id
+        let initial = try serviceApproval(f, deviceID: service)
+        _ = try initial.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
+        _ = try initial.sign(publication: f.publication, provider: f.keys, managerID: "manager-a",
+            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true })
+        _ = try f.publication.relayStored(now: f.clock)
+        let log = try f.publication.committedLog()
+        let original = try XCTUnwrap(log.serviceGrant(deviceId: service))
+        var fields: [String: Any] = ["id": id, "name": "Session restriction", "stationOrigin": initial.stationOrigin,
+            "role": "owner", "state": "ready", "scopes": ["agent.view", "agent.prompt"],
+            "r9Svc": initial.fingerprint, "expiresAt": "2099-01-01T00:00:00Z"]
+        func record() throws -> PortalIntegrationRecord {
+            try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        func restrict(_ sessions: [String], on source: MembershipLog) throws -> RemoteServiceApproval {
+            try RemoteServiceApproval(restrictingSessions: sessions, record: record(), issuer: initial.issuer,
+                ownerAccount: initial.ownerAccount, log: source, managerID: "manager-a", now: f.clock)
+        }
+        let sessions = ["ses-aaaaaaaaaaaa", "ses-bbbbbbbbbbbb"]
+        let review = try restrict(sessions.reversed(), on: log)
+        XCTAssertEqual(review.restrictedSessions, sessions)
+        XCTAssertThrowsError(try review.checkRenewal(record: record(), now: f.clock.wallMs))
+        XCTAssertThrowsError(try restrict([], on: log))
+        XCTAssertThrowsError(try restrict(["ses-aaaaaaaaaaaa", "ses-aaaaaaaaaaaa"], on: log))
+        fields["state"] = "revoked"
+        XCTAssertThrowsError(try review.checkExistingGrant(record: record(), now: f.clock.wallMs))
+        fields["state"] = "ready"; fields["r9Svc"] = String(repeating: "0", count: 64)
+        XCTAssertThrowsError(try review.checkExistingGrant(record: record(), now: f.clock.wallMs))
+        fields["r9Svc"] = initial.fingerprint
+        let request = try review.prepare(publication: f.publication, managerID: "manager-a", now: f.clock)
+        let roster = try RemoteStationVerifierRoster(origin: initial.stationOrigin, generation: 1, replicas: ["a"])
+        let gate = try RemoteVerifierSigningGate(log: log, station: roster)
+        XCTAssertNoThrow(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
+            memberIDs: [service], sessionRestriction: (request, sessions)))
+        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
+            memberIDs: [service], sessionRestriction: (request, [sessions[0]])))
+        XCTAssertThrowsError(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
+            memberIDs: [service], renewalRequest: request))
+        let resumed = try f.restore()
+        let saved = try JSONDecoder().decode(RemoteServiceApproval.self, from: XCTUnwrap(resumed.operationContext))
+        XCTAssertEqual(saved, review)
+        let one = try saved.sign(publication: resumed, provider: f.keys, managerID: "manager-a",
+            validationClock: f.clock, confirmedAt: 100, now: { 100 }, current: { true })
+        XCTAssertEqual(try resumed.outstanding(), one)
+        _ = try resumed.relayStored(now: f.clock)
+        let applied = try resumed.committedLog()
+        var expected = original
+        expected.scope.sessions = sessions
+        XCTAssertEqual(applied.serviceGrant(deviceId: service), expected)
+        XCTAssertEqual(applied.member(deviceId: service)?.authKey, log.member(deviceId: service)?.authKey)
+        XCTAssertThrowsError(try restrict(sessions, on: applied))
+        XCTAssertThrowsError(try restrict(["ses-aaaaaaaaaaaa", "ses-cccccccccccc"], on: applied))
+        XCTAssertNoThrow(try restrict(["ses-bbbbbbbbbbbb"], on: applied))
+    }
+
+    @MainActor
     func testProtectedRenewalUsesTheExistingServiceAndRejectsChangedPolicyOrScope() async throws {
         let f = try PublicationFixture()
         let id = "i-01234567890123456789012345", service = "svc-" + id
