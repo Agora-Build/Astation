@@ -30,7 +30,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var bannerKey: String?
     private var alerted: [String] = []
     private var outcomeBanner: NSPanel?
-    private var outcomeBannerSource: String?
+    private var displayedOutcome: (sourceID: String, alert: RemoteOutcomeAlert, count: Int)?
     private var outcomeBannerGeneration = UUID()
     private var outcomeWindowController: NSWindowController?
     private var controlBanner: NSPanel?
@@ -60,9 +60,9 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         super.init()
         inbox.onNew = { [weak self] entry in self?.showInAppAlert(entry) }
         for name in [Notification.Name.accountLoginChanged, .serverInfoChanged, .relayIdentityKeyChanged] {
-            NotificationCenter.default.addObserver(self, selector: #selector(clearControlBanner), name: name, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(clearAccountBanners), name: name, object: nil)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(clearControlBanner),
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(clearAccountBanners),
             name: NSWorkspace.willSleepNotification, object: nil)
     }
 
@@ -71,7 +71,19 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    @objc private func clearControlBanner() {
+    @objc private func clearAccountBanners() {
+        clearControlBanner()
+        clearOutcomeBanner()
+    }
+
+    private func clearOutcomeBanner() {
+        outcomeBannerGeneration = UUID()
+        displayedOutcome = nil
+        outcomeBanner?.orderOut(nil)
+        outcomeBanner?.contentView = nil
+    }
+
+    private func clearControlBanner() {
         controlBannerGeneration = UUID()
         controlBannerOrigin = nil
         controlBanner?.orderOut(nil)
@@ -128,7 +140,7 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     func setInAppEnabled(_ enabled: Bool) {
         inAppEnabled = enabled
         defaults.set(enabled, forKey: inAppKey)
-        if !enabled { banner?.orderOut(nil); outcomeBanner?.orderOut(nil); clearControlBanner() }
+        if !enabled { banner?.orderOut(nil); clearAccountBanners() }
     }
 
     func setPushEnabled(_ enabled: Bool) {
@@ -189,30 +201,43 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     }
 
     @MainActor func outcomesChanged(sourceID: String, work: RemoteHostWork, hub: AstationHubManager) {
-        if outcomeBannerSource == sourceID && (!work.canReviewOutcomes || work.alerts.isEmpty) {
-            outcomeBanner?.orderOut(nil)
+        let notify = inAppEnabled && hub.takeOutcomeReminder(clientID: sourceID, work: work)
+        updateOutcomeBanner(sourceID: sourceID, alerts: work.canReviewOutcomes ? work.alerts : [], notify: notify) { [weak self, weak hub] in
+            guard let hub else { return }
+            self?.showOutcomes(source: .connection(sourceID), hub: hub)
         }
-        guard inAppEnabled, hub.takeOutcomeReminder(clientID: sourceID, work: work),
-              let first = work.alerts.first else { return }
+    }
+
+    @MainActor func updateOutcomeBanner(sourceID: String, alerts: [RemoteOutcomeAlert], notify: Bool,
+                                        review: @escaping () -> Void) {
+        if let displayedOutcome, displayedOutcome.sourceID == sourceID,
+           displayedOutcome.alert != alerts.first || displayedOutcome.count != alerts.count {
+            clearOutcomeBanner()
+        }
+        guard notify, let first = alerts.first else { return }
         let generation = UUID()
-        outcomeBannerGeneration = generation; outcomeBannerSource = sourceID
+        outcomeBannerGeneration = generation
+        displayedOutcome = (sourceID, first, alerts.count)
         let panel = outcomeBanner ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.identifier = NSUserInterfaceItemIdentifier("hostOutcomeBanner")
         panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = true; panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: OutcomeBannerView(alert: first, count: work.alerts.count, review: { [weak self, weak hub] in
-            guard let self, let hub else { return }
-            self.outcomeBanner?.orderOut(nil)
-            self.showOutcomes(source: .connection(sourceID), hub: hub)
-        }, dismiss: { [weak self] in self?.outcomeBanner?.orderOut(nil) }))
+        let dismiss = { [weak self] in
+            guard let self, self.outcomeBannerGeneration == generation else { return }
+            self.clearOutcomeBanner()
+        }
+        panel.contentView = NSHostingView(rootView: OutcomeBannerView(alert: first, count: alerts.count, review: { [weak self] in
+            guard self?.outcomeBannerGeneration == generation else { return }
+            dismiss()
+            review()
+        }, dismiss: dismiss))
         if let frame = NSScreen.main?.visibleFrame {
             panel.setFrame(NSRect(x: frame.maxX - 424, y: frame.maxY - 256, width: 408, height: 240), display: true)
         }
         outcomeBanner = panel
         panel.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            if self?.outcomeBannerGeneration == generation { self?.outcomeBanner?.orderOut(nil) }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { dismiss() }
     }
 
     @MainActor func showOutcomes(source: HostOutcomeView.Source, hub: AstationHubManager) {
