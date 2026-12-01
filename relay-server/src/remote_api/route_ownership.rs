@@ -4,7 +4,7 @@ use super::{invalid_root, Membership, Root};
 use crate::auth::session_id_for_room;
 use crate::identity_store::BINDING_TTL_SECS;
 use crate::integration_checkpoint::account_id;
-use crate::integration_feed::{FeedBinding, PolicyStore};
+use crate::integration_feed::{FeedBinding, PolicyCheckpoint, PolicyStore};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -438,18 +438,17 @@ pub(super) async fn inspect(
 }
 
 /// Check the signed-in service owner inside the transaction that admits the
-/// proof or dispatches the frame. The caller holds the proved root lock.
+/// proof or dispatches the frame. Both the policy and proved root are locked.
 pub(in crate::remote_api::recovery) async fn route_service(
     db: &mut PgConnection,
-    station: &FeedBinding,
+    policy: &PolicyCheckpoint,
     principal: &str,
     account: &str,
     genesis: &str,
     room: &str,
 ) -> Result<RouteService, sqlx::Error> {
-    let policy = PolicyStore::lock_for_binding(db, station)
-        .await
-        .map_err(|_| invalid_root())?;
+    let station = &policy.binding;
+    station.lock_control_read(db).await?;
     if !policy.recent_d27_read(chrono::Utc::now().timestamp_millis()) {
         return Ok(RouteService::Unavailable);
     }
