@@ -176,6 +176,36 @@ final class TerminalHubFixture {
 
 @MainActor
 final class RemoteTerminalHubTests: XCTestCase {
+    func testOutcomeBannerDismissesResolvedTaskWhenSiblingRemains() throws {
+        _ = NSApplication.shared
+        let notifications = ApprovalNotifications(platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
+        func alert(_ seq: Int) throws -> RemoteOutcomeAlert {
+            let row: [String: Any] = ["alert_id": UUID().uuidString, "seq": seq, "kind": "outcome_unknown",
+                "host_id": "host", "session_id": "session-\(seq)", "task_id": UUID().uuidString,
+                "sender": "member:owner", "reason": "Worker exited", "created_at": 1000]
+            return try JSONDecoder().decode(RemoteOutcomeAlert.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let first = try alert(1), second = try alert(2)
+        func update(_ source: String, _ alerts: [RemoteOutcomeAlert], notify: Bool = false) {
+            notifications.updateOutcomeBanner(sourceID: source, alerts: alerts, notify: notify) {
+                XCTFail("Updating the banner must not open a review")
+            }
+        }
+        update("genie", [first, second], notify: true)
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.identifier?.rawValue == "hostOutcomeBanner" && $0.isVisible })
+        defer { panel.orderOut(nil) }
+        update("other-host", [])
+        update("genie", [first, second])
+        XCTAssertTrue(panel.isVisible)
+        update("genie", [second])
+        XCTAssertFalse(panel.isVisible)
+
+        update("genie", [second], notify: true)
+        XCTAssertTrue(panel.isVisible)
+        NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
+        XCTAssertFalse(panel.isVisible)
+    }
+
     func testForegroundRefreshesOutcomesOnlyOnCurrentControlSessions() async throws {
         let f = try TerminalHubFixture()
         try await f.start()
