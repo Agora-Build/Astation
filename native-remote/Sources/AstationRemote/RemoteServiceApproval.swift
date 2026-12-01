@@ -21,6 +21,48 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     /// Present when changing an existing signed grant.
     public let previousExpiry: UInt64?
     public let restrictedSessions: [String]?
+    /// The public key supplied by an independent holder, retained with its review.
+    public private(set) var sdkPublicKeyJSON: String?
+
+    @MainActor
+    public init(sdkPublicKeyJSON: String, record: PortalIntegrationRecord, issuer: String, ownerAccount: String,
+                hosts: [String], sessions: [String]?, projects: [String]?, log: MembershipLog,
+                managerID: String, now: HostClock) throws {
+        try record.validate()
+        guard record.acceptsSDKViewKey, let limit = record.expiry, limit.timeIntervalSince1970 > 0,
+              (1...64).contains(hosts.count), Set(hosts).count == hosts.count,
+              hosts.allSatisfy({ log.host(hostId: $0) != nil }),
+              [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count }),
+              log.member(deviceId: "svc-" + record.id) == nil else { throw AccountLoginError.changed }
+        guard sdkPublicKeyJSON.utf8.count <= 512 else { throw StationIntegrationError.invalidSDKKey }
+        let encoded: String
+        let key: PublicKeyData
+        do {
+            encoded = try canonicalJson(json: sdkPublicKeyJSON)
+            key = try Self.signingKey(Self.object(encoded))
+        } catch { throw StationIntegrationError.invalidSDKKey }
+        // Portal identifies the service key by fingerprint throughout its lifecycle.
+        guard !log.members().contains(where: { $0.authKey == key }) else { throw StationIntegrationError.sdkKeyInUse }
+        let scope = ServiceScopeInfo(hosts: hosts.sorted(), projects: projects?.sorted(), sessions: sessions?.sorted(), ops: ["view"])
+        let expiry = min(UInt64(limit.timeIntervalSince1970) * 1_000, now.wallMs + 90 * 86_400_000)
+        let action = try serviceAddAction(deviceId: "svc-" + record.id, authKey: key, scope: scope,
+            expiresAt: expiry, signedAt: now.wallMs)
+        let body = try log.draftEntry(signer: managerID, signedAt: now.wallMs, actionJson: action)
+        try self.init(operationID: UUID().uuidString, integrationID: record.id, issuer: issuer, ownerAccount: ownerAccount,
+            stationOrigin: record.stationOrigin, bodyJSON: body, log: log, managerID: managerID, now: now)
+        self.sdkPublicKeyJSON = encoded
+        try validateContext()
+        try checkSDKEnrollment(record: record, now: now.wallMs)
+    }
+
+    public func checkSDKEnrollment(record: PortalIntegrationRecord, now: UInt64) throws {
+        try record.validate()
+        let review = try RemoteServiceReview(approval: self)
+        guard sdkPublicKeyJSON != nil, record.acceptsSDKViewKey, record.id == integrationID,
+              record.stationOrigin == stationOrigin else { throw AccountLoginError.changed }
+        try review.check(record: record, hosts: review.hosts, sessions: review.sessions, projects: review.projects,
+            now: Date(timeIntervalSince1970: Double(now) / 1_000))
+    }
 
     @MainActor
     public init(operationID: String, integrationID: String, issuer: String, ownerAccount: String, stationOrigin: String,
@@ -127,6 +169,13 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
               try canonicalJson(json: bodyJSON) == bodyJSON, RemoteRecoveryKit.validHash(fingerprint)
         else { throw RemoteChannelError.invalidInput }
         let body = try Self.object(bodyJSON)
+        if let sdkPublicKeyJSON {
+            guard sdkPublicKeyJSON.utf8.count <= 512, previousExpiry == nil, restrictedSessions == nil,
+                  let member = body["member"] as? [String: Any], member["device_id"] as? String == "svc-" + integrationID,
+                  let scope = member["scope"] as? [String: Any], scope["ops"] as? [String] == ["view"],
+                  try RemoteServiceKeyFingerprint.compute(Self.signingKey(Self.object(sdkPublicKeyJSON))) == fingerprint
+            else { throw RemoteChannelError.invalidInput }
+        }
         if previousExpiry != nil {
             guard body["action"] as? String == "set_roles", body["device_id"] as? String == "svc-" + integrationID
             else { throw RemoteChannelError.invalidInput }
@@ -207,11 +256,18 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     }
 
     private static func fingerprint(of member: [String: Any]) throws -> String {
-        guard let key = member["auth_key"] as? [String: Any], let alg = key["alg"] as? String,
+        guard let key = member["auth_key"] as? [String: Any] else { throw RemoteChannelError.invalidInput }
+        return try RemoteServiceKeyFingerprint.compute(signingKey(key))
+    }
+
+    private static func signingKey(_ key: [String: Any]) throws -> PublicKeyData {
+        guard Set(key.keys) == ["alg", "pub"], let alg = key["alg"] as? String,
               let encoded = key["pub"] as? String, ["p256", "ed25519"].contains(alg),
               let bytes = RemoteRecoveryKit.decodeBase64URL(encoded, count: alg == "p256" ? 65 : 32)
         else { throw RemoteChannelError.invalidInput }
-        return try RemoteServiceKeyFingerprint.compute(PublicKeyData(alg: alg == "p256" ? .p256 : .ed25519, raw: bytes))
+        let result = PublicKeyData(alg: alg == "p256" ? .p256 : .ed25519, raw: bytes)
+        try checkPublicKey(key: result)
+        return result
     }
 
     private static func object(_ value: String) throws -> [String: Any] {

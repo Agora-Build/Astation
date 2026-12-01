@@ -809,8 +809,11 @@ final class AstationRecoveryCoordinator {
         return .needsSignature
     }
 
+    var sdkVerifierEnrollmentAvailable: Bool { enrollmentTestStation == relayURL }
+
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
+        if approval.sdkPublicKeyJSON != nil, !sdkVerifierEnrollmentAvailable { throw AstationDelegatedControlError.notVerified }
         guard saved.hostBody == nil, saved.serviceRemoval == nil,
               let kit = try currentKit(), kit.genesisHash == approval.genesisHash else {
             throw RemoteRecoveryError.busy
@@ -878,9 +881,12 @@ final class AstationRecoveryCoordinator {
             return record
         }
         func verifyGrantChange() async throws {
-            guard approval.previousExpiry != nil else { return }
-            let record = try await portalRecord()
-            try approval.checkExistingGrant(record: record, now: now().wallMs)
+            if approval.sdkPublicKeyJSON != nil {
+                guard sdkVerifierEnrollmentAvailable else { throw AstationDelegatedControlError.notVerified }
+                try await approval.checkSDKEnrollment(record: portalRecord(), now: now().wallMs)
+            } else if approval.previousExpiry != nil {
+                try await approval.checkExistingGrant(record: portalRecord(), now: now().wallMs)
+            }
         }
         let committed = try publication.committedLog()
         // A lost Station reply can precede a Portal hold or revocation. First
@@ -966,6 +972,9 @@ final class AstationRecoveryCoordinator {
                   member?.memberJson == (try publication.committedLog().member(deviceId: review.serviceID)?.memberJson),
                   member?.expiresAt.map({ $0 > now().wallMs }) == true else { throw RemoteRecoveryError.requiresReview }
             if record.state == "awaiting_approval" {
+                if approval.sdkPublicKeyJSON != nil {
+                    try approval.checkSDKEnrollment(record: record, now: now().wallMs)
+                }
                 approved = try await portal.approve(approval, publication: publication, current: current)
             } else {
                 guard ["provisioning", "waiting_for_host", "ready"].contains(record.state), record.r9Svc == approval.fingerprint else {

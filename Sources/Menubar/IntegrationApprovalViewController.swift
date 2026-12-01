@@ -19,6 +19,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private let reviewText = NSTextField(wrappingLabelWithString: "")
     private let loadButton = NSButton(title: "Load Requests", target: nil, action: nil)
     private let reviewButton = NSButton(title: "Review Access", target: nil, action: nil)
+    private let sdkKeyButton = NSButton(title: "Review SDK Verifier Key…", target: nil, action: nil)
     private let approveButton = NSButton(title: "Approve on This Mac…", target: nil, action: nil)
     private let reviewAgainButton = NSButton(title: "Review Changed Request", target: nil, action: nil)
     private let removeButton = NSButton(title: "Remove Revoked Access…", target: nil, action: nil)
@@ -81,7 +82,7 @@ final class IntegrationApprovalViewController: NSViewController {
         relayStatus.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [title, intro, relayOnlyButton, relayStatus, actions, status,
             NSTextField(labelWithString: "Integration request"), picker,
-            setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, reviewText, reviewAgainButton,
+            setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, sdkKeyButton, reviewText, reviewAgainButton,
             restrictButton, revokeButton, interruptButton, removeButton, pendingElsewhere])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false
@@ -104,7 +105,8 @@ final class IntegrationApprovalViewController: NSViewController {
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         picker.target = self; picker.action = #selector(selectionChanged)
         loadButton.target = self; loadButton.action = #selector(loadRequests)
-        reviewButton.target = self; reviewButton.action = #selector(reviewAccess)
+        reviewButton.target = self; reviewButton.action = #selector(reviewAccess(_:))
+        sdkKeyButton.target = self; sdkKeyButton.action = #selector(reviewAccess(_:))
         approveButton.target = self; approveButton.action = #selector(approveAccess)
         reviewAgainButton.target = self; reviewAgainButton.action = #selector(reviewAgain)
         removeButton.target = self; removeButton.action = #selector(removeRevokedAccess)
@@ -179,6 +181,9 @@ final class IntegrationApprovalViewController: NSViewController {
         markPermission.isHidden = !pendingSelection || !supportsMarks || approval != nil
         markPermission.isEnabled = canSelectHosts && supportsMarks
         let hasSelectedHost = hostButtons.contains { $0.1.state == .on }
+        sdkKeyButton.isHidden = coordinator?.sdkVerifierEnrollmentAvailable != true || !pendingSelection
+            || !records[picker.indexOfSelectedItem].acceptsSDKViewKey || approval != nil
+        sdkKeyButton.isEnabled = canSelectHosts && hasSelectedHost
         let renewing = selectedRenewalAvailable()
         reviewButton.title = renewing ? "Review Renewal" : "Review Access"
         reviewButton.isEnabled = (canSelectHosts && hasSelectedHost)
@@ -402,7 +407,7 @@ final class IntegrationApprovalViewController: NSViewController {
         observeControlDelivery()
     }
 
-    @objc private func reviewAccess() {
+    @objc private func reviewAccess(_ sender: NSButton) {
         guard records.indices.contains(picker.indexOfSelectedItem), let coordinator, let log, let settings = hub.portalSettings,
               let owner = hub.signedInAccount, contextCurrent?() == true else { return }
         let record = records[picker.indexOfSelectedItem], selectedHosts = hostButtons.filter { $0.1.state == .on }.map(\.0)
@@ -411,37 +416,58 @@ final class IntegrationApprovalViewController: NSViewController {
             status.stringValue = StationIntegrationError.hostSelectionRequired.localizedDescription
             render(); return
         }
+        let selectedSessions = Self.items(sessions.stringValue), selectedProjects = Self.items(projects.stringValue)
         let marks = markPermission.state == .on
         let epoch = generation
+        var sdkKey: String?
+        if sender === sdkKeyButton {
+            guard coordinator.sdkVerifierEnrollmentAvailable, record.acceptsSDKViewKey else { return }
+            let dialog = NSAlert()
+            dialog.messageText = "Review the SDK key for “\(record.name)”"
+            dialog.informativeText = "The SDK will use this key to answer verifier challenges. Paste its public R9 signing key, then compare its fingerprint before approving view access."
+            let field = NSTextField()
+            field.placeholderString = #"{"alg":"ed25519","pub":"…"}"#
+            field.frame.size = NSSize(width: 390, height: 24)
+            field.setAccessibilityLabel("Public R9 signing key")
+            dialog.accessoryView = field; dialog.window.initialFirstResponder = field
+            dialog.addButton(withTitle: "Review Key"); dialog.addButton(withTitle: "Cancel")
+            guard dialog.runModal() == .alertFirstButtonReturn, epoch == generation,
+                  records.indices.contains(picker.indexOfSelectedItem), records[picker.indexOfSelectedItem] == record,
+                  contextCurrent?() == true else { return }
+            sdkKey = field.stringValue
+        }
         render(busy: true)
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                let transport = try StationIntegrationHTTP(origin: record.stationOrigin,
-                    accessToken: { [auth = hub.accountAuth] in try await auth.accessToken(relayURL: record.stationOrigin) })
-                let signedAt = AstationRecoveryCoordinator.clock().wallMs
-                let draft: StationServiceDraft
-                if renewing {
-                    draft = try await transport.prepareRenewal(record: record, ownerAccount: owner, issuer: settings.issuer,
-                        log: log, managerID: coordinator.managerID, signedAt: signedAt)
+                let now = AstationRecoveryCoordinator.clock()
+                let candidate: RemoteServiceApproval
+                if let sdkKey {
+                    candidate = try RemoteServiceApproval(sdkPublicKeyJSON: sdkKey, record: record, issuer: settings.issuer,
+                        ownerAccount: owner, hosts: selectedHosts, sessions: selectedSessions, projects: selectedProjects,
+                        log: log, managerID: coordinator.managerID, now: now)
                 } else {
-                    draft = try await transport.prepare(record: record, ownerAccount: owner, issuer: settings.issuer,
-                        log: log, managerID: coordinator.managerID, hosts: selectedHosts,
-                        sessions: Self.items(sessions.stringValue), projects: Self.items(projects.stringValue),
-                        signedAt: signedAt, markTasks: marks)
+                    let transport = try StationIntegrationHTTP(origin: record.stationOrigin,
+                        accessToken: { [auth = hub.accountAuth] in try await auth.accessToken(relayURL: record.stationOrigin) })
+                    let draft = renewing
+                        ? try await transport.prepareRenewal(record: record, ownerAccount: owner, issuer: settings.issuer,
+                            log: log, managerID: coordinator.managerID, signedAt: now.wallMs)
+                        : try await transport.prepare(record: record, ownerAccount: owner, issuer: settings.issuer,
+                            log: log, managerID: coordinator.managerID, hosts: selectedHosts, sessions: selectedSessions,
+                            projects: selectedProjects, signedAt: now.wallMs, markTasks: marks)
+                    candidate = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: record.id,
+                        issuer: settings.issuer, ownerAccount: owner, stationOrigin: record.stationOrigin,
+                        bodyJSON: draft.bodyJSON, log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock(),
+                        renewing: renewing ? record : nil)
+                    guard candidate.fingerprint == draft.fingerprint else { throw AccountLoginError.invalidResponse }
                 }
                 guard contextCurrent?() == true, !Task.isCancelled else { throw AccountLoginError.changed }
-                let candidate = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: record.id,
-                    issuer: settings.issuer, ownerAccount: owner, stationOrigin: record.stationOrigin,
-                    bodyJSON: draft.bodyJSON, log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock(),
-                    renewing: renewing ? record : nil)
                 let review = try RemoteServiceReview(approval: candidate)
                 if !renewing {
-                    try review.check(record: record, hosts: selectedHosts, sessions: Self.items(sessions.stringValue),
-                        projects: Self.items(projects.stringValue), markTasks: marks)
+                    try review.check(record: record, hosts: selectedHosts, sessions: selectedSessions,
+                        projects: selectedProjects, markTasks: marks)
                 }
                 try hub.validateServiceHosts(review, log: log)
-                guard candidate.fingerprint == draft.fingerprint else { throw AccountLoginError.invalidResponse }
                 try await coordinator.prepareService(candidate)
                 guard contextCurrent?() == true else { throw AccountLoginError.changed }
                 approvalProgress = .needsSignature
@@ -682,7 +708,9 @@ final class IntegrationApprovalViewController: NSViewController {
         let value = try RemoteServiceReview(approval: approval)
         showScope(hosts: value.hosts, sessions: value.sessions, projects: value.projects, approved: false)
         reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nProjects: \(value.projects?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
-        if approval.restrictedSessions != nil {
+        if approval.sdkPublicKeyJSON != nil {
+            reviewText.stringValue = "SDK-held signing key. Compare the key fingerprint with the SDK holder’s copy.\n\n" + reviewText.stringValue
+        } else if approval.restrictedSessions != nil {
             reviewText.stringValue = "Restrict session access.\n\n" + reviewText.stringValue
         } else if let previous = approval.previousExpiry {
             let prior = Date(timeIntervalSince1970: Double(previous) / 1_000)
