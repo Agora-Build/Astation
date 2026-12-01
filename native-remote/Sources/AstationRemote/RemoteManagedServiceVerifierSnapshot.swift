@@ -61,15 +61,33 @@ public final class RemoteManagedServiceVerifierEvidence {
     private let members: [String]
     private let keys: [String: PublicKeyData]
     private let prospective: (id: String, request: SignRequest)?
+    private let reviewedRequest: SignRequest?
     private var poll: (id: Poll, station: RemoteStationVerifierEvidence.Poll)?
     private var connections: [RemoteVerifierSigningGate.Connection] = []
     private var retired = false
     private var reviewedGenerations: [UInt64]?
     private var enrollmentDeadline: UInt64?
+    private var reviewedLapsedMembers: Set<String>?
+    private var lapsedCustody: Set<String>?
 
     public init(gate: RemoteVerifierSigningGate, roster: RemoteStationVerifierRoster, log: MembershipLog, memberIDs: [String],
-                prospectiveRequest: SignRequest? = nil) throws {
+                prospectiveRequest: SignRequest? = nil, renewalRequest: SignRequest? = nil) throws {
         try gate.requireMembership(log)
+        guard prospectiveRequest == nil || renewalRequest == nil else { throw RemoteVerifierGateError.unsupportedEntry }
+        if let request = renewalRequest {
+            guard let body = request.bodyJson,
+                  request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
+                  let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  let id = object["device_id"] as? String, memberIDs.contains(id),
+                  let expiry = object["expires_at"] as? UInt64, let signedAt = object["signed_at"] as? UInt64,
+                  let manager = log.member(deviceId: request.keyId), manager.status == .active, manager.roles.contains("manage")
+            else { throw RemoteVerifierGateError.staleMembership }
+            let action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil,
+                  try log.draftEntry(signer: request.keyId, signedAt: signedAt, actionJson: action) == body
+            else { throw RemoteVerifierGateError.staleMembership }
+        }
+        self.reviewedRequest = prospectiveRequest ?? renewalRequest
         var keys: [String: PublicKeyData] = [:]
         var prospective: (id: String, request: SignRequest)?
         if let request = prospectiveRequest {
@@ -112,11 +130,42 @@ public final class RemoteManagedServiceVerifierEvidence {
     /// The same protected service key and replica processes must answer on both
     /// sides of owner confirmation. The lease starts before token acquisition.
     public func refreshEnrollment(using transport: any RemoteManagedServiceVerifierTransport,
+                                  custody: (approval: RemoteServiceApproval, portal: PortalIntegrationHTTP)? = nil,
                                   current: () throws -> Void) async throws -> [UInt64] {
-        guard prospective != nil else { throw RemoteVerifierGateError.unsupportedEntry }
+        guard reviewedRequest != nil else { throw RemoteVerifierGateError.unsupportedEntry }
         let expected = try begin()
+        var received = false
         do {
             try current()
+            var lapsed: Set<String>?
+            if let (approval, portal) = custody {
+                guard approval.bodyJSON == reviewedRequest?.bodyJson, approval.genesisHash == log.genesisHash(),
+                      approval.stationOrigin == roster.origin, portal.confirmsBuiltInOrigin(for: approval) else {
+                    throw RemoteVerifierGateError.staleMembership
+                }
+                let ids = try gate.expiredServices().intersection(members)
+                if let reviewedLapsedMembers, ids != reviewedLapsedMembers {
+                    throw RemoteVerifierGateError.staleMembership
+                }
+                if !ids.isEmpty {
+                    // Start the lease before either authenticated source is fetched.
+                    let start = gate.observationTime()
+                    let limit = start.addingReportingOverflow(30_000)
+                    guard !limit.overflow else { throw RemoteVerifierGateError.staleConnection }
+                    enrollmentDeadline = min(enrollmentDeadline ?? limit.partialValue, limit.partialValue)
+                    let records = try await portal.owned(stationOrigin: roster.origin)
+                    try current()
+                    for id in ids {
+                        guard let key = keys[id], let record = records.first(where: { "svc-" + $0.id == id }),
+                              record.stationRemoved != true,
+                              ["expired", "ready", "waiting_for_host", "provisioning"].contains(record.state),
+                              record.r9Svc == (try RemoteServiceKeyFingerprint.compute(key)) else {
+                            throw RemoteVerifierGateError.expiredEnrolledService(id)
+                        }
+                    }
+                }
+                lapsed = ids
+            }
             let snapshot = try await transport.managedServiceVerifiers(genesisHash: log.genesisHash(),
                 memberIDs: members, expected: log.head())
             try Task.checkCancellation()
@@ -127,19 +176,27 @@ public final class RemoteManagedServiceVerifierEvidence {
                 throw RemoteVerifierGateError.staleConnection
             }
             try receive(snapshot, for: expected)
+            received = true
+            // receive binds the actual sealed keys to the list and replica set.
+            if let missing = lapsed?.first(where: { snapshot.services[$0] == nil || snapshot.services[$0] != keys[$0] }) {
+                throw RemoteVerifierGateError.expiredEnrolledService(missing)
+            }
+            lapsedCustody = lapsed
             try requireEnrollment(log: log)
+            reviewedLapsedMembers = lapsed
             reviewedGenerations = generations
             return generations
         } catch {
-            failed(expected)
+            if received { station.disconnect(); disconnectMembers() } else { failed(expected) }
             throw error
         }
     }
 
     public func requireEnrollment(log: MembershipLog) throws {
-        guard !retired, poll == nil, let prospective else { throw RemoteVerifierGateError.staleConnection }
-        try gate.requireServiceReports(prospective.request, log: log,
-            participants: roster.replicas.map(roster.verifierID) + members.map(RemoteVerifierID.member))
+        guard !retired, poll == nil, let reviewedRequest else { throw RemoteVerifierGateError.staleConnection }
+        try gate.requireServiceReports(reviewedRequest, log: log,
+            participants: roster.replicas.map(roster.verifierID) + members.map(RemoteVerifierID.member),
+            stationCustody: lapsedCustody)
     }
 
     public func receive(_ snapshot: RemoteManagedServiceVerifierSnapshot, for expected: Poll) throws {
@@ -160,7 +217,7 @@ public final class RemoteManagedServiceVerifierEvidence {
                   var lifetime = replicas.compactMap(\.authorizationMilliseconds).min() else { return }
             let actions = replicas.dropFirst().reduce(Set(first)) { $0.intersection($1.actions ?? []) }.sorted()
             guard !actions.isEmpty else { return }
-            if prospective != nil {
+            if reviewedRequest != nil {
                 // A later poll can shorten the lease reviewed for this unsigned request.
                 let start = snapshot.station.requestStartedAt
                 let end = start.addingReportingOverflow(lifetime)
@@ -198,6 +255,7 @@ public final class RemoteManagedServiceVerifierEvidence {
     }
 
     private func disconnectMembers() {
+        lapsedCustody = nil
         for connection in connections { gate.disconnect(connection) }
         connections.removeAll()
     }

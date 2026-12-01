@@ -327,7 +327,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             guard let self else { return }
             defer { task = nil; render() }
             do {
-                let review = try await coordinator.prepareProcessReview(member: member, current: active)
+                let context = try hub.verifierContext(for: coordinator)
+                let valid = { current() && context() && !Task.isCancelled }
+                let review = try await coordinator.prepareProcessReview(member: member, current: valid)
                 guard active() else { throw AccountLoginError.changed }
                 let edit = NSAlert()
                 edit.messageText = "Processes for " + member
@@ -364,8 +366,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 confirm.accessoryView = processEditor(summary, editable: false).0
                 confirm.addButton(withTitle: "Confirm with Mac..."); confirm.addButton(withTitle: "Cancel")
                 guard confirm.runModal() == .alertFirstButtonReturn, active() else { return }
-                try await coordinator.acceptProcessReview(review, lines: lines, current: active)
-                if current() { status.stringValue = "Process list saved for " + member + "." }
+                // The system authentication panel may temporarily own keyboard focus.
+                try await coordinator.acceptProcessReview(review, lines: lines, current: valid)
+                if current() {
+                    status.stringValue = "Process list saved for " + member + ". Choose Check Live Processes to see which hosts and processes have reported."
+                }
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()

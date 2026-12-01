@@ -39,7 +39,8 @@ including token acquisition and response delay. Failed polls, key mismatch,
 missing replicas, expiry and explicit retirement clear evidence. Delayed retired
 polls cannot replace newer evidence; replayed response bytes cannot extend a
 lease. At signing, the earliest expiry of any active service in the signed
-list also bounds the evidence. A proposed service's own expiry applies to
+list also bounds the evidence, except for the fresh built-in Station custody
+check below. A proposed service's own expiry applies to
 its exact enrollment. The Mac checks wall time and elapsed time, including
 sleep, even when a report has time left. Production signing still needs
 the complete participant owner.
@@ -226,7 +227,7 @@ and new-action signer remain unset pending complete production sources.
 It sends no network report, signs no capability claim and establishes no evidence
 for another process. No ordinary signing or verification ceremony is changed.
 
-The production native constructor still supplies no all-participant provider.
+The general membership signer remains disabled by default. The scoped service enrollment path is described below.
 The shared `required_version` classifier and verifier-report primitives are
 available in the Apple, Android and Station pin `atem-client-sdk-ee3352e1c05e`.
 Complete protected participant enumeration and production polling remain required.
@@ -422,8 +423,11 @@ The editor shows this Mac's identifier when reviewing its member. For a remote
 process, the operator supplies the identifier obtained from that process.
 
 The final review shows the Station, member, device-list revision, proposed
-rows and removed entries. A manager confirms with Touch ID or their Mac
-password. The coordinator rereads the signed list, checks the existing
+rows and removed entries. The five-minute confirmation window starts when the
+manager clicks **Confirm with Mac**. The manager can take time to edit and read
+the draft. A changed list or superseded draft requires a new review.
+A manager confirms with Touch ID or their Mac password. The coordinator
+rereads the signed list, checks the existing
 manager keys and saves the exact rows in the protected account checkpoint.
 Changing the selected Station or device-list head invalidates the review.
 On a later head the previous rows are available for editing, including offline
@@ -466,7 +470,7 @@ list. Every current session and policy channel for each host must report
 the required action and version. The Mac compares the channel generations
 and reviewed Station roster before and after owner confirmation and at the
 signing key. Delivery of an already signed append uses its saved bytes.
-The independent all-participant check is still required for a new signature.
+The Mac also checks the reviewed participant list and its live evidence at the private key.
 
 For a proposed Station-managed service, the approval also queries the selected
 Station for the proposed key and its replica reports before and after owner
@@ -482,6 +486,21 @@ list. Each page includes the proposed key and at most 63 existing service IDs.
 All pages must agree on the replica processes, and every page's original
 deadline still applies at signing. An external service whose key the Station
 cannot attest keeps enrollment pending until its independent carrier is available.
+
+If a service membership already lapsed when a built-in Station approval begins,
+the Mac can confirm which code still verifies the account list. On each side
+of owner confirmation it reads the owner's integration from the matching dev
+or production Portal and requires its service fingerprint to match the signed
+membership key. The Station must open that same provisioned key and report the
+complete reviewed replica inventory at the current head. Both reads share a
+deadline of at most 30 seconds starting before the Portal request. A new lapse
+during review requires a fresh review. Removed Stations, revoked integrations,
+missing keys and unconfirmed replicas cannot supply this evidence.
+
+This check covers the existing verifier during an enrollment or an SDK-checked
+expiry-only renewal. Service access retains its signed expiry and renewal keeps
+the original key, scope and pacing rule. External holders still need their own
+fresh evidence. [Atem agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7287076721)
 
 Changing the selected Station preserves the other reviewed Stations for this
 device list. During approval, the Mac reads each additional Station's replica
@@ -522,7 +541,25 @@ journal. Once pinned, a missing journal stops a live check before any challenge
 is sent. Account changes, sleep, roster changes and membership changes invalidate
 in-flight work. The check uses existing keys without interaction.
 
-The review covers one member at one Station. The production provider must
-establish coverage for every active member, host and Station replica, and
-obtain independent evidence from every required process. Third-party service
-carriage, continuous evidence at the protected signing boundary and VII.A are still open.
+### Native service enrollment during VII.A
+
+A debug build can run the native grant check for one exact Station. Launch the
+provisioned app with `ASTATION_ENROLLMENT_TEST_STATION=https://station-dev.agora.build`
+for the dev joint run. Release builds leave this opt-in closed. Saved signed
+appends and existing view/prompt approvals retain their normal delivery path.
+
+The grant review lists the Station origins, reviewed replica revisions and
+slots, all enrolled hosts, active service keys and every reviewed member
+process. The manager checks that the roster includes every participating
+Station and SDK process, including offline ones. If an origin or process is
+missing, the manager updates its protected review and reloads the request.
+The approved roster is tied to this grant and the signed device-list head.
+
+Before owner confirmation the coordinator checks selected-host permissions,
+the current channels of every enrolled host, replica and service-key reports,
+and the signed responses from each reviewed SDK process. It reads the reports
+again after confirmation and repeats the synchronous checks on the exact
+request in the key provider. Replacing a channel, process, roster, or grant,
+or reaching a report deadline, requires a fresh review. A Station that cannot
+attest an existing service key keeps the operation pending. General delegated
+activation and the physical VII.A checks are tracked in #79.

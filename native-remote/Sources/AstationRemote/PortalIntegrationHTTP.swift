@@ -94,6 +94,17 @@ public struct PortalIntegrationHTTP: Sendable {
         self.accessToken = accessToken
     }
 
+    public func confirmsBuiltInOrigin(for approval: RemoteServiceApproval) -> Bool {
+        guard ownerAccount == approval.ownerAccount, configuration.issuer == approval.issuer else { return false }
+        switch (approval.stationOrigin, portalOrigin, configuration.issuer) {
+        case ("https://station-dev.agora.build", "https://dev.agora.build", "https://auth.dev.agora.build"),
+             ("https://station.agora.build", "https://agora.build", "https://auth.agora.build"):
+            return true
+        default:
+            return false
+        }
+    }
+
     public func pending(stationOrigin: String, now: Date = Date()) async throws -> [PortalIntegrationRecord] {
         try await owned(stationOrigin: stationOrigin, now: now).filter { $0.state == "awaiting_approval" }
             .map { try $0.checked(stationOrigin: stationOrigin, now: now) }
