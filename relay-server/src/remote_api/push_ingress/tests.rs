@@ -7,6 +7,8 @@ use atem_client::{
 };
 use axum::http::StatusCode;
 
+mod pending_seens;
+
 pub(crate) struct Fixture {
     pub keys: SoftwareKeys,
     pub host_key: KeyId,
@@ -108,7 +110,7 @@ impl Fixture {
         )
         .unwrap()
     }
-    fn alert(&self, alert_id: &str, created: u64, recipient: &str) -> SignedObject {
+    pub(crate) fn alert(&self, alert_id: &str, created: u64, recipient: &str) -> SignedObject {
         let key = AlertKey::new(&self.log, "host-a", 1, alert_id);
         push::alert_hint(
             &self.keys,
@@ -151,19 +153,6 @@ impl Fixture {
             host: "host-a".into(),
             connection: "accepted-socket".into(),
         }
-    }
-    pub fn verified(&self, resolved: bool) -> Hint {
-        Hint::verify(
-            &if resolved {
-                self.resolved()
-            } else {
-                self.open()
-            },
-            &self.log,
-            self.created,
-            Verifier::Client,
-        )
-        .unwrap()
     }
     pub async fn publish(&self, store: &RecoveryStore) {
         self.publish_for(store, "alice").await;
@@ -518,13 +507,24 @@ async fn real_websocket_push_works_without_a_mac_and_survives_immediate_disconne
 #[tokio::test]
 #[ignore = "requires a local isolated Postgres test database"]
 async fn postgres_real_websocket_push_disconnect_and_retry_commit_each_hint_once() {
-    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let db = crate::test_database::TestDatabase::new("RECOVERY_TEST_DATABASE_URL", 4).await;
+    sqlx::raw_sql(include_str!("../../../migrations/0009_remote_recovery.sql"))
+        .execute(&db.pool).await.unwrap();
     websocket_retry_after_disconnect(RecoveryStore::postgres(db.pool.clone())).await;
     let root: Value = sqlx::query_scalar("SELECT state FROM remote_recovery_roots")
         .fetch_one(&db.pool)
         .await
         .unwrap();
     assert_eq!(root["push"]["events"].as_array().unwrap().len(), 2);
+    // The upgrade must discover the alert acknowledged before this queue existed.
+    sqlx::raw_sql(include_str!("../../../migrations/0051_outcome_push_outbox.sql"))
+        .execute(&db.pool).await.unwrap();
+    let read = "SELECT receipt FROM station_outcome_push_outbox";
+    let receipts: Vec<Value> = sqlx::query_scalar(read).fetch_all(&db.pool).await.unwrap();
+    assert_eq!(receipts, vec![root["push"]["events"][1]["ack"].clone()]);
+    sqlx::query("UPDATE remote_recovery_roots SET state=jsonb_set(state,'{push,events}','[]')")
+        .execute(&db.pool).await.unwrap();
+    assert!(sqlx::query_scalar::<_, Value>(read).fetch_all(&db.pool).await.unwrap().is_empty());
     db.cleanup().await;
 }
 
@@ -538,7 +538,9 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
     let second_pool = db.reconnect(4).await;
     let replica = RecoveryStore::postgres(second_pool.clone());
     let alert_id = "33333333-3333-4333-8333-333333333333";
-    let message = push::push_hint_message(&[f.open(), f.alert(alert_id, f.created, "phone")]).to_string();
+    let alert = f.alert(alert_id, f.created, "phone");
+    let alert_message = push::push_hint_message(std::slice::from_ref(&alert)).to_string();
+    let message = push::push_hint_message(&[f.open(), alert]).to_string();
     sqlx::query(
         "ALTER TABLE remote_recovery_roots ADD CONSTRAINT push_fail CHECK (false) NOT VALID",
     )
@@ -553,6 +555,16 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
         .execute(&db.pool)
         .await
         .unwrap();
+    // A failed queue write must roll back the accepted event as well as its ACK.
+    sqlx::query("ALTER TABLE station_outcome_push_outbox ADD CONSTRAINT fail_test_outbox CHECK (false)")
+        .execute(&db.pool).await.unwrap();
+    assert!(handle(&store, f.context(), &alert_message).await.unwrap().is_empty());
+    let count: i64 = sqlx::query_scalar(
+        "SELECT jsonb_array_length(state#>'{push,events}')::bigint FROM remote_recovery_roots",
+    ).fetch_one(&second_pool).await.unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("ALTER TABLE station_outcome_push_outbox DROP CONSTRAINT fail_test_outbox")
+        .execute(&db.pool).await.unwrap();
     let (left, right) = tokio::join!(
         handle(&store, f.context(), &message),
         handle(&replica, f.context(), &message)
@@ -573,6 +585,20 @@ async fn postgres_ack_follows_commit_and_survives_replica_restart_and_failed_wri
     drop(replica);
     let restarted = RecoveryStore::postgres(db.reconnect(2).await);
     assert_eq!(handle(&restarted, f.context(), &message).await, left);
+    let queued: Vec<(Value, i64, i64)> = sqlx::query_as(
+        "SELECT receipt, created_at_ms, expires_at_ms FROM station_outcome_push_outbox",
+    ).fetch_all(&second_pool).await.unwrap();
+    assert_eq!(queued, vec![(reply["acks"][1].clone(), f.created as i64, f.created as i64 + 300_000)]);
+    // A worker holding one candidate must not stall new ingress on the root.
+    let mut worker = second_pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM station_outcome_push_outbox FOR UPDATE")
+        .fetch_one(&mut *worker).await.unwrap();
+    let seen = json!({"type":"relay","op":"push_seen","seen":f.seen().to_json()}).to_string();
+    let seen_ack = tokio::time::timeout(
+        std::time::Duration::from_secs(3), handle(&restarted, f.context(), &seen),
+    ).await.expect("an unchanged queue row blocked ingress").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&seen_ack[0]).unwrap()["acks"][0]["kind"], "seen");
+    worker.rollback().await.unwrap();
     drop(restarted);
     second_pool.close().await;
     db.cleanup().await;

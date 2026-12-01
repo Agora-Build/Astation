@@ -114,8 +114,8 @@ async fn apply(
 ) -> Result<Submission, sqlx::Error> {
     let genesis_hex = genesis.to_hex();
     let intent = Intent::from_challenge(challenge);
-    // Route writers lock the root before the policy. Keep the same order and
-    // retain only the exact connections that a replica must retire.
+    // Freeze the exact connections to retire. review_intent uses NOWAIT for
+    // the policy read because this transaction already holds the root.
     let retired: Option<Value> = sqlx::query_scalar(
         "SELECT (SELECT COALESCE(jsonb_agg(connection ORDER BY connection), '[]'::jsonb)
            FROM (SELECT value->'connection' AS connection FROM jsonb_each(state->'routes')
