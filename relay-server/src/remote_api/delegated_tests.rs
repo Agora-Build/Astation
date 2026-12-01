@@ -417,6 +417,76 @@ async fn native_status_counts_all_effects_not_cursor_and_survives_restart() {
     }
 }
 
+#[tokio::test]
+async fn host_interrupt_waits_only_for_receivers_across_publication_restore_and_restart() {
+    use atem_client::membership::entry::HostRecord;
+
+    let mut f = fixture();
+    let sender_key = KeyId::new("second-host");
+    f.keys.insert_ed25519(sender_key.clone(), &[10; 32]);
+    let manager = KeyId::new("manager");
+    let sender = "host-b";
+    for action in [
+        Action::AddHost { host: HostRecord {
+            host_id: sender.into(), host_trust_gen: 1,
+            host_key: f.keys.public_key(&sender_key).unwrap(),
+        } },
+        atem_client::membership::host_sender_revoke(sender, false, f.created).unwrap(),
+    ] {
+        let entry = sign_entry(&f.keys, &manager, f.log.draft("phone", f.created, &action)).unwrap();
+        let result = f.log.evaluate_objects(&[entry.object().clone()], &HostNow {
+            wall_ms: f.created, mono_ms: 0, boot_id: "test".into(),
+        });
+        assert_eq!(result.appended, 1);
+        f.log = result.next;
+    }
+    let store = RecoveryStore::memory();
+    f.publish(&store).await;
+    let receiver = admit(&store, &f, "interrupt-receiver").await;
+    let id = uuid::Uuid::new_v4().to_string();
+    let record = ControlRecord::from_signed(build_control(&f.keys, &manager, &ControlBody {
+        account_id: f.log.account_id().into(), genesis_hash: f.log.genesis_hash(), feed: None,
+        principal: ControlPrincipal::Host(sender.into()), principal_key: None,
+        signer: ControlSigner::Member("phone".into()),
+        action: ControlAction::InterruptRunning { revoke_seq: Some(f.log.head().seq) },
+        record_id: id.clone(), issued_at: f.created,
+        about: ControlAbout { integration_id: None, by: "owner".into() },
+    }).unwrap()).unwrap();
+
+    let mut root = root(&f);
+    ensure(&mut root, ORIGIN, &f.log).unwrap();
+    owner(&mut root, ORIGIN, &f.log, OwnerCommand::Publish {
+        record: record.clone(), expected: f.log.head(),
+    }, f.created).unwrap();
+    let published = &root.delegated[ORIGIN];
+    let replacement = Stored::recovered(ORIGIN, &f.log, &uuid::Uuid::new_v4().to_string(),
+        std::slice::from_ref(&record), BTreeMap::new(), &BTreeMap::new(), &[], f.created).unwrap();
+    let status = |feed: &Stored| {
+        feed.native_status(ORIGIN, &f.log, std::slice::from_ref(&id)).unwrap()["records"][0]["state"].clone()
+    };
+    for mut feed in [published.clone(), replacement] {
+        assert_eq!(feed.ledger["records"][&id]["covered"], json!(["host-a"]));
+        let pending = ack(&f, &feed, 1, json!([]));
+        feed.acknowledge(ORIGIN, &f.log, &receiver, &pending, f.created).unwrap();
+        assert_eq!(status(&feed), "awaiting_application");
+
+        let applied = ack(&f, &feed, 1, json!([{"record_id":id,
+            "effects":[{"effect":"interrupt","result":"applied"}]}]));
+        feed.acknowledge(ORIGIN, &f.log, &receiver, &applied, f.created).unwrap();
+        assert_eq!(status(&feed), "effects_reported");
+
+        let expected = feed.ledger.clone();
+        assert_eq!(expected["done"].as_array().unwrap().len(), 1);
+        feed.ledger["records"][&id]["covered"] = json!(["host-a",sender]);
+        let mut restarted: Stored = serde_json::from_slice(&serde_json::to_vec(&feed).unwrap()).unwrap();
+        assert_eq!(status(&restarted), "effects_reported");
+        restarted.update_ledger(ORIGIN, &f.log, LedgerUpdate::Tick, f.created).unwrap();
+        assert_eq!(restarted.ledger, expected, "keep the actual receipt and all other ledger state");
+        feed.ledger["records"][&id]["covered"] = json!(["host-a",sender,sender]);
+        assert!(feed.native_status(ORIGIN, &f.log, std::slice::from_ref(&id)).is_err());
+    }
+}
+
 #[test]
 fn publication_conflicts_and_signature_failures_never_become_visible() {
     let f = fixture();
