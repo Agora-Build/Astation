@@ -176,6 +176,46 @@ final class TerminalHubFixture {
 
 @MainActor
 final class RemoteTerminalHubTests: XCTestCase {
+    func testReminderReloadAfterAnUncertainWriteUsesTheDurableOffer() throws {
+        let host = RemoteWorkHost(account: "account", device: "host", trust: 1)
+        let row: [String: Any] = ["alert_id": UUID().uuidString, "seq": 1, "kind": "outcome_unknown",
+            "host_id": host.atem_device_id, "session_id": "session", "task_id": UUID().uuidString,
+            "sender": "member:owner", "reason": "Worker exited", "created_at": 1000]
+        let alert = try JSONDecoder().decode(RemoteOutcomeAlert.self, from: JSONSerialization.data(withJSONObject: row))
+        let genesis = String(repeating: "a", count: 64)
+        for committedBeforeError in [false, true] {
+            var cache = ReminderCache<RemoteOutcomeReminders>()
+            var checkpoint: Data?
+            var locked = false
+            var failWrite = true
+            var opens = 0
+            weak var previous: RemoteOutcomeReminders?
+            func poll() throws -> Bool {
+                let book = try cache.book(for: genesis, isUncertain: { $0.storageUncertain }) {
+                    XCTAssertNil(previous, "The previous book must release the store before it is reopened.")
+                    opens += 1
+                    if locked { throw RemoteRecoveryStoreError.locked }
+                    return try RemoteOutcomeReminders(accountID: host.account_id, genesisHash: genesis, deviceID: "owner",
+                        checkpoint: checkpoint, persist: { data in
+                            if !failWrite || committedBeforeError { checkpoint = data }
+                            if failWrite { throw RemoteRecoveryStoreError.changed }
+                        })
+                }
+                previous = book
+                return try book.offer(host: host, alerts: [alert], now: 1000)
+            }
+
+            XCTAssertThrowsError(try poll())
+            locked = true
+            XCTAssertThrowsError(try poll())
+            locked = false
+            failWrite = false
+            XCTAssertEqual(try poll(), !committedBeforeError)
+            XCTAssertFalse(try poll())
+            XCTAssertEqual(opens, 3)
+        }
+    }
+
     func testOutcomeBannerDismissesResolvedTaskWhenSiblingRemains() throws {
         _ = NSApplication.shared
         let notifications = ApprovalNotifications(platform: nil, register: { _ in }, unregister: { _ in }, open: { _ in })
