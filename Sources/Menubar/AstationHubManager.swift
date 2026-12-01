@@ -7,6 +7,20 @@ import AtemClient
 import AstationRemote
 import CryptoKit
 
+@MainActor
+struct ReminderCache<Book> {
+    private var cached: (scope: String, book: Book)?
+
+    mutating func book(for scope: String, isUncertain: (Book) -> Bool, open: () throws -> Book) throws -> Book {
+        if let cached, cached.scope == scope, !isUncertain(cached.book) { return cached.book }
+        // Release the old store's file lock before reading the durable checkpoint.
+        cached = nil
+        let book = try open()
+        cached = (scope, book)
+        return book
+    }
+}
+
 // Hub Manager - Contains all business logic for Agora projects, tokens, etc.
 class AstationHubManager: ObservableObject {
     @Published var connectedClients: [ConnectedClient] = [] {
@@ -339,11 +353,9 @@ class AstationHubManager: ObservableObject {
     private var verifierWakeGeneration = UUID()
     @MainActor private var approvalPushHints: RemotePushHints?
     @MainActor private var approvalPushScope: String?
-    @MainActor private var outcomeReminders: RemoteOutcomeReminders?
-    @MainActor private var outcomeReminderScope: String?
+    @MainActor private var outcomeReminders = ReminderCache<RemoteOutcomeReminders>()
     var hostOutcomesDidChange: (@MainActor (String, RemoteHostWork) -> Void)?
-    @MainActor private var controlReminders: RemoteControlReminders?
-    @MainActor private var controlReminderScope: String?
+    @MainActor private var controlReminders = ReminderCache<RemoteControlReminders>()
     private var controlReviewTimer: Timer?
     struct ControlReviewNotice {
         let stationOrigin: String
@@ -442,19 +454,17 @@ class AstationHubManager: ObservableObject {
                 let count = RemoteControlReminders.reviewIDs(activity).count
                 do {
                     let scope = account + ":" + log.genesisHash()
-                    if self.controlReminderScope != scope {
-                        self.controlReminders = nil; self.controlReminderScope = nil
+                    let reminders = try self.controlReminders.book(for: scope, isUncertain: { $0.storageUncertain }) {
                         let store = try RemoteRecoveryStore(controlReminderAccountID: account,
                             genesisHash: log.genesisHash(), deviceID: AstationIdentity.shared.id)
-                        self.controlReminders = try RemoteControlReminders(accountID: account,
+                        return try RemoteControlReminders(accountID: account,
                             genesisHash: log.genesisHash(), deviceID: AstationIdentity.shared.id,
                             checkpoint: store.read(), persist: { try store.write($0) })
-                        self.controlReminderScope = scope
                     }
                     let notify: Bool
                     if self.controlReviewNotificationsEnabled?() == true {
-                        notify = try self.controlReminders?.offer(stationOrigin: sourceOrigin, activity: activity,
-                            now: UInt64(max(0, Date().timeIntervalSince1970 * 1000))) == true
+                        notify = try reminders.offer(stationOrigin: sourceOrigin, activity: activity,
+                            now: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
                     } else { notify = false }
                     self.controlReviewsDidChange?(ControlReviewNotice(stationOrigin: sourceOrigin, count: count,
                         shouldNotify: notify, current: current))
@@ -479,16 +489,14 @@ class AstationHubManager: ObservableObject {
                   let member = log.member(deviceId: AstationIdentity.shared.id), member.kind == "native",
                   member.status == .active, member.roles.contains("control") else { return false }
             let scope = log.accountId() + ":" + log.genesisHash()
-            if outcomeReminderScope != scope {
-                outcomeReminders = nil; outcomeReminderScope = nil
+            let reminders = try outcomeReminders.book(for: scope, isUncertain: { $0.storageUncertain }) {
                 let store = try RemoteRecoveryStore(outcomeAccountID: log.accountId(), genesisHash: log.genesisHash(),
                     deviceID: AstationIdentity.shared.id)
-                outcomeReminders = try RemoteOutcomeReminders(accountID: log.accountId(), genesisHash: log.genesisHash(),
+                return try RemoteOutcomeReminders(accountID: log.accountId(), genesisHash: log.genesisHash(),
                     deviceID: AstationIdentity.shared.id, checkpoint: store.read(), persist: { try store.write($0) })
-                outcomeReminderScope = scope
             }
-            return try outcomeReminders?.offer(host: RemoteWorkHost(account: context.account, device: context.device, trust: trust),
-                alerts: work.alerts, now: UInt64(max(0, Date().timeIntervalSince1970 * 1000))) == true
+            return try reminders.offer(host: RemoteWorkHost(account: context.account, device: context.device, trust: trust),
+                alerts: work.alerts, now: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
         } catch {
             Log.warn("[Outcomes] Protected reminder state is unavailable; authenticated outcome review remains available")
             return false
