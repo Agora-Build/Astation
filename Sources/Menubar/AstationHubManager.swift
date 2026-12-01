@@ -2195,6 +2195,12 @@ class AstationHubManager: ObservableObject {
         return work
     }
 
+    @MainActor func outcomeReviewClient(for clientID: String) -> RemoteHostWork? {
+        guard let context = nativeSessionClients[clientID]?.context, context.account == e2eDataAccount,
+              hostWorkAccounts[clientID] == context.account + "\u{0}" + context.device else { return nil }
+        return hostWorkClients[clientID]
+    }
+
     @MainActor func canReviewHostOutcomes(for clientID: String) -> Bool {
         guard let client = nativeSessionClients[clientID] else { return false }
         return client.hasRegistrySnapshot && client.canReviewApprovals && client.features.contains("host.alerts")
@@ -2208,12 +2214,12 @@ class AstationHubManager: ObservableObject {
 
     @MainActor private func updateHostWork(clientID: String) {
         let session = nativeSessionClients[clientID]
-        guard let work = hostWorkClients[clientID] else {
-            // Catch up on owner alerts even when no Activity or launch sheet is open.
-            if session?.hasRegistrySnapshot == true, session?.canReviewApprovals == true,
-               session?.features.contains("host.alerts") == true { _ = hostWorkClient(for: clientID) }
+        // A verified control session owns its alert client even with the window closed.
+        if canReviewHostOutcomes(for: clientID), outcomeReviewClient(for: clientID) == nil {
+            _ = hostWorkClient(for: clientID)
             return
         }
+        guard let work = hostWorkClients[clientID] else { return }
         let welcome = session?.hasRegistrySnapshot == true ? session?.welcome : nil
         let host = welcome.flatMap { value in
             value.account_id.flatMap { account in value.atem_device_id.flatMap { device in
