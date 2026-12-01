@@ -534,24 +534,37 @@ class AstationHubManager: ObservableObject {
         return (json, log, hints, UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
     }
 
-    /// A hint requests authenticated catch-up. It never supplies a task card,
-    /// grants control, or authorizes the notification's proposed outcome.
-    @MainActor func handleOutcomePush(_ userInfo: [AnyHashable: Any], tapped: Bool) -> String? {
+    @MainActor func isCurrentOutcomeNotification(_ notification: OutcomePushHint) -> Bool {
+        notification.accountGeneration == accountGeneration && notification.station == stationRelayUrl &&
+            notification.alert.accountId == e2eDataAccount
+    }
+
+    @MainActor func outcomeConnection(for notification: OutcomePushHint) -> RemoteTerminalConnection? {
+        guard isCurrentOutcomeNotification(notification) else { return nil }
+        for client in connectedClients {
+            guard canReviewHostOutcomes(for: client.id), let session = nativeSessionClients[client.id],
+                  let welcome = session.welcome, welcome.account_id == notification.alert.accountId,
+                  welcome.atem_device_id == notification.alert.hostId,
+                  welcome.host_trust_gen == notification.alert.hostTrustGen,
+                  let link = r9Connections[client.id], link.context == session.context,
+                  link.matchesOutcomeNotification(notification) else { continue }
+            return link.context.route
+        }
+        return nil
+    }
+
+    /// A verified hint can open the review while its authenticated host is offline.
+    @MainActor func handleOutcomePush(_ userInfo: [AnyHashable: Any], tapped: Bool) -> OutcomePushHint? {
         do {
             guard let (json, log, hints, now) = try pushVerificationContext(userInfo),
-                  case .alert(let target) = try hints.target(hintJSON: json, log: log, now: now) else { return nil }
-            if !tapped {
-                guard let notice = try hints.receive(hintJSON: json, log: log, now: now),
-                      case .alert = notice.target else { return nil }
-            }
+                  let notification = try OutcomePushHint(hintJSON: json, log: log, hints: hints, now: now,
+                    tapped: tapped, memberID: AstationIdentity.shared.id, station: stationRelayUrl,
+                    accountGeneration: accountGeneration) else { return nil }
             startIdentityRelay()
-            guard let id = connectedClients.first(where: {
-                guard let context = sessionContext(for: $0.id) else { return false }
-                return context.account == target.accountId && context.device == target.hostId
-            })?.id else { return nil }
-            requestAgentList(from: id)
-            hostWorkClient(for: id)?.refreshAlerts()
-            return id
+            if !tapped, let route = outcomeConnection(for: notification) {
+                hostWorkClient(for: route.clientId)?.refreshAlerts()
+            }
+            return notification
         } catch {
             Log.warn("[Outcomes] Sealed hint could not be verified; reconnect for current host state")
             return nil
@@ -2151,7 +2164,13 @@ class AstationHubManager: ObservableObject {
         hostWorkClients[clientID]?.connected(host: nil, attachment: nil, features: [], control: false)
         let work = RemoteHostWork(load: { [hostWorkJournal] in
             try hostWorkJournal.load(account: context.account, device: context.device)
-        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, send: { [weak self] json in
+        }, save: { [hostWorkJournal] in try hostWorkJournal.save($0) }, resolutionAuthority: { [weak self] host in
+            guard let self, let current = self.sessionContext(for: clientID),
+                  current.account == host.account_id, current.device == host.atem_device_id,
+                  AccountServerEnvironment.permitsOutcomeTest(station: self.stationRelayUrl,
+                      configuredStation: self.configuredStationOrigin, host: host.atem_device_id) else { return nil }
+            return self.accountGeneration
+        }, send: { [weak self] json in
             guard let self, let current = self.sessionContext(for: clientID),
                   current.account == context.account, current.device == context.device else { return false }
             return self.r9Connections[clientID]?.sendHostWork(json) ?? false
@@ -2171,6 +2190,12 @@ class AstationHubManager: ObservableObject {
     @MainActor func canReviewHostOutcomes(for clientID: String) -> Bool {
         guard let client = nativeSessionClients[clientID] else { return false }
         return client.hasRegistrySnapshot && client.canReviewApprovals && client.features.contains("host.alerts")
+    }
+
+    @MainActor func refreshHostOutcomeAlerts() {
+        for (id, work) in hostWorkClients where canReviewHostOutcomes(for: id) {
+            work.refreshAlerts()
+        }
     }
 
     @MainActor private func updateHostWork(clientID: String) {

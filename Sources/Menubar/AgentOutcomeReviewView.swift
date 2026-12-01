@@ -2,10 +2,14 @@ import AstationRemote
 import SwiftUI
 
 struct HostOutcomeView: View {
+    enum Source {
+        case connection(String)
+        case notification(OutcomePushHint)
+    }
+
     @ObservedObject var hub: AstationHubManager
-    let clientID: String
+    let source: Source
     let onClose: () -> Void
-    @State private var work: RemoteHostWork?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -14,10 +18,42 @@ struct HostOutcomeView: View {
                 Spacer()
                 Button("Done", action: onClose).keyboardShortcut(.cancelAction)
             }
-            ScrollView {
+            Group {
+                switch source {
+                case .connection(let id):
+                    HostOutcomeConnectionView(hub: hub, clientID: id, notification: nil)
+                case .notification(let notification):
+                    if !hub.isCurrentOutcomeNotification(notification) {
+                        Text("The account or Station for this notification has changed.")
+                            .foregroundStyle(.secondary)
+                    } else if let route = hub.outcomeConnection(for: notification) {
+                        HostOutcomeConnectionView(hub: hub, clientID: route.clientId, notification: notification)
+                            .id(route)
+                    } else {
+                        Text("Waiting for a verified connection to the host to check this outcome.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(24).frame(width: 600, height: 520)
+    }
+}
+
+private struct HostOutcomeConnectionView: View {
+    @ObservedObject var hub: AstationHubManager
+    let clientID: String
+    let notification: OutcomePushHint?
+    @State private var work: RemoteHostWork?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading) {
                 if let work {
                     if work.canReviewOutcomes {
-                        AgentOutcomeListView(work: work, revision: hub.hostWorkRevision)
+                        AgentOutcomeListView(work: work, revision: hub.hostWorkRevision,
+                                             notificationAlertID: notification?.alert.alertId)
                     } else {
                         Text("Reconnect with control permission to review this host's outcomes.")
                             .foregroundStyle(.secondary)
@@ -29,35 +65,45 @@ struct HostOutcomeView: View {
                     Text("This host's connection is unavailable.").foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(24).frame(width: 600, height: 520)
-        .task { work = hub.hostWorkClient(for: clientID) }
+        .task {
+            if let notification, hub.outcomeConnection(for: notification)?.clientId != clientID { return }
+            work = hub.hostWorkClient(for: clientID)
+            if notification != nil { work?.refreshAlerts() }
+        }
     }
 }
 
 struct AgentOutcomeListView: View {
     let work: RemoteHostWork
     let revision: UInt64
+    var notificationAlertID: String? = nil
+    @State private var showingAll = false
     @State private var review: RemoteOutcomeReview?
 
     var body: some View {
         let _ = revision
+        let selectedID = showingAll ? nil : notificationAlertID
+        let alerts = selectedID.map { id in work.alerts.filter { $0.id == id } } ?? work.alerts
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Unknown Outcomes", systemImage: "exclamationmark.triangle")
+                Label(selectedID == nil ? "Unknown Outcomes" : "Task Outcome", systemImage: "exclamationmark.triangle")
                     .font(.headline)
                 Spacer()
                 Button("Refresh") { work.refreshAlerts() }
                     .disabled(!work.canReviewOutcomes || work.loadingAlerts)
             }
-            Text("These tasks may have run. Review the host before recording an outcome.")
-                .font(.caption).foregroundStyle(.secondary)
+            if selectedID == nil || !alerts.isEmpty {
+                Text("These tasks may have run. Review the host before recording an outcome.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if work.loadingAlerts { ProgressView("Checking host outcomes...").controlSize(.small) }
             if let status = work.alertStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if work.alerts.count >= 32 {
-                Text("\(work.alerts.count) tasks need review on this host.").font(.callout.weight(.semibold))
+            if alerts.count >= 32 {
+                Text("\(alerts.count) tasks need review on this host.").font(.callout.weight(.semibold))
             }
-            ForEach(work.alerts) { alert in
+            ForEach(alerts) { alert in
                 VStack(alignment: .leading, spacing: 6) {
                     Label(alert.reason, systemImage: "questionmark.circle")
                         .font(.callout.weight(.medium))
@@ -72,12 +118,17 @@ struct AgentOutcomeListView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            if !work.loadingAlerts && work.alerts.isEmpty && work.alertStatus == nil {
-                Text("No unresolved outcomes reported by this host.").foregroundStyle(.secondary)
+            if work.alertsLoaded && !work.loadingAlerts && alerts.isEmpty && work.alertStatus == nil {
+                Text(selectedID == nil ? "No unresolved outcomes reported by this host."
+                                       : "This outcome is no longer pending on the host.")
+                    .foregroundStyle(.secondary)
             }
-            if !work.alerts.isEmpty && !work.canResolveOutcomes {
+            if !alerts.isEmpty && !work.canResolveOutcomes {
                 Text("Outcome resolution is not enabled on this connection.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if selectedID != nil && work.alertsLoaded && work.alerts.count > alerts.count {
+                Button("Show All Host Outcomes") { showingAll = true }
             }
         }
         .sheet(item: $review) { review in

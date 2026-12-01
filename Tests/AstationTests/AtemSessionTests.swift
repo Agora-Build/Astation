@@ -1031,11 +1031,12 @@ final class AtemSessionWireTests: XCTestCase {
 final class AtemSessionClientTests: XCTestCase {
     func testHostWorkFeaturesAreAvailableOnlyWhenAdvertisedByTheAuthenticatedWelcome() throws {
         let f = SessionFixture()
-        try f.handshake(features: ["host.launch", "host.work", "host.messages", "host.attachments", "future.feature"])
-        XCTAssertEqual(f.client.features, ["host.launch", "host.work", "host.messages", "host.attachments"])
+        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated"]
+        try f.handshake(features: supported + ["future.feature"])
+        XCTAssertEqual(f.client.features, Set(supported))
         let old = SessionFixture()
         try old.handshake(features: [])
-        XCTAssertFalse(old.client.features.contains("host.launch"))
+        XCTAssertTrue(old.client.features.isEmpty)
     }
     func testOwnerConfirmationDoesNotConsumeTheNetworkTimeout() throws {
         let f = SessionFixture()

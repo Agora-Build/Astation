@@ -1,6 +1,6 @@
 import Foundation
 
-struct RemoteTerminalConnection: Equatable {
+struct RemoteTerminalConnection: Hashable {
     let clientId: String
     let connectionId: String
 }

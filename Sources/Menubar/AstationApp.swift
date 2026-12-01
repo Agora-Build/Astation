@@ -219,8 +219,8 @@ class AstationApp: NSObject, NSApplicationDelegate {
             }, verifyPush: { [weak hubManager] userInfo, tapped in
                 hubManager?.verifyApprovalPush(userInfo, tapped: tapped)
             }, outcomePush: { [weak self, weak hubManager] userInfo, tapped in
-                guard let hubManager, let source = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
-                if tapped { self?.approvalNotifications?.showOutcomes(sourceID: source, hub: hubManager) }
+                guard let hubManager, let notification = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
+                if tapped { self?.approvalNotifications?.showOutcomes(source: .notification(notification), hub: hubManager) }
                 return true
             })
         approvalNotifications = notifications
@@ -315,6 +315,10 @@ class AstationApp: NSObject, NSApplicationDelegate {
         return address
     }
     
+    func applicationDidBecomeActive(_ notification: Notification) {
+        hubManager?.refreshHostOutcomeAlerts()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Log.info("Shutting down Astation...")
         hotkeyManager?.unregisterAll()
