@@ -45,15 +45,16 @@ private struct HostOutcomeConnectionView: View {
     @ObservedObject var hub: AstationHubManager
     let clientID: String
     let notification: OutcomePushHint?
-    @State private var work: RemoteHostWork?
 
     var body: some View {
+        let work = hub.outcomeReviewClient(for: clientID)
         ScrollView {
             VStack(alignment: .leading) {
                 if let work {
                     if work.canReviewOutcomes {
                         AgentOutcomeListView(work: work, revision: hub.hostWorkRevision,
                                              notificationAlertID: notification?.alert.alertId)
+                            .id(ObjectIdentifier(work))
                     } else {
                         Text("Reconnect with control permission to review this host's outcomes.")
                             .foregroundStyle(.secondary)
@@ -62,15 +63,15 @@ private struct HostOutcomeConnectionView: View {
                         Button("Reconnect to Check") { hub.sessionClient(for: clientID)?.reconnectForHostWorkRecovery() }
                     }
                 } else {
-                    Text("This host's connection is unavailable.").foregroundStyle(.secondary)
+                    Text("Waiting for a verified connection to check this host's outcomes.")
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task {
-            if let notification, hub.outcomeConnection(for: notification)?.clientId != clientID { return }
-            work = hub.hostWorkClient(for: clientID)
-            if notification != nil { work?.refreshAlerts() }
+        .task(id: work.map(ObjectIdentifier.init)) {
+            guard let notification, hub.outcomeConnection(for: notification)?.clientId == clientID else { return }
+            work?.refreshAlerts()
         }
     }
 }

@@ -291,6 +291,32 @@ final class RemoteTerminalHubTests: XCTestCase {
         }
     }
 
+    func testOutcomeLookupFollowsTheReconnectedHostWithoutCreatingAClient() async throws {
+        let f = try TerminalHubFixture()
+        func current() -> RemoteHostWork? {
+            f.hub.outcomeReviewClient(for: f.clientId)
+        }
+        XCTAssertNil(current())
+        try await f.start()
+        try await f.authenticate()
+        _ = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
+        XCTAssertNil(current())
+        let first = try XCTUnwrap(f.hub.hostWorkClient(for: f.clientId))
+        XCTAssertTrue(current() === first)
+
+        try f.socket.emit(["atem_id": f.deviceId, "connection_id": f.generation, "relay_event": "disconnected"])
+        await f.drain()
+        XCTAssertNil(current())
+
+        f.generation = UUID().uuidString
+        try await f.authenticate()
+        _ = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
+        XCTAssertNil(current())
+        let replacement = try XCTUnwrap(f.hub.hostWorkClient(for: f.clientId))
+        XCTAssertFalse(first === replacement)
+        XCTAssertTrue(current() === replacement)
+    }
+
     func testRelayOnlyRequiresEncryptedPolicyConfirmationAndNeverSendsPlaintext() async throws {
         let f = try TerminalHubFixture(relayOnly: true)
         try await f.start()
