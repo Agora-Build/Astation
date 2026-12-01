@@ -939,6 +939,11 @@ async fn postgres_service_registry_without_mac_and_membership_policy_fences() {
 #[ignore = "requires isolated Postgres"]
 async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial() {
     use axum::{extract::WebSocketUpgrade, response::IntoResponse};
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{
+        protocol::{frame::coding::CloseCode, CloseFrame},
+        Message,
+    };
     let (db, runtime, f) = fixture().await;
     let (context, fingerprint) = service(&runtime, &f).await;
     let log = runtime
@@ -954,7 +959,7 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
         Arc::new(crate::remote_api::recovery::tests::TestAccountVerifier),
     ));
     let (base, relay) = spawn_relay(app).await;
-    let host = tokio::spawn(controlled_host(base, Arc::new(f), log));
+    let host = tokio::spawn(controlled_host_attachments(base, Arc::new(f), log, 2));
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while !crate::remote_api::recovery::host_target(
             &runtime.app,
@@ -1016,10 +1021,21 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
     let api = tokio::spawn(async move {
         axum::serve(listener, api).await.unwrap();
     });
-    let mut socket = tokio_tungstenite::connect_async(format!("ws://{origin}/events"))
+    let url = format!("ws://{origin}/events");
+    let (mut first, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    assert_eq!(next_client_json(&mut first).await["type"], "snapshot");
+    let done = CloseFrame {
+        code: CloseCode::Normal,
+        reason: "leaving history".into(),
+    };
+    first.close(Some(done.clone())).await.unwrap();
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), first.next())
         .await
         .unwrap()
-        .0;
+        .expect("server close reply")
+        .expect("clean WebSocket shutdown");
+    assert_eq!(reply, Message::Close(Some(done)));
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let snapshot = next_client_json(&mut socket).await;
     assert_eq!(snapshot["type"], "snapshot");
     send_json(&mut socket, json!({"target":snapshot["targets"][0]})).await;
@@ -1033,7 +1049,6 @@ async fn postgres_event_socket_keeps_rich_messages_and_closes_on_policy_denial()
         "history_end"
     );
     runtime.policies.deny(&runtime.binding).await.unwrap();
-    use futures_util::StreamExt;
     let closed = tokio::time::timeout(std::time::Duration::from_secs(3), socket.next())
         .await
         .unwrap();
