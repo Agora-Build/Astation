@@ -2,10 +2,7 @@
 use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
-    push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS,
-        MAX_PENDING_SEENS, PENDING_SEEN_MS,
-    },
+    push::{Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS},
     SignedObject,
 };
 use serde::{Deserialize, Serialize};
@@ -30,6 +27,14 @@ pub(super) struct Ingress {
     pub context: HostContext,
     pub object: SignedObject,
     pub seen: bool,
+}
+
+fn host_room<'a>(log: &'a Membership, host_id: &str) -> Option<&'a str> {
+    let host = log.host(host_id)?;
+    log.entries().iter().rev().find_map(|entry| match &entry.action {
+        Action::AddHost { host: record } if record == host => Some(entry.signer.as_str()),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -88,17 +93,7 @@ impl PushState {
         {
             return Err(());
         }
-        let host = log.host(&context.host).ok_or(())?;
-        let room = log
-            .entries()
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.action {
-                Action::AddHost { host: record } if record == host => Some(entry.signer.as_str()),
-                _ => None,
-            })
-            .ok_or(())?;
-        if room != context.room {
+        if host_room(log, &context.host) != Some(&context.room) {
             return Err(());
         }
 
@@ -160,7 +155,6 @@ impl PushState {
                 .max(now.saturating_add(10_000))
                 .min(now.saturating_add(1_500_000)),
         });
-        self.bound_pending_seen();
         if serde_json::to_vec(self).map_err(|_| ())?.len() > MAX_BYTES {
             return Err(());
         }
@@ -182,23 +176,12 @@ impl PushState {
                         || event.object["body"]["expires_at"] == object.body()["expires_at"]))
         })
     }
-
-    fn bound_pending_seen(&mut self) {
-        let pending: Vec<usize> = self.events.iter().enumerate().filter_map(|(index, event)| {
-            let Identity::Seen { key, device_id } = Identity::from_ack(&event.ack).ok()? else { return None };
-            let has_open = self.events.iter().filter(|e| e.accepted).any(|e| {
-                matches!(Identity::from_ack(&e.ack), Ok(Identity::Open { key: k, device_id: d }) if key == k && device_id == d)
-            });
-            (event.accepted && !has_open).then_some(index)
-        }).collect();
-        for index in pending.into_iter().rev().skip(MAX_PENDING_SEENS) {
-            self.events.remove(index);
-        }
-    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub(crate) mod outcome_stages;
 
 /// Consume relay-control frames from a current host socket. Every ACK follows
 /// a committed root transaction; malformed/unidentified or failed writes get none.

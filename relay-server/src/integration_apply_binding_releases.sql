@@ -38,8 +38,8 @@ WITH candidates AS (
     )
     ORDER BY r.account_id,r.genesis LIMIT 64
 ), locked_roots AS MATERIALIZED (
-    -- Host admission locks the root before checking policy. If that writer
-    -- is waiting on our policy lock, defer the release to the next poll.
+    -- A route holding the root may be waiting for our cross-credential
+    -- binding lock. Defer its release to the next poll.
     SELECT root.genesis_hash, root.state
     FROM remote_recovery_roots root JOIN eligible e
       ON e.genesis=root.genesis_hash AND e.account_id=root.state->>'account'

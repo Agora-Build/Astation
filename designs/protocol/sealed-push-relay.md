@@ -33,6 +33,14 @@ the account, genesis, host, trust generation, alert ID and recipient. Multiple
 recipients of one alert share its signed times. Each distinct alert has its own
 schedule. The relay persists the sealed envelope before acknowledging the host.
 
+PostgreSQL indexes accepted outcome alerts in `station_outcome_push_outbox`
+in the same transaction as the signed event. Each row holds the full recipient
+receipt and signed creation and expiry times. The sealed envelope stays in the
+recovery root. The migration includes previously accepted alerts and tracks
+root updates from older replicas during rollout. Collecting the event removes
+its queue entry. A worker must check the signed cutoff and current membership
+before sending a queued alert.
+
 ## Delivery boundary
 
 Provider payloads carry the original signed envelope and generic notification
@@ -55,10 +63,38 @@ for token registration is required before enabling provider dispatch. This
 is a technical integration gap, tracked with Atem on #81; it does not prevent
 building durable signed ingestion, sealed payload adapters or isolated tests.
 
-Current ingress bounds are per recovery root. Before provider dispatch is
-enabled, enforce the contract's aggregate pending-seen bound across every root
-of an account, including historical roots. The current ingress cannot serve
-as the account-wide scheduling or stage-claim implementation.
+### Outcome notification worker
+
+The Station worker reads the shared outbox in pages of 32. For each receipt
+it verifies the original sealed alert against the host's current signing key,
+trust generation and membership. The signed recipient must still be a native
+controller with the same encryption key. The built-in Station waits for the
+current Portal policy before locking membership, so a concurrent policy refresh
+can finish updating the device list. It then checks ownership, account
+availability and room policy against the committed checkpoint.
+
+PostgreSQL keeps a separate claim for each recipient and provider stage.
+The SDK determines the stages and cutoff from signed times. An attempt holds
+a 45-second lease. After provider authentication the worker checks the
+registration, presence, membership, recovery generation and signed deadline
+again. The recovery fence, current membership, proven registration and stage
+claim stay locked for the bounded notification request and settlement. OAuth
+refresh runs outside that transaction. A successful stage survives token
+rotation. A provider rejection for an unregistered token invalidates only
+that generation. A transient failure becomes eligible after five seconds.
+
+The dispatcher requires a membership-bound destination source. The provider
+adapters and dispatch transaction can be exercised together with a controlled
+source and HTTP transport. Installing the production source and starting
+its polling task depend on the registration contract in Atem issue 111.
+
+PostgreSQL retains up to 256 pending seens across an owning account's device
+lists. The oldest arrival is evicted from its signed event history in the same
+transaction as the new arrival. A retry preserves its original position while
+the seen is pending. A matching open or resolution frees the slot. During
+migration, Station orders existing seens by their recorded receipt time and
+breaks ties by root hash and event position. Subsequent arrivals use database
+order across replicas.
 
 ## Validation
 
