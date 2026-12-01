@@ -598,7 +598,7 @@ private struct AgentListPanel: View {
         }
         .sheet(isPresented: $showingOutcomes) {
             if let id = clientId {
-                HostOutcomeView(hub: hubManager, clientID: id) { showingOutcomes = false }.id(id)
+                HostOutcomeView(hub: hubManager, source: .connection(id)) { showingOutcomes = false }.id(id)
             }
         }
     }

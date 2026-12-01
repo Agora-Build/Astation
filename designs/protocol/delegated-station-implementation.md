@@ -756,8 +756,10 @@ authenticated review. An incomplete scan cannot generate a reminder.
 
 Signed, sealed outcome_unknown push hints are verified by the shared reader
 against current membership and recipient keys, then routed to authenticated
-host catch-up and the Outcomes window. They do not enter the approval inbox or
-create an actionable card from push content. Delivery dedup and a tap's fresh
+host catch-up and the Outcomes window. A tap selects the signed alert ID. A
+complete scan that omits it shows that the outcome is no longer pending. The
+owner can open the host-wide list to review other tasks. Hints do not enter
+the approval inbox or create an actionable card from push content. Delivery dedup and a tap's fresh
 verification stay separate. Actual OS push delivery, protected reminder storage,
 and owner resolution on a real delegated host still need VII.A evidence; unit
 tests and notification wiring do not establish that joint result.
