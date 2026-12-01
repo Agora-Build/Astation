@@ -87,6 +87,8 @@ these scopes requires the `host-work-api` build.
 | POST `messages/:message_id` | host | `agent.message` |
 | POST `tasks/:task_id` | host | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `tasks/:task_id/reply` | host | `agent.notify` + `agent.message` + `agent.prompt` |
+| POST `tasks/:task_id/interrupt` | host | task query scopes plus `agent.interrupt` |
+| POST `tasks/:task_id/resolve` | host, resolution | `agent.notify` + `agent.message` + `agent.prompt` |
 | POST `sessions/:session/marks` | exact target, PNG bytes and typed mark | existing `agent.prompt`; lookup uses `agent.view` |
 
 `agent.view` is required on every integration. `agent.notify` requires both
@@ -135,6 +137,15 @@ The result is `{"kind":"reply","reply":null}` until a reply exists. For a
 non-null reply the SDK verifies its deterministic result ID against the requested
 task before Station returns the host's text, context and publication state.
 Reading a reply leaves the task's completion state alone.
+
+On a host advertising `host.delegated`, the original sender can interrupt its
+task's current turn. The response carries the task status at acceptance. If
+the turn has ended, the host can return the status with detail `not running`.
+To settle an `outcome_unknown` task, send the SDK resolution with either
+`{"kind":"failed","detail":"Agent exited"}` or `{"kind":"done","result":...}`
+containing the reviewed memory or vault snapshot. The host checks the sender
+and task state. Station verifies the returned task ID and resolution through
+the SDK. If the response is lost, query the original task before acting again.
 
 Each HTTP call needs an online authorized host. On a host advertising
 `host.delegated`, work accepted from a covered integration can run after its
