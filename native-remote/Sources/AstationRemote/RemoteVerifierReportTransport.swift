@@ -53,6 +53,7 @@ public final class RemoteMemberVerifierPoller {
         let started: UInt64
         var acceptedBody: String?
         var inFlight = false
+        var incident = false
     }
     private let evidence: RemoteMemberVerifierEvidence
     private let transport: any RemoteVerifierReportTransport
@@ -107,7 +108,7 @@ public final class RemoteMemberVerifierPoller {
         if readExisting {
             guard rounds[slot] != nil else { throw RemoteVerifierGateError.staleConnection }
             creating = false
-        } else if let round = rounds[slot], time >= round.started, time - round.started < 10_000 { creating = false }
+        } else if let round = rounds[slot], time >= round.started, time - round.started < (round.incident ? 30_000 : 10_000) { creating = false }
         else {
             let challenge = try evidence.begin(slot, log: log, wallMs: wall())
             rounds[slot] = Round(id: UUID(), challenge: challenge, started: time)
@@ -138,30 +139,12 @@ public final class RemoteMemberVerifierPoller {
                   wallMs >= challenge.issuedAt, wallMs < challenge.expiresAt else {
                 throw RemoteVerifierGateError.staleConnection
             }
-            // A bad sibling or an ancestor from the expected process must never
-            // hide an authenticated process conflict. Only positive evidence waits.
-            var invalid: Error?
-            var candidate: (body: String, report: String)?
-            for report in mailbox.reports {
-                let proof: VerifiedReport
-                do {
-                    proof = try verifyVerifierReport(log: current, reportJson: report,
-                        expectedChallengeJson: round.challenge.json, nowMs: wallMs)
-                } catch { invalid = error; continue }
-                if proof.process != slot.process {
-                    try evidence.receive(report, for: round.challenge, log: current, wallMs: wallMs)
-                    throw RemoteVerifierGateError.staleConnection
-                }
-                let body = try signedObjectInfo(json: report).bodyJcs
-                if let candidate, candidate.body != body { invalid = RemoteRecoveryTransportError.invalidResponse }
-                candidate = (body, report)
-            }
-            if let invalid { throw invalid }
+            let candidate = try evidence.inspect(mailbox.reports, for: round.challenge, log: current, wallMs: wallMs)
             // The Station retains one immutable body per process until closure.
             if let accepted = round.acceptedBody {
                 guard accepted == candidate?.body else { throw RemoteRecoveryTransportError.invalidResponse }
             } else if let candidate {
-                try evidence.receive(candidate.report, for: round.challenge, log: current, wallMs: wallMs)
+                try evidence.consume(candidate, log: current)
                 round.acceptedBody = candidate.body
             }
             round.inFlight = false
@@ -169,8 +152,15 @@ public final class RemoteMemberVerifierPoller {
             return evidence.confirmed(round.challenge)
         } catch {
             if rounds[slot]?.id == round.id {
-                rounds.removeValue(forKey: slot)
-                evidence.failed(round.challenge)
+                switch error as? RemoteVerifierGateError {
+                case .processMismatch, .processConflict:
+                    // Keep reading this nonce for a second signed process even after a mismatch.
+                    rounds[slot]?.inFlight = false
+                    rounds[slot]?.incident = true
+                default:
+                    rounds.removeValue(forKey: slot)
+                    evidence.failed(round.challenge)
+                }
             }
             throw error
         }

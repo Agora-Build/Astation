@@ -12,6 +12,8 @@ struct AstationProcessRoster: Codable, Equatable {
     // Keep this Mac's configured slot across SDK process restarts. The signed
     // report always contains the running process ID, including after a restart.
     var localReporterSlot: String?
+    // Only incidents shown in this protected review can be acknowledged.
+    var reviewedIncidents: [String: String]?
     // A removed slot can still have authored a stop before it left the list.
     struct EarlierSlot: Codable, Equatable {
         let line: String
@@ -33,7 +35,14 @@ struct AstationProcessRoster: Codable, Equatable {
     func slots() throws -> [RemoteMemberVerifierSlot] {
         let slots = try Self.rows(member: member, text: lines.joined(separator: "\n"))
         guard slots.map({ $0.slot + " " + $0.process }) == lines else { throw RemoteVerifierGateError.invalidRoster }
-        return slots
+        guard let reviewedIncidents else { return slots }
+        guard !reviewedIncidents.isEmpty, Set(reviewedIncidents.keys).isSubset(of: Set(slots.map(\.slot))) else {
+            throw RemoteVerifierGateError.invalidRoster
+        }
+        return try slots.map {
+            try RemoteMemberVerifierSlot(memberID: member, slot: $0.slot, process: $0.process,
+                                         reviewedIncident: reviewedIncidents[$0.slot])
+        }
     }
 
     static func rows(member: String, text: String) throws -> [RemoteMemberVerifierSlot] {

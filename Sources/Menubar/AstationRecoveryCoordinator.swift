@@ -233,7 +233,10 @@ final class AstationRecoveryCoordinator {
         self.now = now
         if let data = try store.read() {
             saved = try PropertyListDecoder().decode(Saved.self, from: data)
-            guard (2...10).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+            guard (2...11).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+                  saved.version >= 11 || !(saved.processRosters ?? [:]).values.contains(where: {
+                      $0.values.contains { $0.reviewedIncidents != nil }
+                  }),
                   saved.version >= 10 || (saved.stationBindingProofs == nil && saved.stationBindingReceipts == nil),
                   saved.version >= 9 || saved.verifierHistoryRoots == nil,
                   (saved.verifierHistoryRoots ?? [:]).count <= 64,
@@ -1543,13 +1546,14 @@ extension AstationRecoveryCoordinator {
         let genesis: String
         let head: LogHead
         let previous: AstationProcessRoster?
+        let incidents: [String: RemoteMemberVerifierJournal.ReviewIncident]
     }
 
     var processReviewAvailable: Bool { confirmProcessRoster != nil }
 
     struct MemberProcessReview: Equatable {
         enum Status: Equatable {
-            case needsReview, previousRevision, expiredService
+            case needsReview, previousRevision, localProcessChanged, expiredService
             case reviewed(slots: Int)
         }
         let member: String
@@ -1581,7 +1585,12 @@ extension AstationRecoveryCoordinator {
                 if roster.sequence == head.seq {
                     guard roster.headHash == head.hash else { throw RemoteRecoveryError.invalidCheckpoint }
                     slots = try roster.slots()
-                    status = .reviewed(slots: slots.count)
+                    if id == managerID, let localSlot = roster.localReporterSlot,
+                       slots.contains(where: { $0.slot == localSlot && $0.process != verifierReportProcess() }) {
+                        status = .localProcessChanged
+                    } else {
+                        status = .reviewed(slots: slots.count)
+                    }
                 } else { status = .previousRevision }
             } else { status = .needsReview }
             return (review: MemberProcessReview(member: id, status: status), slots: slots)
@@ -1619,19 +1628,26 @@ extension AstationRecoveryCoordinator {
             _ = try previous.slots()
         }
         let review = ProcessReview(id: UUID(), member: member, origin: relayURL, genesis: kit.genesisHash,
-            head: log.head(), previous: previous)
+            head: log.head(), previous: previous, incidents: try processReviewIncidents(member: member, log: log))
         processReview = review
         return review
     }
 
+    private func processReviewIncidents(member: String, log: MembershipLog) throws -> [String: RemoteMemberVerifierJournal.ReviewIncident] {
+        guard let genesis = saved.verifierHistoryRoots?[relayURL] else { return [:] }
+        guard genesis == log.genesisHash() else { throw RemoteRecoveryError.invalidCheckpoint }
+        return try verifierHistory(log, relayURL, false).reviewIncidents(member: member, log: log, origin: relayURL)
+    }
+
     enum ProcessReviewError: LocalizedError, Equatable {
-        case replaced, contextChanged, membershipChanged, expired, confirmationExpired
+        case replaced, contextChanged, membershipChanged, incidentsChanged, expired, confirmationExpired
 
         var errorDescription: String? {
             switch self {
             case .replaced: return "A newer process review is open. Review the current list again."
             case .contextChanged: return "The account, Station, or review window changed. Open a new process review."
             case .membershipChanged: return "The device list or its reviewed processes changed. Review the updated list."
+            case .incidentsChanged: return "New verifier evidence arrived during review. Review the latest process reports before confirming."
             case .expired: return "The process review expired. Open a new review."
             case .confirmationExpired: return "The Mac confirmation expired before the process list could be saved. Review it again."
             }
@@ -1653,6 +1669,9 @@ extension AstationRecoveryCoordinator {
             guard current(), !Task.isCancelled, review.origin == relayURL else { throw ProcessReviewError.contextChanged }
             guard log.frozen() == nil, log.genesisHash() == review.genesis, log.head() == review.head,
                   saved.processRosters?[relayURL]?[review.member] == review.previous else { throw ProcessReviewError.membershipChanged }
+            guard try processReviewIncidents(member: review.member, log: log) == review.incidents else {
+                throw ProcessReviewError.incidentsChanged
+            }
             try checkDeadline(verifierTime())
             try requireManager(log, createKeys: false)
         }
@@ -1661,6 +1680,9 @@ extension AstationRecoveryCoordinator {
         var rosters = saved.processRosters ?? [:]
         var candidate = AstationProcessRoster(origin: relayURL, member: review.member,
             genesis: review.genesis, sequence: review.head.seq, headHash: review.head.hash, lines: lines)
+        let selectedSlots = Set(slots.map(\.slot))
+        let markers = review.incidents.filter { selectedSlots.contains($0.key) }.mapValues(\.marker)
+        candidate.reviewedIncidents = markers.isEmpty ? nil : markers
         if review.member == managerID {
             let local = slots.filter { $0.process == verifierReportProcess() }
             if local.count == 1 { candidate.localReporterSlot = local[0].slot }
@@ -1687,7 +1709,11 @@ extension AstationRecoveryCoordinator {
         let finished = verifierTime()
         try checkDeadline(finished)
         guard finished >= confirmedAt, finished - confirmedAt < 30_000 else { throw ProcessReviewError.confirmationExpired }
-        try persist { $0.version = 9; $0.processRosters = rosters; $0.verifierHistoryRoots = roots }
+        try persist {
+            $0.version = markers.isEmpty ? 9 : 11
+            $0.processRosters = rosters
+            $0.verifierHistoryRoots = roots
+        }
         verifierReportGeneration = UUID()
         deliveredVerifierChallenges.removeAll()
         do { try requireDurableRecoveryCheckpoint() }

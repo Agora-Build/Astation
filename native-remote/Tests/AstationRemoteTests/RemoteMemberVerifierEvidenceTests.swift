@@ -107,6 +107,18 @@ private final class MemberReportFixture {
         try evidence.begin(slots[index], log: log, wallMs: wall)
     }
 
+    func reopen(process: String, marker: String?) throws {
+        evidence.retire()
+        slots = [try RemoteMemberVerifierSlot(memberID: slots[0].memberID, slot: slots[0].slot,
+                                              process: process, reviewedIncident: marker)]
+        evidence = try RemoteMemberVerifierEvidence(gate: gate, log: log, origin: origin, slots: slots,
+            journal: makeJournal(), current: { [unowned self] in current }, now: { [unowned self] in time })
+    }
+
+    func incident() throws -> RemoteMemberVerifierJournal.ReviewIncident? {
+        try journal.reviewIncidents(member: slots[0].memberID, log: log, origin: origin)[slots[0].slot]
+    }
+
     func report(_ challenge: RemoteMemberVerifierEvidence.Challenge, log: MembershipLog? = nil,
                 mutate: ((inout [String: Any]) -> Void)? = nil) throws -> String {
         let request = try VerifierReportRequest(log: log ?? self.log, challengeJson: challenge.json,
@@ -237,10 +249,34 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         XCTAssertNoThrow(try f.authorize())
         conflicting = true
         do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted conflicting process") } catch {}
-        XCTAssertTrue(f.journal.retained(f.slots[0]).conflicted)
+        XCTAssertTrue(try XCTUnwrap(f.incident()).conflicted)
         XCTAssertThrowsError(try f.authorize())
         conflicting = false
         do { _ = try await poller.poll(f.slots[0]); XCTFail("lost durable conflict") } catch {}
+    }
+
+    @MainActor
+    func testLateMailboxSiblingUpgradesTheSameNonceMismatchWithoutAnotherChallenge() async throws {
+        let f = try MemberReportFixture(slotNames: ["phone"])
+        var submits = 0
+        let transport = MemberReportTransport { creating, challenge in
+            if creating { submits += 1 }
+            let other = try f.carriedReport(challenge, process: 9)
+            return try f.mailbox(challenge, reports: creating ? [other] : [other, f.carriedReport(challenge)])
+        }
+        let poller = RemoteMemberVerifierPoller(evidence: f.evidence, transport: transport,
+            membership: { f.log }, wall: { f.wall }, now: { f.time })
+        do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted replacement") }
+        catch { XCTAssertEqual(error as? RemoteVerifierGateError, .processMismatch(member: "manager", slot: "phone")) }
+        let mismatch = try XCTUnwrap(f.incident())
+        f.time += 11_000; f.wall += 11_000
+        do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted conflict") }
+        catch { XCTAssertEqual(error as? RemoteVerifierGateError, .processConflict(member: "manager", slot: "phone")) }
+        XCTAssertEqual(submits, 1)
+        let conflict = try XCTUnwrap(f.incident())
+        XCTAssertNotEqual(conflict.marker, mismatch.marker)
+        XCTAssertEqual(conflict.observedProcesses.count, 2)
+        XCTAssertThrowsError(try f.authorize())
     }
 
     @MainActor
@@ -260,7 +296,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
                 membership: { f.log }, wall: { f.wall }, now: { f.time })
             do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted stale/invalid batch") } catch {}
             XCTAssertThrowsError(try f.authorize())
-            XCTAssertNil(f.journal.retained(f.slots[0]).highest, "No first report leaks from an invalid batch")
+            XCTAssertNil(try f.journal.retained(f.slots[0]).highest, "No first report leaks from an invalid batch")
             poller.retire()
             do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted retired poll") } catch {}
         }
@@ -279,7 +315,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
             let poller = RemoteMemberVerifierPoller(evidence: f.evidence, transport: transport,
                 membership: { f.log }, wall: { f.wall }, now: { f.time })
             do { _ = try await poller.poll(f.slots[0]); XCTFail("accepted conflicting batch") } catch {}
-            XCTAssertTrue(try f.makeJournal().retained(f.slots[0]).conflicted)
+            XCTAssertEqual(try f.makeJournal().nativeConflicts(log: f.log, origin: f.origin).first?.slot, "phone")
             XCTAssertThrowsError(try f.begin())
             XCTAssertThrowsError(try f.authorize())
         }
@@ -435,7 +471,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
             f.failWrite = false; f.failAfterWrite = false
             XCTAssertThrowsError(try f.begin(), "Failed persistence retires this consumer")
             let restored = try f.makeJournal()
-            XCTAssertEqual(restored.retained(f.slots[0]).highest != nil, committed)
+            XCTAssertEqual(try restored.retained(f.slots[0]).highest != nil, committed)
             XCTAssertThrowsError(try f.authorize(), "A durably committed watermark is not live evidence")
         }
     }
@@ -518,23 +554,157 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         let other = try f.report(challenge) { $0["process"] = RemoteRecoveryKit.base64URL(Data(repeating: 2, count: 16)) }
         try f.receive(original, challenge)
         XCTAssertNoThrow(try f.authorize())
-        XCTAssertThrowsError(try f.receive(other, challenge), "Conflicting valid response to an already consumed challenge")
+        let conflict = RemoteVerifierGateError.processConflict(member: "manager", slot: "phone")
+        XCTAssertThrowsError(try f.receive(other, challenge), "Conflicting valid response to an already consumed challenge") {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, conflict)
+        }
         let reopened = try f.makeJournal()
         let conflicts = try reopened.nativeConflicts(log: f.log, origin: f.origin)
         XCTAssertEqual(conflicts.map(\.member), ["manager"])
         XCTAssertEqual(conflicts.map(\.slot), ["phone"])
         XCTAssertThrowsError(try reopened.nativeConflicts(log: f.log, origin: "https://elsewhere.example"))
         XCTAssertThrowsError(try f.authorize())
-        XCTAssertThrowsError(try f.begin(), "A process conflict requires protected roster review")
+        XCTAssertThrowsError(try f.begin()) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, conflict)
+        }
         try f.evidence.refresh(log: f.log, wallMs: f.wall)
         XCTAssertThrowsError(try f.authorize())
 
         let fresh = try MemberReportFixture(slotNames: ["phone"])
         let pending = try fresh.begin()
         let wrong = try fresh.report(pending) { $0["process"] = RemoteRecoveryKit.base64URL(Data(repeating: 3, count: 16)) }
-        XCTAssertThrowsError(try fresh.receive(wrong, pending))
-        XCTAssertThrowsError(try fresh.receive(fresh.report(pending), pending))
+        XCTAssertThrowsError(try fresh.receive(wrong, pending)) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .processMismatch(member: "manager", slot: "phone"))
+        }
+        let mismatch = try XCTUnwrap(fresh.incident())
+        XCTAssertFalse(mismatch.conflicted)
+        XCTAssertThrowsError(try fresh.receive(fresh.report(pending), pending)) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, conflict)
+        }
+        let both = try XCTUnwrap(fresh.incident())
+        XCTAssertTrue(both.conflicted)
+        XCTAssertEqual(both.observedProcesses.count, 2)
+        XCTAssertNotEqual(both.marker, mismatch.marker)
         XCTAssertThrowsError(try fresh.authorize())
+    }
+
+    @MainActor
+    func testReviewShowsBothOutstandingChallengesWhenAConflictPrecedesAReplacement() throws {
+        let f = try MemberReportFixture(slotNames: ["phone"])
+        let otherCollector = try RemoteMemberVerifierEvidence(gate: f.gate, log: f.log, origin: f.origin,
+            slots: f.slots, journal: f.journal, current: { true }, now: { f.time })
+        let slot = f.slots[0], first = try f.begin()
+        let second = try otherCollector.begin(slot, log: f.log, wallMs: f.wall)
+        let sibling = RemoteRecoveryKit.base64URL(Data(repeating: 2, count: 16))
+        let replacement = RemoteRecoveryKit.base64URL(Data(repeating: 3, count: 16))
+        try f.receive(f.report(first), first)
+        XCTAssertThrowsError(try f.receive(f.report(first) { $0["process"] = sibling }, first))
+        let firstMarker = try XCTUnwrap(f.incident()).marker
+        let later = try f.report(second) { $0["process"] = replacement }
+        XCTAssertThrowsError(try otherCollector.receive(later, for: second, log: f.log, wallMs: f.wall))
+
+        let review = try XCTUnwrap(f.makeJournal().reviewIncidents(member: slot.memberID, log: f.log, origin: f.origin)[slot.slot])
+        XCTAssertNotEqual(review.marker, firstMarker)
+        XCTAssertTrue(review.conflicted)
+        XCTAssertEqual(review.challenges.map(\.nonce), try [first, second].map { try parseVerifierReportChallenge(challengeJson: $0.json).nonce })
+        XCTAssertEqual(review.challenges.map(\.expectedProcess), [slot.process, slot.process])
+        XCTAssertEqual(review.challenges.map(\.observedProcesses), [[slot.process, sibling].sorted(), [replacement]])
+        try f.reopen(process: replacement, marker: firstMarker)
+        XCTAssertThrowsError(try f.begin())
+        try f.reopen(process: replacement, marker: review.marker)
+        let fresh = try f.begin()
+        try f.receive(f.report(fresh) { $0["process"] = replacement }, fresh)
+        XCTAssertNoThrow(try f.authorize())
+    }
+
+    @MainActor
+    func testReviewCoversOnlyTheObservedIncidentAndRequiresAFreshExactHeadReport() throws {
+        let f = try MemberReportFixture(slotNames: ["phone"])
+        let original = f.slots[0].process
+        let replacement = RemoteRecoveryKit.base64URL(Data(repeating: 7, count: 16))
+        try f.confirmAll()
+        let later = try f.begin(), one = try f.report(later) { $0["process"] = replacement }
+        XCTAssertThrowsError(try f.receive(one, later))
+        let incident = try XCTUnwrap(f.incident())
+        XCTAssertTrue(RemoteRecoveryKit.validHash(incident.marker))
+        XCTAssertEqual(incident.observedProcesses, [replacement])
+        XCTAssertFalse(incident.conflicted)
+        XCTAssertTrue(try f.journal.nativeConflicts(log: f.log, origin: f.origin).isEmpty)
+
+        try f.reopen(process: replacement, marker: nil)
+        XCTAssertThrowsError(try f.begin())
+        try f.reopen(process: replacement, marker: incident.marker)
+        XCTAssertThrowsError(try f.authorize())
+        XCTAssertThrowsError(try f.receive(one, later))
+        let next = try f.begin()
+        XCTAssertNotEqual(try parseVerifierReportChallenge(challengeJson: next.json).nonce,
+                          try parseVerifierReportChallenge(challengeJson: later.json).nonce)
+        XCTAssertThrowsError(try f.receive(one, next))
+        XCTAssertThrowsError(try f.receive(f.report(next, log: f.genesis) { $0["process"] = replacement }, next))
+        XCTAssertThrowsError(try f.authorize())
+        let live = try f.begin()
+        let accepted = try f.report(live) { $0["process"] = replacement }
+        try f.receive(accepted, live)
+        XCTAssertNoThrow(try f.authorize())
+        XCTAssertThrowsError(try f.receive(accepted, live))
+
+        XCTAssertThrowsError(try f.receive(f.report(live) { $0["process"] = original }, live))
+        let conflict = try XCTUnwrap(f.incident())
+        XCTAssertNotEqual(conflict.marker, incident.marker)
+        XCTAssertTrue(conflict.conflicted)
+        XCTAssertEqual(conflict.observedProcesses, [original, replacement].sorted())
+        try f.reopen(process: replacement, marker: incident.marker)
+        XCTAssertThrowsError(try f.begin(), "An earlier consent cannot cover a later conflict")
+        try f.reopen(process: replacement, marker: conflict.marker)
+        let newest = try f.begin()
+        try f.receive(f.report(newest) { $0["process"] = replacement }, newest)
+        XCTAssertNoThrow(try f.authorize())
+        XCTAssertEqual(try f.makeJournal().nativeConflicts(log: f.log, origin: f.origin).first?.slot, "phone")
+        XCTAssertEqual(try f.incident(), conflict)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(f.checkpoint)) as? [String: Any])
+        let rows = try XCTUnwrap(raw["rows"] as? [[String: Any]])
+        let history = try XCTUnwrap(rows.first?["incidents"] as? [[String: Any]])
+        XCTAssertEqual(history.count, 2)
+        XCTAssertEqual(history.first?["reports"] as? [String: String], [replacement: try canonicalJson(json: one)])
+        XCTAssertEqual((history.last?["reports"] as? [String: String])?[replacement], try canonicalJson(json: accepted))
+    }
+
+    @MainActor
+    func testLegacyConflictAndInventoryFloorSurviveReviewAndJournalUpgrade() throws {
+        let f = try MemberReportFixture(slotNames: ["phone"])
+        let roster = verifierInventory()
+        let row: [String: Any] = ["member": "manager", "slot": "phone", "version": 3, "actions": roster.actions, "conflicted": true]
+        let v1: [String: Any] = ["v": 1, "account": f.log.accountId(), "genesis": f.log.genesisHash(), "origin": f.origin, "rows": [row]]
+        f.checkpoint = try JSONSerialization.data(withJSONObject: v1)
+        let legacyBytes = f.checkpoint
+        try f.reopen(process: f.slots[0].process, marker: nil)
+        let legacy = try XCTUnwrap(f.incident())
+        XCTAssertTrue(legacy.legacy)
+        XCTAssertTrue(legacy.conflicted)
+        XCTAssertEqual(legacy.observedProcesses, [])
+        XCTAssertThrowsError(try f.begin())
+        XCTAssertEqual(f.checkpoint, legacyBytes)
+        try f.reopen(process: f.slots[0].process, marker: legacy.marker)
+        let low = try f.begin()
+        XCTAssertThrowsError(try f.receive(f.report(low), low)) {
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .downgradedInventory)
+        }
+        let high = try f.begin()
+        let now = try f.report(high) {
+            var inventory = $0["verifier"] as! [String: Any]; inventory["version"] = 3; $0["verifier"] = inventory
+        }
+        try f.receive(now, high)
+        XCTAssertNoThrow(try f.authorize())
+        XCTAssertEqual(try f.makeJournal().nativeConflicts(log: f.log, origin: f.origin).first?.slot, "phone")
+        XCTAssertEqual(try f.incident(), legacy)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(f.checkpoint)) as? [String: Any])
+        XCTAssertEqual(saved["v"] as? Int, 2)
+        let other = RemoteRecoveryKit.base64URL(Data(repeating: 4, count: 16))
+        XCTAssertThrowsError(try f.receive(f.report(high) { $0["process"] = other }, high))
+        let combined = try XCTUnwrap(f.makeJournal().reviewIncidents(member: "manager", log: f.log, origin: f.origin)["phone"])
+        XCTAssertTrue(combined.legacy)
+        XCTAssertEqual(combined.challenges.map(\.observedProcesses), [[f.slots[0].process, other].sorted()])
+        XCTAssertNotEqual(combined.marker, legacy.marker)
     }
 
     @MainActor
@@ -634,7 +804,7 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
     }
 
     @MainActor
-    func testUnexpectedAncestorProcessDurablyConflictsBeforeHeadRejection() throws {
+    func testUnexpectedAncestorProcessRetainsMismatchAndLaterSameNonceConflict() throws {
         let f = try MemberReportFixture(slotNames: ["phone"]), ancestor = f.log.snapshot()
         try f.append(["action": "set_roles", "device_id": "manager", "roles": ["control", "manage", "view"]])
         let gate = try RemoteVerifierSigningGate(log: f.log,
@@ -650,10 +820,11 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         XCTAssertFalse(proof.atHead)
         XCTAssertNotEqual(proof.process, f.slots[0].process)
         XCTAssertThrowsError(try evidence.receive(report, for: challenge, log: f.log, wallMs: f.wall)) {
-            XCTAssertEqual($0 as? RemoteVerifierGateError, .staleConnection)
+            XCTAssertEqual($0 as? RemoteVerifierGateError, .processMismatch(member: "manager", slot: "phone"))
         }
-        XCTAssertTrue(f.journal.retained(f.slots[0]).conflicted)
+        XCTAssertFalse(try XCTUnwrap(f.incident()).conflicted)
         XCTAssertThrowsError(try evidence.receive(f.report(challenge), for: challenge, log: f.log, wallMs: f.wall))
+        XCTAssertTrue(try XCTUnwrap(f.incident()).conflicted)
         XCTAssertThrowsError(try evidence.begin(f.slots[0], log: f.log, wallMs: f.wall),
             "An expected-process retry cannot erase the authenticated conflict")
         evidence.retire()

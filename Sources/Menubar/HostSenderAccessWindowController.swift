@@ -305,12 +305,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 switch review.status {
                 case .needsReview: detail = "Needs review"
                 case .previousRevision: detail = "Device list changed"
+                case .localProcessChanged: detail = "This Mac's process ID changed"
                 case .expiredService: detail = "Service expired"
                 case .reviewed(let slots): detail = slots == 1 ? "1 reviewed slot" : "\(slots) reviewed slots"
                 }
                 members.addItem(withTitle: review.member + " (" + detail + ")")
                 members.lastItem?.representedObject = review.member
-                if firstPending == nil && (review.status == .needsReview || review.status == .previousRevision) {
+                if firstPending == nil && [.needsReview, .previousRevision, .localProcessChanged].contains(review.status) {
                     firstPending = index
                 }
             }
@@ -338,10 +339,20 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 let edit = NSAlert()
                 edit.messageText = "Processes for " + member
                 edit.informativeText = "Include every SDK process using this key, even offline ones. Enter its configured slot name and SDK process ID on each line, separated by a space."
+                var draft = review.previous?.lines ?? []
                 if member == coordinator.managerID {
-                    edit.informativeText += "\n\nTo answer verifier requests on this Mac, include its process ID in one slot. This Mac keeps that slot after restarting. Its current process ID is " + verifierReportProcess()
+                    edit.informativeText += "\n\nThis Mac's current SDK process ID is " + verifierReportProcess() +
+                        "."
+                    if let slot = review.previous?.localReporterSlot,
+                       let index = draft.firstIndex(where: { $0.hasPrefix(slot + " ") }) {
+                        let proposed = slot + " " + verifierReportProcess()
+                        if draft[index] != proposed {
+                            draft[index] = proposed
+                            edit.informativeText += " The draft uses this ID for its previously assigned slot, " + slot + "."
+                        }
+                    }
                 }
-                let (scroll, text) = processEditor(review.previous?.lines.joined(separator: "\n") ?? "", editable: true)
+                let (scroll, text) = processEditor(draft.joined(separator: "\n"), editable: true)
                 edit.accessoryView = scroll
                 edit.window.initialFirstResponder = text
                 edit.addButton(withTitle: "Review List"); edit.addButton(withTitle: "Cancel")
@@ -366,6 +377,21 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 if !removed.isEmpty {
                     confirm.alertStyle = .warning
                     summary += "\n\nRemoved from the previous review:\n" + removed.joined(separator: "\n")
+                }
+                if !review.incidents.isEmpty {
+                    confirm.alertStyle = .warning
+                    let evidence = review.incidents.keys.sorted().compactMap { slot -> String? in
+                        guard let incident = review.incidents[slot] else { return nil }
+                        var details = [slot]
+                        if incident.legacy { details.append("An earlier version retained a conflict without process IDs.") }
+                        for challenge in incident.challenges {
+                            let reason = challenge.observedProcesses.count > 1 ? "Multiple processes answered" : "A different process answered"
+                            details.append(reason + " (challenge " + challenge.nonce + ")\nExpected: " +
+                                challenge.expectedProcess + "\nObserved: " + challenge.observedProcesses.joined(separator: ", "))
+                        }
+                        return details.joined(separator: "\n\n")
+                    }
+                    summary += "\n\nRecorded verifier evidence\n" + evidence.joined(separator: "\n\n")
                 }
                 confirm.accessoryView = processEditor(summary, editable: false).0
                 confirm.addButton(withTitle: "Confirm with Mac..."); confirm.addButton(withTitle: "Cancel")
