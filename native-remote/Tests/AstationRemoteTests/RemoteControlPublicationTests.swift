@@ -289,6 +289,78 @@ final class RemoteControlPublicationTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeCarriageSendsMembershipWithoutStopsOnEitherCapability() throws {
+        let f = try ControlPublicationFixture()
+        _ = try f.hostBody()
+        let behind = f.log.head()
+        _ = try f.replaceManager()
+        let suffix = f.log.entriesAfter(seq: behind.seq)
+        for feature in ["host.delegated", "host.senders"] {
+            var sent: [RemoteAgentOperation] = []
+            let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: {
+                XCTAssertEqual(feature, "host.senders", "Only hosts supporting signed stops need their inventory")
+                return []
+            }, send: { sent.append($0); return "request" }, failed: { XCTFail("Valid membership page failed") })
+            carriage.welcomed(controlWelcome(f.log, head: behind, features: [feature]), automaticTimer: false)
+            XCTAssertEqual(sent, [.membership(suffix)])
+            _ = carriage.receiveVerified(.membershipHead(re: "request", head: f.log.head(), pendingRecovery: []))
+            carriage.refresh()
+            XCTAssertEqual(sent.count, 1)
+        }
+    }
+
+    @MainActor
+    func testDelegatedNativeCarriageAdvancesToTheNextPageAfterItsOwnReply() throws {
+        let f = try ControlPublicationFixture()
+        _ = try f.hostBody()
+        let behind = f.log.head()
+        let action: [String: Any] = ["action": "set_roles", "device_id": "manager", "roles": ["control", "manage", "view"]]
+        for _ in 0..<64 { try f.append(action) }
+        let pageHead = f.log.head()
+        try f.append(action)
+        let suffix = f.log.entriesAfter(seq: behind.seq)
+        var sent: [RemoteAgentOperation] = []
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [] },
+            send: { sent.append($0); return "page-\(sent.count)" }, failed: { XCTFail("Valid pages failed") })
+        carriage.welcomed(controlWelcome(f.log, head: behind, features: ["host.delegated"]), automaticTimer: false)
+        XCTAssertEqual(sent, [.membership(Array(suffix.prefix(64)))])
+        _ = carriage.receiveVerified(.membershipHead(re: "page-1", head: pageHead, pendingRecovery: []))
+        XCTAssertEqual(sent, [.membership(Array(suffix.prefix(64))), .membership(Array(suffix.dropFirst(64)))])
+        _ = carriage.receiveVerified(.membershipHead(re: "page-2", head: f.log.head(), pendingRecovery: []))
+        carriage.refresh()
+        XCTAssertEqual(sent.count, 2)
+    }
+
+    @MainActor
+    func testNativeCarriageRequiresItsOwnReplyAndBacksOffWhenAnEntryIsDeferred() throws {
+        let f = try ControlPublicationFixture(), record = try f.hostBody()
+        let behind = f.log.head()
+        let signed = try buildControlRecord(provider: f.keys, keyId: "manager", body: record)
+        try f.append(["action": "set_roles", "device_id": "manager", "roles": ["control", "manage", "view"]])
+        var sent: [RemoteAgentOperation] = [], time: UInt64 = 100
+        let carriage = RemoteControlCarriage(log: f.log, hostID: "host", records: { [signed] },
+            send: { sent.append($0); return "request-\(sent.count)" },
+            failed: { XCTFail("Deferred membership is retryable") }, now: { time })
+        carriage.welcomed(controlWelcome(f.log, head: behind), automaticTimer: false)
+        let suffix = RemoteAgentOperation.membership(f.log.entriesAfter(seq: behind.seq))
+        for re in [nil, "other-request"] as [String?] {
+            _ = carriage.receiveVerified(.membershipHead(re: re, head: f.log.head(), pendingRecovery: []))
+            XCTAssertEqual(sent, [suffix])
+        }
+        _ = carriage.receiveVerified(.membershipHead(re: "request-1", head: behind, pendingRecovery: []))
+        _ = carriage.receiveVerified(.membershipHead(re: nil, head: f.log.head(), pendingRecovery: []))
+        time = 5_099
+        carriage.refresh()
+        XCTAssertEqual(sent, [suffix])
+        time = 5_100
+        carriage.refresh()
+        XCTAssertEqual(sent, [suffix, suffix], "This channel still owes its own carriage")
+        _ = carriage.receiveVerified(.membershipHead(re: "request-2", head: f.log.head(), pendingRecovery: []))
+        guard case .message(let wire)? = sent.last else { return XCTFail("Missing signed stop after catch-up") }
+        XCTAssertTrue(wire.contains(signed))
+    }
+
+    @MainActor
     func testNativeCarriageBatchesRetriesPendingAndReplaysExactStopsAfterReconnect() throws {
         let f = try ControlPublicationFixture(), body = try f.hostBody()
         let records = try (0..<67).map { _ in
