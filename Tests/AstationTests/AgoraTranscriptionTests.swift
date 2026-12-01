@@ -19,6 +19,8 @@ private final class CaptionURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 private actor CaptionPublisher: CloudAudioPublishing {
+    let didStop: @Sendable () -> Void
+    init(didStop: @escaping @Sendable () -> Void = {}) { self.didStop = didStop }
     var events: [String] = []
     var caption: (@Sendable (Data) -> Void)?
     var failStart = false
@@ -30,7 +32,7 @@ private actor CaptionPublisher: CloudAudioPublishing {
     func push(_ samples: [Float]) { events.append("audio") }
     func finishAudio() { events.append("flush") }
     func renew(token: String) { events.append("renew:\(token)") }
-    func stop() { events.append("stop") }
+    func stop() { events.append("stop"); didStop() }
     func emit(_ data: Data) { caption?(data) }
 }
 private final class CaptionRequests: @unchecked Sendable {
@@ -169,19 +171,25 @@ final class AgoraTranscriptionTests: XCTestCase {
     }
     func testRenewalRecreatesAgentBeforeExpiryAndCancelLeavesCurrentAgent() async throws {
         let requests = CaptionRequests()
-        let client = client { request in requests.record(request); return (200, Data("{\"agent_id\":\"renewal-agent\"}".utf8)) }
-        let publisher = CaptionPublisher(), credentials = tokens
+        let replacing = expectation(description: "Replacement join has reached the server")
+        let resume = DispatchSemaphore(value: 0)
+        let client = client { request in
+            requests.record(request)
+            if requests.requests.count == 3 {
+                replacing.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+                return (200, Data("{\"agent_id\":\"replacement-agent\"}".utf8))
+            }
+            return (200, Data("{\"agent_id\":\"first-agent\"}".utf8))
+        }
+        let publisher = CaptionPublisher(didStop: { resume.signal() }), credentials = tokens
         let engine = AgoraCloudTranscriber(settings: TranscriptionSettings(), tokenProvider: { credentials }, client: client,
                                           publisher: publisher, renewalInterval: 30_000_000)
         try await engine.start { _ in }
-        for _ in 0..<100 {
-            if requests.requests.count >= 3 { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        await fulfillment(of: [replacing], timeout: 5)
         await engine.cancel()
-        XCTAssertGreaterThanOrEqual(requests.requests.count, 4)
-        XCTAssertEqual(Array(requests.requests.prefix(3)).map { $0.url!.lastPathComponent }, ["join", "leave", "join"])
-        XCTAssertEqual(requests.requests.last?.url?.lastPathComponent, "leave")
+        XCTAssertEqual(requests.requests.map { $0.url!.lastPathComponent }, ["join", "leave", "join", "leave"])
+        XCTAssertEqual(requests.requests.last?.url?.deletingLastPathComponent().lastPathComponent, "replacement-agent")
         let events = await publisher.events
         XCTAssertTrue(events.contains("renew:007publisher"))
     }
