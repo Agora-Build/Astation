@@ -745,7 +745,7 @@ impl RecoveryStore {
 
     // A Portal refresh can hold the policy row while reconciling this same root.
     // Wait for committed policy before taking any room or root lock.
-    async fn lock_route_policy(
+    pub(super) async fn lock_route_policy(
         &self, db: &mut sqlx::PgConnection,
     ) -> Result<Option<PolicyCheckpoint>, sqlx::Error> {
         let Some(origin) = self
@@ -773,6 +773,20 @@ impl RecoveryStore {
             db, policy, principal, account, genesis, room,
         )
         .await
+    }
+
+    pub(super) async fn allows_outcome_delivery(
+        &self, db: &mut sqlx::PgConnection, policy: Option<&PolicyCheckpoint>,
+        owner: &str, account: &str, genesis: &str, room: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(origin) = self.delegated_origin.get() else { return Ok(false) };
+        let Some(policy) = policy else {
+            return Ok(!crate::account_identity::built_in_station(origin));
+        };
+        // The current room must be served, and this registration's owner
+        // must still be entitled to its list after any ownership transfer.
+        Ok(Self::route_service(db, Some(policy), owner, account, genesis, room).await? == RouteService::Allowed
+            && verifier_reports::portal_allows(db, &policy.binding, owner, account, genesis).await?)
     }
 
     pub fn disabled() -> Arc<Self> {
@@ -932,6 +946,13 @@ impl RecoveryStore {
         if self.verifier_replicas.get().is_some()
             || matches!(&operation, Operation::Delegated { .. } | Operation::HostRoute { .. } | Operation::VerifierReport { .. }) {
             self.lock_delegated_recovery(&mut tx).await?;
+        }
+        if matches!(&operation, Operation::Push(_) | Operation::Collect) {
+            // These operations change pending seens. An eviction may touch another
+            // root, so take the account lock before any one root's row lock.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(account_subject, tableoid::bigint)) \
+                         FROM remote_recovery_roots WHERE genesis_hash = $1")
+                .bind(genesis).execute(&mut *tx).await?;
         }
         let reply = self.database_apply(&mut tx, genesis, subject, hash, operation).await?;
         tx.commit().await?;

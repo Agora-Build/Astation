@@ -11,43 +11,103 @@ use std::{path::Path, time::Duration};
 use tokio::sync::Mutex;
 
 use crate::push_tokens::{PushPlatform, RegisteredPushToken};
-use atem_client::push::{guard, Hint, HintState, CLIENT_SKEW_MS};
+use atem_client::{
+    membership::Membership,
+    push::{guard, AlertHint, Hint, HintState, Identity, Reported, Verifier, CLIENT_SKEW_MS},
+    SignedObject,
+};
 
-/// Only the shared verifier can construct a Hint. No plaintext provider path.
-pub struct PushNotice(pub Hint);
+/// Both variants carry an envelope authenticated by the shared verifier.
+pub enum PushNotice {
+    Approval(Hint),
+    Outcome(AlertHint),
+}
 
 impl PushNotice {
-    pub fn approval_id(&self) -> &str {
-        &self.0.key().approval_id
+    pub(crate) fn verify_reporting(
+        object: &SignedObject,
+        log: &Membership,
+        now_ms: u64,
+    ) -> Result<Self, Reported> {
+        if object.body().get("kind").is_some() {
+            AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome)
+        } else {
+            Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval)
+        }
+    }
+
+    pub(crate) fn identity(&self) -> Identity {
+        match self {
+            Self::Approval(hint) => hint.identity(),
+            Self::Outcome(hint) => hint.identity(),
+        }
+    }
+
+    fn collapse_id(&self) -> &str {
+        match self {
+            Self::Approval(hint) => &hint.key().approval_id,
+            Self::Outcome(hint) => &hint.key().alert_id,
+        }
+    }
+
+    fn object(&self) -> &SignedObject {
+        match self {
+            Self::Approval(hint) => hint.object(),
+            Self::Outcome(hint) => hint.object(),
+        }
+    }
+
+    fn addressed_to(&self, device: &str) -> bool {
+        match self {
+            Self::Approval(hint) => match hint.state() {
+                HintState::Open { device_id, .. } => device_id == device,
+                HintState::Resolved { .. } => true,
+            },
+            Self::Outcome(hint) => hint.device_id() == device,
+        }
     }
 
     fn valid(&self) -> bool {
-        let id = self.approval_id();
-        uuid::Uuid::parse_str(id).is_ok() && id.len() == 36 && self.0.check_sealed().is_ok()
+        let id = self.collapse_id();
+        let sealed = match self {
+            Self::Approval(hint) => hint.check_sealed(),
+            Self::Outcome(hint) => hint.check_sealed(),
+        };
+        uuid::Uuid::parse_str(id).is_ok() && id.len() == 36 && sealed.is_ok()
     }
 
     fn data(&self) -> Value {
         // FCM data values must be strings. Both providers carry identical
-        // signed bytes; unsigned outer fields never supply approval identity.
-        json!({"r9_hint":self.0.object().to_json().to_string()})
+        // signed envelope. A notification tap rechecks state with the host.
+        json!({"r9_hint":self.object().to_json().to_string()})
     }
 
-    fn expiration(&self, _now: i64) -> i64 {
-        let end = if self.resolved() { self.0.expires_at().saturating_add(CLIENT_SKEW_MS) }
-            else { guard(self.0.expires_at()) };
+    fn expiration(&self) -> i64 {
+        let end = match self {
+            Self::Approval(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
+            Self::Approval(hint) => guard(hint.expires_at()),
+            Self::Outcome(hint) => guard(hint.expires_at()),
+        };
         (end / 1000).min(i64::MAX as u64) as i64
     }
 
     fn resolved(&self) -> bool {
-        matches!(self.0.state(), HintState::Resolved { .. })
+        matches!(self, Self::Approval(hint) if matches!(hint.state(), HintState::Resolved { .. }))
+    }
+
+    fn notification_text(&self) -> Value {
+        match self {
+            Self::Approval(_) => json!({"title":"Agent approval requested", "body":"Open Astation to review this request."}),
+            Self::Outcome(_) => json!({"title":"Task outcome needs review", "body":"Open Astation to review this task."}),
+        }
     }
 
     fn apns_payload(&self) -> Value {
         let mut payload = self.data();
         payload["aps"] = if self.resolved() { json!({"content-available":1}) } else {
-            json!({"alert":{"title":"Agent approval requested",
-                "body":"Open Astation to review this request."},
-                "sound":"default", "mutable-content":1, "category":"AGENT_APPROVAL"})
+            let mut aps = json!({"alert":self.notification_text(), "sound":"default", "mutable-content":1});
+            if matches!(self, Self::Approval(_)) { aps["category"] = json!("AGENT_APPROVAL"); }
+            aps
         };
         payload
     }
@@ -55,12 +115,12 @@ impl PushNotice {
     fn fcm_payload(&self, token: &str, now: i64) -> Value {
         let data = self.data();
         let mut message = json!({"token":token, "data":data, "android":{
-            "priority":"HIGH", "ttl":format!("{}s", (self.expiration(now) - now).clamp(0, 86400))}});
+            "priority":"HIGH", "ttl":format!("{}s", (self.expiration() - now).clamp(0, 86400))}});
         if !self.resolved() {
-            message["notification"] = json!({"title":"Agent approval requested",
-                "body":"Open Astation to review this request."});
-            message["android"]["notification"] =
-                json!({"tag":self.approval_id(), "channel_id":"agent_approvals"});
+            message["notification"] = self.notification_text();
+            let mut android = json!({"tag":self.collapse_id()});
+            if matches!(self, Self::Approval(_)) { android["channel_id"] = json!("agent_approvals"); }
+            message["android"]["notification"] = android;
         }
         json!({"message":message})
     }
@@ -126,6 +186,12 @@ impl PushTransport for HttpPushTransport {
         let body = bounded_json(response).await.unwrap_or(Value::Null);
         Ok(ProviderResponse { status, body })
     }
+}
+
+pub(crate) struct PreparedPush<'a> {
+    token: &'a RegisteredPushToken,
+    notice: &'a PushNotice,
+    bearer: String,
 }
 
 pub struct PushDelivery {
@@ -377,27 +443,42 @@ impl PushDelivery {
         notice: &PushNotice,
         clock: impl Fn() -> i64 + Send + Sync,
     ) -> PushDeliveryResult {
-        let now = clock();
-        if !notice.valid() || !token.registration.valid() {
-            return PushDeliveryResult::Rejected;
+        match self.prepare(token, notice, clock()).await {
+            Ok(prepared) => self.deliver(prepared, clock()).await,
+            Err(result) => result,
         }
-        if matches!(notice.0.state(), HintState::Open { device_id, .. } if *device_id != token.device_id) {
-            return PushDeliveryResult::Rejected;
+    }
+
+    pub(crate) async fn prepare<'a>(
+        &self,
+        token: &'a RegisteredPushToken,
+        notice: &'a PushNotice,
+        now: i64,
+    ) -> Result<PreparedPush<'a>, PushDeliveryResult> {
+        if !notice.valid() || !token.registration.valid() || !notice.addressed_to(&token.device_id) {
+            return Err(PushDeliveryResult::Rejected);
         }
-        if notice.expiration(now) <= now {
-            return PushDeliveryResult::Expired;
+        if notice.expiration() <= now {
+            return Err(PushDeliveryResult::Expired);
         }
         let bearer = match token.registration.platform {
-            PushPlatform::ApnsSandbox | PushPlatform::ApnsProduction => self.apns_bearer(now),
-            PushPlatform::Fcm => self.fcm_bearer(now).await,
+            PushPlatform::ApnsSandbox | PushPlatform::ApnsProduction => self.apns_bearer(now)?,
+            PushPlatform::Fcm => self.fcm_bearer(now).await?,
         };
-        let bearer = match bearer {
-            Ok(value) => value,
-            Err(result) => return result,
-        };
-        // OAuth refresh may outlast the approval. Check again at dispatch time.
-        let now = clock();
-        if notice.expiration(now) <= now {
+        Ok(PreparedPush {
+            token,
+            notice,
+            bearer,
+        })
+    }
+
+    pub(crate) async fn deliver(&self, prepared: PreparedPush<'_>, now: i64) -> PushDeliveryResult {
+        let PreparedPush {
+            token,
+            notice,
+            bearer,
+        } = prepared;
+        if notice.expiration() <= now {
             return PushDeliveryResult::Expired;
         }
         let request = match token.registration.platform {
@@ -416,8 +497,8 @@ impl PushDelivery {
                     .version(reqwest::Version::HTTP_2)
                     .bearer_auth(bearer)
                     .header("apns-topic", &self.apns.as_ref().unwrap().topic)
-                    .header("apns-collapse-id", notice.approval_id())
-                    .header("apns-expiration", notice.expiration(now))
+                    .header("apns-collapse-id", notice.collapse_id())
+                    .header("apns-expiration", notice.expiration())
                     .header(
                         "apns-push-type",
                         if resolved { "background" } else { "alert" },
@@ -510,13 +591,23 @@ fn classify_rejection(platform: PushPlatform, status: u16, body: &Value) -> Push
 mod tests {
     use super::*;
     use ring::signature::KeyPair;
+    use crate::remote_api::push_ingress::tests::Fixture;
 
     fn notice() -> PushNotice {
-        PushNotice(crate::remote_api::push_ingress::tests::Fixture::new(700_000).verified(false))
+        let f = Fixture::new(700_000);
+        PushNotice::verify_reporting(&f.open(), &f.log, f.created).unwrap()
     }
 
     fn resolution() -> PushNotice {
-        PushNotice(crate::remote_api::push_ingress::tests::Fixture::new(700_000).verified(true))
+        let f = Fixture::new(700_000);
+        PushNotice::verify_reporting(&f.resolved(), &f.log, f.created).unwrap()
+    }
+
+    const ALERT_ID: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn outcome(alert_id: &str) -> PushNotice {
+        let f = Fixture::new(700_000);
+        PushNotice::verify_reporting(&f.alert(alert_id, f.created, "phone"), &f.log, f.created).unwrap()
     }
 
     struct RecordingTransport {
@@ -572,6 +663,8 @@ mod tests {
             },
         }
     }
+
+    mod outcome_dispatch;
 
     #[tokio::test]
     async fn fcm_oauth_signature_cache_refresh_and_delivery_use_the_injected_transport() {
@@ -680,7 +773,7 @@ mod tests {
         assert_eq!(payload["message"]["token"], token.registration.token);
         assert_eq!(
             payload["message"]["android"]["notification"]["tag"],
-            approval.approval_id()
+            approval.collapse_id()
         );
     }
 
@@ -738,6 +831,7 @@ mod tests {
                     status: 429,
                     body: Value::Null,
                 },
+                ProviderResponse { status: 200, body: Value::Null },
             ])),
         });
         let delivery = PushDelivery {
@@ -780,6 +874,9 @@ mod tests {
             delivery.send_at(&token, &approval, 902).await,
             PushDeliveryResult::Retry
         );
+        let alert = outcome(ALERT_ID);
+        assert_eq!(delivery.send_at(&token, &alert, 985).await, PushDeliveryResult::Expired);
+        assert_eq!(delivery.send_at(&token, &alert, 984).await, PushDeliveryResult::Sent);
         let requests = transport.requests.lock().unwrap();
         assert_eq!(
             requests[0].url().host_str(),
@@ -788,7 +885,7 @@ mod tests {
         assert_eq!(requests[0].version(), reqwest::Version::HTTP_2);
         assert_eq!(
             requests[0].headers()["apns-collapse-id"],
-            approval.approval_id()
+            approval.collapse_id()
         );
         assert_eq!(requests[0].headers()["apns-topic"], "build.agora.astation");
         assert_eq!(requests[0].headers()["apns-expiration"], "985");
@@ -796,10 +893,71 @@ mod tests {
         assert_eq!(requests[0].headers()["apns-priority"], "10");
         assert_eq!(requests[1].headers()["apns-push-type"], "background");
         assert_eq!(requests[1].headers()["apns-priority"], "5");
+        let outcome_request = &requests[3];
+        assert_eq!(outcome_request.headers()["apns-collapse-id"], ALERT_ID);
+        assert_eq!(outcome_request.headers()["apns-expiration"], "985");
+        assert_eq!(outcome_request.headers()["apns-push-type"], "alert");
+        let payload: Value = serde_json::from_slice(outcome_request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert!(payload["aps"]["category"].is_null());
+        assert_eq!(payload["aps"]["alert"]["title"], "Task outcome needs review");
+        assert_sealed_outcome(&payload, &payload["r9_hint"], &alert);
         assert_eq!(
             requests[0].headers()["authorization"],
             requests[2].headers()["authorization"]
         );
+    }
+
+    fn assert_sealed_outcome(payload: &Value, envelope: &Value, alert: &PushNotice) {
+        let original: Value = serde_json::from_str(envelope.as_str().unwrap()).unwrap();
+        assert_eq!(original, alert.object().to_json());
+        let bytes = payload.to_string();
+        for fact in ["44444444-4444-4444-8444-444444444444", "ses-aaaaaaaaaaaa", "service:svc-test", "test agent exited"] {
+            assert!(!bytes.contains(fact));
+        }
+    }
+
+    #[tokio::test]
+    async fn fcm_outcomes_use_the_signed_recipient_deadline_and_each_alerts_own_tag() {
+        let (delivery, transport, _) = fcm_delivery(vec![
+            ProviderResponse { status: 200, body: json!({"access_token":"synthetic-oauth","expires_in":3600}) },
+            ProviderResponse { status: 200, body: Value::Null },
+            ProviderResponse { status: 200, body: Value::Null },
+        ]);
+        let mut token = fcm_token();
+        let alerts = [outcome(ALERT_ID), outcome("55555555-5555-4555-8555-555555555555")];
+        token.device_id = "other".into();
+        assert_eq!(delivery.send_at(&token, &alerts[0], 900).await, PushDeliveryResult::Rejected);
+        token.device_id = "phone".into();
+        assert_eq!(delivery.send_at(&token, &alerts[0], 985).await, PushDeliveryResult::Expired);
+        assert!(transport.requests.lock().unwrap().is_empty());
+        for alert in &alerts {
+            assert_eq!(delivery.send_at(&token, alert, 984).await, PushDeliveryResult::Sent);
+        }
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (request, alert) in requests[1..].iter().zip(&alerts) {
+            let payload: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            let message = &payload["message"];
+            assert_eq!(message["android"]["notification"]["tag"], alert.collapse_id());
+            assert_eq!(message["android"]["ttl"], "1s");
+            assert_eq!(message["notification"]["title"], "Task outcome needs review");
+            assert_sealed_outcome(&payload, &message["data"]["r9_hint"], alert);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outcome_with_changed_ciphertext_never_reaches_the_provider() {
+        let fixture = Fixture::new(700_000);
+        let mut envelope = fixture.alert(ALERT_ID, fixture.created, "phone").to_json();
+        let mut ciphertext = URL_SAFE_NO_PAD.decode(envelope["ct"].as_str().unwrap()).unwrap();
+        ciphertext[0] ^= 1;
+        envelope["ct"] = json!(URL_SAFE_NO_PAD.encode(ciphertext));
+        let object = SignedObject::parse(envelope.to_string().as_bytes()).unwrap();
+        // The signed body is intact. Its sealed hash identifies the original ciphertext.
+        let alert = PushNotice::verify_reporting(&object, &fixture.log, fixture.created).unwrap();
+        let (delivery, transport, _) = fcm_delivery(vec![]);
+        assert_eq!(delivery.send_at(&fcm_token(), &alert, 900).await, PushDeliveryResult::Rejected);
+        assert!(transport.requests.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -812,7 +970,7 @@ mod tests {
             assert!(bytes.len() <= 4096);
         }
         let envelope: Value = serde_json::from_str(approval.apns_payload()["r9_hint"].as_str().unwrap()).unwrap();
-        assert_eq!(envelope, approval.0.object().to_json());
+        assert_eq!(envelope, approval.object().to_json());
     }
 
     #[tokio::test]
@@ -849,7 +1007,7 @@ mod tests {
         let fcm = approval.fcm_payload("device-token", 900);
         assert_eq!(
             fcm["message"]["android"]["notification"]["tag"],
-            approval.approval_id()
+            approval.collapse_id()
         );
         assert_eq!(fcm["message"]["android"]["ttl"], "85s");
         assert!(fcm["message"]["data"]
