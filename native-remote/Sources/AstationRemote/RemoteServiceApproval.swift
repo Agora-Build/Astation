@@ -18,10 +18,12 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     public let genesisHash: String
     public let bodyJSON: String
     public let fingerprint: String
+    /// Absent in enrollment checkpoints, including those saved before renewals.
+    public let previousExpiry: UInt64?
 
     @MainActor
     public init(operationID: String, integrationID: String, issuer: String, ownerAccount: String, stationOrigin: String,
-        bodyJSON: String, log: MembershipLog, managerID: String, now: HostClock) throws {
+        bodyJSON: String, log: MembershipLog, managerID: String, now: HostClock, renewing record: PortalIntegrationRecord? = nil) throws {
         guard bodyJSON.utf8.count <= 65_536 else { throw RemoteChannelError.invalidInput }
         self.operationID = operationID
         self.integrationID = integrationID
@@ -30,18 +32,21 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
         self.stationOrigin = stationOrigin
         self.genesisHash = log.genesisHash()
         self.bodyJSON = try canonicalJson(json: bodyJSON)
-        let member = try Self.validate(body: self.bodyJSON, log: log, managerID: managerID, now: now)
-        let keyObject = member["auth_key"] as? [String: Any]
-        guard let alg = keyObject?["alg"] as? String, let encoded = keyObject?["pub"] as? String,
-              let bytes = RemoteRecoveryKit.decodeBase64URL(encoded, count: alg == "p256" ? 65 : 32) else { throw RemoteChannelError.invalidInput }
-        let key: PublicKeyData
-        switch alg {
-        case "p256": key = PublicKeyData(alg: .p256, raw: bytes)
-        case "ed25519": key = PublicKeyData(alg: .ed25519, raw: bytes)
-        default: throw RemoteChannelError.invalidInput
+        let body = try Self.object(self.bodyJSON)
+        if let record {
+            let id = "svc-" + integrationID
+            guard let member = log.member(deviceId: id), member.kind == "service",
+                  member.status == .active, let expiry = member.expiresAt else { throw AccountLoginError.changed }
+            previousExpiry = expiry
+            fingerprint = try RemoteServiceKeyFingerprint.compute(member.authKey)
+            try checkRenewal(record: record, now: now.wallMs)
+        } else {
+            guard let member = body["member"] as? [String: Any] else { throw RemoteChannelError.invalidInput }
+            previousExpiry = nil
+            fingerprint = try Self.fingerprint(of: member)
         }
-        fingerprint = try RemoteServiceKeyFingerprint.compute(key)
         try validateContext()
+        _ = try checkedAction(log: log, managerID: managerID, now: now)
     }
 
     @MainActor
@@ -49,9 +54,8 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
         try validateContext()
         let log = try publication.committedLog()
         guard log.genesisHash() == genesisHash else { throw RemoteChannelError.staleLink }
-        let member = try Self.validate(body: bodyJSON, log: log, managerID: managerID, now: now)
+        let action = try checkedAction(log: log, managerID: managerID, now: now)
         let body = try Self.object(bodyJSON)
-        let action = try Self.json(["action": "add", "member": member])
         let prepared = try publication.prepare(actionJSON: action, signer: managerID,
             signedAt: try Self.number(body["signed_at"]), operationContext: checkpoint())
         guard prepared == bodyJSON else { throw RemoteChannelError.invalidInput }
@@ -66,7 +70,7 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
         guard current(), publication.operationContext == (try checkpoint()) else { throw RemoteChannelError.staleLink }
         let log = try publication.committedLog()
         guard log.genesisHash() == genesisHash else { throw RemoteChannelError.staleLink }
-        _ = try Self.validate(body: bodyJSON, log: log, managerID: managerID, now: validationClock)
+        _ = try checkedAction(log: log, managerID: managerID, now: validationClock)
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: bodyJSON, keyID: managerID)
         let signer = try RemoteConfirmedSigner(provider: provider, request: request, confirmedAt: confirmedAt, now: now)
         guard current() else { signer.invalidate(); throw RemoteChannelError.staleLink }
@@ -88,32 +92,80 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
               operationID.utf8.allSatisfy({ $0 > 32 && $0 < 127 }),
               PortalIntegrationRecord.validID(integrationID), PortalIntegrationRecord.validOrigin(stationOrigin),
               bodyJSON.utf8.count <= 65_536,
-              try canonicalJson(json: bodyJSON) == bodyJSON,
-              let member = try Self.object(bodyJSON)["member"] as? [String: Any],
-              let key = member["auth_key"] as? [String: Any], let alg = key["alg"] as? String,
-              let encoded = key["pub"] as? String,
-              let raw = RemoteRecoveryKit.decodeBase64URL(encoded, count: alg == "p256" ? 65 : 32),
-              ["p256", "ed25519"].contains(alg),
-              try RemoteServiceKeyFingerprint.compute(PublicKeyData(alg: alg == "p256" ? .p256 : .ed25519, raw: raw)) == fingerprint
+              try canonicalJson(json: bodyJSON) == bodyJSON, RemoteRecoveryKit.validHash(fingerprint)
         else { throw RemoteChannelError.invalidInput }
+        let body = try Self.object(bodyJSON)
+        if previousExpiry != nil {
+            guard body["action"] as? String == "set_roles", body["device_id"] as? String == "svc-" + integrationID
+            else { throw RemoteChannelError.invalidInput }
+        } else {
+            guard body["action"] as? String == "add", let member = body["member"] as? [String: Any],
+                  try Self.fingerprint(of: member) == fingerprint else { throw RemoteChannelError.invalidInput }
+        }
+    }
+
+    public func checkRenewal(record: PortalIntegrationRecord, now: UInt64) throws {
+        try record.validate()
+        guard previousExpiry != nil, record.id == integrationID, record.stationOrigin == stationOrigin,
+              record.renewableService, record.r9Svc == fingerprint, let limit = record.expiry,
+              limit.timeIntervalSince1970 > 0 else { throw AccountLoginError.changed }
+        let body = try Self.object(bodyJSON)
+        let signedAt = try Self.number(body["signed_at"])
+        let expires = try Self.number(body["expires_at"])
+        let policyLimit = UInt64(limit.timeIntervalSince1970) * 1_000
+        guard expires > now, expires == min(policyLimit, signedAt + 90 * 86_400_000) else {
+            throw AccountLoginError.changed
+        }
+        let review = try RemoteServiceReview(approval: self)
+        var allowed = record.serviceOperations
+        if Set(record.scopes).isSuperset(of: ["agent.view", "agent.prompt"]) {
+            allowed.formUnion(["message", "notify"])
+        }
+        guard Set(review.operations).isSubset(of: allowed) else { throw AccountLoginError.changed }
     }
 
     @MainActor
-    private static func validate(body: String, log: MembershipLog, managerID: String, now: HostClock) throws -> [String: Any] {
+    private func checkedAction(log: MembershipLog, managerID: String, now: HostClock) throws -> String {
         let log = log.snapshot()
         _ = try log.advance(now: now)
-        let object = try Self.object(body)
+        let body = try Self.object(bodyJSON)
+        let signedAt = try Self.number(body["signed_at"])
         guard log.frozen() == nil, let manager = log.member(deviceId: managerID), manager.kind == "native",
-              manager.status == .active, manager.roles.contains("manage"),
-              object["account_id"] as? String == log.accountId(), object["action"] as? String == "add",
-              let member = object["member"] as? [String: Any], member["kind"] as? String == "service",
-              member["roles"] as? [String] == ["service"], member["enc_key"] == nil,
-              try number(object["signed_at"]) <= now.wallMs,
-              try number(member["expires_at"]) > now.wallMs else { throw RemoteChannelError.invalidInput }
-        let action = try Self.json(["action": "add", "member": member])
-        let expected = try log.draftEntry(signer: managerID, signedAt: Self.number(object["signed_at"]), actionJson: action)
-        guard expected == body else { throw RemoteRecoveryError.confirmationRequired }
-        return member
+              manager.status == .active, manager.roles.contains("manage"), signedAt <= now.wallMs,
+              body["account_id"] as? String == log.accountId() else { throw RemoteChannelError.invalidInput }
+        let action: String
+        if let previousExpiry {
+            let id = "svc-" + integrationID
+            let expiry = try Self.number(body["expires_at"])
+            guard expiry > now.wallMs, let member = log.member(deviceId: id),
+                  member.status == .active, member.expiresAt == previousExpiry,
+                  try RemoteServiceKeyFingerprint.compute(member.authKey) == fingerprint else { throw AccountLoginError.changed }
+            // Rebuild the entire action from signed membership. A changed scope
+            // or target in a Station draft cannot reach the owner's key.
+            action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            if let refusal = try log.checkChange(actionJson: action, nowMs: signedAt) {
+                if case let .serviceChangeTooSoon(_, retryAt) = refusal {
+                    throw StationIntegrationError.renewalTooSoon(Date(timeIntervalSince1970: Double(retryAt) / 1_000))
+                }
+                throw RemoteRecoveryError.requiresReview
+            }
+        } else {
+            guard let member = body["member"] as? [String: Any], member["kind"] as? String == "service",
+                  member["roles"] as? [String] == ["service"], member["enc_key"] == nil,
+                  try Self.number(member["expires_at"]) > now.wallMs else { throw RemoteChannelError.invalidInput }
+            action = try Self.json(["action": "add", "member": member])
+        }
+        let expected = try log.draftEntry(signer: managerID, signedAt: signedAt, actionJson: action)
+        guard expected == bodyJSON else { throw RemoteRecoveryError.confirmationRequired }
+        return action
+    }
+
+    private static func fingerprint(of member: [String: Any]) throws -> String {
+        guard let key = member["auth_key"] as? [String: Any], let alg = key["alg"] as? String,
+              let encoded = key["pub"] as? String, ["p256", "ed25519"].contains(alg),
+              let bytes = RemoteRecoveryKit.decodeBase64URL(encoded, count: alg == "p256" ? 65 : 32)
+        else { throw RemoteChannelError.invalidInput }
+        return try RemoteServiceKeyFingerprint.compute(PublicKeyData(alg: alg == "p256" ? .p256 : .ed25519, raw: bytes))
     }
 
     private static func object(_ value: String) throws -> [String: Any] {

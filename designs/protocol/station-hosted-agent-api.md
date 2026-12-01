@@ -87,6 +87,20 @@ See [the public command result](https://github.com/Agora-Build/Portal/issues/21#
    resumes the operation and reconciles Portal state before another POST.
    Account, Station and issuer changes invalidate the UI operation.
 
+When the owner extends an enrolled integration in the Portal, **Review Renewal**
+appears in Integrations if the Portal expiration is later than the signed grant.
+The Mac builds the expected renewal from its verified account log and compares
+it with the Station draft. The owner reviews the old and new expirations and
+confirms the service's existing key and permissions. The Mac checks the Portal
+policy again after owner authentication. After a lost append reply it recognizes
+the exact signed entry in the verified log, including when the Portal has since
+paused the integration.
+
+Renewing message, notify, or launch permissions requires fresh verifier evidence
+through signing. An enrolled service whose signed grant has expired currently
+blocks that check. The dev joint run tracks the evidence needed for this case
+in [Atem #120](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7280427369).
+
 `POST /agora-build/v1/changes {cursor}` is only an unsigned coalesced poll
 hint. `GET /agora-build/v1/details` requires `station.read` and returns generic
 status plus the **public** report JWK. Browser preflight for this details path

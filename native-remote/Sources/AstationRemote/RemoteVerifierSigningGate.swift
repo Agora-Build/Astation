@@ -71,7 +71,7 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
     private let genesisHash: String
     private let head: LogHead
     private let hostGenerations: [String: UInt64]
-    private let firstServiceExpiry: (id: String, expiry: UInt64)?
+    private let serviceExpiries: [(id: String, expiry: UInt64)]
     private let wall: () -> UInt64
     private var serviceClock: (wall: UInt64, tick: UInt64)
     private let now: () -> UInt64
@@ -99,9 +99,9 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
                  wall: @escaping () -> UInt64, now: @escaping () -> UInt64) throws {
         let members = log.members().filter { $0.status == .active }
         var required = Set(members.map { RemoteVerifierID.member($0.deviceId) })
-        firstServiceExpiry = members.filter { $0.kind == "service" }
+        serviceExpiries = members.filter { $0.kind == "service" }
             .map { (id: $0.deviceId, expiry: $0.expiresAt ?? 0) }
-            .min { ($0.expiry, $0.id) < ($1.expiry, $1.id) }
+            .sorted { ($0.expiry, $0.id) < ($1.expiry, $1.id) }
         var hosts: [String: UInt64] = [:]
         for entry in log.entries() {
             let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
@@ -165,6 +165,8 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
     func requireLiveDeadline(_ deadline: UInt64) throws {
         guard now() < deadline else { throw RemoteVerifierGateError.staleConnection }
     }
+
+    func observationTime() -> UInt64 { now() }
 
     /// Only call after authenticating this consumer and its connection. A host's report must
     /// instead come from its encrypted, shared-core-verified welcome via observeHostWelcome.
@@ -249,15 +251,30 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
         try checkServiceExpiry(at: now(), proposed: nil)
     }
 
-    private func checkServiceExpiry(at tick: UInt64, proposed: UInt64?) throws {
-        guard firstServiceExpiry != nil || proposed != nil else { return }
+    func expiredServices() throws -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        let wall = try serviceWall(at: now())
+        return Set(serviceExpiries.prefix { $0.expiry <= wall }.map(\.id))
+    }
+
+    private func serviceWall(at tick: UInt64) throws -> UInt64 {
         // Fresh evidence and wall-clock rollback cannot extend a signed membership.
         guard tick >= serviceClock.tick else { throw RemoteVerifierGateError.staleConnection }
         let projected = serviceClock.wall.addingReportingOverflow(tick - serviceClock.tick)
         guard !projected.overflow else { throw RemoteVerifierGateError.staleConnection }
         serviceClock = (max(wall(), projected.partialValue), tick)
-        if let proposed, serviceClock.wall >= proposed { throw RemoteVerifierGateError.expiredProposedService }
-        if let service = firstServiceExpiry, serviceClock.wall >= service.expiry {
+        return serviceClock.wall
+    }
+
+    private func checkServiceExpiry(at tick: UInt64, proposed: UInt64?,
+                                    participants: Set<RemoteVerifierID>? = nil,
+                                    custody: Set<String> = []) throws {
+        guard !serviceExpiries.isEmpty || proposed != nil else { return }
+        let wall = try serviceWall(at: tick)
+        if let proposed, wall >= proposed { throw RemoteVerifierGateError.expiredProposedService }
+        if let service = serviceExpiries.prefix(while: { $0.expiry <= wall }).first(where: {
+            (participants?.contains(.member($0.id)) ?? true) && !custody.contains($0.id)
+        }) {
             throw RemoteVerifierGateError.expiredEnrolledService(service.id)
         }
     }
@@ -323,12 +340,14 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
 
     /// Only the protected service and the replicas serving it. The account-wide signer
     /// separately calls authorize for its complete inventory.
-    func requireServiceReports(_ request: SignRequest, log: MembershipLog, participants: [RemoteVerifierID]) throws {
+    func requireServiceReports(_ request: SignRequest, log: MembershipLog, participants: [RemoteVerifierID],
+                               stationCustody: Set<String>? = nil) throws {
         guard !participants.isEmpty else { throw RemoteVerifierGateError.invalidRoster }
-        try requireReports(request, log: log, participants: participants)
+        try requireReports(request, log: log, participants: participants, stationCustody: stationCustody)
     }
 
-    private func requireReports(_ request: SignRequest, log: MembershipLog, participants: [RemoteVerifierID]?) throws {
+    private func requireReports(_ request: SignRequest, log: MembershipLog, participants: [RemoteVerifierID]?,
+                                stationCustody: Set<String>? = nil) throws {
         guard let json = request.bodyJson,
               request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: json, keyID: request.keyId)),
               let body = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
@@ -354,7 +373,10 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
             proposedExpiry = expiry
         }
         let current = now()
-        try checkServiceExpiry(at: current, proposed: proposedExpiry)
+        // Managed-service pages are checked together at the protected key. Each
+        // page must still prove every member and replica named in participants.
+        try checkServiceExpiry(at: current, proposed: proposedExpiry,
+            participants: stationCustody == nil ? nil : participants.map { Set($0) }, custody: stationCustody ?? [])
         func supports(_ state: State) -> Bool {
             guard state.connection != nil, let inventory = state.confirmed else { return false }
             if let deadline = state.validBefore, current >= deadline { return false }

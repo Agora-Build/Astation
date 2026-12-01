@@ -47,6 +47,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private var securityMissingOnStation = false
     private var hasLoadedRequests = false
     private var selectedIntegrationID: String?
+    private var approvalProgress: AstationRecoveryCoordinator.ServiceApprovalProgress = .needsSignature
 
     init(hub: AstationHubManager, openSecurity: @escaping () -> Void = {}) {
         self.hub = hub; self.openSecurity = openSecurity; super.init(nibName: nil, bundle: nil)
@@ -174,12 +175,15 @@ final class IntegrationApprovalViewController: NSViewController {
         markPermission.isHidden = !pendingSelection || !supportsMarks || approval != nil
         markPermission.isEnabled = canSelectHosts && supportsMarks
         let hasSelectedHost = hostButtons.contains { $0.1.state == .on }
-        reviewButton.isEnabled = canSelectHosts && pendingSelection && hasSelectedHost
+        let renewing = selectedRenewalAvailable()
+        reviewButton.title = renewing ? "Review Renewal" : "Review Access"
+        reviewButton.isEnabled = (canSelectHosts && hasSelectedHost)
+            || (renewing && !busy && approval == nil && contextCurrent?() == true)
         let missingApprovedScope = log != nil && !pendingSelection && !records.isEmpty
             && approval == nil && approvedScope == nil
         hosts.isHidden = missingApprovedScope
         sessions.isHidden = missingApprovedScope; projects.isHidden = missingApprovedScope
-        hostStatus.isHidden = revoking || log == nil || approval != nil || (!pendingSelection && !missingApprovedScope)
+        hostStatus.isHidden = revoking || renewing || log == nil || approval != nil || (!pendingSelection && !missingApprovedScope)
         hostStatus.stringValue = missingApprovedScope
             ? "The approved scope is not available in this Mac's verified account log. Load requests again to refresh it."
             : hostButtons.isEmpty
@@ -191,7 +195,9 @@ final class IntegrationApprovalViewController: NSViewController {
         setupButton.isHidden = contextCurrent?() != true || log != nil || stationRemoved
         setupButton.title = securityMissingOnStation ? "Connect Account Security to This Station…" : "Set Up Account Security…"
         setupButton.isEnabled = !busy && contextCurrent?() == true
-        approveButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
+        let continuing = approval != nil && (approvalProgress == .signed || approvalProgress == .recorded)
+        approveButton.title = continuing ? "Continue Approval" : "Approve on This Mac…"
+        approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
         reviewAgainButton.isHidden = approval == nil
         reviewAgainButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
         sessions.isEnabled = canSelectHosts && hasSelectedHost; projects.isEnabled = sessions.isEnabled
@@ -368,8 +374,19 @@ final class IntegrationApprovalViewController: NSViewController {
                   saved.stationOrigin == coordinator.relayURL,
                   let index = records.firstIndex(where: { $0.id == saved.integrationID }) else { throw AccountLoginError.changed }
             picker.selectItem(at: index); selectedIntegrationID = saved.integrationID
+            approvalProgress = try coordinator.serviceApprovalProgress(saved, membership: membership)
             approval = saved; try showReview(saved)
-            status.stringValue = "A saved approval is ready to resume. Its original signature is retained."
+            let name = records[index].name
+            switch approvalProgress {
+            case .needsSignature:
+                status.stringValue = "Review saved for “\(name)”. Choose Approve on This Mac to sign it."
+            case .signed:
+                status.stringValue = "This Mac signed the request for “\(name)”. Choose Continue Approval to retry the saved signature."
+            case .recorded:
+                status.stringValue = "The signed request for “\(name)” is on the account device list. Choose Continue Approval to check its integration status."
+            case .needsReview:
+                status.stringValue = "The device list changed. Choose Review Changed Request to review access for “\(name)” again."
+            }
         } else {
             if let id = try coordinator.pendingServiceRemovalID(), let index = records.firstIndex(where: { $0.id == id }) {
                 picker.selectItem(at: index); selectedIntegrationID = id; showSelectedScope()
@@ -385,7 +402,8 @@ final class IntegrationApprovalViewController: NSViewController {
         guard records.indices.contains(picker.indexOfSelectedItem), let coordinator, let log, let settings = hub.portalSettings,
               let owner = hub.signedInAccount, contextCurrent?() == true else { return }
         let record = records[picker.indexOfSelectedItem], selectedHosts = hostButtons.filter { $0.1.state == .on }.map(\.0)
-        guard !selectedHosts.isEmpty else {
+        let renewing = selectedRenewalAvailable()
+        guard renewing || !selectedHosts.isEmpty else {
             status.stringValue = StationIntegrationError.hostSelectionRequired.localizedDescription
             render(); return
         }
@@ -397,22 +415,35 @@ final class IntegrationApprovalViewController: NSViewController {
             do {
                 let transport = try StationIntegrationHTTP(origin: record.stationOrigin,
                     accessToken: { [auth = hub.accountAuth] in try await auth.accessToken(relayURL: record.stationOrigin) })
-                let draft = try await transport.prepare(record: record, ownerAccount: owner, issuer: settings.issuer,
-                    log: log, managerID: coordinator.managerID, hosts: selectedHosts,
-                    sessions: Self.items(sessions.stringValue), projects: Self.items(projects.stringValue),
-                    signedAt: AstationRecoveryCoordinator.clock().wallMs, markTasks: marks)
+                let signedAt = AstationRecoveryCoordinator.clock().wallMs
+                let draft: StationServiceDraft
+                if renewing {
+                    draft = try await transport.prepareRenewal(record: record, ownerAccount: owner, issuer: settings.issuer,
+                        log: log, managerID: coordinator.managerID, signedAt: signedAt)
+                } else {
+                    draft = try await transport.prepare(record: record, ownerAccount: owner, issuer: settings.issuer,
+                        log: log, managerID: coordinator.managerID, hosts: selectedHosts,
+                        sessions: Self.items(sessions.stringValue), projects: Self.items(projects.stringValue),
+                        signedAt: signedAt, markTasks: marks)
+                }
                 guard contextCurrent?() == true, !Task.isCancelled else { throw AccountLoginError.changed }
                 let candidate = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: record.id,
                     issuer: settings.issuer, ownerAccount: owner, stationOrigin: record.stationOrigin,
-                    bodyJSON: draft.bodyJSON, log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock())
+                    bodyJSON: draft.bodyJSON, log: log, managerID: coordinator.managerID, now: AstationRecoveryCoordinator.clock(),
+                    renewing: renewing ? record : nil)
                 let review = try RemoteServiceReview(approval: candidate)
-                try review.check(record: record, hosts: selectedHosts, sessions: Self.items(sessions.stringValue), projects: Self.items(projects.stringValue), markTasks: marks)
+                if !renewing {
+                    try review.check(record: record, hosts: selectedHosts, sessions: Self.items(sessions.stringValue),
+                        projects: Self.items(projects.stringValue), markTasks: marks)
+                }
                 try hub.validateServiceHosts(review, log: log)
                 guard candidate.fingerprint == draft.fingerprint else { throw AccountLoginError.invalidResponse }
                 try await coordinator.prepareService(candidate)
                 guard contextCurrent?() == true else { throw AccountLoginError.changed }
+                approvalProgress = .needsSignature
                 approval = candidate; try showReview(candidate)
-                status.stringValue = "Review this access carefully. Approval does not enable hosted execution yet."
+                status.stringValue = renewing ? "Review the new expiration and approve the renewal on this Mac."
+                    : "Review this access carefully. Approval does not enable hosted execution yet."
                 render()
             } catch { fail(error, epoch: epoch) }
         }
@@ -420,7 +451,8 @@ final class IntegrationApprovalViewController: NSViewController {
 
     @objc private func approveAccess() {
         guard let approval, let coordinator, let portal, contextCurrent?() == true else { return }
-        status.stringValue = "Checking this integration before Mac confirmation…"
+        status.stringValue = approvalProgress == .needsSignature
+            ? "Checking this integration before Mac confirmation…" : "Checking the saved approval with the Station…"
         let epoch = generation; render(busy: true)
         task = Task { [weak self] in
             guard let self else { return }
@@ -611,6 +643,10 @@ final class IntegrationApprovalViewController: NSViewController {
         let value = try RemoteServiceReview(approval: approval)
         showScope(hosts: value.hosts, sessions: value.sessions, projects: value.projects, approved: false)
         reviewText.stringValue = "\(IntegrationAccessNotice.disclosure(stationOrigin: approval.stationOrigin))\n\nAccount: \(approval.ownerAccount)\nStation: \(approval.stationOrigin)\nActions: \(value.operations.joined(separator: ", "))\nHosts: \(value.hosts.joined(separator: ", "))\nSessions: \(value.sessions?.joined(separator: ", ") ?? "All on allowed hosts")\nProjects: \(value.projects?.joined(separator: ", ") ?? "All on allowed hosts")\nExpires: \(value.expiresAt.formatted())\nService: \(value.serviceID)\nKey SHA-256: \(approval.fingerprint)\nAccount root: \(approval.genesisHash)\nPrevious entry: \(value.predecessor)"
+        if let previous = approval.previousExpiry {
+            let prior = Date(timeIntervalSince1970: Double(previous) / 1_000)
+            reviewText.stringValue = "Renew service access. Previous expiration " + prior.formatted() + ".\n\n" + reviewText.stringValue
+        }
         enrollmentParticipants = nil
         if !value.requiredHostFeatures.isEmpty {
             do {
@@ -681,15 +717,20 @@ final class IntegrationApprovalViewController: NSViewController {
             status.stringValue = "Authorization needs to be renewed. Click Load Requests to sign in and refresh integration access."
             render(); return
         }
-        status.stringValue = Self.approvalFailureMessage(error, records: records, log: log)
+        status.stringValue = Self.approvalFailureMessage(error, records: records, log: log,
+            renewing: approval?.previousExpiry != nil ? approval?.integrationID : nil)
         render()
     }
 
-    static func approvalFailureMessage(_ error: Error, records: [PortalIntegrationRecord], log: MembershipLog?) -> String {
+    static func approvalFailureMessage(_ error: Error, records: [PortalIntegrationRecord], log: MembershipLog?,
+                                      renewing integrationID: String? = nil) -> String {
         guard let gateError = error as? RemoteVerifierGateError, case .expiredEnrolledService(let id) = gateError,
               let member = log?.member(deviceId: id), let fingerprint = try? RemoteServiceKeyFingerprint.compute(member.authKey),
               let record = records.first(where: { "svc-" + $0.id == id && $0.r9Svc == fingerprint }) else {
             return error.localizedDescription
+        }
+        if integrationID == record.id {
+            return "Renewal is waiting for fresh verifier evidence for “\(record.name)”. Its earlier signed grant has expired."
         }
         var message = "“\(record.name)” has expired and is still on the account device list. "
         if !["revoking", "revoked"].contains(record.state) {
@@ -697,6 +738,12 @@ final class IntegrationApprovalViewController: NSViewController {
         }
         return message + "Choose Review Changed Request to leave this draft, then select “\(record.name)” and choose Remove Revoked Access."
     }
+    private func selectedRenewalAvailable() -> Bool {
+        guard records.indices.contains(picker.indexOfSelectedItem), let log else { return false }
+        return (try? records[picker.indexOfSelectedItem].extendsSignedService(in: log,
+            at: AstationRecoveryCoordinator.clock().wallMs)) == true
+    }
+
     private func selectedRequestGuidance() -> String {
         guard records.indices.contains(picker.indexOfSelectedItem) else { return "No integrations are available on this Station." }
         let selected = records[picker.indexOfSelectedItem]
@@ -705,6 +752,9 @@ final class IntegrationApprovalViewController: NSViewController {
         }
         if selected.stationRemoved == true {
             return "This integration's Station was removed."
+        }
+        if selectedRenewalAvailable() {
+            return "Agora.Build extended this integration. Review the new expiration to renew its signed access."
         }
         switch selected.state {
         case "waiting_for_host":

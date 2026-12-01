@@ -39,7 +39,8 @@ including token acquisition and response delay. Failed polls, key mismatch,
 missing replicas, expiry and explicit retirement clear evidence. Delayed retired
 polls cannot replace newer evidence; replayed response bytes cannot extend a
 lease. At signing, the earliest expiry of any active service in the signed
-list also bounds the evidence. A proposed service's own expiry applies to
+list also bounds the evidence, except for the fresh built-in Station custody
+check below. A proposed service's own expiry applies to
 its exact enrollment. The Mac checks wall time and elapsed time, including
 sleep, even when a report has time left. Production signing still needs
 the complete participant owner.
@@ -485,6 +486,21 @@ list. Each page includes the proposed key and at most 63 existing service IDs.
 All pages must agree on the replica processes, and every page's original
 deadline still applies at signing. An external service whose key the Station
 cannot attest keeps enrollment pending until its independent carrier is available.
+
+If a service membership already lapsed when a built-in Station approval begins,
+the Mac can confirm which code still verifies the account list. On each side
+of owner confirmation it reads the owner's integration from the matching dev
+or production Portal and requires its service fingerprint to match the signed
+membership key. The Station must open that same provisioned key and report the
+complete reviewed replica inventory at the current head. Both reads share a
+deadline of at most 30 seconds starting before the Portal request. A new lapse
+during review requires a fresh review. Removed Stations, revoked integrations,
+missing keys and unconfirmed replicas cannot supply this evidence.
+
+This check covers the existing verifier during an enrollment or an SDK-checked
+expiry-only renewal. Service access retains its signed expiry and renewal keeps
+the original key, scope and pacing rule. External holders still need their own
+fresh evidence. [Atem agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7287076721)
 
 Changing the selected Station preserves the other reviewed Stations for this
 device list. During approval, the Mac reads each additional Station's replica
