@@ -10,7 +10,10 @@ use crate::{
 };
 use atem_client::{
     keys::{Alg, PublicKey},
-    membership::{service_add, MemberStatus, Membership, ServiceScope},
+    membership::{
+        check_change, service_add, service_grant, service_renewal, ChangeRefusal, MemberStatus,
+        Membership, ServiceScope,
+    },
     provider::{KeyId, KeyProvider},
 };
 use axum::{
@@ -474,6 +477,9 @@ pub(crate) struct ProvisionRequest {
     manager_id: String,
     expected_head: Value,
     signed_at: u64,
+    #[serde(default)]
+    renewal: bool,
+    #[serde(default)]
     hosts: Vec<String>,
     sessions: Option<Vec<String>>,
     projects: Option<Vec<String>>,
@@ -519,7 +525,14 @@ impl StationIntegrations {
             .map_err(|_| unavailable())?;
         let now = chrono::Utc::now().timestamp();
         let policy = checkpoint.owned(id, owner, now).map_err(|_| denied())?;
-        if !policy.unheld_and_unexpired(now) || policy.state != "awaiting_approval" || policy.r9_svc.is_some() {
+        let eligible = if request.renewal {
+            checkpoint.allows_service_renewal(id, owner, now)
+                && request.hosts.is_empty() && request.sessions.is_none()
+                && request.projects.is_none() && !request.mark_tasks
+        } else {
+            policy.state == "awaiting_approval" && policy.r9_svc.is_none() && !request.hosts.is_empty()
+        };
+        if !policy.unheld_and_unexpired(now) || !eligible {
             return Err(denied());
         }
         if !policy.supported_by_build() || (request.mark_tasks && !cfg!(feature = "host-work-api")) {
@@ -541,7 +554,6 @@ impl StationIntegrations {
             || log.head().to_json() != request.expected_head
             || request.signed_at > wall
             || wall - request.signed_at > 60_000
-            || request.hosts.is_empty()
             || request.hosts.len() > 64
             || request.hosts.iter().any(|h| log.host(h).is_none())
             || request
@@ -566,16 +578,18 @@ impl StationIntegrations {
             genesis: request.genesis_hash.clone(),
             service_id: format!("svc-{id}"),
         };
-        if log.member(&context.service_id).is_some() {
+        if log.member(&context.service_id).is_some() != request.renewal {
             return Err(denied());
         }
         let binding = serde_json::to_string(&self.binding).map_err(|_| unavailable())?;
         let encoded = serde_json::to_string(&context).map_err(|_| unavailable())?;
-        sqlx::query("INSERT INTO station_integration_provisioning(binding,integration_id,context) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
-            .bind(&binding).bind(id).bind(&encoded).execute(&self.policies.0).await.map_err(|_| unavailable())?;
+        if !request.renewal {
+            sqlx::query("INSERT INTO station_integration_provisioning(binding,integration_id,context) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+                .bind(&binding).bind(id).bind(&encoded).execute(&self.policies.0).await.map_err(|_| unavailable())?;
+        }
         let (stored,established): (String,Option<String>) = sqlx::query_as("SELECT context,fingerprint FROM station_integration_provisioning WHERE binding=$1 AND integration_id=$2")
             .bind(&binding).bind(id).fetch_one(&self.policies.0).await.map_err(|_| unavailable())?;
-        if stored != encoded {
+        if stored != encoded || (request.renewal && established != policy.r9_svc) {
             return Err(denied());
         }
         let public = if let Some(expected) = established {
@@ -600,10 +614,12 @@ impl StationIntegrations {
         };
         let fingerprint =
             atem_client::membership::service_key_fingerprint(&public).map_err(|_| unavailable())?;
-        let saved:Option<String>=sqlx::query_scalar("UPDATE station_integration_provisioning SET fingerprint=$1 WHERE binding=$2 AND integration_id=$3 AND (fingerprint IS NULL OR fingerprint=$1) RETURNING fingerprint")
-            .bind(&fingerprint).bind(&binding).bind(id).fetch_optional(&self.policies.0).await.map_err(|_| unavailable())?;
-        if saved.as_deref() != Some(&fingerprint) {
-            return Err(unavailable());
+        if !request.renewal {
+            let saved:Option<String>=sqlx::query_scalar("UPDATE station_integration_provisioning SET fingerprint=$1 WHERE binding=$2 AND integration_id=$3 AND (fingerprint IS NULL OR fingerprint=$1) RETURNING fingerprint")
+                .bind(&fingerprint).bind(&binding).bind(id).fetch_optional(&self.policies.0).await.map_err(|_| unavailable())?;
+            if saved.as_deref() != Some(&fingerprint) {
+                return Err(unavailable());
+            }
         }
         let mut ops: BTreeSet<&str> = policy
             .scopes
@@ -620,26 +636,41 @@ impl StationIntegrations {
                 _ => vec![],
             })
             .collect();
-        if request.mark_tasks {
-            ops.extend(["message", "notify"]);
-        }
-        let scope = ServiceScope::new(request.hosts)
-            .ops(ops)
-            .sessions(request.sessions)
-            .projects(request.projects);
         let expiry = u64::try_from(policy.expires_at().map_err(|_| denied())?)
             .map_err(|_| denied())?
             .checked_mul(1000)
             .ok_or_else(denied)?
             .min(request.signed_at.saturating_add(90 * 24 * 60 * 60 * 1000));
-        let action = service_add(
-            &context.service_id,
-            public,
-            &scope,
-            expiry,
-            request.signed_at,
-        )
-        .map_err(|_| denied())?;
+        let action = if request.renewal {
+            let member = log.member(&context.service_id).ok_or_else(denied)?;
+            let (scope, _) = service_grant(&log, &context.service_id).ok_or_else(denied)?;
+            // Mark tasks may already be part of the signed prompt grant. Renewal
+            // preserves the SDK's exact scope, including the original opt-in.
+            if cfg!(feature = "host-work-api") && ops.contains("view") && ops.contains("prompt") {
+                ops.extend(["message", "notify"]);
+            }
+            if member.member.auth_key != public || !scope.ops.iter().all(|op| ops.contains(op.as_str())) {
+                return Err(denied());
+            }
+            let action = service_renewal(&log, &context.service_id, expiry, request.signed_at)
+                .map_err(|_| denied())?;
+            check_change(&log, &action, request.signed_at).map_err(|refusal| match refusal {
+                ChangeRefusal::ServiceChangeTooSoon { .. } =>
+                    error(StatusCode::CONFLICT, "service_renewal_too_soon"),
+                _ => denied(),
+            })?;
+            action
+        } else {
+            if request.mark_tasks {
+                ops.extend(["message", "notify"]);
+            }
+            let scope = ServiceScope::new(request.hosts)
+                .ops(ops)
+                .sessions(request.sessions)
+                .projects(request.projects);
+            service_add(&context.service_id, public, &scope, expiry, request.signed_at)
+                .map_err(|_| denied())?
+        };
         let body = atem_client::canonical::jcs(&log.draft(
             &request.manager_id,
             request.signed_at,
@@ -651,7 +682,11 @@ impl StationIntegrations {
             .load(&self.binding)
             .await
             .map_err(|_| unavailable())?;
-        if current != checkpoint {
+        let now = chrono::Utc::now().timestamp();
+        if !current.preserves_provisioning_policy(checkpoint, now)
+            || current.current(id, owner, now).is_err()
+            || (request.renewal && !current.allows_service_renewal(id, owner, now))
+        {
             return Err(denied());
         }
         Ok(

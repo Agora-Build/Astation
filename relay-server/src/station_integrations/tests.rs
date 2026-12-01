@@ -69,6 +69,15 @@ pub(crate) async fn fixture_at_station(
     external: Option<&sqlx::PgPool>,
     station: &str,
 ) -> (crate::test_database::TestDatabase, Arc<StationIntegrations>, Fixture) {
+    fixture_with_history(issuer, external, station, chrono::Utc::now().timestamp_millis() as u64).await
+}
+
+async fn fixture_with_history(
+    issuer: &str,
+    external: Option<&sqlx::PgPool>,
+    station: &str,
+    created: u64,
+) -> (crate::test_database::TestDatabase, Arc<StationIntegrations>, Fixture) {
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 8).await;
     let mut app = crate::tests::test_state();
     app.recovery = RecoveryStore::postgres(db.pool.clone());
@@ -87,7 +96,7 @@ pub(crate) async fn fixture_at_station(
         .execute(&db.pool)
         .await
         .unwrap();
-    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    let f = Fixture::new(created);
     for entry in f.log.entries() {
         assert_eq!(
             app.recovery
@@ -145,6 +154,7 @@ pub(crate) fn request(f: &Fixture) -> ProvisionRequest {
         sessions: None,
         projects: None,
         mark_tasks: false,
+        renewal: false,
     }
 }
 
@@ -214,6 +224,49 @@ async fn postgres_provisioning_binds_owner_root_exact_scope_and_durable_key() {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
+async fn postgres_provisioning_across_a_portal_refresh() {
+    let (db, runtime, f) = fixture().await;
+    for held in [false, true] {
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE station_integration_provisioning IN SHARE MODE")
+            .execute(&mut *lock).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock).await.unwrap();
+        let worker = runtime.clone();
+        let enrollment = request(&f);
+        let draft = tokio::spawn(async move { worker.prepare(ID, OWNER, enrollment).await });
+        // The initial policy has been read when the pending-key insert reaches the lock.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+                ).bind(pid).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let before = runtime.policies.load(&runtime.binding).await.unwrap();
+        let mut row = serde_json::to_value(&before.integrations[ID]).unwrap();
+        row["id"] = json!(ID);
+        if held { row["held"] = json!(true); }
+        let page = serde_json::from_value(json!({"changes":[], "cursor":0, "integrations":[row]})).unwrap();
+        let after = before.apply(0, page, chrono::Utc::now().timestamp()).unwrap();
+        runtime.policies.commit(&before, &after).await.unwrap();
+        lock.commit().await.unwrap();
+        let result = draft.await.unwrap();
+        if held {
+            assert_eq!(result.unwrap_err().status(), StatusCode::CONFLICT);
+        } else {
+            let fingerprint = result.unwrap()["fingerprint"].clone();
+            assert_eq!(runtime.prepare(ID, OWNER, request(&f)).await.unwrap()["fingerprint"], fingerprint);
+        }
+    }
+    drop(runtime);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
 async fn postgres_mark_tasks_need_opt_in_and_cannot_elevate_view_only_consent() {
     let (db, runtime, f) = fixture().await;
     let ordinary = runtime.prepare(ID, OWNER, request(&f)).await.unwrap();
@@ -256,6 +309,68 @@ async fn postgres_provisioning_never_aliases_another_issuer_or_creates_an_owner(
     sqlx::query("UPDATE account_identities SET issuer=$1, principal='unrelated-principal'")
         .bind(&runtime.binding.issuer).execute(&db.pool).await.unwrap();
     assert!(runtime.prepare(ID, OWNER, request(&f)).await.is_err(), "the mapped principal must own the recovery root");
+    drop(runtime);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_renewal_preserves_the_expired_grant_and_requires_its_original_key() {
+    const DAY: u64 = 86_400_000;
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let (db, runtime, f) = fixture_with_history("https://auth.example", None, "https://custom.example", now - 2 * DAY).await;
+    let mut enrollment = request(&f);
+    enrollment.sessions = Some(vec!["ses-aaaaaaaaaaaa".into()]);
+    let draft = runtime.prepare(ID, OWNER, enrollment).await.unwrap();
+    let fingerprint = draft["fingerprint"].as_str().unwrap();
+    // Load a genuine signed historical entry with an already-lapsed service.
+    let mut original: Value = serde_json::from_str(draft["bodyJSON"].as_str().unwrap()).unwrap();
+    original["signed_at"] = json!(f.created + 1);
+    original["member"]["expires_at"] = json!(now - DAY);
+    append_body(&runtime, &f, original.clone()).await;
+    let log = runtime.recovery_log(&f.log.genesis_hash().to_hex(), OWNER).await.unwrap();
+    let request_renewal = || ProvisionRequest {
+        renewal: true, hosts: Vec::new(), expected_head: log.head().to_json(), ..request(&f)
+    };
+    assert!(runtime.prepare(ID, OWNER, request_renewal()).await.is_err());
+    let previous = runtime.policies.load(&runtime.binding).await.unwrap();
+    let mut active = previous.clone();
+    active.revision += 1;
+    let policy = active.integrations.get_mut(ID).unwrap();
+    policy.state = "ready".into();
+    policy.r9_svc = Some(fingerprint.into());
+    runtime.policies.commit(&previous, &active).await.unwrap();
+    let renewed = runtime.prepare(ID, OWNER, request_renewal()).await.unwrap();
+    let body: Value = serde_json::from_str(renewed["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body["action"], "set_roles");
+    assert_eq!(body["device_id"], original["member"]["device_id"]);
+    assert_eq!(body["scope"], original["member"]["scope"]);
+    assert_eq!(body["roles"], original["member"]["roles"]);
+    assert_eq!(body["expires_at"], json!(active.integrations[ID].expires_at().unwrap() * 1000));
+    assert_eq!(renewed["fingerprint"], fingerprint);
+    assert!(body.get("auth_key").is_none());
+    let changed = ProvisionRequest { hosts: vec!["host-a".into()], ..request_renewal() };
+    assert!(runtime.prepare(ID, OWNER, changed).await.is_err());
+    let mut held = active.clone();
+    held.revision += 1;
+    held.integrations.get_mut(ID).unwrap().held = Some(true);
+    runtime.policies.commit(&active, &held).await.unwrap();
+    assert!(runtime.prepare(ID, OWNER, request_renewal()).await.is_err());
+
+    append_body(&runtime, &f, body).await;
+    let renewed_log = runtime.recovery_log(&f.log.genesis_hash().to_hex(), OWNER).await.unwrap();
+    let mut later = active.clone();
+    later.revision = held.revision + 1;
+    later.integrations.get_mut(ID).unwrap().expires_at = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    runtime.policies.commit(&held, &later).await.unwrap();
+    let again = || ProvisionRequest { expected_head: renewed_log.head().to_json(), ..request_renewal() };
+    let early = runtime.prepare(ID, OWNER, again()).await.unwrap_err();
+    let bytes = axum::body::to_bytes(early.into_body(), 2048).await.unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"], "service_renewal_too_soon");
+    sqlx::query("DELETE FROM station_service_keys").execute(&db.pool).await.unwrap();
+    assert!(runtime.prepare(ID, OWNER, again()).await.is_err());
+    let key_count: i64 = sqlx::query_scalar("SELECT count(*) FROM station_service_keys").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(key_count, 0);
     drop(runtime);
     db.cleanup().await;
 }
