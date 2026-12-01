@@ -59,6 +59,23 @@ public struct RemoteWorkResult: Codable, Equatable, Sendable {
     public let text: String
 }
 
+public struct RemoteTaskReply: Decodable, Equatable, Sendable {
+    public enum State: String, Decodable, Sendable { case publishing, submitted, refused }
+    public let result_id: String
+    public let state: State
+    public let text: String
+    public let context: [RemoteWorkResult]
+    public let dropped: Bool
+}
+
+public struct RemoteReplyLookup: Equatable, Sendable {
+    public enum State: Equatable, Sendable {
+        case reading, answered(RemoteTaskReply?), failed(String)
+    }
+    public let taskID: String
+    public let state: State
+}
+
 public struct RemoteOutcomeAlert: Decodable, Equatable, Identifiable, Sendable {
     public let alert_id: String
     public let seq: UInt64
@@ -111,6 +128,7 @@ public final class RemoteHostWork {
     public private(set) var storageFailed = false
     public private(set) var needsReconnect = false
     public private(set) var trackingStatus: String?
+    public private(set) var replyLookup: RemoteReplyLookup?
     public private(set) var alerts: [RemoteOutcomeAlert] = []
     public private(set) var loadingAlerts = false
     public private(set) var alertsLoaded = false
@@ -181,7 +199,7 @@ public final class RemoteHostWork {
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
-        trackingStatus = nil
+        trackingStatus = nil; replyLookup = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
         outcomeGeneration = UUID()
         if storageFailed { status = "Launch recovery data is unreadable. New launches are disabled." }
@@ -197,13 +215,16 @@ public final class RemoteHostWork {
     public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed() }
     public var canTrackMessages: Bool { canQueryReceipts && features.contains("host.messages") }
     public var canTrackTasks: Bool { canQueryReceipts && features.contains("host.work") }
+    public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
     public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
     private var currentResolutionAuthority: UUID? {
         guard canReviewOutcomes, features.contains("host.delegated"), let host else { return nil }
         return resolutionAuthority(host)
     }
     public var canResolveOutcomes: Bool { currentResolutionAuthority != nil }
-    public func isCheckingOutcome(_ taskID: String) -> Bool { pending.values.contains { $0.identity == taskID && $0.op != "alert_list" } }
+    public func isCheckingOutcome(_ taskID: String) -> Bool {
+        pending.values.contains { $0.identity == taskID && $0.op != "alert_list" && $0.op != "reply_query" }
+    }
     public func canResolve(_ review: RemoteOutcomeReview) -> Bool {
         currentResolutionAuthority == review.authority && alertsLoaded && review.generation == outcomeGeneration && alerts.contains(review.alert)
             && !isCheckingOutcome(review.alert.task_id)
@@ -309,6 +330,9 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: id)
             if exchange.op == "host_profiles" { loadingProfiles = false }
             if exchange.op == "alert_list" { loadingAlerts = false; alertScan = [] }
+            if exchange.op == "reply_query", let taskID = exchange.identity {
+                replyLookup = .init(taskID: taskID, state: .failed("Reconnect to read the reply again."))
+            }
         }
         if !expired.isEmpty {
             needsReconnect = true
@@ -336,6 +360,10 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: re)
             if exchange.op == "host_profiles" { loadingProfiles = false }
             let code = data["code"] as? String ?? "unknown_error"
+            if exchange.op == "reply_query", let taskID = exchange.identity {
+                replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
+                onChange?(); return true
+            }
             if exchange.op == "alert_list" {
                 loadingAlerts = false; alertScan = []
                 alertStatus = "Atem could not list outcomes: \(code). Refresh to start a new scan."
@@ -360,6 +388,16 @@ public final class RemoteHostWork {
               (try? Self.decode(RemoteWorkHost.self, hostJSON)) == host else { return false }
         do {
             switch result["kind"] as? String {
+            case "reply" where exchange.op == "reply_query":
+                guard let taskID = exchange.identity, let value = result["reply"] else { return false }
+                if value is NSNull {
+                    replyLookup = .init(taskID: taskID, state: .answered(nil))
+                } else {
+                    guard let body = value as? [String: Any] else { return false }
+                    let reply = try Self.decode(RemoteTaskReply.self, body)
+                    guard reply.result_id == hostWorkResultId(taskId: taskID) else { return false }
+                    replyLookup = .init(taskID: taskID, state: .answered(reply))
+                }
             case "profiles" where exchange.op == "host_profiles":
                 profiles = try Self.decode([RemoteLaunchProfile].self, result["profiles"] as Any)
                 loadingProfiles = false
@@ -427,6 +465,15 @@ public final class RemoteHostWork {
         } catch { return false }
     }
 
+    public func readReply(taskID: String) {
+        guard canReadReply, replyLookup?.state != .reading else { return }
+        replyLookup = .init(taskID: taskID, state: .reading)
+        if !request("reply_query", identity: taskID, fields: ["task_id": taskID]) {
+            replyLookup = .init(taskID: taskID, state: .failed("Could not request the reply. Check the task ID and connection."))
+        }
+        onChange?()
+    }
+
     public func track(taskID: String) {
         guard let host, canTrackTasks else { return }
         guard Self.uuid(taskID), trackedTasks[host]?.contains(taskID) == true || (trackedTasks[host]?.count ?? 0) < 16 else {
@@ -457,6 +504,7 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
+        if op == "reply_query", !hostWorkRequestValid(messageJson: json) { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock())
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
