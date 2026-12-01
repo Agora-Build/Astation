@@ -139,9 +139,12 @@ actor AgoraCloudTranscriber: LiveTranscribing {
         try await publisher.renew(token: fresh.publisherToken)
         guard !closed else { return }
         // Agent bot tokens are not updatable in STT 7.x. Recreate the agent before expiry.
-        if let agentID { try await client.leave(agentID: agentID, tokens: fresh) }
+        if let id = agentID {
+            try await client.leave(agentID: id, tokens: fresh)
+            agentID = nil
+        }
         guard !closed else { return }
-        agentID = nil; tokens = fresh
+        tokens = fresh
         let id = try await joinAgent(tokens: fresh)
         if closed { await leaveAgent(id, tokens: fresh) }
         else { agentID = id }
@@ -169,8 +172,13 @@ actor AgoraCloudTranscriber: LiveTranscribing {
     }
     func cancel() async {
         guard !closed else { return }
-        closed = true; renewal?.cancel(); renewal = nil
+        closed = true
+        let pending = renewal
+        pending?.cancel()
         await publisher.stop()
+        // A replacement join can finish after cancellation and must leave its agent.
+        await pending?.value
+        renewal = nil
         if let id = agentID, let credentials = tokens {
             await leaveAgent(id, tokens: credentials)
         }
