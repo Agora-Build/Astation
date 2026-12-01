@@ -642,6 +642,10 @@ final class AtemSessionClient {
                 }
             case "error":
                 guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
+                // A receipt can outlive its process. Its lookup cannot invalidate a different live target.
+                if operation.message.op == "receipt_query", let queried = operation.message.binding?.target,
+                   ["unknown_session", "session_closed", "stale_target"].contains(message.code ?? ""),
+                   target(sessionId: queried.session_id, process: queried.process_gen) != queried { return }
                 if operation.message.op == "submit", let requestID = operation.message.request_id,
                    let index = journal.snapshot.requests.firstIndex(where: { $0.requestId == requestID }) {
                     let refusal = AtemSessionRefusal(code: message.code ?? "invalid_request", controller: message.controller)
@@ -946,6 +950,8 @@ final class AtemSessionClient {
                 && $0.target.host_trust_gen == trust && $0.receipt?.state.final != true && $0.refusal?.code != "lease_held"
         }
         for (target, records) in Dictionary(grouping: unresolved, by: \.target) {
+            // Atem can return receipts for earlier processes of any session still in its registry.
+            if hasRegistrySnapshot && registry[target.session_id] == nil { continue }
             if pending.values.contains(where: { $0.message.op == "receipt_query" && $0.message.binding?.target == target }) { continue }
             for offset in stride(from: 0, to: records.count, by: 64) {
                 var message = AtemSessionMessage(op: "receipt_query")
