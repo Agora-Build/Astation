@@ -218,6 +218,131 @@ async fn owner_present_bootstrap_without_a_membership_pin_keeps_carrier_a() {
 }
 
 #[tokio::test]
+#[ignore = "requires RECOVERY_TEST_DATABASE_URL"]
+async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_returns() {
+    let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+    f.publish(&store).await;
+    let app = state(store);
+    let (base, server) = spawn_relay(app).await;
+    let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+    let mut host = connect_atem(&base, "phone", "host-a").await;
+    let initial =
+        HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
+    let connection = next_client_json(&mut owner).await["connection_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let original = proof(&f.keys, &f.host_key, &f.log, &initial, "host-a");
+
+    sqlx::query(
+        "ALTER TABLE remote_recovery_roots ADD CONSTRAINT recovering CHECK (false) NOT VALID",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    send_json(&mut host, original.clone()).await;
+    // The same reader processes this frame after the failed storage transaction.
+    send_json(
+        &mut host,
+        json!({"type":"auth_request","nonce":"during-maintenance"}),
+    )
+    .await;
+    assert_eq!(
+        next_client_json(&mut owner).await["payload"]["nonce"],
+        "during-maintenance"
+    );
+    let route = "SELECT state::jsonb->'routes'->'host-a'->'connection'->>'conn' FROM remote_recovery_roots WHERE genesis_hash=$1";
+    let genesis = f.log.genesis_hash().to_hex();
+    let stored_connection = || {
+        sqlx::query_scalar::<_, Option<String>>(route)
+            .bind(&genesis)
+            .fetch_one(&db.pool)
+    };
+    assert_eq!(stored_connection().await.unwrap(), None);
+    sqlx::query("ALTER TABLE remote_recovery_roots DROP CONSTRAINT recovering")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), next_client_json(&mut host))
+            .await
+            .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::time::resume();
+    let retry =
+        HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
+    assert_eq!(retry.room, initial.room);
+    assert_ne!(retry.nonce, initial.nonce);
+    send_json(&mut host, original).await;
+    send_json(
+        &mut host,
+        json!({"type":"auth_request","nonce":"after-old-proof"}),
+    )
+    .await;
+    assert_eq!(
+        next_client_json(&mut owner).await["payload"]["nonce"],
+        "after-old-proof"
+    );
+    assert_eq!(stored_connection().await.unwrap(), None);
+    let fresh = proof(&f.keys, &f.host_key, &f.log, &retry, "host-a");
+    send_json(&mut host, fresh).await;
+    assert_eq!(next_client_json(&mut host).await["op"], "host_route_ok");
+    assert_eq!(stored_connection().await.unwrap(), Some(connection));
+    server.abort();
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn owner_present_retry_requires_a_current_owner_and_host_socket() {
+    for owner_left in [true, false] {
+        let store = RecoveryStore::memory();
+        let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+        f.publish(&store).await;
+        let app = state(store);
+        let (base, server) = spawn_relay(app.clone()).await;
+        let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+        let mut host = connect_atem(&base, "phone", "host-a").await;
+        let initial =
+            HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
+        assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
+        tokio::time::pause();
+        tokio::time::advance(app.relay.auth_timeout() + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        send_json(&mut host, proof(&f.keys, &f.host_key, &f.log, &initial, "host-a")).await;
+        send_json(&mut host, json!({"type":"auth_request","nonce":"retry-pending"})).await;
+        assert_eq!(next_client_json(&mut owner).await["payload"]["nonce"], "retry-pending");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(66)).await;
+        tokio::time::resume();
+        let retry =
+            HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
+
+        // A peer can change the shared room before the pending proof arrives here.
+        let room = app.relay.room("phone").await.unwrap().unwrap();
+        let replacement = ConnRef { replica: "peer".into(), conn: "new".into() };
+        if owner_left {
+            app.relay.directory().leave_astation("phone", &room.owner.unwrap().conn).await.unwrap();
+        } else {
+            app.relay.directory().join_atem("phone", "host-a", &replacement).await.unwrap();
+        }
+        send_json(&mut host, proof(&f.keys, &f.host_key, &f.log, &retry, "host-a")).await;
+        crate::relay::tests::assert_closed(&mut host).await;
+        if !owner_left {
+            assert_eq!(app.relay.room("phone").await.unwrap().unwrap().atems["host-a"], replacement);
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn pairing_host_waits_without_route_proof_for_later_owner() {
     let mut app = state(RecoveryStore::memory());
     app.relay = crate::relay::RelayHub::with_auth_timeout(Duration::from_millis(50));
