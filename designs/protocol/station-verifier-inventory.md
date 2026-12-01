@@ -376,6 +376,16 @@ key is uploaded, and no new signing/execution gate is enabled by these routes.
 
 ### Fetching a challenge with an integration token
 
+For a dev run with an independent SDK holder, create an owner integration with
+only `agent.view`. Enter the holder's OAuth public JWK in Portal. On the Mac
+configured for the joint-test Station, select the request and its allowed hosts
+in Integrations. Choose **Review SDK Verifier Key…** and paste the holder's
+separate R9 public signing key (`alg` and `pub`). Compare the displayed SHA-256
+fingerprint with the holder's copy before confirming on the Mac. The manager
+signs the SDK-built service addition and reports its fingerprint through the
+existing Portal approval. The SDK retains the private service key and answers
+the challenges itself. Hosted agent calls use Station-managed keys.
+
 With delegated host work enabled, an external service posts
 `{"slot":"sdk","expected":{"seq":...,"hash":"..."}}` to
 `/agora-build/v1/logs/{genesis}/verifier-requests`. The bearer is its existing
