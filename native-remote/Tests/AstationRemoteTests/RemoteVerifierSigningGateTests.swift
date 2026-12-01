@@ -807,6 +807,111 @@ final class RemoteVerifierSigningGateTests: XCTestCase {
     }
 
     @MainActor
+    func testBuiltInCustodyAfterLapseRequiresMatchingPortalKeyAndEveryReplica() async throws {
+        struct Transport: AccountOIDCHTTP, RemoteManagedServiceVerifierTransport {
+            let records: Data
+            let snapshot: RemoteManagedServiceVerifierSnapshot
+            func send(_ request: URLRequest) async throws -> (Data, Int) {
+                XCTAssertEqual(request.url?.absoluteString, "https://dev.agora.build/api/v1/integrations")
+                return (records, 200)
+            }
+            func managedServiceVerifiers(genesisHash: String, memberIDs: [String], expected: LogHead) async throws
+                -> RemoteManagedServiceVerifierSnapshot {
+                XCTAssertEqual(memberIDs, snapshot.memberIDs)
+                XCTAssertEqual(expected, snapshot.station.head)
+                return snapshot
+            }
+        }
+        let f = try VerifierFixture(), origin = "https://station-dev.agora.build", issuer = "https://auth.dev.agora.build"
+        let owner = "ab01234567890123456789012345", oldID = "i-01234567890123456789012345", newID = "i-11234567890123456789012345"
+        let old = "svc-" + oldID, new = "svc-" + newID, day: UInt64 = 86_400_000
+        let expiry = f.clock.wallMs + 2 * day, newExpiry = expiry + day
+        let oldKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        let newKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        func add(_ id: String, _ key: Data, _ until: UInt64) -> [String: Any] {
+            ["action": "add", "member": ["device_id": id, "kind": "service", "roles": ["service"],
+                "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(key)],
+                "scope": ["hosts": ["host"], "ops": ["message", "view"]], "expires_at": until]]
+        }
+        try f.append(add(old, oldKey, expiry))
+        let fingerprint = try RemoteServiceKeyFingerprint.compute(PublicKeyData(alg: .p256, raw: oldKey))
+        let roster = try RemoteStationVerifierRoster(origin: origin, generation: 1, replicas: ["a", "b"])
+        let config = try AccountOIDCConfiguration(issuer: issuer, clientID: "astation", resource: "https://dev.agora.build",
+            requiredScope: "integrations:read")
+        for renewing in [false, true] {
+            var tick: UInt64 = 100, wall = expiry - 1
+            let gate = try RemoteVerifierSigningGate(log: f.log, station: roster, prospectiveServiceID: renewing ? nil : new,
+                wall: { wall }, now: { tick })
+            let ids = renewing ? [old] : [old, new]
+            let row: [String: Any] = ["id": oldID, "name": "Previous", "role": "owner", "stationOrigin": origin,
+                "state": renewing ? "ready" : "expired", "scopes": ["agent.view", "agent.message"],
+                "expiresAt": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(newExpiry) / 1000)),
+                "r9Svc": fingerprint]
+            let policy = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: row))
+            let action = renewing ? try f.log.serviceRenewalAction(deviceId: old, expiresAt: newExpiry, signedAt: expiry)
+                : String(decoding: try JSONSerialization.data(withJSONObject: add(new, newKey, newExpiry)), as: UTF8.self)
+            let body = try f.log.draftEntry(signer: "manager", signedAt: expiry, actionJson: action)
+            let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: "manager")
+            let approval = try RemoteServiceApproval(operationID: "review", integrationID: renewing ? oldID : newID,
+                issuer: issuer, ownerAccount: owner, stationOrigin: origin, bodyJSON: body, log: f.log, managerID: "manager",
+                now: HostClock(wallMs: expiry, monoMs: 100, bootId: f.clock.bootId), renewing: renewing ? policy : nil)
+            func freshReview() throws -> RemoteManagedServiceVerifierEvidence {
+                try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: f.log, memberIDs: ids,
+                    prospectiveRequest: renewing ? nil : request, renewalRequest: renewing ? request : nil)
+            }
+            var source = try freshReview()
+            func refresh(fingerprint: String, heldKey: Data?, bothReplicas: Bool = true) async throws {
+                var listed = row
+                listed["r9Svc"] = fingerprint
+                let services = ids.map { id -> [String: Any] in
+                    guard let key = id == old ? heldKey : newKey else { return ["id": id] }
+                    return ["id": id, "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(key)]]
+                }
+                let inventory = verifierInventory()
+                let replicas = roster.replicas.map { id -> [String: Any] in
+                    if !bothReplicas && id == "b" { return ["id": id] }
+                    return ["id": id, "connection_generation": 1, "authorization_ms_left": 500,
+                        "verifier": ["version": inventory.version, "actions": inventory.actions]]
+                }
+                let raw: [String: Any] = ["origin": origin, "roster_generation": 1, "account_id": f.log.accountId(),
+                    "genesis_hash": f.log.genesisHash(), "head": ["seq": f.log.head().seq, "hash": f.log.head().hash],
+                    "services": services, "replicas": replicas]
+                let snapshot = try RemoteManagedServiceVerifierSnapshot.decode(JSONSerialization.data(withJSONObject: raw),
+                    origin: origin, genesis: f.log.genesisHash(), memberIDs: ids, startedAt: tick)
+                let carrier = Transport(records: try JSONSerialization.data(withJSONObject: ["stale": false, "integrations": [listed]]),
+                    snapshot: snapshot)
+                let portal = try PortalIntegrationHTTP(configuration: config, portalOrigin: config.resource,
+                    ownerAccount: owner, http: carrier, accessToken: { "fixture-owner" })
+                _ = try await source.refreshEnrollment(using: carrier, custody: (approval, portal)) {}
+            }
+            try await refresh(fingerprint: fingerprint, heldKey: oldKey)
+            wall = expiry
+            XCTAssertThrowsError(try source.requireEnrollment(log: f.log))
+            do {
+                try await refresh(fingerprint: fingerprint, heldKey: oldKey)
+                XCTFail("A lapse during owner confirmation requires a new review")
+            } catch {
+                XCTAssertEqual(error as? RemoteVerifierGateError, .staleMembership)
+            }
+            source.retire()
+            source = try freshReview()
+            for invalid in [(String(repeating: "0", count: 64), Optional(oldKey), true),
+                            (fingerprint, nil, true), (fingerprint, Optional(newKey), true), (fingerprint, Optional(oldKey), false)] {
+                do {
+                    try await refresh(fingerprint: invalid.0, heldKey: invalid.1, bothReplicas: invalid.2)
+                    XCTFail("Expected refusal for incomplete custody or replica evidence")
+                } catch {}
+                XCTAssertThrowsError(try source.requireEnrollment(log: f.log))
+            }
+            try await refresh(fingerprint: fingerprint, heldKey: oldKey)
+            XCTAssertNoThrow(try source.requireEnrollment(log: f.log))
+            XCTAssertThrowsError(try gate.authorize(request, log: f.log))
+            tick += 500
+            XCTAssertThrowsError(try source.requireEnrollment(log: f.log))
+        }
+    }
+
+    @MainActor
     func testManagedServiceSourcesCannotRepresentNativeMembersOrAnotherGateAnchor() throws {
         let f = try VerifierFixture()
         let roster = try RemoteStationVerifierRoster(origin: "https://station.example", generation: 1, replicas: ["a", "b"])

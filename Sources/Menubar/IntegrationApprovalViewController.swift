@@ -47,6 +47,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private var securityMissingOnStation = false
     private var hasLoadedRequests = false
     private var selectedIntegrationID: String?
+    private var approvalProgress: AstationRecoveryCoordinator.ServiceApprovalProgress = .needsSignature
 
     init(hub: AstationHubManager, openSecurity: @escaping () -> Void = {}) {
         self.hub = hub; self.openSecurity = openSecurity; super.init(nibName: nil, bundle: nil)
@@ -194,7 +195,9 @@ final class IntegrationApprovalViewController: NSViewController {
         setupButton.isHidden = contextCurrent?() != true || log != nil || stationRemoved
         setupButton.title = securityMissingOnStation ? "Connect Account Security to This Station…" : "Set Up Account Security…"
         setupButton.isEnabled = !busy && contextCurrent?() == true
-        approveButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
+        let continuing = approval != nil && (approvalProgress == .signed || approvalProgress == .recorded)
+        approveButton.title = continuing ? "Continue Approval" : "Approve on This Mac…"
+        approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
         reviewAgainButton.isHidden = approval == nil
         reviewAgainButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
         sessions.isEnabled = canSelectHosts && hasSelectedHost; projects.isEnabled = sessions.isEnabled
@@ -371,8 +374,19 @@ final class IntegrationApprovalViewController: NSViewController {
                   saved.stationOrigin == coordinator.relayURL,
                   let index = records.firstIndex(where: { $0.id == saved.integrationID }) else { throw AccountLoginError.changed }
             picker.selectItem(at: index); selectedIntegrationID = saved.integrationID
+            approvalProgress = try coordinator.serviceApprovalProgress(saved, membership: membership)
             approval = saved; try showReview(saved)
-            status.stringValue = "A saved approval is ready to resume. Its original signature is retained."
+            let name = records[index].name
+            switch approvalProgress {
+            case .needsSignature:
+                status.stringValue = "Review saved for “\(name)”. Choose Approve on This Mac to sign it."
+            case .signed:
+                status.stringValue = "This Mac signed the request for “\(name)”. Choose Continue Approval to retry the saved signature."
+            case .recorded:
+                status.stringValue = "The signed request for “\(name)” is on the account device list. Choose Continue Approval to check its integration status."
+            case .needsReview:
+                status.stringValue = "The device list changed. Choose Review Changed Request to review access for “\(name)” again."
+            }
         } else {
             if let id = try coordinator.pendingServiceRemovalID(), let index = records.firstIndex(where: { $0.id == id }) {
                 picker.selectItem(at: index); selectedIntegrationID = id; showSelectedScope()
@@ -426,6 +440,7 @@ final class IntegrationApprovalViewController: NSViewController {
                 guard candidate.fingerprint == draft.fingerprint else { throw AccountLoginError.invalidResponse }
                 try await coordinator.prepareService(candidate)
                 guard contextCurrent?() == true else { throw AccountLoginError.changed }
+                approvalProgress = .needsSignature
                 approval = candidate; try showReview(candidate)
                 status.stringValue = renewing ? "Review the new expiration and approve the renewal on this Mac."
                     : "Review this access carefully. Approval does not enable hosted execution yet."
@@ -436,7 +451,8 @@ final class IntegrationApprovalViewController: NSViewController {
 
     @objc private func approveAccess() {
         guard let approval, let coordinator, let portal, contextCurrent?() == true else { return }
-        status.stringValue = "Checking this integration before Mac confirmation…"
+        status.stringValue = approvalProgress == .needsSignature
+            ? "Checking this integration before Mac confirmation…" : "Checking the saved approval with the Station…"
         let epoch = generation; render(busy: true)
         task = Task { [weak self] in
             guard let self else { return }
