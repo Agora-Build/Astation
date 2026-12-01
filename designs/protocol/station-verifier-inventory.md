@@ -423,7 +423,9 @@ The editor shows this Mac's identifier when reviewing its member. For a remote
 process, the operator supplies the identifier obtained from that process.
 
 The final review shows the Station, member, device-list revision, proposed
-rows and removed entries. The five-minute confirmation window starts when the
+rows, removed entries and observed process IDs for slots requiring review.
+For an older journal that recorded only a conflict, the review says the
+process IDs are unavailable. The five-minute confirmation window starts when the
 manager clicks **Confirm with Mac**. The manager can take time to edit and read
 the draft. A changed list or superseded draft requires a new review.
 A manager confirms with Touch ID or their Mac password. The coordinator
@@ -431,8 +433,11 @@ rereads the signed list, checks the existing
 manager keys and saves the exact rows in the protected account checkpoint.
 Changing the selected Station or device-list head invalidates the review.
 On a later head the previous rows are available for editing, including offline
-slots. A successful save cannot clear the conflict journal or supply live
-evidence. Older app versions refuse a checkpoint containing process rosters.
+slots. The save acknowledges the exact incidents shown for the selected slots.
+Evidence arriving during confirmation requires the manager to review again.
+The journal retains the signed evidence and the highest verified inventory
+for each slot. Older app versions refuse checkpoints containing incident
+acknowledgments.
 
 When the manager reviews this Mac's own member, a single row containing the
 running SDK's process ID assigns that slot to this Mac. The Mac stores the
@@ -446,8 +451,13 @@ uses its existing key without an owner prompt, and verifies the signed body
 returned by Station before marking the challenge answered. A lost or invalid
 receipt is retried while the challenge is open. Switching accounts or Stations,
 sleeping, or changing membership invalidates the in-flight work. After a process
-restart the Mac reports its new SDK process ID under the saved slot, allowing a
-consumer to detect the conflict and require a new review.
+restart the Mac reports its new SDK process ID under the saved slot. A single
+unexpected process answering a later challenge indicates replacement. Two
+authenticated processes answering the same nonce establish a conflict and
+permanently invalidate that challenge. In both cases the manager reviews the
+slot in the protected dialog. Confirmation then requires the selected process
+to answer a newly issued challenge at the current device-list head. An older
+response, a timeout or the review alone cannot establish live evidence.
 
 **Check Live Processes** in the Mac's Host Sending Access window inspects the
 same Station origins used by capability-sensitive enrollment. For each origin

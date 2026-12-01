@@ -3,6 +3,8 @@ import Foundation
 
 public enum RemoteVerifierGateError: LocalizedError, Equatable {
     case invalidRoster
+    case processConflict(member: String, slot: String)
+    case processMismatch(member: String, slot: String)
     case staleMembership
     case staleConnection
     case invalidInventory
@@ -27,6 +29,10 @@ public enum RemoteVerifierGateError: LocalizedError, Equatable {
             return "Account access changed. Refresh the device list and review the change again."
         case .invalidRoster:
             return "The complete account verifier inventory is not available. Host sending changes remain disabled."
+        case .processConflict(let member, let slot):
+            return "Slot \(slot) on \(member) has a retained process conflict. Review the current process and request a fresh report."
+        case .processMismatch(let member, let slot):
+            return "A different process answered for slot \(slot) on \(member). Review the current process and request a fresh report."
         case .unsupportedEntry:
             return "This signing request is not supported."
         }

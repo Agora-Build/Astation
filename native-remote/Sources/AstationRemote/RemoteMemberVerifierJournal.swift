@@ -5,13 +5,26 @@ import Foundation
 /// restart and a new connection cannot forget an observed downgrade floor or conflict.
 @MainActor
 public final class RemoteMemberVerifierJournal {
+    public struct ReviewIncident: Equatable, Sendable {
+        public let marker: String
+        public let observedProcesses: [String]
+        public let conflicted: Bool
+        public let legacy: Bool
+    }
+
     private struct Key: Hashable { let member: String; let slot: String }
+    private struct Incident: Codable {
+        let reviewedProcess: String
+        let challenge: String
+        var reports: [String: String]
+    }
     private struct Row: Codable {
         let member: String
         let slot: String
         var version: UInt32?
         var actions: [String]?
-        var conflicted: Bool
+        var conflicted: Bool // v1 recorded only this bit, without a nonce or reports.
+        var incidents: [Incident]?
         var inventory: VerifierInventory? {
             guard let version, let actions else { return nil }
             return VerifierInventory(version: version, actions: actions)
@@ -31,6 +44,7 @@ public final class RemoteMemberVerifierJournal {
     private let persist: (Data) throws -> Void
     private var saved: Data?
     private var rows: [Key: Row] = [:]
+    private var reviews: [Key: ReviewIncident] = [:]
     public private(set) var storageUncertain = false
 
     public convenience init(log: MembershipLog, origin: String, creating: Bool = false) throws {
@@ -50,7 +64,7 @@ public final class RemoteMemberVerifierJournal {
         saved = try read()
         if saved == nil {
             guard creating else { throw RemoteVerifierGateError.invalidInventory }
-            let bytes = try JSONEncoder().encode(Checkpoint(v: 1, account: account, genesis: genesis, origin: origin, rows: []))
+            let bytes = try JSONEncoder().encode(Checkpoint(v: 2, account: account, genesis: genesis, origin: origin, rows: []))
             try persist(bytes)
             guard try read() == bytes else { throw RemoteRecoveryStoreError.changed }
             saved = bytes
@@ -59,27 +73,48 @@ public final class RemoteMemberVerifierJournal {
             guard saved.count <= 4_194_304, let text = String(data: saved, encoding: .utf8) else {
                 throw RemoteVerifierGateError.invalidInventory
             }
-            _ = try canonicalJson(json: text)
-            guard let raw = try JSONSerialization.jsonObject(with: saved) as? [String: Any],
-                  Set(raw.keys) == ["v", "account", "genesis", "origin", "rows"],
-                  let entries = raw["rows"] as? [[String: Any]], entries.count <= 4096,
-                  entries.allSatisfy({ Set($0.keys) == ["member", "slot", "conflicted"] ||
-                      Set($0.keys) == ["member", "slot", "version", "actions", "conflicted"] }) else {
+            let checkpoint = try JSONDecoder().decode(Checkpoint.self, from: saved)
+            guard [1, 2].contains(checkpoint.v), checkpoint.account == account, checkpoint.genesis == genesis,
+                  checkpoint.origin == origin else { throw RemoteVerifierGateError.staleMembership }
+            // Reject duplicate/unknown keys and explicit nulls at any nesting level.
+            let encoded = try JSONEncoder().encode(checkpoint)
+            guard checkpoint.rows.count <= 4096, try canonicalJson(json: text) ==
+                canonicalJson(json: String(decoding: encoded, as: UTF8.self)) else {
                 throw RemoteVerifierGateError.invalidInventory
             }
-            let checkpoint = try JSONDecoder().decode(Checkpoint.self, from: saved)
-            guard checkpoint.v == 1, checkpoint.account == account, checkpoint.genesis == genesis,
-                  checkpoint.origin == origin else { throw RemoteVerifierGateError.staleMembership }
             for row in checkpoint.rows {
                 let key = Key(member: row.member, slot: row.slot)
                 guard RemoteRecoveryKit.validID(row.member), RemoteRecoveryKit.validID(row.slot), rows[key] == nil,
-                      row.inventory != nil || row.conflicted else { throw RemoteVerifierGateError.invalidInventory }
+                      (row.version == nil) == (row.actions == nil), checkpoint.v == 2 || row.incidents == nil,
+                      row.incidents?.isEmpty != true, row.inventory != nil || row.conflicted || row.incidents != nil else {
+                    throw RemoteVerifierGateError.invalidInventory
+                }
                 if let inventory = row.inventory { try RemoteVerifierSigningGate.validateInventory(inventory) }
+                var nonces = Set<String>()
+                for incident in row.incidents ?? [] {
+                    let challenge = try parseVerifierReportChallenge(challengeJson: incident.challenge)
+                    guard nonces.insert(challenge.nonce).inserted, challenge.origin == origin, challenge.slot == row.slot,
+                          ["member:" + row.member, "service:" + row.member].contains(challenge.signer),
+                          RemoteRecoveryKit.decodeBase64URL(incident.reviewedProcess, count: 16) != nil,
+                          incident.reports.keys.contains(where: { $0 != incident.reviewedProcess }) else {
+                        throw RemoteVerifierGateError.invalidInventory
+                    }
+                    for (process, report) in incident.reports {
+                        let body = try signedObjectInfo(json: report).bodyJcs
+                        guard RemoteRecoveryKit.decodeBase64URL(process, count: 16) != nil,
+                              let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                              fields["process"] as? String == process, fields["signer"] as? String == challenge.signer,
+                              fields["slot"] as? String == row.slot, fields["account_id"] as? String == account,
+                              fields["genesis_hash"] as? String == genesis,
+                              let bound = fields["challenge"] as? [String: Any],
+                              bound["nonce"] as? String == challenge.nonce, bound["origin"] as? String == origin,
+                              bound["connection"] as? UInt64 == challenge.connection, bound["issued_at"] as? UInt64 == challenge.issuedAt,
+                              bound["expires_at"] as? UInt64 == challenge.expiresAt else { throw RemoteVerifierGateError.invalidInventory }
+                    }
+                }
                 rows[key] = row
+                reviews[key] = review(row)
             }
-            guard entries.allSatisfy({ entry in
-                !entry.values.contains(where: { $0 is NSNull })
-            }) else { throw RemoteVerifierGateError.invalidInventory }
         }
     }
 
@@ -93,41 +128,85 @@ public final class RemoteMemberVerifierJournal {
         } catch { storageUncertain = true; throw error }
     }
 
-    func retained(_ slot: RemoteMemberVerifierSlot) -> (highest: VerifierInventory?, conflicted: Bool) {
-        let row = rows[Key(member: slot.memberID, slot: slot.slot)]
-        return (row?.inventory, row?.conflicted ?? false)
+    private func review(_ row: Row) -> ReviewIncident? {
+        guard row.conflicted || row.incidents != nil else { return nil }
+        var fields = ["astation-verifier-slot-review-v1", account, genesis, origin, row.member, row.slot,
+                      row.conflicted ? "legacy-conflict" : "signed"]
+        for incident in row.incidents ?? [] {
+            fields += [incident.reviewedProcess, incident.challenge, String(incident.reports.count)]
+            for (process, signed) in incident.reports.sorted(by: { $0.key < $1.key }) { fields += [process, signed] }
+        }
+        let processes = row.incidents?.last?.reports.keys.sorted() ?? []
+        return ReviewIncident(marker: hashFields(fields: fields.map { Data($0.utf8) }), observedProcesses: processes,
+                              conflicted: processes.count > 1 || processes.isEmpty, legacy: processes.isEmpty)
+    }
+
+    /// Snapshot before protected review and compare again before persisting the selected process and marker.
+    public func reviewIncidents(member: String, log: MembershipLog, origin: String) throws -> [String: ReviewIncident] {
+        try require(log: log, origin: origin)
+        guard log.member(deviceId: member) != nil else { throw RemoteVerifierGateError.staleMembership }
+        return Dictionary(uniqueKeysWithValues: reviews.filter { $0.key.member == member }.map { ($0.key.slot, $0.value) })
+    }
+
+    func retained(_ slot: RemoteMemberVerifierSlot) throws -> (highest: VerifierInventory?, incident: ReviewIncident?) {
+        let key = Key(member: slot.memberID, slot: slot.slot)
+        let review = reviews[key]
+        guard slot.reviewedIncident == nil || review != nil else { throw RemoteVerifierGateError.invalidInventory }
+        return (rows[key]?.inventory, review?.marker == slot.reviewedIncident ? nil : review)
     }
 
     /// Conflicts belong to a member and slot even after its reviewed process is replaced.
     public func nativeConflicts(log: MembershipLog, origin: String) throws -> [(member: String, slot: String)] {
         try require(log: log, origin: origin)
         var conflicts: [(member: String, slot: String)] = []
-        for row in rows.values where row.conflicted {
+        for row in rows.values where row.conflicted || row.incidents?.contains(where: { $0.reports.count > 1 }) == true {
             guard let member = log.member(deviceId: row.member) else { throw RemoteVerifierGateError.staleMembership }
             if member.kind == "native" { conflicts.append((row.member, row.slot)) }
         }
         return conflicts.sorted { ($0.member, $0.slot) < ($1.member, $1.slot) }
     }
 
-    func record(_ slot: RemoteMemberVerifierSlot, inventory: VerifierInventory? = nil, conflict: Bool = false) throws {
+    func recordIncident(_ slot: RemoteMemberVerifierSlot, challenge: String, reports: [String: String]) throws {
+        let key = Key(member: slot.memberID, slot: slot.slot)
+        var row = rows[key] ?? Row(member: slot.memberID, slot: slot.slot, conflicted: false)
+        var incidents = row.incidents ?? []
+        let canonical = try reports.mapValues { try canonicalJson(json: $0) }
+        if let index = incidents.lastIndex(where: { $0.challenge == challenge }) {
+            var incident = incidents[index]
+            let additions = canonical.filter { incident.reports[$0.key] == nil }
+            guard !additions.isEmpty else { return }
+            incident.reports.merge(additions) { first, _ in first }
+            incidents.remove(at: index)
+            incidents.append(incident)
+        } else {
+            incidents.append(Incident(reviewedProcess: slot.process, challenge: challenge, reports: canonical))
+        }
+        row.incidents = incidents
+        try save(row, key: key)
+        reviews[key] = review(row)
+    }
+
+    func record(_ slot: RemoteMemberVerifierSlot, inventory: VerifierInventory) throws {
         guard !storageUncertain else { throw RemoteRecoveryError.storageUncertain }
         let key = Key(member: slot.memberID, slot: slot.slot)
         var row = rows[key] ?? Row(member: slot.memberID, slot: slot.slot, conflicted: false)
-        if let inventory {
-            try RemoteVerifierSigningGate.validateInventory(inventory)
-            if let highest = row.inventory {
-                guard inventory.version >= highest.version, Set(highest.actions).isSubset(of: Set(inventory.actions)),
-                      inventory.version != highest.version || inventory == highest else {
-                    throw RemoteVerifierGateError.downgradedInventory
-                }
+        try RemoteVerifierSigningGate.validateInventory(inventory)
+        if let highest = row.inventory {
+            guard inventory.version >= highest.version, Set(highest.actions).isSubset(of: Set(inventory.actions)),
+                  inventory.version != highest.version || inventory == highest else {
+                throw RemoteVerifierGateError.downgradedInventory
             }
-            row.version = inventory.version; row.actions = inventory.actions
         }
-        row.conflicted = row.conflicted || conflict
+        row.version = inventory.version; row.actions = inventory.actions
+        try save(row, key: key)
+    }
+
+    private func save(_ row: Row, key: Key) throws {
+        guard !storageUncertain else { throw RemoteRecoveryError.storageUncertain }
         var next = rows; next[key] = row
         guard next.count <= 4096 else { throw RemoteVerifierGateError.invalidRoster }
         let ordered = next.values.sorted { [$0.member, $0.slot].lexicographicallyPrecedes([$1.member, $1.slot]) }
-        let bytes = try JSONEncoder().encode(Checkpoint(v: 1, account: account, genesis: genesis, origin: origin, rows: ordered))
+        let bytes = try JSONEncoder().encode(Checkpoint(v: 2, account: account, genesis: genesis, origin: origin, rows: ordered))
         guard bytes.count <= 4_194_304 else { throw RemoteVerifierGateError.invalidInventory }
         do {
             guard try read() == saved else { throw RemoteRecoveryStoreError.changed }

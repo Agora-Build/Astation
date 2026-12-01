@@ -1058,6 +1058,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         rosters[origin]?[member]?["lines"] = ["truck AQEBAQEBAQEBAQEBAQEBAQ"]
         checkpoint["processRosters"] = rosters
         h.store.bytes = try PropertyListSerialization.data(fromPropertyList: checkpoint, format: .binary, options: 0)
+        let localReview = try h.coordinator(relayURL: origin).memberProcessReviews()
+        XCTAssertEqual(localReview.first(where: { $0.member == member })?.status, .localProcessChanged)
         let restarted = try h.coordinator(relayURL: "https://elsewhere.example")
         XCTAssertEqual(restarted.localVerifierOrigins, [origin])
         XCTAssertFalse(restarted.delegatedControlsAvailable)
@@ -1149,6 +1151,48 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 0)
     }
 
+    func testProtectedProcessReviewAcknowledgesOnlyEvidenceShownBeforeConsent() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var duringConfirmation: () -> Void = {}
+        let coordinator = try h.coordinator(confirmProcessRoster: { duringConfirmation(); return true })
+        _ = try await coordinator.setup()
+        let member = coordinator.managerID, origin = coordinator.relayURL
+        let log = try await coordinator.hostSenderMembership()
+        let line = "truck " + verifierReportProcess()
+        let first = try await coordinator.prepareProcessReview(member: member, current: { true })
+        try await coordinator.acceptProcessReview(first, lines: [line], current: { true })
+
+        // A deployed v1 journal retains a block without recording the process IDs.
+        func legacyJournal(slots: [String]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "v": 1, "account": log.accountId(), "genesis": log.genesisHash(), "origin": origin,
+                "rows": slots.map { ["member": member, "slot": $0, "conflicted": true] }
+            ])
+        }
+        h.verifierHistoryBytes[origin] = try legacyJournal(slots: ["truck"])
+        let changed = try await coordinator.prepareProcessReview(member: member, current: { true })
+        XCTAssertEqual(changed.incidents["truck"]?.legacy, true)
+        let newer = try legacyJournal(slots: ["truck", "other"])
+        duringConfirmation = { h.verifierHistoryBytes[origin] = newer }
+        do {
+            try await coordinator.acceptProcessReview(changed, lines: [line], current: { true })
+            XCTFail("A changed incident list requires another protected review")
+        } catch {
+            XCTAssertEqual(error as? AstationRecoveryCoordinator.ProcessReviewError, .incidentsChanged)
+        }
+        XCTAssertNil(try coordinator.reviewedProcessSlots(member: member, log: log).first?.reviewedIncident)
+
+        duringConfirmation = {}
+        let reviewed = try await coordinator.prepareProcessReview(member: member, current: { true })
+        XCTAssertEqual(Set(reviewed.incidents.keys), ["truck", "other"])
+        try await coordinator.acceptProcessReview(reviewed, lines: [line], current: { true })
+        let restored = try h.coordinator()
+        let stored = try restored.reviewedProcessSlots(member: member, log: log)
+        XCTAssertEqual(stored.map(\.slot), ["truck"])
+        XCTAssertEqual(stored.first?.reviewedIncident, try XCTUnwrap(reviewed.incidents["truck"]?.marker))
+        XCTAssertEqual(h.verifierHistoryBytes[origin], newer)
+    }
+
     func testProcessReviewRefusesInvalidRowsBeforeConfirmation() async throws {
         let h = RecoveryCoordinatorHarness(), process = verifierReportProcess()
         let coordinator = try h.coordinator(confirmProcessRoster: { XCTFail("confirmed an invalid candidate"); return true })
@@ -1172,9 +1216,11 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         let origin = plan.context.stationOrigin
         let log = try await writer.hostSenderMembership()
-        let journal = try RemoteMemberVerifierJournal(log: log, origin: origin,
-            read: { h.verifierHistoryBytes[origin] }, persist: { h.verifierHistoryBytes[origin] = $0 })
-        try journal.record(RemoteMemberVerifierSlot(memberID: member, slot: "offline", process: other), conflict: true)
+        // The export must include a conflict retained by an older app, even for a removed slot.
+        h.verifierHistoryBytes[origin] = try JSONSerialization.data(withJSONObject: [
+            "v": 1, "account": log.accountId(), "genesis": log.genesisHash(), "origin": origin,
+            "rows": [["member": member, "slot": "offline", "conflicted": true]]
+        ])
         let restarted = try h.coordinator(confirmProcessRoster: { true })
         let panel = RecoveryCopySavePanel(), url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         panel.destination = url
