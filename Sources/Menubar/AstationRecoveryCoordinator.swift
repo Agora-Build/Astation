@@ -877,10 +877,10 @@ final class AstationRecoveryCoordinator {
             else { throw AccountLoginError.changed }
             return record
         }
-        func verifyRenewalPolicy() async throws {
+        func verifyGrantChange() async throws {
             guard approval.previousExpiry != nil else { return }
             let record = try await portalRecord()
-            try approval.checkRenewal(record: record, now: now().wallMs)
+            try approval.checkExistingGrant(record: record, now: now().wallMs)
         }
         let committed = try publication.committedLog()
         // A lost Station reply can precede a Portal hold or revocation. First
@@ -889,7 +889,7 @@ final class AstationRecoveryCoordinator {
         let exists = try observed.entries().contains { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }
         if !exists {
             guard current(), observed.head() == publication.head else { throw RemoteRecoveryError.requiresReview }
-            try await verifyRenewalPolicy()
+            try await verifyGrantChange()
             let append: AppendRequest
             if let retry = try publication.outstanding() { append = retry }
             else {
@@ -919,7 +919,7 @@ final class AstationRecoveryCoordinator {
                     evidence = try await collect(latest)
                     guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
                 }
-                try await verifyRenewalPolicy()
+                try await verifyGrantChange()
                 try authorizeInventory?(request, latest)
                 let snapshot = latest.snapshot()
                 let signer = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
@@ -956,8 +956,8 @@ final class AstationRecoveryCoordinator {
         if approval.previousExpiry != nil {
             guard try latest.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON })
             else { throw RemoteRecoveryError.requiresReview }
-            // Portal has already processed the owner's renewal. Its current
-            // state may have moved on while we were recovering the append.
+            // Session restrictions live in the signed list. Portal already
+            // knows about a renewal and its current state may have moved on.
             approved = record
         } else {
             let review = try RemoteServiceReview(approval: approval)
@@ -1881,8 +1881,10 @@ extension AstationRecoveryCoordinator {
                     let ids = (existing[start..<min(start + 63, existing.count)] + [service]).sorted()
                     let gate = try RemoteVerifierSigningGate(log: log, station: roster, prospectiveServiceID: enrolling ? service : nil,
                         wall: { self.now().wallMs }, now: self.verifierTime)
+                    let restriction = approval.restrictedSessions.map { (request: request, sessions: $0) }
                     return try RemoteManagedServiceVerifierEvidence(gate: gate, roster: roster, log: log,
-                        memberIDs: ids, prospectiveRequest: enrolling ? request : nil, renewalRequest: enrolling ? nil : request)
+                        memberIDs: ids, prospectiveRequest: enrolling ? request : nil,
+                        renewalRequest: !enrolling && restriction == nil ? request : nil, sessionRestriction: restriction)
                 }
             }
             try checkContext(log)

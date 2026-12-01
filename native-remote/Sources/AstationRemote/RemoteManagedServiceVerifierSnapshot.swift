@@ -71,10 +71,12 @@ public final class RemoteManagedServiceVerifierEvidence {
     private var lapsedCustody: Set<String>?
 
     public init(gate: RemoteVerifierSigningGate, roster: RemoteStationVerifierRoster, log: MembershipLog, memberIDs: [String],
-                prospectiveRequest: SignRequest? = nil, renewalRequest: SignRequest? = nil) throws {
+                prospectiveRequest: SignRequest? = nil, renewalRequest: SignRequest? = nil,
+                sessionRestriction: (request: SignRequest, sessions: [String])? = nil) throws {
         try gate.requireMembership(log)
-        guard prospectiveRequest == nil || renewalRequest == nil else { throw RemoteVerifierGateError.unsupportedEntry }
-        if let request = renewalRequest {
+        let requests = [prospectiveRequest, renewalRequest, sessionRestriction?.request].compactMap { $0 }
+        guard requests.count <= 1 else { throw RemoteVerifierGateError.unsupportedEntry }
+        if let request = renewalRequest ?? sessionRestriction?.request {
             guard let body = request.bodyJson,
                   request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
                   let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
@@ -82,12 +84,18 @@ public final class RemoteManagedServiceVerifierEvidence {
                   let expiry = object["expires_at"] as? UInt64, let signedAt = object["signed_at"] as? UInt64,
                   let manager = log.member(deviceId: request.keyId), manager.status == .active, manager.roles.contains("manage")
             else { throw RemoteVerifierGateError.staleMembership }
-            let action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            let action: String
+            if let sessionRestriction {
+                action = try RemoteServiceApproval.sessionRestrictionAction(log: log, serviceID: id,
+                    sessions: sessionRestriction.sessions, signedAt: signedAt)
+            } else {
+                action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            }
             guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil,
                   try log.draftEntry(signer: request.keyId, signedAt: signedAt, actionJson: action) == body
             else { throw RemoteVerifierGateError.staleMembership }
         }
-        self.reviewedRequest = prospectiveRequest ?? renewalRequest
+        self.reviewedRequest = requests.first
         var keys: [String: PublicKeyData] = [:]
         var prospective: (id: String, request: SignRequest)?
         if let request = prospectiveRequest {

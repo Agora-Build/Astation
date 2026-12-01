@@ -1943,13 +1943,13 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
 
     private func service(_ coordinator: AstationRecoveryCoordinator, sessions: [String]? = nil,
                          projects: [String]? = nil, operations: [String] = ["prompt", "view"],
-                         stationKey: P256.Signing.PublicKey? = nil) async throws -> RemoteServiceApproval {
+                         stationKey: P256.Signing.PublicKey? = nil, deviceID: String = "service-test") async throws -> RemoteServiceApproval {
         let log = try await coordinator.serviceMembership()
         let time = AstationRecoveryCoordinator.clock()
         var scope: [String: Any] = ["hosts": ["host-a"], "ops": operations]
         if let sessions { scope["sessions"] = sessions }
         if let projects { scope["projects"] = projects }
-        let action: [String: Any] = ["action": "add", "member": ["device_id": "service-test", "kind": "service", "roles": ["service"],
+        let action: [String: Any] = ["action": "add", "member": ["device_id": deviceID, "kind": "service", "roles": ["service"],
             "auth_key": stationKey.map { ["alg": "p256", "pub": recoveryTestBase64($0.x963Representation)] }
                 ?? ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)],
             "scope": scope, "expires_at": time.wallMs + 600_000]]
@@ -2103,6 +2103,44 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let finalPosts = await transport.count()
         XCTAssertEqual(finalPosts, 1, "Reopening must not resubmit the approval")
         controller.cancelPending()
+    }
+
+    func testSessionRestrictionChecksPortalAndRecoversLostAppendWithoutAnotherApproval() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var manager: AstationRecoveryCoordinator? = try h.coordinator()
+        _ = try await manager!.setup()
+        let id = "svc-i-01234567890123456789012345"
+        let sessions = ["ses-aaaaaaaaaaaa", "ses-bbbbbbbbbbbb"]
+        let grant = try await service(manager!, sessions: sessions, deviceID: id)
+        let server = ServiceApprovalPortal(), portal = try portal(server)
+        try await manager!.prepareService(grant)
+        let enrolled = try await manager!.approveService(grant, portal: portal, current: { true })
+        let change = try RemoteServiceApproval(restrictingSessions: [sessions[0]], record: enrolled.record,
+            issuer: grant.issuer, ownerAccount: grant.ownerAccount, log: enrolled.membership, managerID: manager!.managerID,
+            now: AstationRecoveryCoordinator.clock())
+        try await manager!.prepareService(change)
+        let confirmations = h.ownerRequests.count
+        await server.setState("paused")
+        do {
+            try await manager!.approveService(change, portal: portal, current: { true })
+            XCTFail("A paused grant cannot be signed")
+        } catch AccountLoginError.changed {}
+        XCTAssertEqual(h.ownerRequests.count, confirmations)
+        await server.setState("ready")
+        await h.relay.dropNextAppendReply()
+        do {
+            try await manager!.approveService(change, portal: portal, current: { true })
+            XCTFail("The Station stored the restriction but lost its response")
+        } catch RemoteRecoveryTransportError.unavailable {}
+        manager = nil
+        let recovered = try h.coordinator()
+        let result = try await recovered.approveService(change, portal: portal, current: { true })
+        XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
+        let posts = await server.count()
+        XCTAssertEqual(posts, 1, "Only the original enrollment posts an approval to Portal")
+        XCTAssertEqual(result.membership.head().seq, enrolled.membership.head().seq + 1)
+        XCTAssertEqual(result.membership.serviceGrant(deviceId: id)?.scope.sessions, [sessions[0]])
+        XCTAssertNil(try recovered.pendingServiceApproval())
     }
 
     func testHostWorkApprovalCannotSignWithoutHostAuthorizationOrAfterHostDisconnectsDuringConfirmation() async throws {

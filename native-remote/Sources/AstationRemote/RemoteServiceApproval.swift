@@ -18,13 +18,45 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     public let genesisHash: String
     public let bodyJSON: String
     public let fingerprint: String
-    /// Absent in enrollment checkpoints, including those saved before renewals.
+    /// Present when changing an existing signed grant.
     public let previousExpiry: UInt64?
+    public let restrictedSessions: [String]?
 
     @MainActor
     public init(operationID: String, integrationID: String, issuer: String, ownerAccount: String, stationOrigin: String,
         bodyJSON: String, log: MembershipLog, managerID: String, now: HostClock, renewing record: PortalIntegrationRecord? = nil) throws {
+        try self.init(operationID: operationID, integrationID: integrationID, issuer: issuer, ownerAccount: ownerAccount,
+            stationOrigin: stationOrigin, bodyJSON: bodyJSON, log: log, managerID: managerID, now: now,
+            changing: record, restrictedSessions: nil)
+    }
+
+    @MainActor
+    public init(restrictingSessions sessions: [String], record: PortalIntegrationRecord, issuer: String, ownerAccount: String,
+                log: MembershipLog, managerID: String, now: HostClock) throws {
+        let action = try Self.sessionRestrictionAction(log: log, serviceID: "svc-" + record.id,
+            sessions: sessions, signedAt: now.wallMs)
+        let body = try log.draftEntry(signer: managerID, signedAt: now.wallMs, actionJson: action)
+        try self.init(operationID: UUID().uuidString, integrationID: record.id, issuer: issuer, ownerAccount: ownerAccount,
+            stationOrigin: record.stationOrigin, bodyJSON: body, log: log, managerID: managerID, now: now,
+            changing: record, restrictedSessions: sessions.sorted())
+    }
+
+    @MainActor
+    static func sessionRestrictionAction(log: MembershipLog, serviceID: String, sessions: [String], signedAt: UInt64) throws -> String {
+        guard !sessions.isEmpty, Set(sessions).count == sessions.count, let grant = log.serviceGrant(deviceId: serviceID),
+              grant.expiresAt > signedAt else { throw StationIntegrationError.invalidSessionRestriction }
+        var scope = grant.scope
+        scope.sessions = sessions.sorted()
+        do { return try log.serviceNarrowingAction(deviceId: serviceID, scope: scope, expiresAt: nil, signedAt: signedAt) }
+        catch { throw StationIntegrationError.invalidSessionRestriction }
+    }
+
+    @MainActor
+    private init(operationID: String, integrationID: String, issuer: String, ownerAccount: String, stationOrigin: String,
+        bodyJSON: String, log: MembershipLog, managerID: String, now: HostClock, changing record: PortalIntegrationRecord?,
+        restrictedSessions: [String]?) throws {
         guard bodyJSON.utf8.count <= 65_536 else { throw RemoteChannelError.invalidInput }
+        self.restrictedSessions = restrictedSessions
         self.operationID = operationID
         self.integrationID = integrationID
         self.issuer = issuer
@@ -39,7 +71,7 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
                   member.status == .active, let expiry = member.expiresAt else { throw AccountLoginError.changed }
             previousExpiry = expiry
             fingerprint = try RemoteServiceKeyFingerprint.compute(member.authKey)
-            try checkRenewal(record: record, now: now.wallMs)
+            try checkExistingGrant(record: record, now: now.wallMs)
         } else {
             guard let member = body["member"] as? [String: Any] else { throw RemoteChannelError.invalidInput }
             previousExpiry = nil
@@ -99,22 +131,32 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
             guard body["action"] as? String == "set_roles", body["device_id"] as? String == "svc-" + integrationID
             else { throw RemoteChannelError.invalidInput }
         } else {
-            guard body["action"] as? String == "add", let member = body["member"] as? [String: Any],
+            guard restrictedSessions == nil, body["action"] as? String == "add", let member = body["member"] as? [String: Any],
                   try Self.fingerprint(of: member) == fingerprint else { throw RemoteChannelError.invalidInput }
         }
     }
 
     public func checkRenewal(record: PortalIntegrationRecord, now: UInt64) throws {
+        guard restrictedSessions == nil else { throw AccountLoginError.changed }
+        try checkExistingGrant(record: record, now: now)
+    }
+
+    public func checkExistingGrant(record: PortalIntegrationRecord, now: UInt64) throws {
         try record.validate()
-        guard previousExpiry != nil, record.id == integrationID, record.stationOrigin == stationOrigin,
+        guard let previousExpiry, record.id == integrationID, record.stationOrigin == stationOrigin,
               record.renewableService, record.r9Svc == fingerprint, let limit = record.expiry,
               limit.timeIntervalSince1970 > 0 else { throw AccountLoginError.changed }
         let body = try Self.object(bodyJSON)
         let signedAt = try Self.number(body["signed_at"])
         let expires = try Self.number(body["expires_at"])
-        let policyLimit = UInt64(limit.timeIntervalSince1970) * 1_000
-        guard expires > now, expires == min(policyLimit, signedAt + 90 * 86_400_000) else {
-            throw AccountLoginError.changed
+        guard expires > now else { throw AccountLoginError.changed }
+        if restrictedSessions != nil {
+            guard expires == previousExpiry, Date(timeIntervalSince1970: Double(expires) / 1_000) <= limit else {
+                throw AccountLoginError.changed
+            }
+        } else {
+            let policyLimit = UInt64(limit.timeIntervalSince1970) * 1_000
+            guard expires == min(policyLimit, signedAt + 90 * 86_400_000) else { throw AccountLoginError.changed }
         }
         let review = try RemoteServiceReview(approval: self)
         var allowed = record.serviceOperations
@@ -142,7 +184,11 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
                   try RemoteServiceKeyFingerprint.compute(member.authKey) == fingerprint else { throw AccountLoginError.changed }
             // Rebuild the entire action from signed membership. A changed scope
             // or target in a Station draft cannot reach the owner's key.
-            action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            if let restrictedSessions {
+                action = try Self.sessionRestrictionAction(log: log, serviceID: id, sessions: restrictedSessions, signedAt: signedAt)
+            } else {
+                action = try log.serviceRenewalAction(deviceId: id, expiresAt: expiry, signedAt: signedAt)
+            }
             if let refusal = try log.checkChange(actionJson: action, nowMs: signedAt) {
                 if case let .serviceChangeTooSoon(_, retryAt) = refusal {
                     throw StationIntegrationError.renewalTooSoon(Date(timeIntervalSince1970: Double(retryAt) / 1_000))
