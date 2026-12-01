@@ -589,6 +589,35 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewShowsBothOutstandingChallengesWhenAConflictPrecedesAReplacement() throws {
+        let f = try MemberReportFixture(slotNames: ["phone"])
+        let otherCollector = try RemoteMemberVerifierEvidence(gate: f.gate, log: f.log, origin: f.origin,
+            slots: f.slots, journal: f.journal, current: { true }, now: { f.time })
+        let slot = f.slots[0], first = try f.begin()
+        let second = try otherCollector.begin(slot, log: f.log, wallMs: f.wall)
+        let sibling = RemoteRecoveryKit.base64URL(Data(repeating: 2, count: 16))
+        let replacement = RemoteRecoveryKit.base64URL(Data(repeating: 3, count: 16))
+        try f.receive(f.report(first), first)
+        XCTAssertThrowsError(try f.receive(f.report(first) { $0["process"] = sibling }, first))
+        let firstMarker = try XCTUnwrap(f.incident()).marker
+        let later = try f.report(second) { $0["process"] = replacement }
+        XCTAssertThrowsError(try otherCollector.receive(later, for: second, log: f.log, wallMs: f.wall))
+
+        let review = try XCTUnwrap(f.makeJournal().reviewIncidents(member: slot.memberID, log: f.log, origin: f.origin)[slot.slot])
+        XCTAssertNotEqual(review.marker, firstMarker)
+        XCTAssertTrue(review.conflicted)
+        XCTAssertEqual(review.challenges.map(\.nonce), try [first, second].map { try parseVerifierReportChallenge(challengeJson: $0.json).nonce })
+        XCTAssertEqual(review.challenges.map(\.expectedProcess), [slot.process, slot.process])
+        XCTAssertEqual(review.challenges.map(\.observedProcesses), [[slot.process, sibling].sorted(), [replacement]])
+        try f.reopen(process: replacement, marker: firstMarker)
+        XCTAssertThrowsError(try f.begin())
+        try f.reopen(process: replacement, marker: review.marker)
+        let fresh = try f.begin()
+        try f.receive(f.report(fresh) { $0["process"] = replacement }, fresh)
+        XCTAssertNoThrow(try f.authorize())
+    }
+
+    @MainActor
     func testReviewCoversOnlyTheObservedIncidentAndRequiresAFreshExactHeadReport() throws {
         let f = try MemberReportFixture(slotNames: ["phone"])
         let original = f.slots[0].process
@@ -670,6 +699,12 @@ final class RemoteMemberVerifierEvidenceTests: XCTestCase {
         XCTAssertEqual(try f.incident(), legacy)
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(f.checkpoint)) as? [String: Any])
         XCTAssertEqual(saved["v"] as? Int, 2)
+        let other = RemoteRecoveryKit.base64URL(Data(repeating: 4, count: 16))
+        XCTAssertThrowsError(try f.receive(f.report(high) { $0["process"] = other }, high))
+        let combined = try XCTUnwrap(f.makeJournal().reviewIncidents(member: "manager", log: f.log, origin: f.origin)["phone"])
+        XCTAssertTrue(combined.legacy)
+        XCTAssertEqual(combined.challenges.map(\.observedProcesses), [[f.slots[0].process, other].sorted()])
+        XCTAssertNotEqual(combined.marker, legacy.marker)
     }
 
     @MainActor

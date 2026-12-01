@@ -423,7 +423,9 @@ The editor shows this Mac's identifier when reviewing its member. For a remote
 process, the operator supplies the identifier obtained from that process.
 
 The final review shows the Station, member, device-list revision, proposed
-rows, removed entries and observed process IDs for slots requiring review.
+rows, removed entries and every retained challenge for each affected slot.
+It shows the expected and responding process IDs together for each nonce,
+including when two outstanding challenges report different incidents.
 For an older journal that recorded only a conflict, the review says the
 process IDs are unavailable. The five-minute confirmation window starts when the
 manager clicks **Confirm with Mac**. The manager can take time to edit and read

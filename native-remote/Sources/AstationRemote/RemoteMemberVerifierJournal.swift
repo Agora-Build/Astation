@@ -6,10 +6,16 @@ import Foundation
 @MainActor
 public final class RemoteMemberVerifierJournal {
     public struct ReviewIncident: Equatable, Sendable {
+        public struct Challenge: Equatable, Sendable {
+            public let nonce: String
+            public let expectedProcess: String
+            public let observedProcesses: [String]
+        }
         public let marker: String
-        public let observedProcesses: [String]
-        public let conflicted: Bool
+        public let challenges: [Challenge]
         public let legacy: Bool
+        public var observedProcesses: [String] { Set(challenges.flatMap(\.observedProcesses)).sorted() }
+        public var conflicted: Bool { legacy || challenges.contains { $0.observedProcesses.count > 1 } }
     }
 
     private struct Key: Hashable { let member: String; let slot: String }
@@ -94,6 +100,7 @@ public final class RemoteMemberVerifierJournal {
                 for incident in row.incidents ?? [] {
                     let challenge = try parseVerifierReportChallenge(challengeJson: incident.challenge)
                     guard nonces.insert(challenge.nonce).inserted, challenge.origin == origin, challenge.slot == row.slot,
+                          incident.reports.count <= 4,
                           ["member:" + row.member, "service:" + row.member].contains(challenge.signer),
                           RemoteRecoveryKit.decodeBase64URL(incident.reviewedProcess, count: 16) != nil,
                           incident.reports.keys.contains(where: { $0 != incident.reviewedProcess }) else {
@@ -113,7 +120,7 @@ public final class RemoteMemberVerifierJournal {
                     }
                 }
                 rows[key] = row
-                reviews[key] = review(row)
+                reviews[key] = try review(row)
             }
         }
     }
@@ -128,17 +135,21 @@ public final class RemoteMemberVerifierJournal {
         } catch { storageUncertain = true; throw error }
     }
 
-    private func review(_ row: Row) -> ReviewIncident? {
+    private func review(_ row: Row) throws -> ReviewIncident? {
         guard row.conflicted || row.incidents != nil else { return nil }
-        var fields = ["astation-verifier-slot-review-v1", account, genesis, origin, row.member, row.slot,
+        // Earlier markers could cover challenges the protected dialog did not display.
+        var fields = ["astation-verifier-slot-review-v2", account, genesis, origin, row.member, row.slot,
                       row.conflicted ? "legacy-conflict" : "signed"]
+        var challenges: [ReviewIncident.Challenge] = []
         for incident in row.incidents ?? [] {
+            let challenge = try parseVerifierReportChallenge(challengeJson: incident.challenge)
+            challenges.append(.init(nonce: challenge.nonce, expectedProcess: incident.reviewedProcess,
+                                    observedProcesses: incident.reports.keys.sorted()))
             fields += [incident.reviewedProcess, incident.challenge, String(incident.reports.count)]
             for (process, signed) in incident.reports.sorted(by: { $0.key < $1.key }) { fields += [process, signed] }
         }
-        let processes = row.incidents?.last?.reports.keys.sorted() ?? []
-        return ReviewIncident(marker: hashFields(fields: fields.map { Data($0.utf8) }), observedProcesses: processes,
-                              conflicted: processes.count > 1 || processes.isEmpty, legacy: processes.isEmpty)
+        return ReviewIncident(marker: hashFields(fields: fields.map { Data($0.utf8) }),
+                              challenges: challenges, legacy: row.conflicted)
     }
 
     /// Snapshot before protected review and compare again before persisting the selected process and marker.
@@ -159,14 +170,15 @@ public final class RemoteMemberVerifierJournal {
     public func nativeConflicts(log: MembershipLog, origin: String) throws -> [(member: String, slot: String)] {
         try require(log: log, origin: origin)
         var conflicts: [(member: String, slot: String)] = []
-        for row in rows.values where row.conflicted || row.incidents?.contains(where: { $0.reports.count > 1 }) == true {
-            guard let member = log.member(deviceId: row.member) else { throw RemoteVerifierGateError.staleMembership }
-            if member.kind == "native" { conflicts.append((row.member, row.slot)) }
+        for (key, review) in reviews where review.conflicted {
+            guard let member = log.member(deviceId: key.member) else { throw RemoteVerifierGateError.staleMembership }
+            if member.kind == "native" { conflicts.append((key.member, key.slot)) }
         }
         return conflicts.sorted { ($0.member, $0.slot) < ($1.member, $1.slot) }
     }
 
     func recordIncident(_ slot: RemoteMemberVerifierSlot, challenge: String, reports: [String: String]) throws {
+        guard reports.count <= 4 else { throw RemoteVerifierGateError.invalidInventory }
         let key = Key(member: slot.memberID, slot: slot.slot)
         var row = rows[key] ?? Row(member: slot.memberID, slot: slot.slot, conflicted: false)
         var incidents = row.incidents ?? []
@@ -175,6 +187,7 @@ public final class RemoteMemberVerifierJournal {
             var incident = incidents[index]
             let additions = canonical.filter { incident.reports[$0.key] == nil }
             guard !additions.isEmpty else { return }
+            guard incident.reports.count + additions.count <= 4 else { throw RemoteVerifierGateError.invalidInventory }
             incident.reports.merge(additions) { first, _ in first }
             incidents.remove(at: index)
             incidents.append(incident)
@@ -182,8 +195,9 @@ public final class RemoteMemberVerifierJournal {
             incidents.append(Incident(reviewedProcess: slot.process, challenge: challenge, reports: canonical))
         }
         row.incidents = incidents
+        let descriptor = try review(row)
         try save(row, key: key)
-        reviews[key] = review(row)
+        reviews[key] = descriptor
     }
 
     func record(_ slot: RemoteMemberVerifierSlot, inventory: VerifierInventory) throws {

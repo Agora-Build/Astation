@@ -11,7 +11,7 @@ public struct RemoteMemberVerifierSlot: Hashable, Sendable {
 
     public init(memberID: String, slot: String, process: String, reviewedIncident: String? = nil) throws {
         guard RemoteRecoveryKit.validID(memberID), RemoteRecoveryKit.validID(slot),
-              reviewedIncident.map(RemoteRecoveryKit.validHash) != false,
+              reviewedIncident.map(RemoteRecoveryKit.validHash) ?? true,
               RemoteRecoveryKit.decodeBase64URL(process, count: 16) != nil else {
             throw RemoteVerifierGateError.invalidRoster
         }

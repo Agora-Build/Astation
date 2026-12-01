@@ -382,9 +382,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     confirm.alertStyle = .warning
                     let evidence = review.incidents.keys.sorted().compactMap { slot -> String? in
                         guard let incident = review.incidents[slot] else { return nil }
-                        if incident.legacy { return slot + " - an earlier version retained a conflict without process IDs" }
-                        let reason = incident.conflicted ? "multiple processes answered one challenge" : "a different process answered"
-                        return slot + " - " + reason + "\n" + incident.observedProcesses.joined(separator: "\n")
+                        var details = [slot]
+                        if incident.legacy { details.append("An earlier version retained a conflict without process IDs.") }
+                        for challenge in incident.challenges {
+                            let reason = challenge.observedProcesses.count > 1 ? "Multiple processes answered" : "A different process answered"
+                            details.append(reason + " (challenge " + challenge.nonce + ")\nExpected: " +
+                                challenge.expectedProcess + "\nObserved: " + challenge.observedProcesses.joined(separator: ", "))
+                        }
+                        return details.joined(separator: "\n\n")
                     }
                     summary += "\n\nRecorded verifier evidence\n" + evidence.joined(separator: "\n\n")
                 }
