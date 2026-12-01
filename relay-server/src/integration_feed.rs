@@ -693,6 +693,28 @@ impl PolicyCheckpoint {
             && now.checked_sub(self.received_at).is_some_and(|age| (0..MAX_POLICY_AGE_SECS).contains(&age))
     }
 
+    /// An empty ordinary poll can refresh the read times while a service key is
+    /// being prepared. Compare every other field, including future additions.
+    pub(crate) fn preserves_provisioning_policy(&self, mut before: Self, now: i64) -> bool {
+        if !before.policy_current(now) || !self.policy_current(now) {
+            return false;
+        }
+        if self.revision != before.revision {
+            // Multiple commits could conceal an intervening denial or reset.
+            if before.revision.checked_add(1) != Some(self.revision)
+                || self.received_at < before.received_at
+                || self.feed_read_started_ms < before.feed_read_started_ms
+                || self.portal_snapshot_revision.is_some()
+            {
+                return false;
+            }
+            before.revision = self.revision;
+            before.received_at = self.received_at;
+            before.feed_read_started_ms = self.feed_read_started_ms;
+        }
+        self == &before
+    }
+
     /// A newer authenticated checkpoint may have observed a hold, a shorter
     /// grant or narrower permissions before ordinary polling catches up.
     pub(crate) fn allows_service_renewal(&self, id: &str, owner: &str, now: i64) -> bool {
@@ -1002,6 +1024,24 @@ mod tests {
         serde_json::from_value(json!({"changes":[{"id":id,"integrationId":ID,
             "kind":"future_kind","state":"ready","integration":policy(state)}],"cursor":id}))
         .unwrap()
+    }
+    #[test]
+    fn provisioning_requires_fresh_observations_and_at_most_one_poll() {
+        let before = PolicyCheckpoint::empty(binding()).unwrap().apply(0, initial(), 100).unwrap();
+        let mut refresh = before.apply(0, initial(), 101).unwrap();
+        refresh.feed_read_started_ms = Some(100_500);
+        assert!(before.preserves_provisioning_policy(before.clone(), 100));
+        assert!(refresh.preserves_provisioning_policy(before.clone(), 101));
+        assert!(!refresh.preserves_provisioning_policy(before.clone(), 100 + MAX_POLICY_AGE_SECS));
+        assert!(!refresh.preserves_provisioning_policy(before.clone(), 99));
+
+        let mut newer = refresh.clone();
+        newer.revision += 1;
+        assert!(!newer.preserves_provisioning_policy(before.clone(), 101));
+        newer.feed_read_started_ms = None;
+        assert!(!newer.preserves_provisioning_policy(refresh.clone(), 101));
+        refresh.denied = true;
+        assert!(!refresh.preserves_provisioning_policy(before, 101));
     }
     #[cfg(feature = "delegated-host-work")]
     #[test]

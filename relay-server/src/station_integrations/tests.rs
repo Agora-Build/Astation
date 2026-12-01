@@ -224,6 +224,49 @@ async fn postgres_provisioning_binds_owner_root_exact_scope_and_durable_key() {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
+async fn postgres_provisioning_across_a_portal_refresh() {
+    let (db, runtime, f) = fixture().await;
+    for held in [false, true] {
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE station_integration_provisioning IN SHARE MODE")
+            .execute(&mut *lock).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock).await.unwrap();
+        let worker = runtime.clone();
+        let enrollment = request(&f);
+        let draft = tokio::spawn(async move { worker.prepare(ID, OWNER, enrollment).await });
+        // The initial policy has been read when the pending-key insert reaches the lock.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+                ).bind(pid).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let before = runtime.policies.load(&runtime.binding).await.unwrap();
+        let mut row = serde_json::to_value(&before.integrations[ID]).unwrap();
+        row["id"] = json!(ID);
+        if held { row["held"] = json!(true); }
+        let page = serde_json::from_value(json!({"changes":[], "cursor":0, "integrations":[row]})).unwrap();
+        let after = before.apply(0, page, chrono::Utc::now().timestamp()).unwrap();
+        runtime.policies.commit(&before, &after).await.unwrap();
+        lock.commit().await.unwrap();
+        let result = draft.await.unwrap();
+        if held {
+            assert_eq!(result.unwrap_err().status(), StatusCode::CONFLICT);
+        } else {
+            let fingerprint = result.unwrap()["fingerprint"].clone();
+            assert_eq!(runtime.prepare(ID, OWNER, request(&f)).await.unwrap()["fingerprint"], fingerprint);
+        }
+    }
+    drop(runtime);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
 async fn postgres_mark_tasks_need_opt_in_and_cannot_elevate_view_only_consent() {
     let (db, runtime, f) = fixture().await;
     let ordinary = runtime.prepare(ID, OWNER, request(&f)).await.unwrap();

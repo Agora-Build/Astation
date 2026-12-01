@@ -682,7 +682,11 @@ impl StationIntegrations {
             .load(&self.binding)
             .await
             .map_err(|_| unavailable())?;
-        if current != checkpoint || (request.renewal && !current.allows_service_renewal(id, owner, chrono::Utc::now().timestamp())) {
+        let now = chrono::Utc::now().timestamp();
+        if !current.preserves_provisioning_policy(checkpoint, now)
+            || current.current(id, owner, now).is_err()
+            || (request.renewal && !current.allows_service_renewal(id, owner, now))
+        {
             return Err(denied());
         }
         Ok(
