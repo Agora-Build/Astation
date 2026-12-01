@@ -809,8 +809,11 @@ final class AstationRecoveryCoordinator {
         return .needsSignature
     }
 
+    var sdkVerifierEnrollmentAvailable: Bool { enrollmentTestStation == relayURL }
+
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
+        if approval.sdkPublicKeyJSON != nil, !sdkVerifierEnrollmentAvailable { throw AstationDelegatedControlError.notVerified }
         guard saved.hostBody == nil, saved.serviceRemoval == nil,
               let kit = try currentKit(), kit.genesisHash == approval.genesisHash else {
             throw RemoteRecoveryError.busy
@@ -879,6 +882,7 @@ final class AstationRecoveryCoordinator {
         }
         func verifyGrantChange() async throws {
             if approval.sdkPublicKeyJSON != nil {
+                guard sdkVerifierEnrollmentAvailable else { throw AstationDelegatedControlError.notVerified }
                 try await approval.checkSDKEnrollment(record: portalRecord(), now: now().wallMs)
             } else if approval.previousExpiry != nil {
                 try await approval.checkExistingGrant(record: portalRecord(), now: now().wallMs)

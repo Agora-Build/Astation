@@ -19,7 +19,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private let reviewText = NSTextField(wrappingLabelWithString: "")
     private let loadButton = NSButton(title: "Load Requests", target: nil, action: nil)
     private let reviewButton = NSButton(title: "Review Access", target: nil, action: nil)
-    private let sdkKeyButton = NSButton(title: "Review SDK-Held Key…", target: nil, action: nil)
+    private let sdkKeyButton = NSButton(title: "Review SDK Verifier Key…", target: nil, action: nil)
     private let approveButton = NSButton(title: "Approve on This Mac…", target: nil, action: nil)
     private let reviewAgainButton = NSButton(title: "Review Changed Request", target: nil, action: nil)
     private let removeButton = NSButton(title: "Remove Revoked Access…", target: nil, action: nil)
@@ -181,7 +181,8 @@ final class IntegrationApprovalViewController: NSViewController {
         markPermission.isHidden = !pendingSelection || !supportsMarks || approval != nil
         markPermission.isEnabled = canSelectHosts && supportsMarks
         let hasSelectedHost = hostButtons.contains { $0.1.state == .on }
-        sdkKeyButton.isHidden = !pendingSelection || !records[picker.indexOfSelectedItem].acceptsSDKViewKey || approval != nil
+        sdkKeyButton.isHidden = coordinator?.sdkVerifierEnrollmentAvailable != true || !pendingSelection
+            || !records[picker.indexOfSelectedItem].acceptsSDKViewKey || approval != nil
         sdkKeyButton.isEnabled = canSelectHosts && hasSelectedHost
         let renewing = selectedRenewalAvailable()
         reviewButton.title = renewing ? "Review Renewal" : "Review Access"
@@ -420,10 +421,10 @@ final class IntegrationApprovalViewController: NSViewController {
         let epoch = generation
         var sdkKey: String?
         if sender === sdkKeyButton {
-            guard record.acceptsSDKViewKey else { return }
+            guard coordinator.sdkVerifierEnrollmentAvailable, record.acceptsSDKViewKey else { return }
             let dialog = NSAlert()
             dialog.messageText = "Review the SDK key for “\(record.name)”"
-            dialog.informativeText = "Paste the SDK holder’s public R9 signing key. Compare its fingerprint on the next screen before approving view access."
+            dialog.informativeText = "The SDK will use this key to answer verifier challenges. Paste its public R9 signing key, then compare its fingerprint before approving view access."
             let field = NSTextField()
             field.placeholderString = #"{"alg":"ed25519","pub":"…"}"#
             field.frame.size = NSSize(width: 390, height: 24)

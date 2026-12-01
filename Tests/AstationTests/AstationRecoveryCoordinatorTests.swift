@@ -3158,7 +3158,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             if pauseDuringConfirmation { await server.setState("paused") }
             return true
         }
-        var manager: AstationRecoveryCoordinator? = try h.coordinator()
+        let origin = "https://configured.example"
+        var manager: AstationRecoveryCoordinator? = try h.coordinator(enrollmentTestStation: origin)
         _ = try await manager!.setup()
         try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(await h.relay.hostPublicKey())]]], harness: h)
@@ -3170,6 +3171,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let change = try RemoteServiceApproval(sdkPublicKeyJSON: key, record: record, issuer: portal.configuration.issuer,
             ownerAccount: portal.ownerAccount, hosts: ["host-a"], sessions: nil, projects: nil, log: log,
             managerID: manager!.managerID, now: AstationRecoveryCoordinator.clock())
+        let ordinary = try h.coordinator()
+        XCTAssertFalse(ordinary.sdkVerifierEnrollmentAvailable)
+        do {
+            try await ordinary.prepareService(change)
+            XCTFail("A Station outside the joint run offered SDK enrollment")
+        } catch AstationDelegatedControlError.notVerified {}
         try await manager!.prepareService(change)
         do {
             try await manager!.approveService(change, portal: portal, current: { true })
@@ -3185,7 +3192,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTFail("Portal reply should be lost")
         } catch AccountLoginError.unavailable {}
         manager = nil
-        manager = try h.coordinator()
+        manager = try h.coordinator(enrollmentTestStation: origin)
         let result = try await manager!.approveService(change, portal: portal, current: { true })
         XCTAssertEqual(result.membership.member(deviceId: "svc-" + record.id)?.authKey, PublicKeyData(alg: .ed25519, raw: raw))
         XCTAssertEqual(result.record.r9Svc, change.fingerprint)
