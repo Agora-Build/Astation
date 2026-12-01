@@ -179,13 +179,13 @@ final class AstationR9Connection {
             welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
             welcomed(welcome)
             policyWelcomed()
-            if !closed, current(), let signedHostControls {
+            if !closed, current() {
                 let carriage = RemoteControlCarriage(log: membershipLog, hostID: context.device,
-                    records: { try signedHostControls(membershipLog) }, send: { [weak self] operation in
+                    records: { [signedHostControls] in try signedHostControls?(membershipLog) ?? [] }, send: { [weak self] operation in
                         guard let self, !closed, current(), let channel else { throw RemoteChannelError.staleLink }
                         return try channel.perform(operation)
                     }, failed: { [weak self] in
-                        self?.finish("A signed host stop could not be delivered. Reconnect to retry its saved record.")
+                        self?.finish("The signed device list or a saved host stop could not be delivered. Reconnect to retry.")
                     })
                 controlCarriage = carriage
                 carriage.welcomed(info)

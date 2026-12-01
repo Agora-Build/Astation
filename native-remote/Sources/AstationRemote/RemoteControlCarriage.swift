@@ -1,12 +1,16 @@
 import AtemClient
 import Foundation
 
-/// Carries durable, already-signed host stops. Channel replies never acknowledge a Station feed.
+/// Carries signed membership and, for hosts that support them, durable host stops.
 @MainActor
 public final class RemoteControlCarriage {
     private struct Pending {
+        enum Payload {
+            case membership(through: UInt64)
+            case records([String])
+        }
         let id: String
-        let records: [String]
+        let payload: Payload
         let deadline: UInt64
     }
 
@@ -18,6 +22,7 @@ public final class RemoteControlCarriage {
     private let now: () -> UInt64
     private var head: LogHead?
     private var active = false
+    private var supportsStops = false
     private var pending: Pending?
     private var settled: [String: String] = [:]
     private var retryAt: UInt64 = 0
@@ -39,7 +44,8 @@ public final class RemoteControlCarriage {
     public func welcomed(_ welcome: WelcomeInfo, automaticTimer: Bool = true) {
         guard !active, welcome.clientKind == "native", welcome.accountId == log.accountId(),
               welcome.atemDeviceId == hostID, welcome.hostTrustGen == log.host(hostId: hostID)?.hostTrustGen,
-              welcome.features.contains("host.senders") else { return }
+              welcome.features.contains("host.delegated") || welcome.features.contains("host.senders") else { return }
+        supportsStops = welcome.features.contains("host.senders")
         head = welcome.head
         active = true
         refresh()
@@ -58,6 +64,7 @@ public final class RemoteControlCarriage {
         active = false
         timer?.cancel(); timer = nil
         pending = nil
+        retryAt = 0
         settled.removeAll()
     }
 
@@ -72,6 +79,20 @@ public final class RemoteControlCarriage {
         do {
             let relation = try log.relation(head: head)
             guard relation == .same || relation == .hostBehind else { throw RemoteChannelError.staleLink }
+            if relation == .hostBehind {
+                var entries: [String] = []
+                var bytes = 256
+                for entry in log.entriesAfter(seq: head.seq).prefix(64) {
+                    let size = entry.utf8.count + 1
+                    if bytes + size > 262_144 { break }
+                    entries.append(entry); bytes += size
+                }
+                guard !entries.isEmpty else { throw RemoteChannelError.invalidInput }
+                let id = try send(.membership(entries))
+                pending = Pending(id: id, payload: .membership(through: head.seq + UInt64(entries.count)), deadline: try deadline())
+                return
+            }
+            guard supportsStops else { return }
             let retained = try records()
             guard retained.count <= 256 else { throw RemoteChannelError.invalidInput }
             var available: [(id: String, json: String)] = []
@@ -89,19 +110,6 @@ public final class RemoteControlCarriage {
             }
             guard settled.count + available.count <= 256 else { throw RemoteChannelError.invalidInput }
             guard !available.isEmpty else { return }
-            if relation == .hostBehind {
-                var entries: [String] = []
-                var bytes = 256
-                for entry in log.entriesAfter(seq: head.seq).prefix(64) {
-                    let size = entry.utf8.count + 1
-                    if bytes + size > 262_144 { break }
-                    entries.append(entry); bytes += size
-                }
-                guard !entries.isEmpty else { throw RemoteChannelError.invalidInput }
-                let id = try send(.membership(entries))
-                pending = Pending(id: id, records: [], deadline: try deadline())
-                return
-            }
             let id = UUID().uuidString.lowercased()
             let prefix = "{\"type\":\"session\",\"data\":{\"v\":1,\"op\":\"control_records\",\"id\":\"\(id)\",\"records\":["
             let suffix = "]}}"
@@ -115,7 +123,7 @@ public final class RemoteControlCarriage {
             guard !batch.isEmpty else { throw RemoteChannelError.invalidInput }
             // Keep the exact saved signed objects. sendJson's shared reader validates the whole call.
             let json = prefix + batch.map(\.json).joined(separator: ",") + suffix
-            pending = Pending(id: id, records: batch.map(\.json), deadline: try deadline())
+            pending = Pending(id: id, payload: .records(batch.map(\.json)), deadline: try deadline())
             _ = try send(.message(json))
         } catch { stop() }
     }
@@ -125,22 +133,34 @@ public final class RemoteControlCarriage {
     public func receiveVerified(_ event: ClientEvent) -> Bool {
         guard active else { return false }
         switch event {
-        case .membershipHead(_, let received, _):
-            head = received
-            if pending?.records.isEmpty == true { pending = nil }
-            retryAt = 0
-            refresh()
+        case .membershipHead(let re, let received, _):
+            // The host gates native work on this channel's own carriage. Announcements
+            // from another carrier cannot prove that our outstanding page was applied.
+            guard let pending, re == pending.id, case .membership(let through) = pending.payload else { return false }
+            do {
+                let relation = try log.relation(head: received)
+                guard relation == .same || relation == .hostBehind else {
+                    // The connection handles a newer or conflicting head by refreshing membership.
+                    disconnect()
+                    return false
+                }
+                guard let head, received.seq >= head.seq else { throw RemoteChannelError.staleLink }
+                self.head = received
+                self.pending = nil
+                if received.seq < through { retryAt = try now().adding(5_000) }
+                refresh()
+            } catch { stop() }
             return false
         case .family(let family, let op, let json) where family == "session" && op == "control_records_result":
-            guard let pending, !pending.records.isEmpty else { return true }
+            guard let pending, case .records(let records) = pending.payload else { return true }
             do {
                 // This projects the SDK-validated result into local delivery state, not Station ACKs.
                 let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
                 guard let data = object?["data"] as? [String: Any], data["re"] as? String == pending.id,
-                      let results = data["results"] as? [[String: Any]], results.count == pending.records.count else {
+                      let results = data["results"] as? [[String: Any]], results.count == records.count else {
                     throw RemoteChannelError.invalidInput
                 }
-                for (result, record) in zip(results, pending.records) {
+                for (result, record) in zip(results, records) {
                     let body = try parseControlRecord(recordJson: record)
                     guard result["record_id"] as? String == body.recordId,
                           let outcome = result["result"] as? String,
