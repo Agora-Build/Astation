@@ -314,9 +314,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     firstPending = index
                 }
             }
-            guard !reviews.isEmpty else { return }
+            guard !reviews.isEmpty else {
+                status.stringValue = "There are no verifier members to review for this account."
+                return
+            }
             members.selectItem(at: firstPending ?? reviews.firstIndex(where: { $0.member == coordinator.managerID }) ?? 0)
         } catch { status.stringValue = error.localizedDescription; return }
+        members.sizeToFit()
         pick.accessoryView = members
         pick.addButton(withTitle: "Continue"); pick.addButton(withTitle: "Cancel")
         guard pick.runModal() == .alertFirstButtonReturn,
