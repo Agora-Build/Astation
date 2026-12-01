@@ -456,9 +456,13 @@ missing authenticated owner field and cursor-recovery rule.
 Agora.Build manages credential rotation within existing authority; renewing or
 expanding R9 authorization still needs native manager confirmation. The official
 Discord integration need not reveal a user-visible API credential.
-Renewal or narrowing through `set_roles` always fences the existing channel,
-lease and queued work, even when it only extends expiry. Open a fresh channel
-and reconcile uncertain receipts without replay; do not promise seamless renewal.
+After a signed service renewal, open a fresh authorized channel and reconcile
+the original receipts. On a host advertising `host.delegated`, a covered
+service's accepted tasks can continue through expiry and an expiry-only renewal
+up to each task's deadline. The integration loses API access at expiry. After
+renewal, the same integration can read its original task status and agent reply.
+Session-v1 queued work still depends on its sender's current authority and
+connection. A change to roles or scope requires a fresh authorization check.
 The verifier's 90-day check is relative to `signed_at`. The native signer must
 use the current time, never forward-date it to stretch an authorization.
 
