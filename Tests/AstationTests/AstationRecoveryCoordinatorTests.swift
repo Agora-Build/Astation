@@ -2053,6 +2053,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(notice.stringValue.contains(retiredLabel), "Updating a selected integration preserves other Stations' notices")
         XCTAssertFalse(notice.isHidden)
         XCTAssertTrue(shows("The Station is preparing this integration"))
+        XCTAssertEqual(approve.title, "Approved")
         XCTAssertFalse(approve.isEnabled)
         XCTAssertFalse(review.isEnabled)
         XCTAssertFalse(sessions.isEnabled)
@@ -2071,6 +2072,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(notice.isHidden)
         XCTAssertEqual(notice.stringValue, "")
         XCTAssertEqual(picker.titleOfSelectedItem, "Load requests to choose an integration")
+        XCTAssertEqual(approve.title, "Approve on This Mac…")
         XCTAssertFalse(shows("The Station is preparing this integration"), "Closing clears stale status text")
         XCTAssertEqual(sessions.stringValue, "")
         XCTAssertFalse(picker.isEnabled)
@@ -2086,6 +2088,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try controller.presentRequests(records, membership: membership, coordinator: coordinator,
             portal: portal, current: { true }, selectedID: approval.integrationID)
         XCTAssertEqual(picker.titleOfSelectedItem, "Test bot · ready")
+        XCTAssertEqual(approve.title, "Approved")
         XCTAssertTrue(shows("The Station reports this integration as ready"))
         XCTAssertEqual(sessions.stringValue, "ses-aaaaaaaaaaaa")
         let host = try button("host-a")
