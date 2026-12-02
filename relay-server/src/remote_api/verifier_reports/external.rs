@@ -2,7 +2,7 @@ use super::super::{Hash32, RecoveryStore, Root};
 use super::*;
 use crate::{
     account_identity::VerifiedServiceToken,
-    integration_feed::{client_id, FeedBinding, PolicyStore},
+    integration_feed::{client_id, FeedBinding, PolicyCheckpoint, PolicyStore},
 };
 use atem_client::membership::service_key_fingerprint_of;
 use sqlx::PgConnection;
@@ -28,19 +28,14 @@ pub(in crate::remote_api::recovery) fn new_service_challenge(
 
 async fn grant(
     db: &mut PgConnection,
-    portal: &FeedBinding,
+    checkpoint: &PolicyCheckpoint,
     owner: &str,
     log: &Membership,
     id: &str,
+    fingerprint: String,
 ) -> Result<Option<Grant>, sqlx::Error> {
     let bad = || sqlx::Error::Protocol("external verifier policy unavailable".into());
-    let member = format!("svc-{id}");
-    let Some(fingerprint) = service_key_fingerprint_of(log, &member) else {
-        return Ok(None);
-    };
-    let checkpoint = PolicyStore::lock_for_binding(db, portal)
-        .await
-        .map_err(|_| bad())?;
+    let portal = &checkpoint.binding;
     // A second report credential can see a pause before this replica's
     // credential polls. Catch up through the intervening events before serving.
     let newer: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM station_integration_policy
@@ -114,7 +109,14 @@ async fn native_grant(
     let Some(owner) = owner else { return Ok(None) };
     let log = Membership::from_stored(&root.account, &genesis, &root.membership)
         .map_err(|_| sqlx::Error::Protocol("invalid verifier membership".into()))?;
-    grant(db, portal, &owner, &log, id).await
+    let Some(fingerprint) = service_key_fingerprint_of(&log, &format!("svc-{id}")) else {
+        return Ok(None);
+    };
+    // Native mailbox operations already hold the root. Do not wait for a policy writer here.
+    let checkpoint = PolicyStore::lock_for_binding(db, portal)
+        .await
+        .map_err(|()| sqlx::Error::Protocol("external verifier policy unavailable".into()))?;
+    grant(db, &checkpoint, &owner, &log, id, fingerprint).await
 }
 
 /// A native retry or read can return a previously stored integration answer.
@@ -197,6 +199,10 @@ impl RecoveryStore {
             .execute(&mut *tx)
             .await?;
         binding.lock(&mut tx).await?;
+        // Feed reconciliation can need this root. Wait for its committed policy first.
+        let checkpoint = PolicyStore::lock_before_route(&mut tx, portal)
+            .await
+            .map_err(|()| sqlx::Error::Protocol("external verifier policy unavailable".into()))?;
         let Some((principal, data)) = Self::locked_root(&mut tx, genesis).await? else {
             return Ok(hidden());
         };
@@ -209,12 +215,17 @@ impl RecoveryStore {
             .map_err(|_| sqlx::Error::Protocol("invalid verifier root".into()))?;
         let log = Membership::from_stored(&root.account, &hash, &root.membership)
             .map_err(|_| sqlx::Error::Protocol("invalid verifier membership".into()))?;
+        let Some(fingerprint) = service_key_fingerprint_of(&log, &format!("svc-{}", token.client_id)) else {
+            return Ok(hidden());
+        };
+        portal.lock_control_read(&mut tx).await?;
         let Some(grant) = grant(
             &mut tx,
-            portal,
+            &checkpoint,
             &token.identity.subject,
             &log,
             &token.client_id,
+            fingerprint,
         )
         .await?
         else {
