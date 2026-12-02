@@ -5,7 +5,9 @@ import UIKit
 
 @MainActor
 final class PhoneEnrollmentViewController: UIViewController {
-  private let applicant: RemotePhoneEnrollment
+  let applicant: RemotePhoneEnrollment
+  var isCurrent: Bool { accountCurrent() }
+  var enrollmentChanged: (() -> Void)?
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
@@ -94,8 +96,8 @@ final class PhoneEnrollmentViewController: UIViewController {
   private func resume() {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
     do {
-      if let device = try applicant.enrolledDevice() {
-        show("Device enrollment saved on this phone. Device ID: " + device.deviceID)
+      if try applicant.hasEnrollmentCheckpoint() {
+        show("Device enrollment is saved on this phone.", button: "Open tasks")
       } else if let code = try applicant.pendingCode() {
         show("Compare this code with the one in Astation on your Mac.\n\n" + code)
         poll(code: code)
@@ -108,6 +110,13 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   @objc private func performAction() {
     guard task == nil, accountCurrent() else { return }
+    do {
+      if try applicant.hasEnrollmentCheckpoint() {
+        let screen = PhoneTaskReplyViewController(applicant: applicant, current: accountCurrent)
+        navigationController?.pushViewController(screen, animated: true)
+        return
+      }
+    } catch { show(error.localizedDescription); return }
     if let invitation {
       let id = generation
       task = Task { [weak self] in
@@ -124,6 +133,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           auth = nil
           self.invitation = nil
           task = nil
+          enrollmentChanged?()
           show("Compare this code with the one in Astation on your Mac.\n\n" + code)
           poll(code: code)
         } catch {
@@ -170,7 +180,8 @@ final class PhoneEnrollmentViewController: UIViewController {
         while valid(id) {
           if let device = try await applicant.refresh(current: { self.valid(id) }) {
             guard valid(id) else { return }
-            show("Device enrollment saved on this phone. Device ID: " + device.deviceID)
+            enrollmentChanged?()
+            show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open tasks")
             return
           }
           try await Task.sleep(nanoseconds: 2_000_000_000)

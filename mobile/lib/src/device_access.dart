@@ -15,7 +15,9 @@ class DeviceAccessButton extends StatelessWidget {
   Widget build(BuildContext context) => OutlinedButton(
     onPressed: () => _showDeviceAccess(context, controller),
     child: Text(
-      controller.snapshot?.enrollmentAvailable == true
+      controller.snapshot?.access == DeviceAccess.pending
+          ? 'Continue setup'
+          : controller.snapshot?.enrollmentAvailable == true
           ? 'Set up access'
           : 'View setup status',
     ),
@@ -71,9 +73,15 @@ Future<void> _showDeviceAccess(
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    verified
+                    state!.access == DeviceAccess.enrolled
+                        ? 'Device enrollment is saved on this phone.'
+                        : state.access == DeviceAccess.pending
+                        ? 'Continue your saved device request.'
+                        : state.access == DeviceAccess.unavailable
+                        ? 'Device access status is unavailable.'
+                        : verified
                         ? 'This device is verified.'
-                        : state!.access == DeviceAccess.revoked
+                        : state.access == DeviceAccess.revoked
                         ? 'Access to this device has been revoked.'
                         : state.enrollmentAvailable
                         ? 'Approve this device from a trusted Astation device and compare the safety code.'
@@ -83,7 +91,7 @@ Future<void> _showDeviceAccess(
                       height: 1.6,
                     ),
                   ),
-                  if (!verified && !state!.enrollmentAvailable) ...[
+                  if (!verified && !state.enrollmentAvailable) ...[
                     const SizedBox(height: 10),
                     const Text(
                       'This build supports account sign-in, but cannot add trusted phones yet. '
@@ -94,13 +102,14 @@ Future<void> _showDeviceAccess(
                   ],
                   const SizedBox(height: 18),
                   Text(
-                    state!.environment.station,
+                    state.environment.station,
                     style: const TextStyle(
                       fontSize: 12,
                       color: AppColors.muted,
                     ),
                   ),
-                  if (state.access == DeviceAccess.notEnrolled &&
+                  if ((state.access == DeviceAccess.notEnrolled ||
+                          state.access == DeviceAccess.pending) &&
                       state.enrollmentAvailable) ...[
                     const SizedBox(height: 20),
                     FilledButton(
@@ -120,6 +129,8 @@ Future<void> _showDeviceAccess(
                       child: Text(
                         controller.busy
                             ? 'Starting setup...'
+                            : state.access == DeviceAccess.pending
+                            ? 'Continue device setup'
                             : 'Start device setup',
                       ),
                     ),
