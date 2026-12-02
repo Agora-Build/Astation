@@ -1495,6 +1495,48 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(request.results?.first?.payloadStringValue, json)
     }
 
+    func testShowCodeAfterExpiryDiscardsUnsignedReviewAndRestoresOnlyTheNewInvitation() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var clock = AstationRecoveryCoordinator.clock()
+        var coordinator = try h.coordinator(now: { clock })
+        _ = try await coordinator.setup()
+        let (first, request, _) = try await deviceReview(coordinator, harness: h)
+        clock.wallMs = first.expires
+        coordinator = try h.coordinator(now: { clock })
+        let fresh = try await coordinator.startDeviceEnrollment(issuer: first.issuer, owner: first.owner,
+            roles: ["view"], current: { true })
+        XCTAssertNotEqual(fresh.id, first.id)
+        XCTAssertEqual(fresh.created, clock.wallMs)
+        XCTAssertEqual(fresh.roles, ["view"])
+        let restored = try h.coordinator(now: { clock })
+        let retry = try await restored.startDeviceEnrollment(issuer: first.issuer, owner: first.owner,
+            roles: ["view"], current: { true })
+        XCTAssertEqual(retry, fresh)
+        let log = await h.relay.log
+        XCTAssertNil(log?.member(deviceId: request.deviceID))
+    }
+
+    func testShowCodeAfterExpiryPreservesAnUnresolvedSignedAppend() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var clock = AstationRecoveryCoordinator.clock()
+        var coordinator = try h.coordinator(now: { clock })
+        _ = try await coordinator.setup()
+        let (invitation, _, review) = try await deviceReview(coordinator, harness: h)
+        await h.relay.dropNextAppendReply()
+        do {
+            try await coordinator.approveDeviceEnrollment(review, issuer: invitation.issuer, owner: invitation.owner,
+                current: { true })
+            XCTFail("The reply was lost")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        clock.wallMs = invitation.expires
+        coordinator = try h.coordinator(now: { clock })
+        do {
+            _ = try await coordinator.startDeviceEnrollment(issuer: invitation.issuer, owner: invitation.owner,
+                roles: ["view"], current: { true })
+            XCTFail("A new invitation must not discard the signed append")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+    }
+
     private func deviceRequest(_ invitation: RemoteDeviceEnrollmentInvitation) throws -> RemoteDeviceEnrollmentRequest {
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(invitation.qrJSON().utf8)) as? [String: Any])
         let secret = try XCTUnwrap(value["secret"] as? String)

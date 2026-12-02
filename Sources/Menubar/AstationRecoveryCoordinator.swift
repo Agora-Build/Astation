@@ -582,10 +582,16 @@ final class AstationRecoveryCoordinator {
         let log = try await refreshedLog(genesis: kit.genesisHash)
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
         try requireManager(log)
+        var previous = try saved.deviceEnrollment.map { _ in try deviceSession(issuer: issuer, owner: owner) }
+        if let expired = previous, now().wallMs >= expired.invitation.expires {
+            try requireDiscardableDeviceReview(expired)
+            try clearDeviceSetup()
+            previous = nil
+        }
         let session: RemoteDeviceEnrollmentSession
-        if saved.deviceEnrollment != nil {
-            session = try deviceSession(issuer: issuer, owner: owner)
-            guard session.invitation.roles == roles else { throw RemoteRecoveryError.requiresReview }
+        if let previous {
+            guard previous.invitation.roles == roles else { throw RemoteRecoveryError.requiresReview }
+            session = previous
         } else {
             let invitation = try RemoteDeviceEnrollmentInvitation(issuer: issuer, owner: owner,
                 station: relayURL, log: log, manager: managerID, roles: roles, now: now())
@@ -716,22 +722,26 @@ final class AstationRecoveryCoordinator {
     func cancelDeviceEnrollment(issuer: String, owner: String, current: () -> Bool) async throws {
         try begin(nativeDevice: true); defer { busy = false }
         guard current() else { throw RemoteChannelError.staleLink }
-        let ownsPublication = saved.deviceReview != nil
-        if ownsPublication {
-            guard let checkpoint = saved.publication else { throw RemoteRecoveryError.invalidCheckpoint }
-            if publication == nil {
-                let session = try deviceSession(issuer: issuer, owner: owner)
-                publication = try RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
-                    genesisHash: session.invitation.genesis, now: now(), persist: { [unowned self] bytes in
-                        try self.persist { $0.publication = bytes }
-                    })
-            }
-            guard try publication?.outstanding() == nil else { throw RemoteRecoveryError.requiresReview }
-        }
         let session = try deviceSession(issuer: issuer, owner: owner)
+        try requireDiscardableDeviceReview(session)
         try session.cancel()
         try await deviceTransport().cancelEnrollment(session.invitation)
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
+        try clearDeviceSetup()
+    }
+
+    private func requireDiscardableDeviceReview(_ session: RemoteDeviceEnrollmentSession) throws {
+        guard saved.deviceReview != nil else { return }
+        guard let checkpoint = saved.publication else { throw RemoteRecoveryError.invalidCheckpoint }
+        let candidate = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
+            genesisHash: session.invitation.genesis, now: now(), persist: { [unowned self] bytes in
+                try self.persist { $0.publication = bytes }
+            })
+        guard try candidate.outstanding() == nil else { throw RemoteRecoveryError.requiresReview }
+    }
+
+    private func clearDeviceSetup() throws {
+        let ownsPublication = saved.deviceReview != nil
         try persist {
             $0.deviceEnrollment = nil; $0.deviceReview = nil
             if ownsPublication { $0.publication = nil }
