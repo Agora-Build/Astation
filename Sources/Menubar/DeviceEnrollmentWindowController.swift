@@ -173,6 +173,7 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
         task = Task { [weak self] in
             guard let self else { return }
             do {
+                defer { if self.generation == epoch { self.authenticating = false } }
                 try await coordinator.approveDeviceEnrollment(review, issuer: scope.issuer, owner: scope.owner, current: current,
                     ownerPrompt: { presenting in
                         guard self.generation == epoch, !Task.isCancelled else { throw RemoteChannelError.staleLink }
@@ -180,7 +181,14 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
                             self.authenticating = true
                         } else {
                             defer { self.authenticating = false }
-                            try await AstationChannelSigner.waitForForeground(active: { NSApp.isActive })
+                            guard let window = self.window, window.isVisible, !window.isMiniaturized else {
+                                throw RemoteOwnerAuthenticationError.notForeground
+                            }
+                            self.status.stringValue = "Authentication succeeded. Return to this window to finish approval."
+                            window.makeKeyAndOrderFront(nil)
+                            NSApp.activate(ignoringOtherApps: true)
+                            try await AstationChannelSigner.waitForForeground(
+                                active: { NSApp.isActive && window.isKeyWindow }, timeout: .seconds(15))
                         }
                     })
                 guard current() else { return }
@@ -214,7 +222,10 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
 
     private func fail(_ error: Error, epoch: UUID) {
         guard epoch == generation else { return }
-        qr.image = nil; status.stringValue = error.localizedDescription
+        qr.image = nil
+        status.stringValue = error as? RemoteOwnerAuthenticationError == .notForeground
+            ? "The approval window did not regain focus. Click Show Setup Code to return to the review."
+            : error.localizedDescription
         start.isEnabled = true; cancel.isEnabled = coordinator != nil && current?() == true
         approve.isEnabled = review != nil && !code.stringValue.isEmpty && current?() == true
     }

@@ -679,12 +679,12 @@ final class AstationRecoveryCoordinator {
             else {
                 let signRequest = try RemoteConfirmedSigner.membershipRequest(bodyJSON: review.bodyJSON, keyID: managerID)
                 try await ownerPrompt(true)
-                let approved = await confirmOwner(signRequest)
+                guard await confirmOwner(signRequest) else { throw RemoteRecoveryError.confirmationRequired }
+                let stamp = Self.clock().monoMs
                 try await ownerPrompt(false)
-                guard approved, current(), !Task.isCancelled else {
+                guard current(), !Task.isCancelled else {
                     throw RemoteRecoveryError.confirmationRequired
                 }
-                let stamp = Self.clock().monoMs
                 latest = try await refreshedLog(genesis: review.genesisHash)
                 try requireManager(latest)
                 guard current(), latest.head() == publication.head, !Task.isCancelled else {
