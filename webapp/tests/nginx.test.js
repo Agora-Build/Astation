@@ -35,6 +35,16 @@ assert.match(nativeProxyLocation[1], /proxy_http_version\s+1\.1;/);
 assert.match(nativeProxyLocation[1], /proxy_set_header\s+Upgrade\s+\$http_upgrade;/);
 assert.doesNotMatch(nativeProxyLocation[1], /proxy_set_header\s+Authorization\s+""|try_files/);
 
+const remoteChannel = config.match(/location\s*=\s*\/api\/remote\/v1\/channels\s*\{([^}]+)\}/);
+assert.ok(remoteChannel, "the native channel needs its own WebSocket proxy");
+assert.match(remoteChannel[1], /proxy_http_version\s+1\.1;/);
+assert.match(remoteChannel[1], /proxy_set_header\s+Upgrade\s+\$http_upgrade;/);
+assert.match(remoteChannel[1], /proxy_set_header\s+Connection\s+\$station_agent_connection;/);
+assert.match(remoteChannel[1], /proxy_pass\s+http:\/\/\$station_relay;/,
+  "forward the original URI including the genesis and host query");
+assert.doesNotMatch(remoteChannel[1], /proxy_pass_request_headers\s+off|proxy_set_header\s+Authorization/i,
+  "forward the native caller's Authorization header");
+
 assert.match(
   config,
   /resolver\s+127\.0\.0\.11\s+valid=1s/,
