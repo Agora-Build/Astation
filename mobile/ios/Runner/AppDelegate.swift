@@ -28,6 +28,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private let developmentBuild: Bool
   private var accountLogin: MobileAccountLogin?
   private var notice: String?
+  private weak var enrollment: PhoneEnrollmentViewController?
+
+  private var enrollmentAvailable: Bool {
+    developmentBuild && environment == "development" && accountLogin?.subject != nil
+      && ProcessInfo.processInfo.arguments.contains("--astation-dev-phone-enrollment")
+  }
 
   init(messenger: FlutterBinaryMessenger) {
     #if DEBUG
@@ -57,7 +63,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": "notEnrolled",
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
-     "enrollmentAvailable": false,
+     "enrollmentAvailable": enrollmentAvailable,
      "hosts": [], "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
      "notice": notice ?? "Verify this device before connecting to your agents."]
   }
@@ -79,6 +85,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "signIn":
       accountOperation(reply: reply, reset: true) { try await $0.signIn(); return nil }
     case "signOut":
+      enrollment?.accountChanged()
       accountOperation(reply: reply, reset: true) { try await $0.signOut(); return nil }
     case "verifyLogin":
       guard developmentBuild else { reply(FlutterMethodNotImplemented); return }
@@ -89,6 +96,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "invalid_environment", message: "Server selection is available in development builds.", details: nil))
         return
       }
+      enrollment?.accountChanged()
       Task {
         do {
           try await accountLogin?.signOut()
@@ -110,9 +118,35 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(opened ? nil : FlutterError(code: "browser_unavailable", message: "The browser could not open this link.", details: nil))
       }
     case "enrollDevice":
-      reply(FlutterError(code: "enrollment_not_ready", message: "Device setup is not available in this build yet. Your account is signed in, but this device cannot access agents until trusted-device enrollment is implemented.", details: nil))
+      presentEnrollment(reply)
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
+    }
+  }
+
+  private func presentEnrollment(_ reply: @escaping FlutterResult) {
+    guard enrollmentAvailable, let login = accountLogin, let owner = login.subject else {
+      reply(FlutterError(code: "enrollment_not_ready", message: "Device setup is unavailable in this build.", details: nil))
+      return
+    }
+    guard enrollment == nil, let scene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+      let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+      root.presentedViewController == nil else {
+      reply(FlutterError(code: "enrollment_busy", message: "Return to Astation to open device setup.", details: nil))
+      return
+    }
+    do {
+      let context = contextID
+      let screen = PhoneEnrollmentViewController(applicant: try login.phoneEnrollment(), owner: owner) { [weak self, weak login] in
+        guard let self, let login else { return false }
+        return self.contextID == context && self.accountLogin === login && login.subject == owner
+      }
+      let navigation = UINavigationController(rootViewController: screen)
+      enrollment = screen
+      root.present(navigation, animated: true) { reply(nil) }
+    } catch {
+      reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
     }
   }
 

@@ -58,6 +58,116 @@ private final class CeremonyFixture {
 
 final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
     @MainActor
+    func testPhoneRestartsFromSignedRequestAndCommitsHandoffOnlyAfterMembershipAndStorage() async throws {
+        let f = try CeremonyFixture()
+        let invitation = try f.invitation()
+        let session = try f.session(invitation)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let http = try RemoteRecoveryHTTP(relayURL: f.station, configuration: config, accessToken: { "test-account-token" })
+        let host = try XCTUnwrap(URL(string: f.station)?.host)
+        defer { RecoveryHTTPStub.remove(host: host) }
+
+        var checkpoint: Data?
+        var failWrite = false
+        func applicant() -> RemotePhoneEnrollment {
+            RemotePhoneEnrollment(issuer: f.issuer, owner: f.owner, station: f.station, transport: http,
+                identity: f.identity, read: { checkpoint }, write: {
+                    if failWrite { throw RemoteRecoveryError.storageUncertain }
+                    checkpoint = $0
+                }, now: { f.clock })
+        }
+        let first = applicant()
+        let code = try await first.apply(invitation, name: "Test phone", current: { true }, confirm: { true })
+        let pending = try XCTUnwrap(checkpoint)
+        let phone = applicant()
+        XCTAssertEqual(try phone.pendingCode(), code)
+        XCTAssertNil(try phone.enrolledDevice())
+
+        var requestJSON: String?
+        var posts = 0
+        RecoveryHTTPStub.install(host: host) { req in
+            if req.httpMethod == "POST" {
+                let body = try RemoteRecoveryHTTPTests.requestBody(req)
+                XCTAssertEqual(body["stage"] as? String, "request")
+                let object = try XCTUnwrap(body["message"])
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+                requestJSON = text
+                posts += 1
+                // The Station accepted the request before the first reply was lost.
+                throw URLError(.networkConnectionLost)
+            }
+            let message = try requestJSON.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
+            return (200, try JSONSerialization.data(withJSONObject: ["expires": invitation.expires,
+                "request": message ?? NSNull(), "response": NSNull()]))
+        }
+        do { _ = try await phone.refresh(current: { true }); XCTFail("Lost response") } catch {}
+        let retry = try await phone.refresh(current: { true })
+        XCTAssertNil(retry)
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(try phone.pendingCode(), code)
+        XCTAssertEqual(checkpoint, pending)
+        let signed = try session.bind(requestJSON: XCTUnwrap(requestJSON), now: f.clock)
+        let log = try f.commit(session)
+        let sealed = try session.handoff(committedLog: log, keys: f.keys, now: f.clock)
+        let mailbox = try JSONSerialization.data(withJSONObject: ["expires": invitation.expires,
+            "request": JSONSerialization.jsonObject(with: Data(signed.json().utf8)),
+            "response": JSONSerialization.jsonObject(with: Data(sealed.utf8))])
+        let entries = try log.entries().map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
+        func page(_ hash: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["head": ["seq": log.head().seq, "hash": hash],
+                "more": false, "entries": entries])
+        }
+        let wrong = try page(String(repeating: "0", count: 64))
+        RecoveryHTTPStub.install(host: host) { req in (200, req.url?.lastPathComponent == "entries" ? wrong : mailbox) }
+        do { _ = try await phone.refresh(current: { true }); XCTFail("Mismatched signed chain") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertEqual(checkpoint, pending)
+        let valid = try page(log.head().hash)
+        RecoveryHTTPStub.install(host: host) { req in (200, req.url?.lastPathComponent == "entries" ? valid : mailbox) }
+        var checks = 0
+        do {
+            _ = try await phone.refresh { checks += 1; return checks == 1 }
+            XCTFail("Sign-out or background during read")
+        } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        XCTAssertEqual(checkpoint, pending)
+        failWrite = true
+        do { _ = try await phone.refresh(current: { true }); XCTFail("Handoff save failed") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
+        XCTAssertEqual(checkpoint, pending)
+        failWrite = false
+        let device = try await phone.refresh(current: { true })
+        XCTAssertEqual(device?.deviceID, signed.deviceID)
+        XCTAssertEqual(try applicant().enrolledDevice()?.accountKeys, f.keys)
+        XCTAssertNil(try applicant().pendingCode())
+    }
+
+    @MainActor
+    func testExpiredPhoneRequestAllowsFreshScanAndRequiresNewConfirmation() async throws {
+        let f = try CeremonyFixture()
+        var clock = f.clock
+        var checkpoint: Data?
+        let http = try RemoteRecoveryHTTP(relayURL: f.station, accessToken: { throw AccountLoginError.signInRequired })
+        let phone = RemotePhoneEnrollment(issuer: f.issuer, owner: f.owner, station: f.station, transport: http,
+            identity: f.identity, read: { checkpoint }, write: { checkpoint = $0 }, now: { clock })
+        let expired = try f.invitation()
+        _ = try await phone.apply(expired, name: "Phone", current: { true }, confirm: { true })
+        let original = checkpoint
+        clock.wallMs = expired.expires
+        XCTAssertNil(try phone.pendingCode())
+        let fresh = try RemoteDeviceEnrollmentInvitation(issuer: f.issuer, owner: f.owner, station: f.station,
+            log: f.manager.log, manager: "manager", roles: ["view"], now: clock)
+        do {
+            _ = try await phone.apply(fresh, name: "Phone", current: { true }, confirm: { false })
+            XCTFail("Fresh consent is necessary")
+        } catch { XCTAssertEqual(error as? RemoteOwnerAuthenticationError, .denied) }
+        XCTAssertEqual(checkpoint, original)
+        let code = try await phone.apply(fresh, name: "Phone", current: { true }, confirm: { true })
+        XCTAssertEqual(try phone.pendingCode(), code)
+        XCTAssertNotEqual(checkpoint, original)
+    }
+
+    @MainActor
     func testAppleReadsTheSamePublicCeremonyVectorAsAndroid() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "native-device-enrollment-v1", withExtension: "json", subdirectory: "Fixtures"))
         let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
