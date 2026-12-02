@@ -99,7 +99,7 @@ async fn exercise_inbox(origin: &str) {
         runtime.policies.commit(&prev, &next).await.unwrap();
     };
     poll(vec![(1, "integration_ready", "ready")]).await;
-    let apply_cut = async |refreshed: bool, disabled: bool| {
+    let prepare_cut = async |refreshed: bool, disabled: bool| {
         let prev = runtime.policies.load(binding).await.unwrap();
         let mut row = policy.clone();
         row["id"] = json!(ID);
@@ -116,10 +116,14 @@ async fn exercise_inbox(origin: &str) {
         let snapshot = PortalCheckpoint::parse(cut.to_string().as_bytes(), binding).unwrap();
         let mut next = prev.apply_checkpoint(snapshot, now / 1000).unwrap();
         next.record_completed_read(if refreshed { now } else { now - 60_000 }, now);
+        (prev, next)
+    };
+    let apply_cut = async |refreshed: bool| {
+        let (prev, next) = prepare_cut(refreshed, false).await;
         runtime.policies.commit(&prev, &next).await.unwrap();
     };
     if PortalCheckpoint::built_in(binding) {
-        apply_cut(true, false).await;
+        apply_cut(true).await;
     }
     let mut state = runtime.app.clone();
     let verifier =
@@ -402,9 +406,9 @@ async fn exercise_inbox(origin: &str) {
         read(&token, "sdk").await.1 .0["challenges"],
         json!([next.to_json()])
     );
-    apply_cut(false, false).await;
+    apply_cut(false).await;
     assert_eq!(http(&raw).await.0, StatusCode::NOT_FOUND);
-    apply_cut(true, false).await;
+    apply_cut(true).await;
     assert_eq!(http(&raw).await.1["challenges"], json!([next.to_json()]));
     poll(vec![(4, "integration_key_added", "ready")]).await;
     assert_eq!(http(&raw).await.1["challenges"], json!([next.to_json()]));
@@ -426,7 +430,31 @@ async fn exercise_inbox(origin: &str) {
     if PortalCheckpoint::built_in(binding) {
         let fresh = make(3).await;
         assert_eq!(http(&raw).await.1["challenges"], json!([fresh.to_json()]));
-        apply_cut(true, true).await;
+        let (active, disabled) = prepare_cut(true, true).await;
+        let allowed = (StatusCode::OK, json!({"challenges":[fresh.to_json()]}));
+        let refused = (StatusCode::NOT_FOUND, json!({"error":{"code":"verifier_requests_not_found"}}));
+        for (checkpoint, expected) in [(&active, allowed), (&disabled, refused)] {
+            let mut writer = db.pool.begin().await.unwrap();
+            sqlx::query("UPDATE station_integration_policy SET checkpoint=$2 WHERE binding=$1")
+                .bind(binding.storage_key().unwrap()).bind(serde_json::to_string(checkpoint).unwrap())
+                .execute(&mut *writer).await.unwrap();
+            let commit = async {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar("SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))")
+                            .fetch_one(&mut *writer).await.unwrap();
+                        if waiting { break; }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }).await.expect("public verifier did not wait for the policy writer");
+                sqlx::query("SELECT 1 FROM remote_recovery_roots WHERE genesis_hash=$1 FOR UPDATE NOWAIT")
+                    .bind(&genesis).fetch_one(&mut *writer).await.unwrap();
+                writer.commit().await.unwrap();
+            };
+            let (response, ()) = tokio::join!(http(&raw), commit);
+            assert_eq!(response, expected);
+        }
         assert_eq!(http(&raw).await.0, StatusCode::NOT_FOUND);
     }
     drop(peer);
