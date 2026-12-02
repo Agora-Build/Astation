@@ -78,9 +78,11 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
                 }, now: { f.clock })
         }
         let first = applicant()
+        XCTAssertEqual(try first.setupState(), .notEnrolled)
         let code = try await first.apply(invitation, name: "Test phone", current: { true }, confirm: { true })
         let pending = try XCTUnwrap(checkpoint)
         let phone = applicant()
+        XCTAssertEqual(try phone.setupState(), .pending)
         XCTAssertEqual(try phone.pendingCode(), code)
         XCTAssertNil(try phone.enrolledDevice())
 
@@ -135,8 +137,10 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         do { _ = try await phone.refresh(current: { true }); XCTFail("Handoff save failed") }
         catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
         XCTAssertEqual(checkpoint, pending)
+        XCTAssertEqual(try applicant().setupState(), .pending)
         failWrite = false
         let device = try await phone.refresh(current: { true })
+        XCTAssertEqual(try applicant().setupState(), .enrolled)
         XCTAssertEqual(device?.deviceID, signed.deviceID)
         XCTAssertEqual(try applicant().enrolledDevice()?.accountKeys, f.keys)
         XCTAssertNil(try applicant().pendingCode())
@@ -154,6 +158,7 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         _ = try await phone.apply(expired, name: "Phone", current: { true }, confirm: { true })
         let original = checkpoint
         clock.wallMs = expired.expires
+        XCTAssertEqual(try phone.setupState(), .notEnrolled)
         XCTAssertNil(try phone.pendingCode())
         let fresh = try RemoteDeviceEnrollmentInvitation(issuer: f.issuer, owner: f.owner, station: f.station,
             log: f.manager.log, manager: "manager", roles: ["view"], now: clock)

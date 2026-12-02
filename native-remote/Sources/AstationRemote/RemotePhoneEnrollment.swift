@@ -6,6 +6,8 @@ import Foundation
 /// device and account keys together before reporting enrollment.
 @MainActor
 public final class RemotePhoneEnrollment {
+    public enum SetupState: String { case notEnrolled, pending, enrolled }
+
     private enum Checkpoint: Codable {
         case pending(RemoteDeviceEnrollmentInvitation, RemoteDeviceEnrollmentRequest)
         case enrolled(Data)
@@ -26,9 +28,7 @@ public final class RemotePhoneEnrollment {
               RemoteRecoveryKit.validID(owner), transport.controlStationOrigin == station else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
-        let namespace = try JSONEncoder().encode([issuer, owner, station])
-        let scope = SHA256.hash(data: namespace).map { String(format: "%02x", $0) }.joined()
-        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-enrollment-v1")
+        let store = try Self.store(issuer: issuer, owner: owner, station: station)
         let identity = try RemoteAppleDeviceIdentity(issuer: issuer, accountID: owner)
         self.init(issuer: issuer, owner: owner, station: station, transport: transport, identity: identity,
             read: store.read, write: store.write, now: RemoteSystemClock.now)
@@ -45,6 +45,29 @@ public final class RemotePhoneEnrollment {
         self.read = read
         self.write = write
         self.now = now
+    }
+
+    private static func store(issuer: String, owner: String, station: String) throws -> RemoteRecoveryStore {
+        let namespace = try JSONEncoder().encode([issuer, owner, station])
+        let scope = SHA256.hash(data: namespace).map { String(format: "%02x", $0) }.joined()
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-enrollment-v1")
+    }
+
+    // Presentation only. Opening a host still checks the current signed membership.
+    public static func setupState(issuer: String, owner: String, station: String) throws -> SetupState {
+        let store = try store(issuer: issuer, owner: owner, station: station)
+        let checkpoint = try store.read().map { try PropertyListDecoder().decode(Checkpoint.self, from: $0) }
+        return setupState(checkpoint, now: RemoteSystemClock.now())
+    }
+
+    public func setupState() throws -> SetupState { Self.setupState(try saved(), now: now()) }
+
+    private static func setupState(_ checkpoint: Checkpoint?, now: HostClock) -> SetupState {
+        switch checkpoint {
+        case .enrolled: return .enrolled
+        case .pending(let invitation, _) where now.wallMs < invitation.expires: return .pending
+        default: return .notEnrolled
+        }
     }
 
     private func saved() throws -> Checkpoint? {

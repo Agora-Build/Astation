@@ -5,7 +5,9 @@ import UIKit
 
 @MainActor
 final class PhoneEnrollmentViewController: UIViewController {
-  private let applicant: RemotePhoneEnrollment
+  let applicant: RemotePhoneEnrollment
+  var isCurrent: Bool { accountCurrent() }
+  var enrollmentChanged: (() -> Void)?
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
@@ -131,6 +133,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           auth = nil
           self.invitation = nil
           task = nil
+          enrollmentChanged?()
           show("Compare this code with the one in Astation on your Mac.\n\n" + code)
           poll(code: code)
         } catch {
@@ -177,6 +180,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         while valid(id) {
           if let device = try await applicant.refresh(current: { self.valid(id) }) {
             guard valid(id) else { return }
+            enrollmentChanged?()
             show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open tasks")
             return
           }

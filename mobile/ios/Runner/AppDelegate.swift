@@ -58,14 +58,29 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func snapshot() -> [String: Any] {
-    ["bridgeVersion": 1, "context": contextID, "revision": revision,
+    var access = "notEnrolled"
+    var status = notice
+    if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
+      do {
+        // The presented applicant already holds the protected store lock.
+        let applicant = enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+        let state = try applicant?.setupState() ?? RemotePhoneEnrollment.setupState(
+          issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
+        access = state.rawValue
+      } catch {
+        access = "unavailable"
+        status = error.localizedDescription
+      }
+    }
+    if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
+    return ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "environment": environment,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
-     "access": "notEnrolled",
+     "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable,
      "hosts": [], "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
-     "notice": notice ?? "Verify this device before connecting to your agents."]
+     "notice": status as Any? ?? NSNull()]
   }
 
   private func publish(reset: Bool = false) {
@@ -117,14 +132,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       UIApplication.shared.open(url, options: [:]) { opened in
         reply(opened ? nil : FlutterError(code: "browser_unavailable", message: "The browser could not open this link.", details: nil))
       }
-    case "enrollDevice":
-      presentEnrollment(reply)
+    case "enrollDevice", "openDeviceTasks":
+      presentEnrollment(reply, openTasks: call.method == "openDeviceTasks")
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
   }
 
-  private func presentEnrollment(_ reply: @escaping FlutterResult) {
+  private func presentEnrollment(_ reply: @escaping FlutterResult, openTasks: Bool) {
     guard enrollmentAvailable, let login = accountLogin, let owner = login.subject else {
       reply(FlutterError(code: "enrollment_not_ready", message: "Device setup is unavailable in this build.", details: nil))
       return
@@ -138,11 +153,21 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     do {
       let context = contextID
-      let screen = PhoneEnrollmentViewController(applicant: try login.phoneEnrollment(), owner: owner) { [weak self, weak login] in
+      let applicant = try login.phoneEnrollment()
+      let current = { [weak self, weak login] in
         guard let self, let login else { return false }
         return self.contextID == context && self.accountLogin === login && login.subject == owner
       }
+      let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
+      screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
       let navigation = UINavigationController(rootViewController: screen)
+      if openTasks {
+        guard try applicant.hasEnrollmentCheckpoint() else {
+          publish()
+          throw RemoteRecoveryError.notCommitted
+        }
+        navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
+      }
       enrollment = screen
       root.present(navigation, animated: true) { reply(nil) }
     } catch {
