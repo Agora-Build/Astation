@@ -205,7 +205,13 @@ final class IntegrationApprovalViewController: NSViewController {
         setupButton.title = securityMissingOnStation ? "Connect Account Security to This Station…" : "Set Up Account Security…"
         setupButton.isEnabled = !busy && contextCurrent?() == true
         let continuing = approval != nil && (approvalProgress == .signed || approvalProgress == .recorded)
-        approveButton.title = continuing ? "Continue Approval" : "Approve on This Mac…"
+        if continuing {
+            approveButton.title = "Continue Approval"
+        } else if approval == nil, approvedScope != nil, !renewing, !stationRemoved {
+            approveButton.title = "Approved"
+        } else {
+            approveButton.title = "Approve on This Mac…"
+        }
         approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
         if !busy, approval != nil, approvalProgress == .needsSignature,
            case .failure(let error) = enrollmentParticipants {
