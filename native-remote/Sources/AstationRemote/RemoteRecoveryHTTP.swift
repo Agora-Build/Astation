@@ -97,6 +97,13 @@ public final class RemoteRecoveryHTTP: RemoteControlStationTransport, RemoteDevi
     private let baseURL: URL
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
+
+    @MainActor func memberRelay(genesis: String, host: String,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
+        return try await RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host,
+            accessToken: accessToken(), session: session, observe: observe)
+    }
     private let session: URLSession
     private let accessToken: @Sendable () async throws -> String
 

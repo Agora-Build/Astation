@@ -94,8 +94,8 @@ final class PhoneEnrollmentViewController: UIViewController {
   private func resume() {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
     do {
-      if let device = try applicant.enrolledDevice() {
-        show("Device enrollment saved on this phone. Device ID: " + device.deviceID)
+      if try applicant.hasEnrollmentCheckpoint() {
+        show("Device enrollment is saved on this phone.", button: "Open task replies")
       } else if let code = try applicant.pendingCode() {
         show("Compare this code with the one in Astation on your Mac.\n\n" + code)
         poll(code: code)
@@ -108,6 +108,13 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   @objc private func performAction() {
     guard task == nil, accountCurrent() else { return }
+    do {
+      if try applicant.hasEnrollmentCheckpoint() {
+        let screen = PhoneTaskReplyViewController(applicant: applicant, current: accountCurrent)
+        navigationController?.pushViewController(screen, animated: true)
+        return
+      }
+    } catch { show(error.localizedDescription); return }
     if let invitation {
       let id = generation
       task = Task { [weak self] in
@@ -170,7 +177,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         while valid(id) {
           if let device = try await applicant.refresh(current: { self.valid(id) }) {
             guard valid(id) else { return }
-            show("Device enrollment saved on this phone. Device ID: " + device.deviceID)
+            show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open task replies")
             return
           }
           try await Task.sleep(nanoseconds: 2_000_000_000)

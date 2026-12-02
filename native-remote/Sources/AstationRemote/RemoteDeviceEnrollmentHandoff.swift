@@ -143,7 +143,7 @@ public struct RemoteEnrolledDevice {
         let device: String
         let auth: String
         let encryption: String
-        let membership: String
+        var membership: String
         let keys: [RemoteDeviceEnrollmentHandoff.Key]
     }
     private let saved: Saved
@@ -168,6 +168,12 @@ public struct RemoteEnrolledDevice {
 
     public init(checkpoint: Data, issuer: String, owner: String, station: String,
         identity: RemoteDevicePublicIdentity, now: HostClock) throws {
+        try self.init(protectedCheckpoint: checkpoint, issuer: issuer, owner: owner, station: station, identity: identity)
+        _ = try membership(now: now)
+    }
+
+    private init(protectedCheckpoint checkpoint: Data, issuer: String, owner: String, station: String,
+        identity: RemoteDevicePublicIdentity) throws {
         guard checkpoint.count <= 8_388_608 else { throw RemoteRecoveryError.invalidCheckpoint }
         saved = try PropertyListDecoder().decode(Saved.self, from: checkpoint)
         guard saved.version == 1, saved.issuer == issuer, saved.owner == owner, saved.station == station,
@@ -178,16 +184,42 @@ public struct RemoteEnrolledDevice {
         accountKeys = try saved.keys.map { AccountKey(kid: $0.kid, k: try RemoteEnrollmentCoding.bytes($0.k, count: 32)) }
         guard (1...32).contains(accountKeys.count), Set(accountKeys.map(\.kid)).count == accountKeys.count,
               accountKeys.allSatisfy({ RemoteRecoveryKit.validID($0.kid) }) else { throw RemoteRecoveryError.invalidCheckpoint }
-        _ = try membership(now: now)
+    }
+
+    // A removed member may still sync the pinned chain to learn a later signed readmission.
+    // Only membership(now:) releases a usable log to the caller.
+    static func refresh(checkpoint: Data, issuer: String, owner: String, station: String,
+        identity: RemoteDevicePublicIdentity, transport: RemoteRecoveryTransport, now: () -> HostClock,
+        check: () throws -> Void, persist: (Data) throws -> Void) async throws -> MembershipLog {
+        let device = try Self(protectedCheckpoint: checkpoint, issuer: issuer, owner: owner, station: station,
+            identity: identity)
+        let log = try device.storedLog(now: now())
+        var updated = device.saved
+        try await RemoteMembershipCheckpoint.refresh(log, from: transport, now: now, check: check) { log in
+            let state = try log.storedJson()
+            guard updated.membership != state else { return }
+            updated.membership = state
+            try persist(PropertyListEncoder().encode(updated))
+        }
+        try device.requireActiveMember(in: log)
+        return log
     }
 
     public func membership(now: HostClock) throws -> MembershipLog {
-        let log = try MembershipLog.fromStored(accountId: saved.account, genesisHash: saved.genesis, storedJson: saved.membership, now: now)
+        let log = try storedLog(now: now)
+        try requireActiveMember(in: log)
+        return log
+    }
+
+    private func storedLog(now: HostClock) throws -> MembershipLog {
+        try MembershipLog.fromStored(accountId: saved.account, genesisHash: saved.genesis, storedJson: saved.membership, now: now)
+    }
+
+    private func requireActiveMember(in log: MembershipLog) throws {
         guard log.frozen() == nil, let member = log.member(deviceId: saved.device), member.kind == "native", member.status == .active,
               member.authKey == (try PublicKeyData(alg: .p256, raw: RemoteEnrollmentCoding.bytes(saved.auth, count: 65))),
               member.encKey == (try PublicKeyData(alg: .x25519, raw: RemoteEnrollmentCoding.bytes(saved.encryption, count: 32))) else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
-        return log
     }
 }

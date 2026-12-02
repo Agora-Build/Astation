@@ -108,12 +108,7 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
         serviceExpiries = members.filter { $0.kind == "service" }
             .map { (id: $0.deviceId, expiry: $0.expiresAt ?? 0) }
             .sorted { ($0.expiry, $0.id) < ($1.expiry, $1.id) }
-        var hosts: [String: UInt64] = [:]
-        for entry in log.entries() {
-            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String,
-               let current = log.host(hostId: id) { hosts[id] = current.hostTrustGen }
-        }
+        let hosts = Dictionary(uniqueKeysWithValues: try RemoteMembershipCheckpoint.hosts(in: log).map { ($0.hostId, $0.hostTrustGen) })
         required.formUnion(hosts.keys.map { .host($0) })
         let supplied = Set(verifiers)
         let roster = includeMembership ? supplied.union(required) : supplied

@@ -1295,21 +1295,9 @@ final class AstationRecoveryCoordinator {
             log = try RemoteMembershipCheckpoint.load(accountID: accountID, genesisHash: genesis,
                 entries: saved.entries, storedJSON: saved.membership, now: now())
         }
-        _ = try log.advance(now: now())
-        try commitLog(log)
-        for _ in 0..<128 {
-            let page = try await (transport ?? http).entries(genesisHash: genesis, after: log.head().seq)
-            try requireDurableRecoveryCheckpoint()
-            let result = try log.extend(entries: page.entries, now: now())
-            try commitLog(log)
-            guard result.stop == nil, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
-            if !page.more {
-                guard log.head() == page.head else { throw RemoteRecoveryTransportError.invalidResponse }
-                return log
-            }
-            guard !page.entries.isEmpty else { throw RemoteRecoveryTransportError.invalidResponse }
-        }
-        throw RemoteRecoveryTransportError.invalidResponse
+        try await RemoteMembershipCheckpoint.refresh(log, from: transport ?? http, now: now,
+            check: requireDurableRecoveryCheckpoint, commit: { try self.commitLog($0) })
+        return log
     }
 
     private func currentKit() throws -> RemoteRecoveryKit? {

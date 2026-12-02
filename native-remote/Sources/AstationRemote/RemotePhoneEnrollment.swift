@@ -18,7 +18,7 @@ public final class RemotePhoneEnrollment {
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void
     private let now: () -> HostClock
-    private let transport: any RemoteRecoveryTransport & RemoteDeviceEnrollmentTransport
+    private let transport: RemoteRecoveryHTTP
     private var busy = false
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
@@ -34,7 +34,7 @@ public final class RemotePhoneEnrollment {
             read: store.read, write: store.write, now: RemoteSystemClock.now)
     }
 
-    init(issuer: String, owner: String, station: String, transport: any RemoteRecoveryTransport & RemoteDeviceEnrollmentTransport,
+    init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP,
         identity: RemoteAppleDeviceIdentity, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         now: @escaping () -> HostClock) {
         self.issuer = issuer
@@ -72,6 +72,55 @@ public final class RemotePhoneEnrollment {
         guard case .enrolled(let bytes) = try saved() else { return nil }
         return try RemoteEnrolledDevice(checkpoint: bytes, issuer: issuer, owner: owner, station: station,
             identity: identity.publicIdentity, now: now())
+    }
+
+    public func hasEnrollmentCheckpoint() throws -> Bool {
+        if case .enrolled = try saved() { return true }
+        return false
+    }
+
+    func currentMembership(current: () -> Bool) async throws -> MembershipLog {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        guard case .enrolled(let bytes) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        return try await RemoteEnrolledDevice.refresh(checkpoint: bytes, issuer: issuer, owner: owner,
+            station: station, identity: identity.publicIdentity, transport: transport, now: now, check: {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }, persist: { try self.save(.enrolled($0)) })
+    }
+
+    public func enrolledHosts(current: () -> Bool) async throws -> [RemoteWorkHost] {
+        let log = try await currentMembership(current: current)
+        return try RemoteMembershipCheckpoint.hosts(in: log).map {
+            RemoteWorkHost(account: log.accountId(), device: $0.hostId, trust: $0.hostTrustGen)
+        }
+    }
+
+    /// Open the phone's own Station socket after checking the selected host against the current signed list.
+    public func connect(to host: RemoteWorkHost, current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try Task.checkCancellation()
+        guard current(), let device = try enrolledDevice(), device.accountID == host.account_id,
+              try device.membership(now: now()).host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
+            throw RemoteDeviceEnrollmentError.wrongContext
+        }
+        let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
+            active: current, confirm: confirm)
+        try await signer.prepare(isCurrent: current)
+        let log = try await currentMembership(current: current)
+        guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
+            throw RemoteDeviceEnrollmentError.wrongContext
+        }
+        let relay = try await transport.memberRelay(genesis: log.genesisHash(), host: host.atem_device_id, observe: observe)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        let id = identity.publicIdentity.deviceID
+        try relay.connect(identity: ClientIdentity(kind: .native, deviceId: id, keyId: id, grantJson: nil), log: log) { request in
+            try await signer.sign(request, isCurrent: current)
+        }
+        return relay
     }
 
     private func validate(_ invitation: RemoteDeviceEnrollmentInvitation, _ request: RemoteDeviceEnrollmentRequest) throws {
