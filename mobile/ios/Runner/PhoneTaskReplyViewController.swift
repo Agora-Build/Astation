@@ -226,6 +226,10 @@ final class PhoneTaskReplyViewController: UIViewController {
         recent = try data.map { try PropertyListDecoder().decode([SavedTask].self, from: $0) } ?? []
         history = store
         updateRecent(host)
+        if let last = recent.last(where: { $0.host == host }) {
+          taskID.text = last.id
+          work.selectTaskReceipt(last.id)
+        }
         if relay != nil && work.canSubmitDelegatedTask { try requestSessions() }
       } catch {
         status.text = error.localizedDescription
@@ -343,6 +347,7 @@ final class PhoneTaskReplyViewController: UIViewController {
 
   @objc private func taskIDEdited() {
     result.text = nil
+    work?.selectTaskReceipt(UUID(uuidString: taskID.text ?? "")?.uuidString.lowercased())
     updateReadButton()
   }
 
@@ -359,23 +364,24 @@ final class PhoneTaskReplyViewController: UIViewController {
     result.text = nil
     let originalID = uuid.uuidString.lowercased()
     taskID.text = originalID
+    work.selectTaskReceipt(originalID)
     work.readReply(taskID: originalID)
   }
   private func render(_ id: UUID) {
     guard valid(id), let work else { return }
     updateReadButton()
-    if let progress = work.work.first(where: { $0.task_id == taskID.text }) {
+    if work.needsReconnect {
+      status.text = work.trackingStatus ?? work.status
+    } else if let progress = work.work.first(where: { $0.task_id == taskID.text }) {
       status.text = "Task " + progress.state + " - " + progress.detail
     } else if let tracking = work.trackingStatus { status.text = tracking }
     guard let lookup = work.replyLookup, lookup.taskID == taskID.text else { return }
     switch lookup.state {
-    case .reading: status.text = "Reading the original reply..."
+    case .reading: result.text = "Reading the original reply..."
     case .answered(let reply):
-      status.text = reply == nil ? "No reply has been saved for this task." : "Reply for " + lookup.taskID
-      result.text = reply?.text
+      result.text = reply?.text ?? "No reply has been saved for this task."
     case .failed(let message):
-      status.text = message
-      result.text = nil
+      result.text = message
     }
   }
 }

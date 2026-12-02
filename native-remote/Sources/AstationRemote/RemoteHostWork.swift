@@ -153,6 +153,7 @@ public final class RemoteHostWork {
     private var pending: [String: Pending] = [:]
     private var lastQuery: UInt64 = 0
     private var trackedTasks: [RemoteWorkHost: Set<String>] = [:]
+    private var selectedTask: String?
     private var trackedMessages: [RemoteWorkHost: Set<String>] = [:]
     private let save: ([RemoteLaunchRecord]) throws -> Void
     private let send: (String) -> Bool
@@ -199,7 +200,7 @@ public final class RemoteHostWork {
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
-        trackingStatus = nil; replyLookup = nil
+        trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
         outcomeGeneration = UUID()
         if storageFailed { status = "Launch recovery data is unreadable. New launches are disabled." }
@@ -269,7 +270,9 @@ public final class RemoteHostWork {
                 _ = request("host_launch_query", identity: record.requestID, fields: ["request_id": record.requestID])
             }
         }
-        for id in trackedTasks[host] ?? [] where features.contains("host.work") {
+        var taskIDs = trackedTasks[host] ?? []
+        if let selectedTask { taskIDs.insert(selectedTask) }
+        for id in taskIDs where features.contains("host.work") {
             guard pending.count < 32 else { break }
             if let progress = work.first(where: { $0.task_id == id }),
                ["completed", "failed", "cancelled", "expired"].contains(progress.state) { continue }
@@ -380,6 +383,7 @@ public final class RemoteHostWork {
                 lastAlertQuery = 0
             }
             if ["message_query", "work_query", "work_enqueue"].contains(exchange.op) {
+                if exchange.op != "message_query", selectedTask == exchange.identity { selectedTask = nil }
                 trackingStatus = exchange.op == "work_enqueue" ? "Atem refused this task (\(code))." : "Atem refused the receipt lookup: \(code)."
             }
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
@@ -497,8 +501,10 @@ public final class RemoteHostWork {
             do { try remember(host, taskID); saved = true; return true }
             catch { failure = "Could not save the original task ID. " + error.localizedDescription; return false }
         }
-        if sent { trackingStatus = "Waiting for the task receipt." }
-        else if saved { trackingStatus = "Delivery is unconfirmed. Reconnect to check the saved task ID." }
+        if sent {
+            selectedTask = taskID
+            trackingStatus = "Waiting for the task receipt."
+        } else if saved { trackingStatus = "Delivery is unconfirmed. Reconnect to check the saved task ID." }
         else { trackingStatus = failure }
         onChange?()
         return saved ? taskID : nil
@@ -513,6 +519,15 @@ public final class RemoteHostWork {
         trackedTasks[host, default: []].insert(taskID)
         refresh()
         onChange?()
+    }
+
+    /// Follow the receipt currently displayed on the phone, including one restored from history.
+    public func selectTaskReceipt(_ taskID: String?) {
+        guard selectedTask != taskID else { return }
+        selectedTask = nil
+        guard let taskID, canTrackTasks, Self.uuid(taskID) else { return }
+        selectedTask = taskID
+        refresh()
     }
 
     public func track(messageID: String) {

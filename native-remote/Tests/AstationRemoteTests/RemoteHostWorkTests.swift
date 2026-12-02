@@ -93,6 +93,36 @@ final class RemoteHostWorkTests: XCTestCase {
     }
 
     @MainActor
+    func testPhoneRefreshesQueuedReceiptThroughDispatchAndRestoresItWithoutResending() throws {
+        let f = HostWorkFixture()
+        let features: Set<String> = ["host.work", "host.delegated"]
+        f.connect(features: features)
+        let id = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
+            prompt: "First task") { _, _ in })
+        let receiptID = UUID().uuidString.lowercased()
+        func progress(_ state: String, _ detail: String) -> String {
+            f.reply(["kind": "work", "work": ["task_id": id, "receipt_id": receiptID,
+                "state": state, "detail": detail]])
+        }
+        XCTAssertTrue(f.client.receive(progress("queued", "waiting for a ready agent")))
+        f.time += 5_000; f.client.tick()
+        XCTAssertEqual(f.sent.last?["op"] as? String, "work_query")
+        XCTAssertEqual(f.sent.last?["task_id"] as? String, id)
+        XCTAssertTrue(f.client.receive(progress("submitted", "in the agent's turn")))
+        XCTAssertEqual(f.client.work.first?.state, "submitted")
+
+        let reopened = f.makeClient()
+        f.connect(reopened, features: features)
+        reopened.selectTaskReceipt(id)
+        XCTAssertEqual(f.sent.last?["task_id"] as? String, id)
+        XCTAssertTrue(reopened.receive(progress("completed", "done")))
+        let count = f.sent.count
+        f.time += 5_000; reopened.tick()
+        XCTAssertEqual(f.sent.count, count)
+        XCTAssertEqual(f.sent.compactMap { $0["op"] as? String }, ["work_enqueue", "work_query", "work_query"])
+    }
+
+    @MainActor
     func testTwoPhoneTasksKeepTheirIDsAfterLostAnswerAndReconnectWithoutResubmission() throws {
         let f = HostWorkFixture()
         let features: Set<String> = ["host.work", "host.delegated", "host.reply"]
