@@ -243,9 +243,24 @@ final class PhoneTaskReplyViewController: UIViewController {
       updateSessions()
     case .update(.membershipHead(_, let head, _)) where head == welcomeHead:
       break
-    case .update(.membershipHead), .update(.fenced), .closed:
+    case .update(.membershipHead):
       clearConnection()
-      status.text = "Session closed. Reconnect to read the original reply."
+      status.text = "The signed device list changed. Refresh Atem hosts to reconnect."
+      retryPicker()
+    case .update(.fenced):
+      clearConnection()
+      status.text = host.atem_device_id + " ended this phone's access to the connection. Refresh Atem hosts to reconnect."
+      retryPicker()
+    case .closed(let error):
+      let wasConnected = connectedHost != nil
+      clearConnection()
+      if let refusal = error as? RemoteRelayHandshakeError {
+        status.text = "Could not connect to " + host.atem_device_id + ". Station returned HTTP " + String(refusal.statusCode) + "."
+      } else if wasConnected {
+        status.text = "Disconnected from " + host.atem_device_id + ". Reconnect to check your tasks."
+      } else {
+        status.text = "Could not establish a secure connection to " + host.atem_device_id + ". Refresh Atem hosts to try again."
+      }
       retryPicker()
     default: break
     }

@@ -1,6 +1,11 @@
 import AtemClient
 import Foundation
 
+public struct RemoteRelayHandshakeError: LocalizedError {
+    public let statusCode: Int
+    public var errorDescription: String? { "Station declined the connection (HTTP \(statusCode))." }
+}
+
 /// A native/mobile/service controller's own outbound connection. No running Mac or pairing-room owner is used.
 @MainActor
 public final class RemoteRelayClient {
@@ -54,7 +59,15 @@ public final class RemoteRelayClient {
         socket.resume()
         do {
             channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
-                observe: { [weak self] event in self?.observe(event) })
+                observe: { [weak self] event in
+                    guard let self else { return }
+                    if case .closed = event,
+                       let response = self.socket.response as? HTTPURLResponse, response.statusCode != 101 {
+                        self.observe(.closed(RemoteRelayHandshakeError(statusCode: response.statusCode)))
+                    } else {
+                        self.observe(event)
+                    }
+                })
         } catch { disconnect(); throw error }
         reader = Task { [weak self, socket] in
             while !Task.isCancelled {
