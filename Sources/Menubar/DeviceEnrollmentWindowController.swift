@@ -21,7 +21,8 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
     private var coordinator: AstationRecoveryCoordinator?
     private var current: (() -> Bool)?
     private var scope: (issuer: String, owner: String)?
-    private var observers: [NSObjectProtocol] = []
+    private var authenticating = false
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init(hub: AstationHubManager) {
         self.hub = hub
@@ -62,15 +63,27 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
             button.target = self; button.action = action; button.bezelStyle = .rounded
         }
         approve.isEnabled = false; cancel.isEnabled = false
-        for name in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hidePrivateState() }
-            })
+        for (center, name) in [(NotificationCenter.default, NSApplication.didResignActiveNotification),
+                               (NotificationCenter.default, NSApplication.willTerminateNotification),
+                               (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification),
+                               (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+                               (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"))] {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if name == NSApplication.didResignActiveNotification && self.authenticating {
+                        self.clearDisplayedIdentity()
+                    } else {
+                        self.hidePrivateState()
+                    }
+                }
+            }
+            observers.append((center, observer))
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { task?.cancel(); for observer in observers { NotificationCenter.default.removeObserver(observer) } }
+    deinit { task?.cancel(); for (center, observer) in observers { center.removeObserver(observer) } }
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
@@ -79,11 +92,17 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
 
     func windowWillClose(_ notification: Notification) { hidePrivateState() }
 
+    private func clearDisplayedIdentity() {
+        qr.image = nil; code.stringValue = ""; device.stringValue = ""
+    }
+
     private func hidePrivateState() {
+        authenticating = false
         generation = UUID(); task?.cancel(); task = nil
-        current = nil; review = nil; qr.image = nil; code.stringValue = ""; device.stringValue = ""
+        current = nil; review = nil; clearDisplayedIdentity()
         approve.isEnabled = false; cancel.isEnabled = false; start.isEnabled = true
-        status.stringValue = "Setup is saved on this Mac. Show the code again to continue."
+        status.stringValue = handoffPublished ? "Access is approved. Finish setup on your phone."
+            : "Setup is saved on this Mac. Show the code again to continue."
     }
 
     @objc private func showCode() {
@@ -154,7 +173,24 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                try await coordinator.approveDeviceEnrollment(review, issuer: scope.issuer, owner: scope.owner, current: current)
+                defer { if self.generation == epoch { self.authenticating = false } }
+                try await coordinator.approveDeviceEnrollment(review, issuer: scope.issuer, owner: scope.owner, current: current,
+                    ownerPrompt: { presenting in
+                        guard self.generation == epoch, !Task.isCancelled else { throw RemoteChannelError.staleLink }
+                        if presenting {
+                            self.authenticating = true
+                        } else {
+                            defer { self.authenticating = false }
+                            guard let window = self.window, window.isVisible, !window.isMiniaturized else {
+                                throw RemoteOwnerAuthenticationError.notForeground
+                            }
+                            self.status.stringValue = "Authentication succeeded. Return to this window to finish approval."
+                            window.makeKeyAndOrderFront(nil)
+                            NSApp.activate(ignoringOtherApps: true)
+                            try await AstationChannelSigner.waitForForeground(
+                                active: { NSApp.isActive && window.isKeyWindow }, timeout: .seconds(15))
+                        }
+                    })
                 guard current() else { return }
                 self.review = nil; code.stringValue = ""
                 handoffPublished = true; cancel.title = "Done"
@@ -186,9 +222,12 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
 
     private func fail(_ error: Error, epoch: UUID) {
         guard epoch == generation else { return }
-        qr.image = nil; status.stringValue = error.localizedDescription
+        qr.image = nil
+        status.stringValue = error as? RemoteOwnerAuthenticationError == .notForeground
+            ? "The approval window did not regain focus. Click Show Setup Code to return to the review."
+            : error.localizedDescription
         start.isEnabled = true; cancel.isEnabled = coordinator != nil && current?() == true
-        approve.isEnabled = review != nil && current?() == true
+        approve.isEnabled = review != nil && !code.stringValue.isEmpty && current?() == true
     }
 
     static func qrImage(_ secret: String) throws -> NSImage {
