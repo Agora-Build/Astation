@@ -95,7 +95,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
-        show("Device enrollment is saved on this phone.", button: "Open task replies")
+        show("Device enrollment is saved on this phone.", button: "Open tasks")
       } else if let code = try applicant.pendingCode() {
         show("Compare this code with the one in Astation on your Mac.\n\n" + code)
         poll(code: code)
@@ -177,7 +177,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         while valid(id) {
           if let device = try await applicant.refresh(current: { self.valid(id) }) {
             guard valid(id) else { return }
-            show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open task replies")
+            show("Device enrollment saved on this phone. Device ID: " + device.deviceID, button: "Open tasks")
             return
           }
           try await Task.sleep(nanoseconds: 2_000_000_000)

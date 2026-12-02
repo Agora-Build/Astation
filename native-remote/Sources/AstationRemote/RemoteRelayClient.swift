@@ -14,6 +14,7 @@ public final class RemoteRelayClient {
     private var connected = false
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
+    public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
                 session: URLSession = .shared, observe: @escaping (RemoteAgentChannel.Event) -> Void) throws {

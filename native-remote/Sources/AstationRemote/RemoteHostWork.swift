@@ -215,6 +215,9 @@ public final class RemoteHostWork {
     public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed() }
     public var canTrackMessages: Bool { canQueryReceipts && features.contains("host.messages") }
     public var canTrackTasks: Bool { canQueryReceipts && features.contains("host.work") }
+    public var canSubmitDelegatedTask: Bool {
+        canTrackTasks && hasControl && features.contains("host.delegated")
+    }
     public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
     public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
     private var currentResolutionAuthority: UUID? {
@@ -340,6 +343,9 @@ public final class RemoteHostWork {
             if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
                 trackingStatus = "Receipt response delayed. Reconnect to check again."
             }
+            if expired.values.contains(where: { $0.op == "work_enqueue" }) {
+                trackingStatus = "Task delivery is unconfirmed. Reconnect to check the original task ID."
+            }
             if expired.values.contains(where: { ["alert_list", "work_resolve"].contains($0.op) }) {
                 alertStatus = "Outcome response delayed. Reconnect to check host state. A resolution is never replayed."
             }
@@ -373,8 +379,8 @@ public final class RemoteHostWork {
                 alertsLoaded = false; outcomeGeneration = UUID()
                 lastAlertQuery = 0
             }
-            if ["message_query", "work_query"].contains(exchange.op) {
-                trackingStatus = "Atem refused the receipt lookup: \(code)."
+            if ["message_query", "work_query", "work_enqueue"].contains(exchange.op) {
+                trackingStatus = exchange.op == "work_enqueue" ? "Atem refused this task (\(code))." : "Atem refused the receipt lookup: \(code)."
             }
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
                 var next = launches; next[index].refusal = code
@@ -418,7 +424,7 @@ public final class RemoteHostWork {
                     : launch.state == .outcome_unknown ? "Launch outcome is unknown. Check the host before starting another agent."
                     : "Agent launch failed. Review the approved profile on the host."
                 if launch.state == .started && previous?.state != .started { onStarted?(launch) }
-            case "work" where ["work_query", "work_resolve"].contains(exchange.op):
+            case "work" where ["work_query", "work_resolve", "work_enqueue"].contains(exchange.op):
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
                 if let index = work.firstIndex(where: { $0.task_id == progress.task_id }) { work[index] = progress }
@@ -474,6 +480,30 @@ public final class RemoteHostWork {
         onChange?()
     }
 
+    /// Save the original task identity before its first possible socket write. Recovery only queries that identity.
+    @discardableResult
+    public func enqueue(session: SessionInfo, routeID: String, revision: UInt64, prompt: String,
+        remember: (RemoteWorkHost, String) throws -> Void) -> String? {
+        guard canSubmitDelegatedTask, let host, session.state == "running" else { return nil }
+        let taskID = makeID()
+        let target: [String: Any] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
+            "host_trust_gen": host.host_trust_gen, "session_id": session.sessionId, "process_gen": session.processGen]
+        let task: [String: Any] = ["task_id": taskID, "workflow_id": makeID(), "target": target,
+            "expires_at": clock() + 3_600_000, "prompt": prompt, "context": []]
+        var saved = false
+        var failure = "Check the route, revision, prompt and connection."
+        let sent = request("work_enqueue", identity: taskID,
+            fields: ["route_id": routeID, "route_revision": revision, "task": task]) {
+            do { try remember(host, taskID); saved = true; return true }
+            catch { failure = "Could not save the original task ID. " + error.localizedDescription; return false }
+        }
+        if sent { trackingStatus = "Waiting for the task receipt." }
+        else if saved { trackingStatus = "Delivery is unconfirmed. Reconnect to check the saved task ID." }
+        else { trackingStatus = failure }
+        onChange?()
+        return saved ? taskID : nil
+    }
+
     public func track(taskID: String) {
         guard let host, canTrackTasks else { return }
         guard Self.uuid(taskID), trackedTasks[host]?.contains(taskID) == true || (trackedTasks[host]?.count ?? 0) < 16 else {
@@ -496,7 +526,8 @@ public final class RemoteHostWork {
         onChange?()
     }
 
-    private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:]) -> Bool {
+    private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:],
+        beforeSend: () -> Bool = { true }) -> Bool {
         guard let host, attachment != nil, !needsReconnect, pending.count < 32 else { return false }
         let id = makeID()
         var data = fields
@@ -504,7 +535,8 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        if op == "reply_query", !hostWorkRequestValid(messageJson: json) { return false }
+        if ["reply_query", "work_enqueue"].contains(op), !hostWorkRequestValid(messageJson: json) { return false }
+        guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock())
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
