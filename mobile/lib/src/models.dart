@@ -26,7 +26,15 @@ enum ServerEnvironment {
       kDebugMode ? development : production;
 }
 
-enum DeviceAccess { notEnrolled, view, control, revoked }
+enum DeviceAccess {
+  notEnrolled,
+  pending,
+  enrolled,
+  unavailable,
+  view,
+  control,
+  revoked,
+}
 
 enum AgentActivity { ready, working, waiting, unknown }
 

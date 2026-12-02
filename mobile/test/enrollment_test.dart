@@ -13,6 +13,13 @@ class EnrollmentGateway extends PreviewGateway {
   EnrollmentGateway({this.available = false}) : super(signedIn: true);
   final bool available;
   int enrollmentCalls = 0;
+  int taskOpens = 0;
+
+  @override
+  Future<void> openDeviceTasks() async {
+    taskOpens++;
+  }
+
   Completer<void>? pending;
 
   @override
@@ -39,6 +46,28 @@ class EnrollmentGateway extends PreviewGateway {
 }
 
 void main() {
+  testWidgets(
+    'Chats follows the native saved enrollment and opens the existing tasks',
+    (tester) async {
+      final gateway = EnrollmentGateway(available: true)
+        ..access = DeviceAccess.pending;
+      await tester.pumpWidget(AstationApp(gateway: gateway));
+      await tester.pumpAndSettle();
+      expect(find.text('Continue setup'), findsOneWidget);
+      gateway.access = DeviceAccess.enrolled;
+      gateway.emit();
+      await tester.pumpAndSettle();
+      expect(find.text('Continue setup'), findsNothing);
+      expect(find.text('Set up access'), findsNothing);
+      await tester.tap(find.text('Open tasks'));
+      await tester.pumpAndSettle();
+      expect(gateway.taskOpens, 1);
+      expect(gateway.enrollmentCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await gateway.dispose();
+    },
+  );
+
   testWidgets('all device setup entries explain unavailable enrollment', (
     tester,
   ) async {
@@ -127,6 +156,8 @@ void main() {
         DeviceAccess.control,
         DeviceAccess.view,
         DeviceAccess.revoked,
+        DeviceAccess.enrolled,
+        DeviceAccess.unavailable,
       ]) {
         gateway.access = access;
         await controller.refresh();

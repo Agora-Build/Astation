@@ -59,6 +59,7 @@ abstract class AstationGateway {
   Future<void> refresh();
   Future<void> setForeground(bool foreground);
   Future<void> enrollDevice();
+  Future<void> openDeviceTasks();
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> loadEarlier(String context, AgentTarget target);
@@ -134,6 +135,8 @@ class NativeGateway implements AstationGateway {
       _invoke<void>('setForeground', {'foreground': foreground});
   @override
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
+  @override
+  Future<void> openDeviceTasks() => _invoke<void>('openDeviceTasks');
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});

@@ -110,6 +110,29 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         try await provider.signOut()
     }
 
+    /// Keep the Station token inside the native transport and bind every request
+    /// to the sign-in that opened the enrollment screen.
+    public func phoneEnrollment() throws -> RemotePhoneEnrollment {
+        guard let owner = subject else { throw AccountLoginError.signInRequired }
+        let epoch = generation
+        let http = try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.enrollmentToken(owner: owner, epoch: epoch)
+        }
+        return try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
+            station: configuration.resource, transport: http)
+    }
+
+    private func enrollmentToken(owner: String, epoch: UUID) async throws -> String {
+        guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
+        let token = try await provider.validToken()
+        let session = try await provider.current()?.session
+        guard generation == epoch, subject == owner, session?.subject == owner, session?.accessToken == token else {
+            throw AccountLoginError.changed
+        }
+        return token
+    }
+
     /// Redacted acceptance evidence. A missing membership log is expected before enrollment.
     public func verifyLogin() async throws -> [String: Any] {
         let epoch = generation
