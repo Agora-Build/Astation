@@ -342,7 +342,9 @@ final class PhoneTaskReplyViewController: UIViewController {
           let uuid = UUID(uuidString: text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
     taskID.resignFirstResponder()
     result.text = nil
-    work.readReply(taskID: uuid.uuidString.lowercased())
+    let originalID = uuid.uuidString.lowercased()
+    taskID.text = originalID
+    work.readReply(taskID: originalID)
   }
   private func render(_ id: UUID) {
     guard valid(id), let work else { return }
