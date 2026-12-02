@@ -39,7 +39,7 @@ final class IntegrationApprovalViewController: NSViewController {
     private var coordinator: AstationRecoveryCoordinator?
     private var log: MembershipLog?
     private var approval: RemoteServiceApproval?
-    private var enrollmentParticipants: AstationRecoveryCoordinator.EnrollmentParticipants?
+    private var enrollmentParticipants: Result<AstationRecoveryCoordinator.EnrollmentParticipants, Error>?
     private var approvedScope: ApprovedScope?
     private var task: Task<Void, Never>?
     private var revocationRefresh: Task<Void, Never>?
@@ -207,6 +207,15 @@ final class IntegrationApprovalViewController: NSViewController {
         let continuing = approval != nil && (approvalProgress == .signed || approvalProgress == .recorded)
         approveButton.title = continuing ? "Continue Approval" : "Approve on This Mac…"
         approveButton.isEnabled = !busy && approval != nil && approvalProgress != .needsReview && contextCurrent?() == true
+        if !busy, approval != nil, approvalProgress == .needsSignature,
+           case .failure(let error) = enrollmentParticipants {
+            approveButton.isEnabled = false
+            if error as? RemoteRecoveryError == .requiresReview || error as? RemoteVerifierGateError == .invalidRoster {
+                status.stringValue = "Open Security > Manage Host Senders to review Station servers and member processes for the current device list. Then return to Integrations and choose Load Requests."
+            } else {
+                status.stringValue = error.localizedDescription
+            }
+        }
         reviewAgainButton.isHidden = approval == nil
         reviewAgainButton.isEnabled = !busy && approval != nil && contextCurrent?() == true
         sessions.isEnabled = canSelectHosts && hasSelectedHost; projects.isEnabled = sessions.isEnabled
@@ -525,7 +534,7 @@ final class IntegrationApprovalViewController: NSViewController {
                 let review = try RemoteServiceReview(approval: approval)
                 let context = try? hub.verifierContext(for: coordinator)
                 let result = try await coordinator.approveReviewedService(approval, portal: portal,
-                    participants: enrollmentParticipants, validateScope: { [hub] log in try hub.validateServiceHosts(review, log: log) },
+                    participants: try? enrollmentParticipants?.get(), validateScope: { [hub] log in try hub.validateServiceHosts(review, log: log) },
                     channels: hub.verifierHostChannels(_:requirement:), transport: { [hub] in try hub.verifierTransport(for: $0, current: $1) },
                     verifierCurrent: { context?() == true },
                     current: { [weak self] in self?.contextCurrent?() == true && !Task.isCancelled })
@@ -721,11 +730,11 @@ final class IntegrationApprovalViewController: NSViewController {
             do {
                 guard let coordinator, let log else { throw RemoteVerifierGateError.staleMembership }
                 let participants = try coordinator.enrollmentParticipants(for: approval, log: log)
-                enrollmentParticipants = participants
+                enrollmentParticipants = .success(participants)
                 reviewText.stringValue += "\n\nConfirm these are all the Stations and verifier processes for this account. Include offline devices.\n"
                     + participants.rows.joined(separator: "\n")
             } catch {
-                reviewText.stringValue += "\n\nOpen Security > Manage Host Senders to review Station servers and member processes, then load requests again."
+                enrollmentParticipants = .failure(error)
             }
         }
     }

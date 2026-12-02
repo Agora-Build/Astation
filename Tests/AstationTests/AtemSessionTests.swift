@@ -1,6 +1,7 @@
 import XCTest
 import NIOHTTP1
 import CryptoKit
+import AstationRemote
 @testable import Menubar
 
 private let sessionID = "ses-aaaaaaaaaaaa"
@@ -1029,6 +1030,36 @@ final class AtemSessionWireTests: XCTestCase {
 }
 
 final class AtemSessionClientTests: XCTestCase {
+    @MainActor func testServiceHostApprovalDistinguishesReconnectFromMissingFeatures() throws {
+        func validate(_ clients: [AtemSessionClient], trust: UInt64 = 1) throws {
+            try AstationHubManager.requireServiceHost("host-a", account: "account-a", trust: trust,
+                features: ["host.work"], clients: clients)
+        }
+        func needsSession(_ clients: [AtemSessionClient], trust: UInt64 = 1) {
+            XCTAssertThrowsError(try validate(clients, trust: trust)) { error in
+                guard case StationIntegrationError.hostSessionRequired("host-a") = error else {
+                    return XCTFail("Expected the host to need a live control session, got \(error)")
+                }
+            }
+        }
+        let current = SessionFixture(), older = SessionFixture()
+        needsSession([])
+        try current.handshake(features: ["host.work"])
+        needsSession([current.client])
+        try current.snapshot()
+        needsSession([current.client], trust: 2)
+        try older.handshake(features: [])
+        try older.snapshot()
+        XCTAssertThrowsError(try validate([older.client])) { error in
+            guard case StationIntegrationError.hostUpgradeRequired = error else {
+                return XCTFail("Expected missing host features, got \(error)")
+            }
+        }
+        try validate([older.client, current.client])
+        current.source = nil
+        needsSession([current.client])
+    }
+
     func testHostWorkFeaturesAreAvailableOnlyWhenAdvertisedByTheAuthenticatedWelcome() throws {
         let f = SessionFixture()
         let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated"]

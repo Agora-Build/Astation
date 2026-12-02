@@ -1971,7 +1971,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(), transport = ServiceApprovalPortal()
         _ = try await coordinator.setup()
         let approval = try await service(coordinator, sessions: ["ses-aaaaaaaaaaaa"])
-        try await coordinator.prepareService(approval)
         let portal = try portal(transport)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2015,6 +2014,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(picker.itemTitles, ["Test bot · awaiting approval"])
         let accountEpoch = hub.integrationAccountGeneration
         let initialMembership = try await coordinator.serviceMembership()
+        let hosted = try await service(coordinator, operations: ["message", "prompt", "view"])
+        try await coordinator.prepareService(hosted)
+        try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
+            portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
+        XCTAssertFalse(approve.isEnabled)
+        XCTAssertTrue(shows("Open Security > Manage Host Senders"))
+        XCTAssertTrue(load.isEnabled)
+        try coordinator.cancelUnsignedService(hosted)
+        try await coordinator.prepareService(approval)
         try controller.presentRequests(records, membership: initialMembership, coordinator: coordinator,
             portal: portal, current: { hub.integrationAccountGeneration == accountEpoch })
         XCTAssertEqual(picker.titleOfSelectedItem, "Test bot · awaiting approval")

@@ -2234,13 +2234,22 @@ class AstationHubManager: ObservableObject {
         guard !review.requiredHostFeatures.isEmpty else { return }
         guard log.accountId() == e2eDataAccount, log.frozen() == nil else { throw AccountLoginError.changed }
         for hostID in review.hosts {
-            guard let enrolled = log.host(hostId: hostID), nativeSessionClients.contains(where: { id, client in
-                guard let context = sessionContext(for: id), let welcome = client.welcome else { return false }
-                return context.account == log.accountId() && context.device == hostID
-                    && welcome.account_id == context.account && welcome.atem_device_id == hostID
-                    && welcome.host_trust_gen == enrolled.hostTrustGen && client.canReviewApprovals
-                    && client.features.isSuperset(of: review.requiredHostFeatures)
-            }) else { throw StationIntegrationError.hostUpgradeRequired }
+            guard let enrolled = log.host(hostId: hostID) else { throw AccountLoginError.changed }
+            try Self.requireServiceHost(hostID, account: log.accountId(), trust: enrolled.hostTrustGen,
+                features: review.requiredHostFeatures, clients: nativeSessionClients.values)
+        }
+    }
+
+    @MainActor static func requireServiceHost(_ host: String, account: String, trust: UInt64,
+        features: Set<String>, clients: some Sequence<AtemSessionClient>) throws {
+        let current = clients.filter { client in
+            guard client.canReviewApprovals, let context = client.context, let welcome = client.welcome else { return false }
+            return context.account == account && context.device == host
+                && welcome.account_id == account && welcome.atem_device_id == host && welcome.host_trust_gen == trust
+        }
+        guard !current.isEmpty else { throw StationIntegrationError.hostSessionRequired(host) }
+        guard current.contains(where: { $0.features.isSuperset(of: features) }) else {
+            throw StationIntegrationError.hostUpgradeRequired
         }
     }
 

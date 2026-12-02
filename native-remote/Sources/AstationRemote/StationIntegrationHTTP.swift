@@ -8,6 +8,7 @@ public enum StationIntegrationError: Error, LocalizedError {
     case sdkKeyInUse
     case hostWorkNotEnabled
     case renewalTooSoon(Date?)
+    case hostSessionRequired(String)
     case hostUpgradeRequired
 
     public var errorDescription: String? {
@@ -20,6 +21,8 @@ public enum StationIntegrationError: Error, LocalizedError {
             return "This service can be renewed 24 hours after its last signed grant."
         case .hostSelectionRequired: return "Select at least one verified Atem host before reviewing access."
         case .hostWorkNotEnabled: return "Agent launch and messaging are not enabled on this Station yet."
+        case .hostSessionRequired(let host):
+            return "Approval needs a live control session with \(host). Open Connections, select that host, and reconnect its session. Then retry the approval."
         case .hostUpgradeRequired: return "Connect each selected host with Atem 0.8.2 or later, then retry. All devices that verify this account must also be upgraded before approving these permissions."
         }
     }
