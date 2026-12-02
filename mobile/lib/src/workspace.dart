@@ -129,7 +129,14 @@ class ChatsHome extends StatelessWidget {
           'Pick up where you left off.',
           style: TextStyle(color: AppColors.muted, fontSize: 12),
         ),
-        if (controller.snapshot?.access == DeviceAccess.notEnrolled) ...[
+        if (controller.snapshot?.access == DeviceAccess.enrolled) ...[
+          const SizedBox(height: 20),
+          OutlinedButton(
+            onPressed: controller.busy ? null : controller.openDeviceTasks,
+            child: const Text('Open tasks'),
+          ),
+        ] else if (controller.snapshot?.access == DeviceAccess.notEnrolled ||
+            controller.snapshot?.access == DeviceAccess.pending) ...[
           const SizedBox(height: 20),
           _EnrollmentCard(controller: controller),
         ],
@@ -222,7 +229,9 @@ class _EnrollmentCard extends StatelessWidget {
         ),
         const SizedBox(height: 9),
         Text(
-          controller.snapshot?.enrollmentAvailable == true
+          controller.snapshot?.access == DeviceAccess.pending
+              ? 'Continue the saved request to finish setup on this phone.'
+              : controller.snapshot?.enrollmentAvailable == true
               ? 'Approve this phone from a trusted Astation device before accessing your agents.'
               : '$deviceSetupUnavailable You are signed in; agent access still requires device verification.',
           style: const TextStyle(
@@ -918,7 +927,8 @@ class AccountHome extends StatelessWidget {
               'To add this device, approve it on an existing trusted manager and compare the safety code. Account sign-in is a separate step.',
               style: TextStyle(height: 1.7, color: AppColors.muted),
             ),
-            if (state.access == DeviceAccess.notEnrolled) ...[
+            if (state.access == DeviceAccess.notEnrolled ||
+                state.access == DeviceAccess.pending) ...[
               const SizedBox(height: 20),
               DeviceAccessButton(controller: controller),
             ],
@@ -937,6 +947,9 @@ class AccountHome extends StatelessWidget {
               DeviceAccess.control => 'Verified · Control access',
               DeviceAccess.view => 'Verified · View access',
               DeviceAccess.notEnrolled => 'Not yet enrolled',
+              DeviceAccess.pending => 'Device setup in progress',
+              DeviceAccess.enrolled => 'Device enrollment saved',
+              DeviceAccess.unavailable => 'Device access status unavailable',
               DeviceAccess.revoked => 'Access revoked',
             }),
             const SizedBox(height: 14),
@@ -945,7 +958,8 @@ class AccountHome extends StatelessWidget {
                 state.deviceId,
                 style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
               ),
-            if (state.access == DeviceAccess.notEnrolled) ...[
+            if (state.access == DeviceAccess.notEnrolled ||
+                state.access == DeviceAccess.pending) ...[
               const SizedBox(height: 18),
               DeviceAccessButton(controller: controller),
             ],

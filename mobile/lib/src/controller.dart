@@ -150,12 +150,24 @@ class WorkspaceController extends ChangeNotifier {
       foreground &&
       !busy &&
       snapshot?.account != null &&
-      snapshot?.access == DeviceAccess.notEnrolled &&
+      (snapshot?.access == DeviceAccess.notEnrolled ||
+          snapshot?.access == DeviceAccess.pending) &&
       snapshot?.enrollmentAvailable == true;
 
   Future<void> enrollDevice() async {
     if (!canEnroll) return;
     await _perform(gateway.enrollDevice);
+  }
+
+  Future<void> openDeviceTasks() async {
+    if (!foreground ||
+        busy ||
+        snapshot?.account == null ||
+        snapshot?.enrollmentAvailable != true ||
+        snapshot?.access != DeviceAccess.enrolled) {
+      return;
+    }
+    await _perform(gateway.openDeviceTasks);
   }
 
   void selectTab(WorkspaceTab value) {

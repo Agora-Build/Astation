@@ -1,3 +1,4 @@
+import AtemClient
 import Foundation
 import XCTest
 @testable import AstationRemote
@@ -62,6 +63,102 @@ private final class HostWorkFixture {
 }
 
 final class RemoteHostWorkTests: XCTestCase {
+    private var session: SessionInfo {
+        SessionInfo(sessionId: "ses-aaaaaaaaaaaa", processGen: "33333333-3333-4333-8333-333333333333",
+            provider: "codex", cwdLabel: "phone", state: "running", activity: "ready", controllerSession: nil,
+            leaseEpoch: nil, capabilities: [], json: "{}")
+    }
+
+    @MainActor
+    func testDelegatedTaskRequiresControlValidRouteAndDurableIdentity() {
+        let f = HostWorkFixture()
+        let features: Set<String> = ["host.delegated", "host.work"]
+        var remembered = 0
+        func enqueue(_ route: String = "phone") -> String? {
+            f.client.enqueue(session: session, routeID: route, revision: 1, prompt: "Hello") { _, _ in
+                remembered += 1
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        f.connect(features: features, control: false)
+        XCTAssertNil(enqueue())
+        f.connect(features: ["host.work"])
+        XCTAssertNil(enqueue())
+        f.connect(features: features)
+        XCTAssertNil(enqueue(""))
+        XCTAssertEqual(remembered, 0)
+        XCTAssertNil(enqueue())
+        XCTAssertEqual(remembered, 1)
+        XCTAssertTrue(f.sent.isEmpty)
+    }
+
+    @MainActor
+    func testPhoneRefreshesQueuedReceiptThroughDispatchAndRestoresItWithoutResending() throws {
+        let f = HostWorkFixture()
+        let features: Set<String> = ["host.work", "host.delegated"]
+        f.connect(features: features)
+        let id = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
+            prompt: "First task") { _, _ in })
+        let receiptID = UUID().uuidString.lowercased()
+        func progress(_ state: String, _ detail: String) -> String {
+            f.reply(["kind": "work", "work": ["task_id": id, "receipt_id": receiptID,
+                "state": state, "detail": detail]])
+        }
+        XCTAssertTrue(f.client.receive(progress("queued", "waiting for a ready agent")))
+        f.time += 5_000; f.client.tick()
+        XCTAssertEqual(f.sent.last?["op"] as? String, "work_query")
+        XCTAssertEqual(f.sent.last?["task_id"] as? String, id)
+        XCTAssertTrue(f.client.receive(progress("submitted", "in the agent's turn")))
+        XCTAssertEqual(f.client.work.first?.state, "submitted")
+
+        let reopened = f.makeClient()
+        f.connect(reopened, features: features)
+        reopened.selectTaskReceipt(id)
+        XCTAssertEqual(f.sent.last?["task_id"] as? String, id)
+        XCTAssertTrue(reopened.receive(progress("completed", "done")))
+        let count = f.sent.count
+        f.time += 5_000; reopened.tick()
+        XCTAssertEqual(f.sent.count, count)
+        XCTAssertEqual(f.sent.compactMap { $0["op"] as? String }, ["work_enqueue", "work_query", "work_query"])
+    }
+
+    @MainActor
+    func testTwoPhoneTasksKeepTheirIDsAfterLostAnswerAndReconnectWithoutResubmission() throws {
+        let f = HostWorkFixture()
+        let features: Set<String> = ["host.work", "host.delegated", "host.reply"]
+        f.connect(features: features)
+        var ids: [String] = []
+        for prompt in ["First task", "Second task"] {
+            let id = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1, prompt: prompt) { host, id in
+                XCTAssertEqual(host, f.host)
+                XCTAssertEqual(f.sent.count, ids.count)
+                ids.append(id)
+            })
+            let task = try XCTUnwrap(f.sent.last?["task"] as? [String: Any])
+            let target = try XCTUnwrap(task["target"] as? [String: Any])
+            XCTAssertEqual(task["task_id"] as? String, id)
+            XCTAssertEqual(task["prompt"] as? String, prompt)
+            XCTAssertEqual(target["session_id"] as? String, session.sessionId)
+            XCTAssertEqual(target["process_gen"] as? String, session.processGen)
+            // The second socket write may have reached the host even if local delivery reports a failure.
+            f.failSend = true
+        }
+        XCTAssertEqual(Set(ids).count, 2)
+        let firstRequest = f.sent[0]
+        f.client.connected(host: nil, attachment: nil, features: [], control: false)
+        f.failSend = false
+        f.attachment = UUID().uuidString.lowercased()
+        f.connect(features: features)
+        XCTAssertFalse(f.client.receive(f.reply(["kind": "work", "work": [:]], request: firstRequest)))
+        for id in ids {
+            f.client.readReply(taskID: id)
+            XCTAssertEqual(f.sent.last?["op"] as? String, "reply_query")
+            XCTAssertEqual(f.sent.last?["task_id"] as? String, id)
+            XCTAssertTrue(f.client.receive(f.reply(["kind": "reply", "reply": NSNull()])))
+        }
+        XCTAssertEqual(f.sent.filter { $0["op"] as? String == "work_enqueue" }.count, 2)
+    }
+
     @MainActor
     func testReceiptRefusalAndTimeoutAreVisibleAndReconnectOnlyRepeatsQueries() throws {
         let f = HostWorkFixture()

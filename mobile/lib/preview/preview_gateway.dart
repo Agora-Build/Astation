@@ -228,6 +228,11 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
+  Future<void> openDeviceTasks() async => throw const GatewayFailure(
+    'native_unavailable',
+    'Open tasks on the enrolled phone.',
+  );
+  @override
   Future<void> enrollDevice() async => throw const GatewayFailure(
     'preview',
     'Enrollment is unavailable in a design preview.',
