@@ -1591,6 +1591,34 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         for key in h.keys.keys { XCTAssertFalse(try value.response!.json().contains(recoveryTestBase64(key.key))) }
     }
 
+    func testDeviceManagerRequiresReturnFromOwnerPromptBeforePublishing() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let (invitation, request, review) = try await deviceReview(coordinator, harness: h)
+        var stages: [Bool] = []
+        h.ownerConfirmation = { _ in
+            XCTAssertEqual(stages, [true])
+            return true
+        }
+        do {
+            try await coordinator.approveDeviceEnrollment(review, issuer: invitation.issuer, owner: invitation.owner,
+                current: { true }, ownerPrompt: { presenting in
+                    stages.append(presenting)
+                    if !presenting { throw RemoteOwnerAuthenticationError.notForeground }
+                })
+            XCTFail("The window did not regain focus")
+        } catch { XCTAssertEqual(error as? RemoteOwnerAuthenticationError, .notForeground) }
+        XCTAssertEqual(stages, [true, false])
+        let before = await h.relay.log
+        XCTAssertNil(before?.member(deviceId: request.deviceID))
+        stages = []
+        try await coordinator.approveDeviceEnrollment(review, issuer: invitation.issuer, owner: invitation.owner,
+            current: { true }, ownerPrompt: { stages.append($0) })
+        XCTAssertEqual(stages, [true, false])
+        let mailbox = try await h.relay.readEnrollment(invitation, now: AstationRecoveryCoordinator.clock().wallMs)
+        XCTAssertNotNil(mailbox.response)
+    }
+
     func testDeviceManagerRestartReconcilesLostAppendAndHandoffRepliesWithoutResigning() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()

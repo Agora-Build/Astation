@@ -649,7 +649,7 @@ final class AstationRecoveryCoordinator {
     }
 
     func approveDeviceEnrollment(_ review: RemoteNativeEnrollment, issuer: String, owner: String,
-        current: @escaping () -> Bool) async throws {
+        current: @escaping () -> Bool, ownerPrompt: (Bool) async throws -> Void = { _ in }) async throws {
         try begin(nativeDevice: true); defer { busy = false }
         guard current(), saved.deviceReview == (try review.checkpoint()), let checkpoint = saved.publication else {
             throw RemoteChannelError.staleLink
@@ -678,7 +678,10 @@ final class AstationRecoveryCoordinator {
             if let retry = try publication.outstanding() { append = retry }
             else {
                 let signRequest = try RemoteConfirmedSigner.membershipRequest(bodyJSON: review.bodyJSON, keyID: managerID)
-                guard await confirmOwner(signRequest), current(), !Task.isCancelled else {
+                try await ownerPrompt(true)
+                let approved = await confirmOwner(signRequest)
+                try await ownerPrompt(false)
+                guard approved, current(), !Task.isCancelled else {
                     throw RemoteRecoveryError.confirmationRequired
                 }
                 let stamp = Self.clock().monoMs
