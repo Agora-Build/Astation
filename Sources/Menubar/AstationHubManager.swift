@@ -143,7 +143,8 @@ class AstationHubManager: ObservableObject {
         return created
     }
 
-    @MainActor func prepareAccountSecurityAccess(registrationTimeout: TimeInterval = 15, allowSignIn: Bool = true) async throws {
+    @MainActor func prepareAccountSecurityAccess(registrationTimeout: TimeInterval = 15, allowSignIn: Bool = true,
+                                                 willSignIn: () -> Void = {}) async throws {
         try Task.checkCancellation()
         try configureStationAccountAuth()
         let epoch = accountGeneration, origin = stationRelayUrl, auth = accountAuth
@@ -172,7 +173,7 @@ class AstationHubManager: ObservableObject {
             do { _ = try await portal.accessToken() }
             catch AccountLoginError.signInRequired {
                 guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
-                try await reauthorizeAccount(portal, owner: owner, allowSignIn: allowSignIn)
+                try await reauthorizeAccount(portal, owner: owner, allowSignIn: allowSignIn, willSignIn: willSignIn)
             }
             try Task.checkCancellation()
             let recovered = try await portal.current()
@@ -195,7 +196,7 @@ class AstationHubManager: ObservableObject {
             guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
             stationAccountSignInRequired = true
             NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
-            try await reauthorizeAccount(auth, owner: owner, allowSignIn: allowSignIn)
+            try await reauthorizeAccount(auth, owner: owner, allowSignIn: allowSignIn, willSignIn: willSignIn)
         }
         try Task.checkCancellation()
         let authorized = try await auth.current()
@@ -228,13 +229,15 @@ class AstationHubManager: ObservableObject {
         guard epoch == accountGeneration, origin == stationRelayUrl, signedInAccount == owner else { throw AccountLoginError.changed }
     }
 
-    @MainActor private func reauthorizeAccount(_ auth: AstationAccountAuth, owner: String, allowSignIn: Bool) async throws {
+    @MainActor private func reauthorizeAccount(_ auth: AstationAccountAuth, owner: String, allowSignIn: Bool,
+                                               willSignIn: () -> Void) async throws {
         try Task.checkCancellation()
         guard allowSignIn else { throw AccountLoginError.signInRequired }
         guard !accountSignInInProgress else { throw AccountLoginError.busy }
         accountSignInInProgress = true
         defer { accountSignInInProgress = false }
         let epoch = accountGeneration, origin = stationRelayUrl
+        willSignIn()
         try await auth.signIn()
         try Task.checkCancellation()
         let recovered = try await auth.current()

@@ -119,6 +119,31 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
 }
 
 @MainActor final class StationAccountLifecycleTests: XCTestCase {
+    func testPhoneSetupKeepsBrowserSignInAliveOnAppBlurAndCancelsOnClose() async throws {
+        let fixture = try StationAccountFixture()
+        defer { fixture.cleanup() }
+        let socket = try await connected(fixture)
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
+        try await fixture.hub.prepareAccountSecurityAccess()
+        try fixture.stationStorage.write(nil)
+
+        let setup = DeviceEnrollmentWindowController(hub: fixture.hub)
+        var browserOpened = false
+        var browserCancelled = false
+        fixture.authorize = {
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+            XCTAssertFalse(Task.isCancelled, "Opening the sign-in browser must keep its callback listener alive")
+            browserOpened = true
+            defer { browserCancelled = Task.isCancelled }
+            try await Task.sleep(for: .seconds(10))
+            throw AccountLoginError.cancelled
+        }
+        _ = setup.perform(NSSelectorFromString("showCode"))
+        try await waitUntil { browserOpened }
+        setup.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        try await waitUntil { browserCancelled }
+    }
+
     private func waitUntil(_ predicate: () -> Bool) async throws {
         for _ in 0..<200 {
             if predicate() { return }
