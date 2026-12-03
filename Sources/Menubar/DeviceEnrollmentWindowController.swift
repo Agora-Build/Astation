@@ -118,7 +118,18 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
             do {
                 await previous?.value
                 guard epoch == generation, !Task.isCancelled else { return }
-                try await hub.prepareAccountSecurityAccess()
+                do {
+                    defer { if epoch == generation { authenticating = false } }
+                    try await hub.prepareAccountSecurityAccess {
+                        self.authenticating = true
+                        self.status.stringValue = "Continue sign-in in your browser..."
+                    }
+                    if authenticating {
+                        try Task.checkCancellation()
+                        guard epoch == generation else { return }
+                        try await returnToEnrollmentWindow("Sign-in received. Return to this window to show the setup code.")
+                    }
+                }
                 guard let issuer = hub.portalSettings?.issuer, let owner = hub.signedInAccount,
                       epoch == generation, origin == hub.stationRelayUrl else { throw AccountLoginError.changed }
                 let accountEpoch = hub.integrationAccountGeneration
@@ -181,14 +192,7 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
                             self.authenticating = true
                         } else {
                             defer { self.authenticating = false }
-                            guard let window = self.window, window.isVisible, !window.isMiniaturized else {
-                                throw RemoteOwnerAuthenticationError.notForeground
-                            }
-                            self.status.stringValue = "Authentication succeeded. Return to this window to finish approval."
-                            window.makeKeyAndOrderFront(nil)
-                            NSApp.activate(ignoringOtherApps: true)
-                            try await AstationChannelSigner.waitForForeground(
-                                active: { NSApp.isActive && window.isKeyWindow }, timeout: .seconds(15))
+                            try await self.returnToEnrollmentWindow("Authentication succeeded. Return to this window to finish approval.")
                         }
                     })
                 guard current() else { return }
@@ -198,6 +202,17 @@ final class DeviceEnrollmentWindowController: NSWindowController, NSWindowDelega
                 cancel.isEnabled = true
             } catch { fail(error, epoch: epoch) }
         }
+    }
+
+    private func returnToEnrollmentWindow(_ message: String) async throws {
+        guard let window, window.isVisible, !window.isMiniaturized else {
+            throw RemoteOwnerAuthenticationError.notForeground
+        }
+        status.stringValue = message
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await AstationChannelSigner.waitForForeground(
+            active: { NSApp.isActive && window.isKeyWindow }, timeout: .seconds(15))
     }
 
     @objc private func cancelSetup() {
