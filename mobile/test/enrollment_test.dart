@@ -47,6 +47,42 @@ class EnrollmentGateway extends PreviewGateway {
 
 void main() {
   testWidgets(
+    'This device sheet fills the phone and stays centered on tablet',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final gateway = EnrollmentGateway()..access = DeviceAccess.enrolled;
+      await tester.pumpWidget(AstationApp(gateway: gateway));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Open account'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('This device'));
+      await tester.pumpAndSettle();
+      final sheet = find
+          .ancestor(
+            of: find.text('Device enrollment saved'),
+            matching: find.byType(Material),
+          )
+          .first;
+      final phone = tester.getRect(sheet);
+      expect(phone.left, 0);
+      expect(phone.right, 390);
+      expect(phone.bottom, 844);
+
+      tester.view.physicalSize = const Size(1024, 768);
+      await tester.pumpAndSettle();
+      final tablet = tester.getRect(sheet);
+      expect(tablet.width, 560);
+      expect(tablet.center.dx, 512);
+      expect(tablet.bottom, 768);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await gateway.dispose();
+    },
+  );
+
+  testWidgets(
     'Chats follows the native saved enrollment and opens the existing tasks',
     (tester) async {
       final gateway = EnrollmentGateway(available: true)
