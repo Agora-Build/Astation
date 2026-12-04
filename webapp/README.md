@@ -1,7 +1,7 @@
 # Stoa and Agent
 
 The webapp image hosts two browser apps. **Stoa** handles voice, video and screen
-sharing. **Agent** provides chat with remote code agents. The root page links to
+sharing. **Agent** previews a conversation using local sample data. The root page links to
 both apps. Nginx serves their UI; the relay handles `/api/*`, authentication and
 `/ws` transport.
 
@@ -35,15 +35,14 @@ Start from a user gesture so the browser can open its picker. Stop closes tracks
 and leaves the screen client, including when sharing ends from browser controls.
 See [screen sharing](../docs/screen-sharing.md).
 
-Agent authorization grants access to one selected code agent. Stoa participation
-uses a separate RTC session and credentials from `/api/rtc-sessions/*`; an Agent
-link never grants RTC access. Agent currently uses the agent protocol, with
-camera/microphone access disabled by its Permissions Policy.
+The Agent preview renders its replies locally. Its content security policy
+blocks socket and fetch connections. Stoa uses its own RTC session and
+credentials from `/api/rtc-sessions/*`.
 
 Nginx serves `.mjs` as JavaScript and returns 404 for missing app assets. Canonical
 app routes are `/stoa/` and `/agent/`. Share links use `/stoa/session/<id>`.
-The earlier `/session/...` and `/chat/...` routes are removed and return 404;
-companion Astation browser links must use `/agent/`.
+Old companion links to `/agent/` show directions for opening a live session in Astation.
+The earlier `/session/...` and `/chat/...` routes return 404.
 
 See [testing](TESTING.md), [Agent](../docs/agent-chat.md) and
 [deployment](../DEPLOY.md) for local setup and production validation.

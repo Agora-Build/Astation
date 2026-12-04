@@ -11,8 +11,8 @@ need Developer ID signing, an authorized distribution profile and notarization.
 See [release readiness and setup](docs/releases.md); personal-team local signing
 is available for local verification.
 
-Agent approval push transport is being prepared separately; host authentication,
-signed membership and r7 decision/catch-up contracts remain gated. See
+The approval inbox reads pending requests from the authenticated r9 session.
+For offline push delivery and provider setup, see
 [notification provisioning and current limits](docs/push-notifications.md).
 
 ### Build from source

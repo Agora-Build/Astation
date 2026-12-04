@@ -1,5 +1,7 @@
 # Codex approval session rules
 
+The provider and build observations below are historical. For the shipped approval and lease rules, see the [r9 client lifecycle](r9-client.md).
+
 Source: Atem main `976e15462b834a0fc270a9b541cd6952632c522c`,
 [agent chat API](https://github.com/Agora-Build/Atem/blob/976e15462b834a0fc270a9b541cd6952632c522c/designs/agent-chat-api.md)
 and [session contract](https://github.com/Agora-Build/Atem/blob/976e15462b834a0fc270a9b541cd6952632c522c/designs/protocol/atem-session-v1.md).
@@ -10,9 +12,9 @@ The authenticated session approval request supplies `always_rules`. Astation
 offers Always allow for both Claude and Codex, only when a rule was offered.
 Confirmation shows the exact label, scope, host and session. Codex session
 rules explain that they cover one agent process and the exact command/cwd.
-The answer uses `kind: "approval"`, `decision: "allow_always"`, the offered
-`rule_id`, and `acquire: true`. The full current approval snapshot must still
-match when the user confirms. The host atomically acquires control and answers.
+The answer uses `kind: "approval"`, `decision: "allow_always"` and the offered
+`rule_id`. The full current approval snapshot must still match when the user
+confirms. Answering requires control permission and preserves the current lease.
 
 `approval_rules` is the authoritative whole list for a session/process. Lists
 are accepted only from the current verified connection and attachment, after a
@@ -120,9 +122,8 @@ Claude and Codex were running with no remote control held. It found zero
 active rules and three auto-allowed activity cards. No prompts, revocations
 or approval answers were sent, so the live rule lifecycle remains unverified.
 
-The current client requires r8 at Atem main
-`4f87bab1289848cb6a0da5707d2e7830eb5c057d`. Answers and revocations require
-control permission and do not acquire, renew or replace the lease. See the
-[r8 lifecycle](r9-client.md) and [local API guide](../../docs/local-control-api.md).
+Current r9 clients answer approvals and revoke rules with control permission,
+preserving the existing lease. See the [r9 lifecycle](r9-client.md) and
+[local API guide](../../docs/local-control-api.md).
 The earlier live observations do not establish a complete live rule cycle;
 that remains a joint provider test.

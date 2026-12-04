@@ -6,9 +6,9 @@ operations and does not enable remote access.
 
 Atem source inspected at immutable main
 [`685e213e709a158541b4cca6f03d05379c71d28f`](https://github.com/Agora-Build/Atem/tree/685e213e709a158541b4cca6f03d05379c71d28f).
-The r9 integration follows signed-off contract `c685aba` in PR #80. These
-are different milestones: existing r8 agent capture works independently of
-the unfinished r9 admission/client integration.
+The October 2026 review captured host status behavior before the r9 client
+shipped. Current clients read these events inside the authenticated channel.
+See the [r9 client lifecycle](r9-client.md).
 
 ## 1. The design in one picture
 
@@ -188,7 +188,7 @@ explanations are available through chat status/capability notices instead.
 | `GET /api/v1/approvals` | Exact pending requests and whether this verified client can answer. |
 | `POST /api/v1/receipts/query` | The latest authenticated outcome for one durable request identity. |
 
-This optional loopback API uses the running Mac's verified r8 session and a
+This optional loopback API uses the running Mac's authenticated r9 session and a
 protected local bearer token. It currently supports polling, not a shipped
 SSE event stream. It depends on that Mac being online. Its address/token must
 not become the phone/bot credential or be exposed as a public relay API.
@@ -264,5 +264,5 @@ nested agents, format changes, process exit/adoption and reconnect ordering.
 - [Shared status state machine](https://github.com/Agora-Build/Atem/blob/685e213e709a158541b4cca6f03d05379c71d28f/src/chat/session.rs#L745)
 - [Worker polling and activity publication](https://github.com/Agora-Build/Atem/blob/685e213e709a158541b4cca6f03d05379c71d28f/src/runtime/worker.rs#L1275)
 - [Host registry synchronization](https://github.com/Agora-Build/Atem/blob/685e213e709a158541b4cca6f03d05379c71d28f/src/runtime/host_bridge.rs#L1439)
-- [Session contract and authoritative r8 appendix](https://github.com/Agora-Build/Atem/blob/685e213e709a158541b4cca6f03d05379c71d28f/designs/protocol/atem-session-v1.md)
+- [Historical session operation appendix](https://github.com/Agora-Build/Atem/blob/685e213e709a158541b4cca6f03d05379c71d28f/designs/protocol/atem-session-v1.md)
 - [r9 signed-off contract](https://github.com/Agora-Build/Atem/blob/c685abab92535b167f5f2658c814f0f72541d9a1/designs/protocol/atem-session-v1.md)

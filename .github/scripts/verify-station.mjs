@@ -147,9 +147,13 @@ export async function verifyAgentChat({ origin, fetchImpl = fetch, log = console
       throw new Error(`Agent chat ${path} is missing privacy or MIME protection headers`);
     }
     if (path === '/agent/') {
-      const directives = new Set((response.headers.get('content-security-policy') ?? '').split(';').map(value => value.trim()));
-      for (const directive of ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'"]) {
-        if (!directives.has(directive)) throw new Error(`Agent chat is missing CSP directive ${directive}`);
+      const directives = (response.headers.get('content-security-policy') ?? '').split(';').map(value => value.trim());
+      for (const directive of ["default-src 'none'", "script-src 'self'", "connect-src 'none'", "frame-ancestors 'none'"]) {
+        const name = directive.split(' ')[0];
+        // The browser honors the first occurrence of each directive.
+        if (directives.find(value => value.split(/\s+/)[0].toLowerCase() === name) !== directive) {
+          throw new Error(`Agent chat is missing CSP directive ${directive}`);
+        }
       }
     }
     if (!(await response.text()).includes(marker)) throw new Error(`Agent chat ${path} did not return its expected asset`);

@@ -1,5 +1,7 @@
 # Agent browser app
 
+Historical design for the retired browser companion. The served Agent page is a local preview. See the [current user guide](../docs/agent-chat.md).
+
 ## Product
 
 The webapp serves this UI and its assets in production. This implementation

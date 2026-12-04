@@ -11,8 +11,7 @@ Then open: http://localhost:8080
 
 The webapp serves [Stoa](../docs/stoa.md) at `/stoa/` and
 [Agent](../docs/agent-chat.md) at `/agent/`.
-`/agent/?preview=1` reviews the UI without connecting to an agent. Live prompts
-require the companion Astation bridge and an Atem host with `chat-v1` support.
+`/agent/?preview=1` reviews the UI without connecting to an agent. For live prompts, choose **Open Terminal** in Astation.
 See [webapp structure](README.md) for the two apps and reusable RTC implementation.
 
 Run the browser-independent checks and the actual nginx image checks with:
@@ -21,7 +20,7 @@ Run the browser-independent checks and the actual nginx image checks with:
 node tests/codec.test.mjs
 node tests/nginx.test.js
 node --test tests/agent-chat.test.mjs tests/agent-markdown.test.mjs tests/screen-share.test.mjs tests/rtc-channel.test.mjs tests/stoa-session.test.mjs
-WEBAPP_TEST_ORIGIN=http://localhost:8080 node --test tests/hosting.test.mjs
+CHROME_BIN=google-chrome WEBAPP_TEST_ORIGIN=http://localhost:8080 node --test tests/hosting.test.mjs
 ```
 
 CI builds the webapp image and runs the hosting checks with an unavailable relay

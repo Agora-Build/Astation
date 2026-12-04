@@ -1,11 +1,15 @@
 # Astation r9 client
 
-Astation requires revision 9 inside an authenticated `atem-ch1` channel.
-The native shared library is pinned to Atem
-`1493ca6a5d704484bff7b30b09222cf20658fdcd`; the relay consumes its reviewed
-wire-compatible `eaaadc23477d12f1e2a0caa56ccafb1dd45be571` library.
-The plaintext session handshake, old fixture runner and unused browser
-protocol replica are removed. No r8 transport or fallback remains.
+Remote sessions on direct, LAN and relay connections require a pinned device
+list and an authenticated `atem-ch1` channel. The encrypted hello and welcome
+negotiate revision 9. Session, chat and terminal operations retain their
+existing formats inside that channel. Pairing and device verification use
+the outer connection so an already paired host can acquire its first pin.
+See the [Atem session contract](https://github.com/Agora-Build/Atem/blob/b7eb1beaa9d31eed70b63506d45caabc3e6db81f/designs/protocol/atem-session-v1.md)
+and the [operator migration steps](../../docs/remote-terminal.md#start-a-session).
+
+The [Apple SDK](../../Config/atem-client-apple.json), [Android SDK](../../Config/atem-client-android.json)
+and [Station crate](../../relay-server/Cargo.toml) specify the exact source revision used by each build.
 
 ## Admission and trust
 

@@ -1,5 +1,9 @@
 # Atem host handoff: atem-session r6 on `feat/runtime`, r7 approvals on `feat/approvals`
 
+Historical October 2026 snapshot. Current remote sessions and approvals use
+an authenticated r9 channel. See the [Astation client lifecycle](r9-client.md)
+and the [merged Atem session contract](https://github.com/Agora-Build/Atem/blob/b7eb1beaa9d31eed70b63506d45caabc3e6db81f/designs/protocol/atem-session-v1.md).
+
 For the Astation team, 2026-10-16. The Atem side of
 [atem-session-v1.md](atem-session-v1.md) (r6, compatibility mode) now runs in
 Atem's real runtime on the `feat/runtime` branch (not merged, not released).

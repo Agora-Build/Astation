@@ -153,7 +153,7 @@ identifies the host and authorizes the client. See the
 
 ```sh
 python3 scripts/setup-terminal-assets.py --verify
-swift test --filter 'AtemSession|RemoteTerminal|AgentInputRouting|BrowserAgentChat'
+swift test --filter 'AtemSession|RemoteTerminal|AgentInputRouting|AgentChatWire'
 ```
 
 Tests cover the serde-compatible wire format, real WebKit rendering and

@@ -172,7 +172,7 @@ authentication, cancellation and lifecycle invariants.
 
 Password-fallback lifecycle tests use injected authentication contexts and do
 not enter a real password. They cover separate policies, retries, stale replies,
-cancellation and comparison gating. See [Agent validation](agent-chat.md#verification)
+cancellation and comparison gating. See [the October 2026 validation record](https://github.com/Agora-Build/Astation/blob/9513fe3/docs/agent-chat.md#verification)
 for combined-build results and local environment limits. With an external display and closed lid, or while
 viewing the Mac remotely, use **Use Mac Password...** on a real request and
 authenticate in Apple's dialog to complete hardware/session acceptance.

@@ -1,35 +1,20 @@
 # Agent control API: Astation and Atem joint proposal
 
-Status: r8 client and protected local API implemented, 2026-10-18.
-The contract and fixtures are pinned to Atem main `4f87bab1289848cb6a0da5707d2e7830eb5c057d`
-([Atem #78](https://github.com/Agora-Build/Atem/pull/78)).
-All four implementation contract edits are confirmed in the
-[r6 review](agent-control-api-atem-r6-review.md). See the
-[r8 client lifecycle](r9-client.md) for the implemented negotiation, ownership,
-receipt, history and security invariants, and the
+The protected local API uses the Mac's authenticated revision 9 channel to
+the selected host. The registry, chat history, approvals and receipts below
+describe operations carried inside that channel. The original October 2026
+proposal introduced those operations and also proposed later interfaces.
+See the [r9 client lifecycle](r9-client.md) for admission and the
 [local API guide](../../docs/local-control-api.md) for callable routes.
-Astation requires revision 8 and does not fall back to r7. Unsupported Atem
-instances are hidden with an instruction to upgrade Atem.
-
-Tracking: [Astation #52](https://github.com/Agora-Build/Astation/issues/52).
-This document also describes later conversation/event interfaces; proposed
-routes are labeled below. The shared session/chat service and polling API
-are implemented. Full conversation UI, SSE replay and offline push delivery
-remain separate milestones. Atem owns its implementation; communication uses
-GitHub [Atem #81](https://github.com/Agora-Build/Atem/issues/81) for handoffs
-and [PR #80](https://github.com/Agora-Build/Atem/pull/80) for r9 design/review,
-without editing or building an Atem checkout. New remote admission follows
-the aligned [remote API plan](remote-agent-api.md); this document describes
-the implemented r8 local API and its application behavior.
 
 ## Required first milestone
 
 | User operation | Ready today | Work needed |
 | --- | --- | --- |
-| Discover launched agents and their capabilities | Registry API with r8 feature negotiation and incompatible-host filtering | Joint provider checks. |
+| Discover launched agents and their capabilities | Registry API with r9 welcome feature negotiation and incompatible-host filtering | Joint provider checks. |
 | Send a prompt to the original running agent | Atem main supports Claude and Codex chat-v1; Astation has the capability-gated submit path | Verify both providers together; respect Codex's first-local-prompt prerequisite. No second provider session. |
-| Read replies and earlier conversation | Shared bounded r8 coordinator; chat/read, chat/history and chat/page polling APIs | Full conversation UI and SSE. |
-| See and answer approvals | Lease-free r8 inbox/answer/revoke APIs, session grants and automatic activity | Joint provider approval lifecycle tests. |
+| Read replies and earlier conversation | Shared bounded chat coordinator; chat/read, chat/history and chat/page polling APIs | Full conversation UI and SSE. |
+| See and answer approvals | Lease-free inbox/answer/revoke APIs, session grants and automatic activity | Joint provider approval lifecycle tests. |
 | Be notified when action is needed or work ends | Native in-app approval notifications | API event subscription plus completion, failure and connection/control notifications; offline delivery is a separate gate. |
 | Interrupt or stop an agent | Controlled submissions and durable receipts | Complete disposable-session live tests; keep interrupt and process stop distinct. |
 | Recover an uncertain request | Scoped receipt query and durable UUID journal | Expose receipt updates in events; recover associated replies where host history still exists. |
@@ -71,8 +56,7 @@ are both built on Atem main; approval availability remains independent of chat.
 REST operations, the planned event stream/full conversation view, approval views and local
 notifications. It maps authenticated host events into a bounded read model;
 it cannot invent an agent response, approval resolution or successful receipt.
-The existing BrowserAgentChat bridge is not a native session chat service:
-managed-session browser access remains gated by section 9.
+The browser Agent page offers an offline preview.
 
 The next [remote API design](remote-agent-api.md) removes the Mac from the
 request path for enrolled native clients and scoped services/bots. Mobile
@@ -104,7 +88,7 @@ Implemented routes are authoritative in the local API guide. The additions here 
 | POST /api/v1/chat/history | Implemented using client_id/full target and exactly one before/next/turn_id/request_id selector; returns page_id, polled with chat/page. |
 | POST /api/v1/chat/close | Release the caller's view. Never interrupt, stop or restart the agent. Share exactly one live host conversation per full target and attachment among native/API readers. |
 | GET /api/v1/approval-rules | List authoritative active session rules with client_id and full target; empty means no active rules. |
-| POST /api/v1/approval-rules/revoke | Accept client_id, full target, rule_id and request_id; use a durable approval_rule_revoke submission. Implemented with r8: current control permission, active rule and exact process/attachment; no held lease or control transfer. |
+| POST /api/v1/approval-rules/revoke | Accept client_id, full target, rule_id and request_id; use a durable approval_rule_revoke submission. Requires current control permission, active rule and exact process/attachment; no held lease or control transfer. |
 | GET /api/v1/events | Server-sent events for session, chat, approval, receipt and connection/control changes, with replay cursors and explicit reset semantics. |
 
 Every chat_id is bound to the full target: account_id, atem_device_id,
@@ -204,7 +188,7 @@ offline delivery requires a push-enabled test device and credentials.
   dispatch. Recheck the current attachment, full target and permission at
   application and at every mutation. Late frames cannot retarget a chat.
 - A read subscription never takes control. Explicit acquire/submit and
-  approval answers follow the r8
+  approval answers follow the
   [chat/approval behavior](chat-send-control.md). Answers and rule revocation
   require control permission but leave the lease unchanged. The current
   local token represents the native Astation principal, not an independently
@@ -230,11 +214,10 @@ offline delivery requires a push-enabled test device and credentials.
   auth, no Origin/CORS and size limits. No token in URLs/logs; no transcript
   persistence in the command journal. Treat text/Markdown as untrusted data.
 - Relay routing and account login are never device identity or control
-  authority. Public remote/browser access stays behind section 9. Current
-  paired-native transport does not promise relay confidentiality or chat
-  E2EE; storage encryption does not establish either.
+  authority. Public remote/browser access stays behind section 9. Native remote sessions authenticate and encrypt
+  session operations end to end over r9.
 
-## Joint agreement status
+## October 2026 agreement on the inner operations
 
 1. Providers and ownership are answered by Atem #74; no Codex adapter build is
    needed from Astation. The r7.2 rules, unavailable flags, prerequisite hint
@@ -255,7 +238,7 @@ offline delivery requires a push-enabled test device and credentials.
    No new operation is emitted or advertised before its implementation and
    fixtures pass on both sides.
 
-## Implementation and acceptance order
+## October 2026 implementation and acceptance order
 
 1. The coordinated r8 client is implemented at the merged contract pin
    `4f87bab1289848cb6a0da5707d2e7830eb5c057d`. All seven shared client
