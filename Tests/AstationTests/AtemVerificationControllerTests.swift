@@ -19,6 +19,7 @@ private final class VerificationHarness {
     var approvalCancellations = 0
     var synchronousApproval: Bool?
     var key: AccountDataKey?
+    var keyLookups = 0
     var deferKeys = false
     var deferPreparation = false
     var deferPublication = false
@@ -60,6 +61,7 @@ private final class VerificationHarness {
 
     lazy var controller = AtemVerificationController(identity: identity, account: { [unowned self] in account },
         key: { [unowned self] _, kid in
+            keyLookups += 1
             guard kid == nil || kid == key?.kid else { throw AtemIdentityError.invalidState }
             return key
         },
@@ -133,6 +135,20 @@ final class AtemVerificationControllerTests: XCTestCase {
         }.first)
         XCTAssertEqual(atemStatementFields(certificate.deviceVerified)[7],
             try h.reveal.remote().transcript(keys: sentKeys.remote()))
+    }
+
+    func testPlainAccountCompletesCeremonyWithoutReadingItsBackedUpKey() throws {
+        let h = VerificationHarness()
+        h.key = AccountDataKey(kid: "0123abcd", key: Data(repeating: 0x99, count: 32))
+        try h.begin()
+        try h.identity.initializeEncryptionOff(account: h.account)
+        try XCTUnwrap(h.approvals.last)(true)
+
+        let certificate = try XCTUnwrap(h.certificates.first)
+        XCTAssertEqual(h.keyLookups, 0)
+        XCTAssertTrue(certificate.grants.isEmpty)
+        XCTAssertEqual(certificate.membership?.entries.count, 2)
+        XCTAssertTrue(try h.identity.isVerified(account: h.account, deviceId: h.route.deviceId))
     }
 
     func testInvalidDeviceGenerationAndDelayedCommitNeverCreateKeys() throws {

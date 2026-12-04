@@ -147,9 +147,11 @@ final class AtemVerificationController {
                                 _ = try keys.remote().membershipEntries(log: log, managerID: AstationIdentity.shared.id,
                                     commit: attempt.commit, reveal: capturedReveal)
                                 let state = try self.identity.state(account: attempt.commit.context.accountID)
+                                // Recovery can retain a data key while account encryption is off.
+                                let key = state?.mode == "off" ? nil : try self.key(attempt.commit.context.accountID, state?.kid)
                                 var certificate = try self.identity.completeVerification(account: attempt.commit.context.accountID,
                                     deviceId: route.deviceId, reveal: reveal, transcript: capturedReveal.transcript(keys: keys.remote()),
-                                    expectedSigningKey: keys.signPub, key: self.key(attempt.commit.context.accountID, state?.kid))
+                                    expectedSigningKey: keys.signPub, key: key)
                                 certificate.membership = try AtemVerifiedMembership(entries: entries)
                                 self.attempts.removeValue(forKey: route)
                                 self.send(.deviceVerified(certificate), route)
