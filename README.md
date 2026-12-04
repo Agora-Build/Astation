@@ -266,14 +266,12 @@ It starts in viewing mode; **Take Control** enables typing, control keys,
 multiline paste and resizing. **Release** returns local ownership. Closing the
 window keeps the agent running; **Stop Agent** asks before ending its process.
 
-This development branch requires the Atem session-v1 r6.2 host protocol (Atem PR #69),
-in addition to terminal rendering. Launch the original CLI with
+Remote Terminal requires an r9-capable Atem host with a pinned device list
+and shared-terminal support. Launch the original CLI with
 `atem agent launch claude` or `atem agent launch codex`, pair and verify once,
 then select its exact session. A shared lease governs typing, resize, voice,
 prompt submission, interrupt and stop. Reconnect returns to viewing mode,
-queries durable receipts and never resends uncertain input. See the
-[integration handoff](designs/protocol/atem-implementation-handoff.md) for host
-requirements and current validation limits.
+queries durable receipts and never resends uncertain input.
 
 See [remote terminal control](docs/remote-terminal.md) for setup, ownership,
 clipboard, limitations and validation.

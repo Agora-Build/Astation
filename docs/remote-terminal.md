@@ -6,17 +6,14 @@ conversation and unfinished input.
 
 ## Start a session
 
-The paired-host interface requires an Atem host implementing
-[atem-session revision 8](../designs/protocol/atem-session-v1.md), in addition to
-shared-terminal rendering. Unsupported hosts are excluded from remote selection
-and must be upgraded. Pairing support alone does not imply session-protocol
-support. Independent r9 admission remains disabled until the
-[remote API integration gates](../designs/protocol/remote-agent-api.md) pass. See the
-[integration status](../designs/protocol/atem-implementation-handoff.md).
+Remote Terminal requires an Atem host with r9, a pinned device list, and
+shared-terminal support. Run `atem --version` and `atem status` on the host to
+check the runtime's protocol and device list. If a verified host has no pinned
+list, run `atem pair verify` on that host. Compare the safety codes, confirm on
+the host, and approve on the paired Mac. If the session does not reconnect,
+select the host in **Connections** and click **Retry Session Connection**.
 
-Use the same host binary for pairing and launch; see the
-[pinned host handoff](../designs/protocol/atem-host-handoff.md) for build and
-run instructions. On the serving machine:
+Launch the agent on the serving machine with the same Atem binary.
 
 ```sh
 atem agent launch claude
@@ -137,11 +134,9 @@ active conversations while arranging host updates with the Atem owner.
 The first protocol shares canonical visible-screen ANSI updates, preserving
 colors, cursor and supported terminal modes. It provides no remote scrollback
 or complete conversation history. The zero-scrollback renderer avoids presenting
-incidental repaint scrolls as a transcript. Claude advertises `chat-v1`, which
-allows durable prompt submissions; Codex currently accepts terminal input only.
-Astation disables the prompt field for terminal-only sessions. Browser access
-is disabled pending secure section 9 companion grants, regardless of whether
-hello has started. There is no older browser bridge fallback.
+incidental repaint scrolls as a transcript. The capabilities the host advertises
+for each session determine whether Astation enables the prompt field. The
+historical `/agent/` browser page provides an offline chat preview.
 
 xterm 6.0.0, addon-fit 0.11.0 and Atem's matching Unicode-width provider are
 bundled locally. The viewer loads no CDN, permits no external navigation and
@@ -149,10 +144,10 @@ passes agent output as bytes rather than HTML. Copy/paste require user actions;
 agent terminal output cannot request the native clipboard. Terminal input/output
 is redacted from network debug logs and is not saved by this feature.
 
-Transport uses the existing authenticated LAN/relay connection. Storage E2EE
-does not make the terminal stream end-to-end encrypted. The relay routes
-selected-host envelopes; endpoint pairing remains authoritative for device
-identity and access.
+Terminal input and output travel inside the authenticated, end-to-end
+encrypted r9 channel on both LAN and relay connections. The signed device list
+identifies the host and authorizes the client. See the
+[r9 client protocol](../designs/protocol/r9-client.md).
 
 ## Verification
 
