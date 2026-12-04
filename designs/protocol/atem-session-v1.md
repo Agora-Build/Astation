@@ -1,5 +1,9 @@
 # atem-session v1: sessions, control leases, receipts and approvals (r7.1: r7 plus hello replacement — for review)
 
+Historical October 2026 snapshot. Current remote sessions and approvals use
+an authenticated r9 channel. See the [Astation client lifecycle](r9-client.md)
+and the [merged Atem session contract](https://github.com/Agora-Build/Atem/blob/b7eb1beaa9d31eed70b63506d45caabc3e6db81f/designs/protocol/atem-session-v1.md).
+
 Status: r7.1 (2026-10-17) lets a second `hello` on a welcomed attachment
 replace it instead of refusing it `unauthorized` (§3, compatibility mode):
 after a client reset (e.g. the Mac slept) the client says `hello` again on

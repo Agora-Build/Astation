@@ -2,16 +2,10 @@
 
 Date: 2026-10-18
 
-Status: product decisions and all six initial defaults approved by the user on
-2026-10-15. The consolidated CLI workflow below is also approved. Astation's
-session client shipped in PR #50; the current approval/API work is consolidated
-in PR #56. The r8 contract and client are implemented and verified with
-shared scenarios and provisioned tests. Joint live provider mutation
-acceptance remains separate. All Atem
-implementation belongs to the Atem agent; see the handoff in section 10. The
-shared wire protocol status is in section 12; required engineering
-changes and security gates remain explicit. Product approval is not protocol
-security signoff or evidence that all features have shipped.
+This October 2026 design records the original product decisions and protocol
+snapshots. Current Astation remote sessions require the authenticated r9
+channel and a pinned device list. See the [Astation client lifecycle](protocol/r9-client.md)
+and the [merged Atem session contract](https://github.com/Agora-Build/Atem/blob/b7eb1beaa9d31eed70b63506d45caabc3e6db81f/designs/protocol/atem-session-v1.md).
 
 ## 1. Product decisions
 
@@ -437,13 +431,12 @@ side. Preserve existing identities and keys during migration; expanding old
 pairwise trust requires explicit validation and approval. Unsupported clients
 must fail clearly rather than downgrade security.
 
-### Current build status
+### October 2026 build status
 
 The implemented r8 host in [Atem #78](https://github.com/Agora-Build/Atem/pull/78)
 is confirmed at `4f87bab1289848cb6a0da5707d2e7830eb5c057d`; see the
 [four contract decisions and review evidence](protocol/agent-control-api-atem-r6-review.md).
-The merged contract and fixture hashes are verified. Astation requires r8,
-implements the [r8 client lifecycle](protocol/r9-client.md), and hides
+That build verified the contract and fixture hashes, required r8 and hid
 incompatible Atem instances with an upgrade instruction. The protected local
 API supports Send/takeover, approvals and bounded history polling. Joint live
 provider tests remain separate, as recorded in the
@@ -500,16 +493,11 @@ host/security work are distinguished in the implementation evidence linked above
 
 ## 12. Shared wire protocol: atem-session v1
 
-Status: r8 is implemented in Atem #78, pin
-`4f87bab1289848cb6a0da5707d2e7830eb5c057d`. The
-[upstream contract](https://github.com/Agora-Build/Atem/blob/4f87bab1289848cb6a0da5707d2e7830eb5c057d/designs/protocol/atem-session-v1.md)
-and [fixture schema](https://github.com/Agora-Build/Atem/blob/4f87bab1289848cb6a0da5707d2e7830eb5c057d/designs/protocol/fixtures/schema.md)
-are the current host contract; the r8 appendix overrides the older sections.
-The [implementation handoff review](protocol/agent-control-api-atem-r6-review.md)
-confirms the four edits after design sign-off. Astation sends revision 8
-and enables only known advertised features. Earlier checked-in protocol
-snapshots and examples describe protocol history; there is no fallback for
-an older peer.
+The examples below record the historical r8 operation format. Current clients
+carry session, chat and terminal operations inside an authenticated r9 channel.
+The [session contract](https://github.com/Agora-Build/Atem/blob/b7eb1beaa9d31eed70b63506d45caabc3e6db81f/designs/protocol/atem-session-v1.md)
+defines admission and the [fixture schema](https://github.com/Agora-Build/Atem/blob/main/designs/protocol/fixtures/schema.md)
+identifies the scope of the shared vectors.
 
 Removed or undecodable operations receive session `unsupported_version`,
 possibly without `re`; valid refused terminal/chat requests receive their own

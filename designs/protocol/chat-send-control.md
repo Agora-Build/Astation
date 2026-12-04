@@ -48,10 +48,8 @@ API callers must explicitly authorize takeover rather than gaining it by default
 - Lease renewal and release have an explicit native/API owner. A chat read
   subscription or abandoned API caller must not retain control indefinitely.
 
-The operation shape and fixtures are implemented in the shared r8
-session service. See [r8 client lifecycle](r9-client.md) and the
-[local API guide](../../docs/local-control-api.md). Astation requires r8;
-there is no r7 fallback.
+These operations run inside the authenticated r9 session channel. See the
+[r9 client lifecycle](r9-client.md) and [local API guide](../../docs/local-control-api.md).
 
 ## Required shared tests
 
@@ -76,7 +74,7 @@ on Atem; Astation must not add its own command matcher or grant an unoffered
 rule. Pending-approval races must resolve atomically on the host with durable,
 idempotent decisions and catch-up that closes stale cards everywhere.
 
-The host and client now implement these operations at contract pin
+The original operation contract was implemented at Atem commit
 `4f87bab1289848cb6a0da5707d2e7830eb5c057d`. Native Send offers one confirmation for
 Take over and send, bound to the authenticated controller and epoch. API
 callers explicitly pass that same expected_controller. Answers and rule

@@ -204,7 +204,7 @@ function chatAsset(path) {
     'content-type': `${mime}; charset=utf-8`,
     'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': "default-src 'none'; script-src 'self'; frame-ancestors 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self'; connect-src 'none'; frame-ancestors 'none'",
   } });
 }
 
@@ -236,6 +236,7 @@ test('production verification requires the chat webapp privacy headers, CSP and 
     response => response.headers.delete('cache-control'),
     response => response.headers.delete('referrer-policy'),
     response => response.headers.delete('x-content-type-options'),
+    response => response.headers.set('content-security-policy', "connect-src 'self'; " + response.headers.get('content-security-policy')),
     response => response.headers.set('content-security-policy', "default-src *; script-src 'unsafe-inline'"),
   ]) {
     await assert.rejects(verifyAgentChat({ origin: 'https://station.test', log: () => {}, fetchImpl: async url => {

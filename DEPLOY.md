@@ -272,13 +272,10 @@ the public origin. It rejects 404s, the RTC app's HTML fallback, incorrect modul
 MIME types and missing privacy/security headers. This runs after the webapp
 deployment; intermediate relay health waits remain unchanged.
 
-`/agent/?preview=1` is a labeled sample for reviewing the layout. Real sessions
-start from a companion Astation build's **Open in Browser** action, using an
-ephemeral authorization in the URL fragment and the existing `/ws` transport.
-The companion macOS bridge is currently on `feat/remote-terminal`; Atem must
-implement structured `chat-v1` events before live chat is usable. A working
-preview does not validate prompt execution or provider replies. See
-[the host contract](designs/agent-chat.md) and [the user guide](docs/agent-chat.md).
+The Agent page serves a local sample conversation at `/agent/?preview=1`.
+Its content security policy uses `connect-src 'none'`. An old companion link
+directs the user to **Connections** and **Open Terminal** in Astation. See the
+[Agent user guide](docs/agent-chat.md).
 
 Metrics: each relay serves Prometheus text at `GET :3000/metrics`. The
 endpoint is unauthenticated and relies on network isolation: the webapp nginx

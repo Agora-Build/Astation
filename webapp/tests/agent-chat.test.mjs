@@ -1,101 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   Conversation,
   activity,
   safeLink,
-  importSessionKey,
-  signedFrame,
-  verifiedBody,
-  base64,
-  encodeFields,
   validPrompt,
   messageText,
   timestamp,
 } from "../agent/chat-core.mjs";
-
-const secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-const session = "test-session";
-const nonce = "test-nonce";
-const body = "eyJvcCI6Im9wZW4ifQ==";
-const responseMAC = "xrk7NVzgDUxvcJ45X+FWsW2Rjg7xDY4xFq3v37xTNWY=";
-
-test("browser request and response MACs match independent Swift/Python vectors", async () => {
-  const key = await importSessionKey(secret, webcrypto);
-  const request = await signedFrame(
-    key,
-    session,
-    nonce,
-    1,
-    { op: "open" },
-    webcrypto,
-  );
-  assert.deepEqual(request, {
-    type: "browserChat",
-    data: {
-      sessionId: session,
-      nonce,
-      sequence: 1,
-      body,
-      mac: "TNBvyVK7GHmiZIA5L3gZe9NzZyELeIyGC3hlntDA56Y=",
-    },
-  });
-  const response = { ...request.data, mac: responseMAC };
-  assert.deepEqual(
-    await verifiedBody(key, response, session, nonce, 0, webcrypto),
-    { op: "open" },
-  );
-  assert.equal(
-    await verifiedBody(key, request.data, session, nonce, 0, webcrypto),
-    null,
-    "request is not a response",
-  );
-  for (const change of [
-    { body: base64(new TextEncoder().encode('{"op":"submit"}')) },
-    { nonce: "wrong" },
-    { sessionId: "wrong" },
-    { sequence: 2 },
-    { mac: "!!!!" },
-  ]) {
-    assert.equal(
-      await verifiedBody(
-        key,
-        { ...response, ...change },
-        session,
-        nonce,
-        0,
-        webcrypto,
-      ),
-      null,
-    );
-  }
-  assert.equal(
-    await verifiedBody(key, response, session, nonce, 1, webcrypto),
-    null,
-    "reject replay",
-  );
-  assert.equal(
-    await verifiedBody(
-      key,
-      { ...response, sequence: Number.MAX_SAFE_INTEGER + 1 },
-      session,
-      nonce,
-      0,
-      webcrypto,
-    ),
-    null,
-  );
-  await assert.rejects(importSessionKey("bad", webcrypto));
-});
-
-test("length framing counts UTF-8 bytes, including non-ASCII input", () => {
-  assert.deepEqual(
-    [...encodeFields(["a", "\u00e9"])],
-    [0, 0, 0, 1, 97, 0, 0, 0, 2, 195, 169],
-  );
-});
 
 const fixture = JSON.parse(
   readFileSync(

@@ -10,7 +10,8 @@ const parser = new globalThis.commonmark.Parser();
 const $ = (id) => document.getElementById(id);
 const conversation = new Conversation();
 const preview = new URLSearchParams(location.search).get("preview") === "1";
-let transport;
+// Old companion links carried a key in the fragment. Discard it on arrival.
+if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 let followLatest = true;
 let renderScheduled = false;
 let previewSequence = 0;
@@ -216,11 +217,6 @@ function render() {
     position++;
   }
   for (const old of existing.values()) old.remove();
-  $("earlier-messages").hidden =
-    !conversation.oldestMessageId || !context.canReopen;
-  $("earlier-messages").disabled = conversation.opening;
-  $("reopen-chat").hidden =
-    !context.canReopen || (!conversation.closed && context.enabled);
   // Keep a draft editable while the agent works; only submission requires Ready.
   $("prompt").disabled = !context.supported || !context.connected;
   $("send").disabled = !conversation.canSend || !$("prompt").value.trim();
@@ -300,6 +296,39 @@ function previewEvent(op, data = {}) {
   });
 }
 
+function addPreviewTurn(requestId, text, reply) {
+  const turnId = `turn-${requestId}`;
+  previewEvent("accepted", { requestId });
+  previewEvent("message", {
+    messageId: `user-${requestId}`,
+    role: "user",
+    origin: "remote",
+    turnId,
+    requestId,
+    createdAt: Date.now(),
+    parts: [{ id: "prompt", kind: "text", markdown: text }],
+  });
+  previewEvent("message", {
+    messageId: `reply-${requestId}`,
+    role: "assistant",
+    turnId,
+    requestId,
+    createdAt: Date.now(),
+    parts: [{ id: "text", kind: "text", markdown: reply }],
+  });
+  previewEvent("delta", {
+    messageId: `reply-${requestId}`,
+    part: {
+      id: "tool",
+      kind: "tool",
+      name: "Read",
+      summary: "webapp/agent/chat.mjs",
+    },
+  });
+  previewEvent("complete", { turnId, requestId, outcome: "done" });
+  previewEvent("status", { state: "ready", since: Date.now() });
+}
+
 function startPreview() {
   $("mode-banner").hidden = false;
   $("mode-banner").textContent =
@@ -328,57 +357,11 @@ function startPreview() {
     id,
     "Can you make the agent workspace feel more like a conversation? Keep the terminal one click away.",
   );
-  const message = (requestId, text, reply) => {
-    const turnId = `turn-${requestId}`;
-    previewEvent("accepted", { requestId });
-    previewEvent("message", {
-      messageId: `user-${requestId}`,
-      role: "user",
-      origin: "remote",
-      turnId,
-      requestId,
-      createdAt: Date.now(),
-      parts: [{ id: "prompt", kind: "text", markdown: text }],
-    });
-    previewEvent("message", {
-      messageId: `reply-${requestId}`,
-      role: "assistant",
-      turnId,
-      requestId,
-      createdAt: Date.now(),
-      parts: [{ id: "text", kind: "text", markdown: reply }],
-    });
-    previewEvent("delta", {
-      messageId: `reply-${requestId}`,
-      part: {
-        id: "tool",
-        kind: "tool",
-        name: "Read",
-        summary: "webapp/agent/chat.mjs",
-      },
-    });
-    previewEvent("complete", { turnId, requestId, outcome: "done" });
-    previewEvent("status", { state: "ready", since: Date.now() });
-  };
-  message(
+  addPreviewTurn(
     id,
     messageText(conversation.messages[0]),
     'Here is a first pass at a quieter workspace.\n\n### A familiar place to build\n- Prompts sit on the right; agent replies arrive on the left.\n- **Code stays readable**, with syntax colors and a copy button.\n- Activity follows explicit agent events.\n\n```typescript\nconst conversation = {\n  agent: "Claude Code",\n  status: "ready"\n};\n```\n\n[View Astation on GitHub](https://github.com/Agora-Build/Astation).',
   );
-  transport = async (body) => {
-    if (body.op !== "submit") return;
-    previewEvent("status", { state: "working", since: Date.now() });
-    previewTimer = setTimeout(
-      () =>
-        message(
-          body.requestId,
-          body.text,
-          "This is a **preview reply**. Nothing was sent to a real agent.\n\nYour message was:\n> " +
-            body.text.replace(/\n/g, "\n> "),
-        ),
-      650,
-    );
-  };
   $("session-description").textContent =
     "This interactive preview uses sample data. Nothing is delivered to a real agent.";
 }
@@ -392,18 +375,12 @@ function showPreviewLink() {
   $("mode-banner").append(link);
 }
 
-function fail(error) {
-  conversation.disconnect(
-    error.message || "The connection could not be established.",
-  );
-  scheduleRender();
-}
-
-$("composer").addEventListener("submit", async (event) => {
+$("composer").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (!preview) return;
   const text = $("prompt").value;
   const requestId = crypto.randomUUID();
-  if (!transport || !conversation.addPrompt(requestId, text)) {
+  if (!conversation.addPrompt(requestId, text)) {
     scheduleRender();
     return;
   }
@@ -411,12 +388,12 @@ $("composer").addEventListener("submit", async (event) => {
   $("prompt").style.height = "";
   followLatest = true;
   scheduleRender();
-  try {
-    await transport({ op: "submit", requestId, text });
-  } catch (error) {
-    conversation.updateDelivery(requestId, "unknown");
-    fail(error);
-  }
+  previewEvent("status", { state: "working", since: Date.now() });
+  previewTimer = setTimeout(() => {
+    const reply = "This is a **preview reply**. Nothing was sent to a real agent.\n\nYour message was:\n> " +
+      text.replace(/\n/g, "\n> ");
+    addPreviewTurn(requestId, text, reply);
+  }, 650);
 });
 $("prompt").addEventListener("input", () => {
   $("prompt").style.height = "auto";
@@ -478,15 +455,6 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") sidebar(false);
 });
 window.addEventListener("pagehide", () => clearTimeout(previewTimer));
-$("earlier-messages").addEventListener("click", () => {
-  const before = conversation.oldestMessageId;
-  if (!before || !transport) return;
-  followLatest = false;
-  transport({ op: "history", before }).catch(fail);
-});
-$("reopen-chat").addEventListener("click", () =>
-  transport?.({ op: "reopen" }).catch(fail),
-);
 setInterval(() => {
   renderActivity();
   $("send").disabled = !conversation.canSend || !$("prompt").value.trim();

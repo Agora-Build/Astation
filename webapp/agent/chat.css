@@ -1013,22 +1013,3 @@ dialog .detail-fine {
   color: #767a76;
   font-size: 11px;
 }
-.history-button {
-  display: block;
-  margin: 12px auto;
-  padding: 8px 16px;
-  border: 1px solid #d9dfd8;
-  border-radius: 999px;
-  background: #f9faf7;
-  color: #426153;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.history-button:hover {
-  background: #edf2eb;
-}
-.history-button:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
