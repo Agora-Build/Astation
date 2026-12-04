@@ -19,8 +19,14 @@ machine; Touch ID or Mac-password approval remains on the home Astation Mac.
 
 ## Supported Pairing Lifecycle
 
-`atem pair verify` retries an incomplete verification. An already verified host
-gets `Already verified`; the product has no in-place re-verification command.
+`atem pair verify` retries an incomplete verification. A verified host with a
+pinned device list gets `Already verified`. On an older verified pairing with
+no device-list files, the same command offers to pin a list using the existing
+device keys. Run `atem status` on the host first. If it asks you to unlock the
+keys, run `atem cred unlock`. Review the session-disconnection notice, then
+compare the new safety code and confirm on both the host and the paired Mac.
+See [Atem's migration behavior](https://github.com/Agora-Build/Atem/pull/205).
+
 To replace a host's key, the supported flow is `atem unpair`, then `atem pair`.
 Unpairing removes the pinned device list and drops the old pairing's link before
 the new ceremony. The configured Atem ID stays the same, and the next signed
