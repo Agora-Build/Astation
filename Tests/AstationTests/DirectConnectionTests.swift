@@ -475,6 +475,48 @@ final class DirectConnectionTests: XCTestCase {
         _ = socket.close()
     }
 
+    func testAuthenticatedDirectSocketRefusesLegacyMarkAndNeverSendsRawAgentFrames() throws {
+        let fixture = try DirectServerFixture(host: "127.0.0.1")
+        defer { fixture.shutdown() }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { try? group.syncShutdownGracefully() }
+        let auth = loopbackAuthMessage(fixture: fixture, atemId: "r9-only-test")
+        var clientID = ""
+        let (_, socket) = try connect(host: "127.0.0.1", fixture: fixture, group: group, authMessage: { fields in
+            clientID = fields["clientId"] ?? ""
+            return auth(fields)
+        }).wait()
+        defer { _ = socket.close() }
+        let refused = expectation(description: "Received the fixed version refusal")
+        let sent = expectation(description: "Link management still works after discarded writes")
+        try socket.eventLoop.submit {
+            socket.onText { _, text in
+                guard let message = try? AstationMessage.decodePacket(Data(text.utf8)) else {
+                    return XCTFail("Unexpected frame on the authenticated socket")
+                }
+                switch message {
+                case .session(let reply):
+                    XCTAssertEqual(reply.op, "error")
+                    XCTAssertEqual(reply.code, "unsupported_version")
+                    XCTAssertNil(reply.detail)
+                    refused.fulfill()
+                case .pong:
+                    sent.fulfill()
+                default:
+                    XCTFail("Unexpected application message on the outer socket")
+                }
+            }
+        }.wait()
+        let mark = AstationMessage.markTaskNotify(taskId: "old", status: "pending", description: "old mark")
+        socket.send(String(decoding: try JSONEncoder().encode(mark), as: UTF8.self))
+        wait(for: [refused], timeout: 3)
+        fixture.server.sendMessageToClient(.terminal(.list), clientId: clientID)
+        fixture.server.sendMessageToClient(.markTaskAssignment(taskId: "old", receivedAtMs: 1), clientId: clientID)
+        fixture.server.broadcastMessage(.agentListRequest)
+        fixture.server.sendMessageToClient(.pong(timestamp: Date()), clientId: clientID)
+        wait(for: [sent], timeout: 3)
+    }
+
     func testRevokedDirectPairingRejectsTerminalTrafficInBothDirections() throws {
         for outbound in [false, true] {
             let fixture = try DirectServerFixture(host: "127.0.0.1")

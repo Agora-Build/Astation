@@ -1,5 +1,6 @@
 import CryptoKit
 import AppKit
+import enum AtemClient.AtemError
 import class AtemClient.MembershipLog
 import AstationRemote
 import XCTest
@@ -569,19 +570,9 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertFalse(routes.contains(current.route))
     }
 
-    func testBrowserAccessIsBlockedBeforeHelloAndAfterReconnect() async throws {
-        let f = try TerminalHubFixture()
-        try await f.start(); try await f.authenticate()
-        let agent = try JSONDecoder().decode(AtemAgentInfo.self, from: Data(
-            #"{"id":"agent","name":"Claude","kind":"ClaudeCode","capabilities":["chat-v1"]}"#.utf8))
-        for _ in 0..<2 {
-            XCTAssertThrowsError(try f.hub.openAgentInBrowser(clientId: f.clientId, agent: agent)) {
-                XCTAssertTrue($0.localizedDescription.contains("secure companion"))
-            }
-            f.generation = UUID().uuidString
-            try await f.authenticate()
-        }
-        XCTAssertFalse(f.socket.sent.contains { ($0["payload"] as? [String: Any])?["type"] as? String == "agentChat" })
+    func testRetiredBrowserFramesAreOutsideTheNativeProtocol() {
+        let frame = Data(#"{"type":"browserChat","data":{"sessionId":"sample","nonce":"sample","sequence":1,"body":"sample","mac":"sample"}}"#.utf8)
+        XCTAssertThrowsError(try AstationMessage.decodePacket(frame))
     }
 
     func testVerificationRevocationFencesDelayedFramesAndReconnectedSessionTokens() async throws {
@@ -618,11 +609,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         await f.drain()
         XCTAssertFalse(delivered)
         XCTAssertEqual(f.socket.sent.count, before)
-        let agent = try JSONDecoder().decode(AtemAgentInfo.self, from: Data(
-            #"{"id":"agent","name":"Claude","kind":"ClaudeCode","capabilities":["chat-v1"]}"#.utf8))
-        XCTAssertThrowsError(try f.hub.openAgentInBrowser(clientId: f.clientId, agent: agent)) {
-            XCTAssertEqual($0 as? RemoteAccessBlockReason, .verificationRequired)
-        }
     }
 
     func testUnreadableVerifiedIdentityImmediatelyBlocksExistingRemoteRoute() async throws {
@@ -666,6 +652,33 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertNil(client.welcome)
     }
 
+    func testAuthenticatedRelayUnicastSendsOnlyTheFixedVersionRefusalOutsideR9() async throws {
+        let f = try TerminalHubFixture()
+        try await f.start(); try await f.authenticate()
+        let before = f.socket.sent.count
+        let send = try XCTUnwrap(f.hub.sendHandler)
+        send(.session(AtemSessionMessage(op: "hello")), f.clientId)
+        send(.agentChat(AgentChatWire(op: "open", conversationId: "conversation", agentId: "agent")), f.clientId)
+        send(.markTaskAssignment(taskId: "old-mark", receivedAtMs: 1), f.clientId)
+        XCTAssertEqual(f.socket.sent.count, before)
+
+        var failure = AtemSessionMessage(op: "error")
+        failure.code = "unsupported_version"
+        failure.detail = "private session detail"
+        send(.session(failure), f.clientId)
+        let payload = try XCTUnwrap(f.sessionFrames.last?["data"] as? [String: Any])
+        XCTAssertEqual(payload["code"] as? String, "unsupported_version")
+        XCTAssertNil(payload["detail"])
+        XCTAssertNil(payload["re"])
+    }
+
+    func testStaleTargetExplainsHowToPinALegacyHost() {
+        let error = AtemError.Channel(code: "stale_target", detail: "stale_target")
+        let message = AstationR9Connection.connectionFailureMessage(error)
+        XCTAssertTrue(message.contains("atem status"))
+        XCTAssertTrue(message.contains("atem pair verify"))
+    }
+
     func testMembershipRefreshCapturesAccountStateBeforeReturningToTheCaller() async throws {
         let f = try TerminalHubFixture()
         try await f.start(); try await f.authenticate()
@@ -687,6 +700,7 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertFalse(f.hub.sendCommandToClient("private command", action: "shell", clientId: f.clientId))
         XCTAssertEqual(f.socket.sent.count, before)
         for removed in [AstationMessage.agentListRequest, .voiceCommand(text: "never dispatch", isFinal: true),
+                        .markTaskNotify(taskId: "old", status: "pending", description: "retired mark"),
                         .userCommand(command: "never execute", context: ["action": "shell"])] {
             guard case .session(let response) = f.hub.handleMessage(removed, from: f.clientId, relayConnectionId: f.generation) else {
                 return XCTFail("Removed op needs unsupported_version")

@@ -560,20 +560,6 @@ private struct AgentListPanel: View {
                         ForEach(agents) { agent in
                             AgentRow(
                                 agent: agent,
-                                onOpenInBrowser: {
-                                    guard let clientId else { return }
-                                    do {
-                                        let url = try hubManager.openAgentInBrowser(clientId: clientId, agent: agent)
-                                        if !NSWorkspace.shared.open(url) {
-                                            throw BrowserAgentChat.OpenError.invalidURL
-                                        }
-                                    } catch {
-                                        let alert = NSAlert()
-                                        alert.messageText = "Could not open agent chat"
-                                        alert.informativeText = error.localizedDescription
-                                        alert.runModal()
-                                    }
-                                },
                                 onRemoteControl: {
                                     guard let clientId else { return }
                                     onRemoteControl(clientId, agent)
@@ -608,7 +594,6 @@ private struct AgentListPanel: View {
 
 private struct AgentRow: View {
     let agent: AtemAgentInfo
-    let onOpenInBrowser: () -> Void
     let onRemoteControl: () -> Void
 
     private var statusColor: Color {
@@ -690,11 +675,6 @@ private struct AgentRow: View {
                     Button(action: onRemoteControl) {
                         Label("Open Terminal", systemImage: "terminal")
                     }
-                    Button(action: onOpenInBrowser) {
-                        Label("Open in Browser", systemImage: "arrow.up.right.square")
-                    }
-                    .disabled(true)
-                    .help("Browser access requires the secure companion protocol.")
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)

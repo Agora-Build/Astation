@@ -1,14 +1,9 @@
 # Agent
 
-Browser host access is disabled in draft Astation PR #49. Atem session r6.2
-removes unbound chat, and the secure browser companion requires section 9 and
-shared host leases. **Open in Browser** is disabled before and after native
-hello; reconnect does not restore an older bridge. Use **Open Terminal** for
-current access to the original agent.
-
-The `/agent/` app remains hosted by the webapp. Its preview and offline protocol
-tests are available; the following UI description is historical behavior for
-the future companion implementation, not supported live access to r6.2 hosts.
+For live access, select **Open Terminal** in Astation. The hosted `/agent/` page
+offers a local preview. Old browser links cannot open a host connection.
+The following UI and wire details describe the historical companion and its
+offline conformance fixtures.
 
 Prompts appear on the right and replies on the left. Prompts typed directly in
 the original terminal are labeled **You / Terminal**. Replies support CommonMark,

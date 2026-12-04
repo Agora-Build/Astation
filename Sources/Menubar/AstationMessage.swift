@@ -79,7 +79,6 @@ enum AstationMessage: Codable {
     case terminal(RemoteTerminalMessage)
     case session(AtemSessionMessage)
     case agentChat(AgentChatWire)
-    case browserChat(BrowserChatFrame)
 
     case encryptionMode(accountState: AtemSignedWire)
     case keyRequest(publicKey: String)
@@ -103,8 +102,27 @@ enum AstationMessage: Codable {
 
     var isPrivateAgentTraffic: Bool {
         switch self {
-        case .terminal, .session, .agentChat, .browserChat: return true
+        case .terminal, .session, .agentChat: return true
         default: return false
+        }
+    }
+
+    /// Pairing and link management use the outer socket. Its only session
+    /// reply is the fixed refusal for retired commands.
+    var outerSocketMessage: Self? {
+        switch self {
+        case .session(let message):
+            guard message.op == "error", message.code == "unsupported_version", message.re == nil else { return nil }
+            var refusal = AtemSessionMessage(op: "error")
+            refusal.code = "unsupported_version"
+            return .session(refusal)
+        case .terminal, .agentChat, .userCommand, .commandResponse, .claudeLaunchRequest,
+             .claudeLaunchResponse, .voiceResponse, .agentInput, .voiceCommand,
+             .voiceToggle, .voiceRequest, .agentListRequest, .agentListResponse,
+             .markTaskNotify, .markTaskAssignment, .markTaskResult:
+            return nil
+        default:
+            return self
         }
     }
 
@@ -147,7 +165,7 @@ enum AstationMessage: Codable {
         case agentInput
         case terminal
         case session
-        case agentChat, browserChat
+        case agentChat
         case encryptionMode
         case keyRequest
         case keyGrant
@@ -353,10 +371,6 @@ enum AstationMessage: Codable {
         case .agentChat(let message):
             try container.encode(MessageType.agentChat, forKey: .type)
             try container.encode(message, forKey: .data)
-
-        case .browserChat(let frame):
-            try container.encode(MessageType.browserChat, forKey: .type)
-            try container.encode(frame, forKey: .data)
 
         case .encryptionMode(let accountState):
             try container.encode(MessageType.encryptionMode, forKey: .type)
@@ -669,9 +683,6 @@ enum AstationMessage: Codable {
                 try AtemSessionWire.check(!code.isEmpty && code.utf8.count <= 128)
             }
             self = .agentChat(message)
-
-        case .browserChat:
-            self = .browserChat(try container.decode(BrowserChatFrame.self, forKey: .data))
 
         case .encryptionMode:
             let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)

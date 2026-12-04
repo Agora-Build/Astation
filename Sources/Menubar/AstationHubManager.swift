@@ -36,7 +36,6 @@ class AstationHubManager: ObservableObject {
     @Published var startTime = Date()
     @Published var voiceActive = false
     @Published var videoActive = false
-    @Published var markTasks: [MarkTask] = []
 
     /// Agents reported by each Atem, keyed by clientId.
     @Published var agentsByClientId: [String: [AtemAgentInfo]] = [:]
@@ -804,16 +803,6 @@ class AstationHubManager: ObservableObject {
             }
         })
     private var transportPolicyTimer: Timer?
-    lazy var browserAgentChat = BrowserAgentChat(
-        currentRoute: { [weak self] in self?.browserChatConnection(for: $0) },
-        sendAgent: { [weak self] message, route in
-            guard let self, self.browserChatConnection(for: route.clientId) == route, self.sendHandler != nil else { return false }
-            self.sendMessage(.agentChat(message), to: route.clientId,
-                             expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
-            return true
-        },
-        sendBrowser: { [weak self] frame, route in self?.sendBrowserChatFrame(frame, to: route) }
-    )
 
     init(
         skipProjectLoad: Bool = false,
@@ -1620,7 +1609,9 @@ class AstationHubManager: ObservableObject {
             }
             return nil
             
-        case .userCommand, .agentInput, .voiceCommand, .voiceToggle, .voiceRequest, .agentListRequest:
+        case .userCommand, .commandResponse, .claudeLaunchRequest, .claudeLaunchResponse,
+             .agentInput, .voiceCommand, .voiceToggle, .voiceRequest, .voiceResponse, .agentListRequest,
+             .markTaskNotify, .markTaskAssignment, .markTaskResult:
             var error = AtemSessionMessage(op: "error")
             error.code = "unsupported_version"
             return .session(error)
@@ -1645,26 +1636,12 @@ class AstationHubManager: ObservableObject {
             }
             return nil  // Response sent asynchronously via notification
 
-        case .markTaskNotify(let taskId, let status, let description):
-            Log.info(" Mark task notify: \(taskId) — \(description)")
-            handleMarkTaskNotify(taskId: taskId, status: status, description: description)
-            return nil
-
-        case .markTaskResult(let taskId, let success, let message):
-            Log.info(" Mark task result: \(taskId) success=\(success) — \(message)")
-            handleMarkTaskResult(taskId: taskId, success: success, message: message)
-            return nil
-
         case .agentListResponse:
             // r6.2's authenticated session registry is the only agent list.
             return nil
 
         case .session, .terminal, .agentChat:
             // Agent traffic is accepted exclusively through the authenticated r9 channel.
-            return nil
-
-        case .browserChat:
-            // Browser capabilities are accepted only on the explicit relay bridge.
             return nil
 
         case .credentialProjectListResponse(let report):
@@ -1682,23 +1659,6 @@ class AstationHubManager: ObservableObject {
                     Log.warn("[AstationHub] Rejected credential project report")
                 }
             }
-            return nil
-
-        case .commandResponse(let output, let success, _):
-            Log.info("[AstationHub] Command response from \(clientId.prefix(8))…: success=\(success)")
-            // Post notification so Dev Console can display the response
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(
-                    name: NSNotification.Name("CommandResponseReceived"),
-                    object: nil,
-                    userInfo: ["clientId": clientId, "output": output, "success": success]
-                )
-            }
-            return nil
-
-        case .voiceResponse(let sessionId, let success, let message):
-            Log.info("[AstationHub] Voice response from \(clientId.prefix(8))…: session=\(sessionId) success=\(success)")
-            voiceCodingManager.handleVoiceResponse(sessionId: sessionId, success: success, message: message)
             return nil
 
         case .keyRequest(let publicKey):
@@ -2338,23 +2298,6 @@ class AstationHubManager: ObservableObject {
 
     // MARK: - Remote Agent Control
 
-    func openAgentInBrowser(clientId: String, agent: AtemAgentInfo) throws -> URL {
-        dispatchPrecondition(condition: .onQueue(.main))
-        if let reason = remoteAccessBlockReason(for: clientId) { throw reason }
-        throw BrowserAgentChat.OpenError.sessionProtocolRequired
-    }
-
-    private func sendBrowserChatFrame(_ frame: BrowserChatFrame, to route: RemoteTerminalConnection) {
-        guard identityRelayVerified, let task = identityRelayTask,
-              route.clientId.hasPrefix("relay-browser-"),
-              let data = try? JSONEncoder().encode(AstationMessage.browserChat(frame)),
-              let payload = try? JSONSerialization.jsonObject(with: data),
-              let envelope = try? JSONSerialization.data(withJSONObject: [
-                "atem_id": String(route.clientId.dropFirst(6)), "connection_id": route.connectionId, "payload": payload
-              ]), let text = String(data: envelope, encoding: .utf8) else { return }
-        task.send(.string(text)) { _ in }
-    }
-
     func terminalConnection(for clientId: String, atemId: String? = nil) -> RemoteTerminalConnection? {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !systemIsSleeping else { return nil }
@@ -2767,11 +2710,6 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    private func browserChatConnection(for clientId: String) -> RemoteTerminalConnection? {
-        // No unbound chat fallback, including before the first native hello.
-        nil
-    }
-
     private func captureSessionContext(clientId: String, relayConnectionId: String?) -> AtemSessionContext? {
         if Thread.isMainThread {
             guard let context = sessionContext(for: clientId),
@@ -2808,60 +2746,6 @@ class AstationHubManager: ObservableObject {
         if clientId == nil { remoteInputStatusMessage = RemoteAccessBlockReason.offline.localizedDescription }
         Log.info("[AgentInput] Rejected input without a session control lease")
         return false
-    }
-
-    // MARK: - Mark Task Routing
-
-    private func handleMarkTaskNotify(taskId: String, status: String, description: String) {
-        let task = MarkTask(taskId: taskId, description: description, receivedAt: Date(), status: status)
-        DispatchQueue.main.async {
-            self.markTasks.append(task)
-        }
-        routeMarkTask(taskId: taskId)
-    }
-
-    private func handleMarkTaskResult(taskId: String, success: Bool, message: String) {
-        DispatchQueue.main.async {
-            if let index = self.markTasks.firstIndex(where: { $0.taskId == taskId }) {
-                self.markTasks[index].status = success ? "completed" : "failed"
-                self.markTasks[index].resultMessage = message
-            }
-        }
-        Log.info(" Mark task \(taskId) finished: \(success ? "completed" : "failed") — \(message)")
-    }
-
-    private func routeMarkTask(taskId: String) {
-        guard let clientId = routeToFocusedAtem() else {
-            Log.info(" No Atem connected — mark task \(taskId) stays pending")
-            return
-        }
-
-        // Derive receivedAtMs from the stored MarkTask.receivedAt
-        let receivedAtMs: UInt64
-        if let index = markTasks.firstIndex(where: { $0.taskId == taskId }) {
-            receivedAtMs = UInt64(markTasks[index].receivedAt.timeIntervalSince1970 * 1000)
-        } else {
-            receivedAtMs = UInt64(Date().timeIntervalSince1970 * 1000)
-        }
-
-        let assignment = AstationMessage.markTaskAssignment(taskId: taskId, receivedAtMs: receivedAtMs)
-        sendHandler?(assignment, clientId)
-
-        DispatchQueue.main.async {
-            if let index = self.markTasks.firstIndex(where: { $0.taskId == taskId }) {
-                self.markTasks[index].status = "assigned"
-                self.markTasks[index].assignedTo = clientId
-            }
-        }
-        Log.info(" Mark task \(taskId) assigned to \(clientId)")
-    }
-
-    private func handleUserCommand(_ command: String, context: [String: String]) {
-        // Handle special commands
-        if command.lowercased().contains("claude") || command.lowercased().contains("help") {
-            let contextString = context.isEmpty ? command : "\(command) with context: \(context)"
-            _ = launchClaudeCode(withContext: contextString)
-        }
     }
 
     // MARK: - Local RTC Dev Commands
@@ -3076,6 +2960,7 @@ class AstationHubManager: ObservableObject {
         let localSend = sendHandler
         sendHandler = { [weak self] message, targetId in
             if targetId.hasPrefix("relay-") {
+                guard let message = message.outerSocketMessage else { return }
                 let sendToRelay = { [weak self] in
                     let atemId = String(targetId.dropFirst(6)) // strip "relay-" prefix
                     guard let self,
@@ -3196,12 +3081,6 @@ class AstationHubManager: ObservableObject {
                                     Log.debug("[AstationHub] Ignored message from a replaced identity relay socket")
                                     return
                                 }
-                                if case .browserChat(let frame) = msg {
-                                    guard self.identityRelayVerified else { return }
-                                    self.browserAgentChat.receive(frame, from: RemoteTerminalConnection(
-                                        clientId: relayClientId, connectionId: connectionId))
-                                    return
-                                }
                                 guard !relayClientId.hasPrefix("relay-browser-") else { return }
                                 self.handleIdentityRelayMessage(
                                     msg,
@@ -3268,7 +3147,6 @@ class AstationHubManager: ObservableObject {
             .filter { $0.id.hasPrefix("relay-") }
             .forEach { removeClient(withId: $0.id) }
         identityRelayAuthentication.removeAll()
-        browserAgentChat.invalidateAll()
         terminalConnectionsDidChange?()
         let wasVerified = identityRelayVerified
         identityRelayTask = nil
@@ -3522,7 +3400,6 @@ class AstationHubManager: ObservableObject {
             removeClient(withId: client.id)
         }
         identityRelayAuthentication.removeAll()
-        browserAgentChat.invalidateAll()
         refreshSessionConnections()
         terminalConnectionsDidChange?()
         if !retainForRouting || stationRouteCodec == nil { task?.cancel(with: .goingAway, reason: nil) }
@@ -4177,7 +4054,7 @@ class AstationHubManager: ObservableObject {
 
     func broadcastToAuthenticatedIdentityRelayClients(_ message: AstationMessage) {
         dispatchPrecondition(condition: .onQueue(.main))
-        if message.isPrivateAgentTraffic { return }
+        guard !message.isPrivateAgentTraffic, let message = message.outerSocketMessage else { return }
         for clientId in identityRelayAuthentication.authenticatedClientIds {
             sendHandler?(message, clientId)
         }
@@ -4375,15 +4252,6 @@ struct ConnectedClient: Identifiable {
     var isFocused: Bool = false
 }
 
-
-struct MarkTask {
-    let taskId: String
-    let description: String
-    let receivedAt: Date
-    var status: String          // "pending", "assigned", "completed", "failed"
-    var assignedTo: String?     // client ID
-    var resultMessage: String?
-}
 
 struct AgoraProject: Codable, Identifiable, Sendable {
     let id: String

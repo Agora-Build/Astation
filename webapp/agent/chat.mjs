@@ -2,10 +2,6 @@ import {
   Conversation,
   activity,
   messageText,
-  MAX_FRAME_BYTES,
-  importSessionKey,
-  signedFrame,
-  verifiedBody,
 } from "./chat-core.mjs";
 import { renderMarkdown } from "./markdown.mjs";
 
@@ -181,9 +177,7 @@ function render() {
   $("device-name").textContent = context.hostname;
   $("device-connection").textContent = preview
     ? "Sample workspace"
-    : context.connected
-      ? "Connected to Astation"
-      : "Waiting for connection";
+    : "Offline";
   $("conversation-subtitle").textContent =
     `${context.agentName} / ${context.hostname}`;
   const firstPrompt = conversation.messages.find(
@@ -234,11 +228,7 @@ function render() {
   $("connection-notice").hidden = !conversation.notice;
   $("composer-note").textContent = preview
     ? "Interactive preview. These messages never reach a real agent."
-    : !context.supported
-      ? "Structured chat requires support from your Atem agent."
-      : conversation.activeRequest
-        ? "Waiting for the agent. Permission prompts remain in Open Terminal."
-        : "Messages stay in this tab. Your terminal is always available in Astation.";
+    : "Choose the interactive preview to try chat.";
   renderActivity();
   if (followLatest) timeline.scrollTop = timeline.scrollHeight;
   else {
@@ -393,129 +383,13 @@ function startPreview() {
     "This interactive preview uses sample data. Nothing is delivered to a real agent.";
 }
 
-async function connect() {
-  const params = new URLSearchParams(location.hash.slice(1));
-  const sessionId = params.get("session");
-  const stationId = params.get("station");
-  const secret = params.get("key");
-  if (!sessionId || !stationId || !secret) {
-    conversation.notice =
-      "Open Connections in Astation, choose an agent, then click Open in Browser.";
-    $("mode-banner").hidden = false;
-    $("mode-banner").append(
-      document.createTextNode("Want to look around first? "),
-    );
-    const link = node("a", "", "Try the interactive preview");
-    link.href = "?preview=1";
-    $("mode-banner").append(link);
-    scheduleRender();
-    return;
-  }
-  if (!crypto.subtle)
-    throw new Error("Open this page over HTTPS to authenticate the session.");
-  const key = await importSessionKey(secret);
-  const nonce = crypto.randomUUID();
-  let sequence = 0;
-  let receivedSequence = 0;
-  let lastReceived = Date.now();
-  let sendQueue = Promise.resolve();
-  let receiveQueue = Promise.resolve();
-  const url = new URL("../ws", location.href);
-  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  url.hash = "";
-  url.search = "";
-  url.searchParams.set("role", "atem");
-  url.searchParams.set("code", stationId);
-  url.searchParams.set("atem_id", `browser-${sessionId}`);
-  const socket = new WebSocket(url);
-  transport = (body) => {
-    // Serialize asynchronous MAC operations so fast sends preserve sequence order.
-    const operation = sendQueue.then(async () => {
-      if (socket.readyState !== WebSocket.OPEN)
-        throw new Error(
-          "The browser connection is closed. Reopen this agent from Astation.",
-        );
-      socket.send(
-        JSON.stringify(
-          await signedFrame(key, sessionId, nonce, ++sequence, body),
-        ),
-      );
-    });
-    sendQueue = operation.catch(() => {});
-    return operation;
-  };
-  socket.addEventListener("open", () => {
-    transport({ op: "open" }).catch(fail);
-  });
-  socket.addEventListener("message", (event) => {
-    receiveQueue = receiveQueue
-      .then(async () => {
-        if (
-          typeof event.data !== "string" ||
-          event.data.length > MAX_FRAME_BYTES + 2048
-        )
-          return;
-        let frame;
-        try {
-          frame = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        if (frame.type !== "browserChat") return;
-        const body = await verifiedBody(
-          key,
-          frame.data,
-          sessionId,
-          nonce,
-          receivedSequence,
-        );
-        if (!body) return;
-        if (frame.data.sequence !== receivedSequence + 1) {
-          fail(
-            new Error(
-              "Some session messages are missing. Reopen this agent from Astation.",
-            ),
-          );
-          socket.close();
-          return;
-        }
-        receivedSequence = frame.data.sequence;
-        lastReceived = Date.now();
-        receive(body);
-      })
-      .catch(fail);
-  });
-  socket.addEventListener("close", () => {
-    conversation.disconnect();
-    scheduleRender();
-  });
-  socket.addEventListener("error", () =>
-    fail(
-      new Error(
-        "Could not connect to the relay. Reopen the session from Astation.",
-      ),
-    ),
-  );
-  const heartbeat = setInterval(() => {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    if (Date.now() - lastReceived > 45000) {
-      fail(
-        new Error(
-          "Astation is not responding. Reopen this agent after it reconnects.",
-        ),
-      );
-      socket.close();
-      return;
-    }
-    transport({ op: "refresh" }).catch(fail);
-  }, 15000);
-  socket.addEventListener("close", () => clearInterval(heartbeat), {
-    once: true,
-  });
-  $("session-description").textContent =
-    "This browser session was opened on your Mac for one selected agent. It expires after one hour. The session key stays in this page\u2019s URL fragment and is not sent as a URL query to the relay.";
-  conversation.notice = "Connecting to Astation\u2026";
-  scheduleRender();
+function showPreviewLink() {
+  conversation.notice =
+    "For a live session, open Connections in Astation, choose your agent and select Open Terminal.";
+  $("mode-banner").hidden = false;
+  const link = node("a", "", "Try the interactive preview");
+  link.href = "?preview=1";
+  $("mode-banner").append(link);
 }
 
 function fail(error) {
@@ -618,5 +492,5 @@ setInterval(() => {
   $("send").disabled = !conversation.canSend || !$("prompt").value.trim();
 }, 1000);
 if (preview) startPreview();
-else connect().catch(fail);
+else showPreviewLink();
 render();
