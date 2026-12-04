@@ -209,6 +209,10 @@ struct AtemAccountState: Codable, Equatable {
     var mode: String
     var kid: String?
     var epoch: UInt64
+
+    func permitsGrant(for key: AccountDataKey) -> Bool {
+        mode != "off" && kid == key.kid
+    }
 }
 
 struct AtemDevicePin: Codable, Equatable {
@@ -535,7 +539,7 @@ final class AtemE2EIdentity {
         ), record: record)
         let accountState = try signState(account: account, key: key, record: &record)
         var grants: [AtemGrantWire] = []
-        if let key {
+        if let key, record.accounts[account]?.permitsGrant(for: key) == true {
             grants.append(try grant(account: account, deviceId: deviceId, publicKey: reveal.devicePub, key: key, record: &record))
         }
         record.devices[deviceId] = AtemDevicePin(
@@ -551,7 +555,7 @@ final class AtemE2EIdentity {
         lock.lock(); defer { lock.unlock() }
         guard var record = try read(create: false), let pin = record.devices[deviceId],
               pin.account == account, pin.devicePub == publicKey else { throw AtemIdentityError.unverifiedDevice }
-        guard let state = record.accounts[account], state.mode != "off", state.kid == key.kid else {
+        guard record.accounts[account]?.permitsGrant(for: key) == true else {
             throw AtemIdentityError.invalidState
         }
         let result = try grant(account: account, deviceId: deviceId, publicKey: publicKey, key: key, record: &record)

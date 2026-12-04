@@ -271,6 +271,20 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(atemStatementFields(result.accountState)[3], Data("off".utf8))
     }
 
+    func testVerificationKeepsBackedUpKeyPrivateWhenAccountEncryptionIsOff() throws {
+        let id = identity(TestAtemStorage(), TestAtemCryptography())
+        let keys = try prepare(id)
+        try id.initializeEncryptionOff(account: account)
+
+        let result = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
+
+        XCTAssertTrue(try id.isVerified(account: account, deviceId: deviceId))
+        XCTAssertEqual(atemStatementFields(result.accountState)[3], Data("off".utf8))
+        XCTAssertEqual(atemStatementFields(result.accountState)[4], Data())
+        XCTAssertTrue(result.grants.isEmpty)
+    }
+
     func testFailedSignatureAndPersistenceDoNotPinOrAdvanceTheAccount() throws {
         for failSigning in [true, false] {
             let storage = TestAtemStorage(), crypto = TestAtemCryptography()
