@@ -189,8 +189,8 @@ class AstationWebSocketServer {
             return
         }
 
-        if message.isPrivateAgentTraffic, !hasCurrentSession(clientId) {
-            _ = ws.close(code: .policyViolation)
+        if message.isPrivateAgentTraffic {
+            if !hasCurrentSession(clientId) { _ = ws.close(code: .policyViolation) }
             return
         }
 
@@ -449,6 +449,7 @@ class AstationWebSocketServer {
             _ = connectedClients[clientId]?.close(code: .policyViolation)
             return
         }
+        guard let message = message.outerSocketMessage else { return }
         guard let ws = connectedClients[clientId],
               let data = try? JSONEncoder().encode(message),
               let text = String(data: data, encoding: .utf8) else {
@@ -565,7 +566,7 @@ class AstationWebSocketServer {
     }
 
     private func broadcastMessageOnEventLoop(_ message: AstationMessage) {
-        if message.isPrivateAgentTraffic { return }
+        guard !message.isPrivateAgentTraffic, let message = message.outerSocketMessage else { return }
         guard let data = try? JSONEncoder().encode(message),
               let text = String(data: data, encoding: .utf8) else {
             Log.error("Failed to encode broadcast message")

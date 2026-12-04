@@ -278,11 +278,10 @@ requirements and current validation limits.
 See [remote terminal control](docs/remote-terminal.md) for setup, ownership,
 clipboard, limitations and validation.
 
-**Open in Browser** is disabled on this development branch. Browser companions
-require the section 9 security contract and a common host lease; there is no
-unbound chat fallback. The `/agent/` webapp and its offline conformance tests
-remain available for that follow-up. Use **Open Terminal** for current host
-access. See the [joint integration handoff](designs/protocol/atem-implementation-handoff.md).
+The `/agent/` web page offers an offline chat preview. For live access, choose
+**Open Terminal** in Astation. Remote sessions use an authenticated r9 channel.
+If an older verified host has no pinned device list, run `atem pair verify`
+on the host, confirm the matching safety code on both devices, then retry.
 
 ### Local Audio Recording
 

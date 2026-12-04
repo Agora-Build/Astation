@@ -224,6 +224,9 @@ final class AstationR9Connection {
     }
 
     static func connectionFailureMessage(_ error: Error?) -> String {
+        if let error = error as? AtemError, case .Channel(let code, _) = error, code == "stale_target" {
+            return "Check that this is the paired Atem host. Run atem status on that host. If it has no pinned device list, run atem pair verify, then retry the connection."
+        }
         if let error = error as? RemoteOwnerAuthenticationError {
             switch error {
             case .notForeground:
