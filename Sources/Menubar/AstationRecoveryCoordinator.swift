@@ -2632,7 +2632,9 @@ extension AstationRecoveryCoordinator {
         verifierRosterReview = nil
     }
 
-    var hostSenderControlsAvailable: Bool { authorizeNewMembership != nil && delegatedControlsAvailable }
+    var hostSenderControlsAvailable: Bool {
+        hostMessagingEnrollmentAvailable || (authorizeNewMembership != nil && delegatedControlsAvailable)
+    }
 
     func pendingHostSenderReview() throws -> RemoteHostSenderReview? {
         guard !uncertain else { throw RemoteRecoveryError.storageUncertain }
@@ -2647,10 +2649,10 @@ extension AstationRecoveryCoordinator {
         return log.snapshot()
     }
 
-    func prepareHostSender(hostID: String, operation: RemoteHostSenderReview.Operation,
+    func prepareHostSender(hostID: String, operation: RemoteHostSenderReview.Operation, expected: LogHead? = nil,
         current: () -> Bool) async throws -> RemoteHostSenderReview {
         try begin(hostSender: true); defer { busy = false }
-        guard hostSenderControlsAvailable, let authorizeNewMembership else { throw AstationDelegatedControlError.notVerified }
+        guard hostSenderControlsAvailable else { throw AstationDelegatedControlError.notVerified }
         guard current(), !Task.isCancelled, let kit = try currentKit() else { throw RemoteChannelError.staleLink }
         if let pending = try pendingHostSenderReview() {
             guard pending.hostID == hostID, pending.operation == operation else { throw RemoteRecoveryError.requiresReview }
@@ -2658,12 +2660,13 @@ extension AstationRecoveryCoordinator {
         }
         guard saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.busy }
         let log = try await refreshedLog(genesis: kit.genesisHash)
-        try requireManager(log)
-        try requireDelegatedControl(log)
+        guard expected == nil || expected == log.head() else { throw RemoteRecoveryError.requiresReview }
+        try requireManager(log, createKeys: false)
+        try authorizeDelegatedControl?(log)
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
         let review = try RemoteHostSenderReview(stationOrigin: relayURL, log: log, managerID: managerID,
             hostID: hostID, operation: operation, now: now())
-        try authorizeNewMembership(review.signingRequest(managerID: managerID), log)
+        try authorizeNewMembership?(review.signingRequest(managerID: managerID), log)
         let context = try review.checkpoint()
         let publisher = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in
             try self.persist { $0.publication = bytes; $0.hostSenderReview = context }
@@ -2674,9 +2677,10 @@ extension AstationRecoveryCoordinator {
     }
 
     /// The saved entry owns retries. A fresh confirmation is required only before its first signature.
-    func commitHostSender(_ review: RemoteHostSenderReview, current: () -> Bool) async throws {
+    func commitHostSender(_ review: RemoteHostSenderReview, collect: CollectMembershipCheck? = nil,
+        reviewChange: () -> Bool = { true }, current: () -> Bool) async throws {
         try begin(hostSender: true); defer { busy = false }
-        guard hostSenderControlsAvailable, let authorizeNewMembership else { throw AstationDelegatedControlError.notVerified }
+        guard hostSenderControlsAvailable else { throw AstationDelegatedControlError.notVerified }
         guard current(), !Task.isCancelled, review.stationOrigin == relayURL,
               saved.hostSenderReview == (try review.checkpoint()), let checkpoint = saved.publication,
               let kit = try currentKit(), kit.genesisHash == review.genesisHash else { throw RemoteChannelError.staleLink }
@@ -2692,26 +2696,44 @@ extension AstationRecoveryCoordinator {
         var log = try await refreshedLog(genesis: kit.genesisHash)
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
         if try reconcileHostSender(review, publisher: publisher, log: log) { return }
-        try requireManager(log)
-        try requireDelegatedControl(log)
+        try requireManager(log, createKeys: false)
+        try authorizeDelegatedControl?(log)
         let append: AppendRequest
         if let retry = try publisher.outstanding() { append = retry }
         else {
             let request = try review.signingRequest(managerID: managerID)
-            try authorizeNewMembership(request, log)
             try review.validate(log: log, managerID: managerID, now: now())
-            guard await confirmOwner(request), current(), !Task.isCancelled else { throw RemoteRecoveryError.confirmationRequired }
+            let evidence: HostMembershipEvidence?
+            if hostMessagingEnrollmentAvailable, let collect {
+                evidence = try await collect(request, log)
+            } else {
+                guard delegatedControlsAvailable, authorizeNewMembership != nil else { throw AstationDelegatedControlError.notVerified }
+                evidence = nil
+            }
+            let check: MembershipCheck = { [authorizeNewMembership] exact, latest in
+                try evidence?.check(exact, latest)
+                try authorizeNewMembership?(exact, latest)
+            }
+            try check(request, log)
+            guard current(), !Task.isCancelled, reviewChange(), current(), !Task.isCancelled,
+                  await confirmOwner(request), current(), !Task.isCancelled else { throw RemoteRecoveryError.confirmationRequired }
             let stamp = Self.clock().monoMs
             log = try await refreshedLog(genesis: kit.genesisHash)
             guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            try requireManager(log)
-            try requireDelegatedControl(log)
+            try requireManager(log, createKeys: false)
+            try authorizeDelegatedControl?(log)
             guard log.head() == publisher.head else { throw RemoteRecoveryError.requiresReview }
-            try authorizeNewMembership(request, log)
+            let refreshed = try await evidence?.refresh(log)
+            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
+            let authorize: MembershipCheck = { exact, latest in
+                try check(exact, latest)
+                try refreshed?(exact, latest)
+            }
+            try authorize(request, log)
             let snapshot = log.snapshot()
             let provider = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
-                publicKey: try identity.remotePublicKeys().signing,
-                authorizeNewMembership: { request in try authorizeNewMembership(request, snapshot) })
+                publicKey: try identity.remotePublicKeys(create: false).signing,
+                authorizeNewMembership: { request in try authorize(request, snapshot) })
             append = try review.sign(publication: publisher, provider: provider, managerID: managerID,
                 validationClock: now(), confirmedAt: stamp, now: { Self.clock().monoMs }, current: current)
         }
