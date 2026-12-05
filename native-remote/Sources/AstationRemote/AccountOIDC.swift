@@ -5,11 +5,13 @@ import Security
 
 public enum AccountLoginError: Error, LocalizedError, Equatable {
     case configuration, unavailable, invalidResponse, rejected, cancelled, signInRequired, storage, changed, busy, freshProofUnavailable
+    case cancelledAfterSwitch
     public var errorDescription: String? {
         switch self {
         case .configuration: return "Check the agora.build server URLs and client registration in Settings > General."
         case .unavailable: return "The agora.build account service is unavailable. Try again later."
         case .invalidResponse, .rejected: return "The account service returned an invalid or rejected sign-in."
+        case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."
         case .cancelled: return "Account sign-in was cancelled."
         case .signInRequired: return "Sign in to Agora.Build in Settings > Account to continue."
         case .storage: return "Account credentials could not be saved securely. Sign in again after unlocking this device."
@@ -77,6 +79,10 @@ public struct AccountOIDCConfiguration: Codable, Equatable, Sendable {
     }
 }
 
+public enum AccountAuthorizationMode: Sendable {
+    case consent, fresh, selectAccount
+}
+
 public struct AccountLoginAttempt: Sendable {
     public let verifier: String
     public let challenge: String
@@ -100,7 +106,15 @@ public struct AccountLoginAttempt: Sendable {
         let codes = items.filter { $0.name == "code" }
         guard states.count == 1, states[0].value == state else { throw AccountLoginError.rejected }
         let errors = items.filter { $0.name == "error" }
-        if errors.count == 1, errors[0].value != nil, codes.isEmpty { throw AccountLoginError.cancelled }
+        if errors.count == 1, errors[0].value != nil, codes.isEmpty {
+            let descriptions = items.filter { $0.name == "error_description" }
+            guard descriptions.count <= 1 else { throw AccountLoginError.rejected }
+            if errors[0].value == "access_denied",
+               descriptions.first?.value == "The account was switched, then this sign-in was cancelled." {
+                throw AccountLoginError.cancelledAfterSwitch
+            }
+            throw AccountLoginError.cancelled
+        }
         guard codes.count == 1,
               let code = codes[0].value, !code.isEmpty, code.utf8.count <= 4096,
               !items.contains(where: { $0.name == "error" }) else { throw AccountLoginError.rejected }
@@ -223,16 +237,23 @@ public actor AccountOIDCClient {
     }
 
     public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, fresh: Bool = false) async throws -> URL {
+        try await authorizationURL(attempt: attempt, redirectURI: redirectURI, mode: fresh ? .fresh : .consent)
+    }
+
+    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode) async throws -> URL {
         try configuration.validateRedirect(redirectURI)
         let metadata = try await discovery()
         var parts = URLComponents(url: try endpoint(metadata.authorization_endpoint), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: configuration.clientID), URLQueryItem(name: "redirect_uri", value: redirectURI),
             URLQueryItem(name: "scope", value: "openid profile offline_access " + configuration.apiScopes.joined(separator: " ")),
-            URLQueryItem(name: "resource", value: configuration.resource), URLQueryItem(name: "prompt", value: "consent"),
+            URLQueryItem(name: "resource", value: configuration.resource),
             URLQueryItem(name: "state", value: attempt.state), URLQueryItem(name: "nonce", value: attempt.nonce),
             URLQueryItem(name: "code_challenge", value: attempt.challenge), URLQueryItem(name: "code_challenge_method", value: "S256")]
-        if fresh { parts.queryItems?.append(URLQueryItem(name: "max_age", value: "0")) }
+        // The issuer drops offline_access unless consent is present, including during account selection.
+        let prompt = mode == .selectAccount ? "select_account consent" : "consent"
+        parts.queryItems?.append(URLQueryItem(name: "prompt", value: prompt))
+        if mode == .fresh { parts.queryItems?.append(URLQueryItem(name: "max_age", value: "0")) }
         guard let url = parts.url else { throw AccountLoginError.configuration }
         return url
     }
@@ -410,6 +431,9 @@ public actor AccountTokenProvider {
         do { try storage.write(AccountSessionRecord(session: session)) }
         catch { uncertain = true; login = nil; throw AccountLoginError.storage }
         liveSession = session; uncertain = false; login = nil
+    }
+    public func install(_ session: AccountLoginSession) throws {
+        try finishLogin(session, attempt: beginLogin())
     }
     public func cancelLogin(_ attempt: UUID) { if login == attempt { login = nil } }
     public func signOut() throws {
