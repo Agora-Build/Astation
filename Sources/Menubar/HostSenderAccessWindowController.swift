@@ -7,19 +7,22 @@ import Combine
 final class HostSenderAccessWindowController: NSWindowController, NSWindowDelegate {
     enum SessionSupport {
         case disconnected
+        case lastObserved(HostMessagingObservation)
         case canOpen
         case session(AtemSessionClient.ConnectionStatus)
-        case advertised(Bool)
+        case observed(HostMessagingObservation)
 
         var message: String {
             switch self {
             case .disconnected: return "This Mac has no verified connection to this host."
+            case .lastObserved(let observation):
+                let date = observation.observedAt.formatted(date: .abbreviated, time: .shortened)
+                return "This Mac has no verified connection to this host.\nLast checked " + date + " · " + observation.state.label
             case .canOpen: return "Open a session to check host messaging support."
             case .session(let status) where status.phase == .ready:
                 return "Messaging support is unconfirmed for the reviewed device list."
             case .session(let status): return status.message
-            case .advertised(true): return "A connected session advertises host messaging."
-            case .advertised(false): return "Host messaging is unavailable on the connected session."
+            case .observed(let observation): return observation.state.description
             }
         }
 
@@ -87,6 +90,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private var coordinator: AstationRecoveryCoordinator?
     private var current: (() -> Bool)?
     private var connectionUpdates: AnyCancellable?
+    private let history = HostMessagingHistory(defaults: .standard)
+    private var historyScopes: [String: HostMessagingHistory.Scope] = [:]
     private var pending: RemoteHostSenderReview?
     private var pendingInterrupt: AstationRecoveryCoordinator.HostInterruptReview?
 
@@ -170,6 +175,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func clearReview() {
+        historyScopes.removeAll()
         current = nil; coordinator = nil; reviewedHead = nil
         rows = []; projects = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
     }
@@ -273,6 +279,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         pending = try coordinator.pendingHostSenderReview()
         pendingInterrupt = try coordinator.pendingHostInterrupts().first
         rows = try Self.senderRows(log: log)
+        historyScopes.removeAll()
+        if let issuer = hub.portalSettings?.issuer {
+            for row in rows {
+                guard let host = log.host(hostId: row.hostID) else { continue }
+                historyScopes[row.hostID] = HostMessagingHistory.Scope(station: coordinator.relayURL, issuer: issuer,
+                    account: coordinator.accountID, genesis: log.genesisHash(), host: host)
+            }
+        }
         projects = log.projects()
         reviewedHead = log.head()
         hosts.removeAllItems()
@@ -281,10 +295,16 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func selectedHost() { render() }
-    private func sessionSupport(for row: Row, advertised: Bool?) -> SessionSupport {
-        if let advertised { return .advertised(advertised) }
-        guard !row.removed, current?() == true, let coordinator,
-              let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID) else { return .disconnected }
+    private func sessionSupport(for row: Row, link: AstationR9Connection?) -> SessionSupport {
+        guard !row.removed, current?() == true, let coordinator else { return .disconnected }
+        let scope = historyScopes[row.hostID]
+        if let observation = link?.messagingObservation {
+            if let scope { history.record(observation, in: scope) }
+            return .observed(observation)
+        }
+        guard let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID) else {
+            return scope.flatMap { history.last(in: $0) }.map(SessionSupport.lastObserved) ?? .disconnected
+        }
         guard let status = hub.sessionStatusByClientId[context.route.clientId], status.phase != .offline else { return .canOpen }
         return .session(status)
     }
@@ -301,10 +321,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
 
     private func render() {
         let row = selectedRow
-        let advertised = row.flatMap { row in
-            reviewedHead.flatMap { hub.messagingLink(for: row.hostID, head: $0)?.advertisesHostMessaging }
+        let link = row.flatMap { row in
+            reviewedHead.flatMap { hub.messagingLink(for: row.hostID, head: $0) }
         }
-        let session = row.map { sessionSupport(for: $0, advertised: advertised) } ?? .disconnected
+        let session = row.map { sessionSupport(for: $0, link: link) } ?? .disconnected
         details.stringValue = row?.details(session: session) ?? (reviewedHead == nil ? "" : "No host senders.")
         let active = task == nil && current?() == true
         let ready = active && coordinator?.hostSenderControlsAvailable == true
@@ -320,7 +340,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let canReviewProject = messaging && task == nil && current?() == true && !hasSavedChange
         restrictProject.isEnabled = canReviewProject && !projects.isEmpty
         let canReview = canReviewProject && row?.removed == false
-        enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && advertised == true
+        enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && link?.advertisesHostMessaging == true
         createProject.isEnabled = canReview && row?.revoked == false && row?.hasMessagingKey == true &&
             rows.filter { !$0.revoked && $0.hasMessagingKey }.count >= 2
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange

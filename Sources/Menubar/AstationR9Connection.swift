@@ -14,6 +14,11 @@ final class AstationR9Connection {
         guard isCurrent, hostPolicyBinding != nil else { return nil }
         return channel?.advertises("host.senders")
     }
+    private var welcomeReceivedAt: Date?
+    var messagingObservation: HostMessagingObservation? {
+        guard let advertised = advertisesHostMessaging, let welcomeReceivedAt else { return nil }
+        return HostMessagingObservation(state: advertised ? .advertised : .unavailable, observedAt: welcomeReceivedAt)
+    }
     static let messagingConnectionChanged = Notification.Name("AstationR9MessagingConnectionChanged")
     private var router: RemoteChannelRouter!
     private var queue: RemoteSocketQueue!
@@ -212,6 +217,7 @@ final class AstationR9Connection {
             welcome.controller_session = info.controllerSession; welcome.attachment_gen = info.attachmentGen
             welcome.client_kind = info.clientKind; welcome.permissions = info.permissions
             welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
+            welcomeReceivedAt = Date()
             welcomed(welcome)
             policyWelcomed()
             NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)

@@ -2053,8 +2053,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTAssertEqual(row.projects, ["builders"])
             XCTAssertTrue(row.details(session: .disconnected).contains("no verified connection"))
             XCTAssertTrue(row.details(session: .canOpen).contains("Open a session"))
-            XCTAssertTrue(row.details(session: .advertised(false)).contains("unavailable"))
-            XCTAssertTrue(row.details(session: .advertised(true)).contains("advertises host messaging"))
+            XCTAssertTrue(row.details(session: .observed(.init(state: .unavailable, observedAt: Date()))).contains("unavailable"))
+            XCTAssertTrue(row.details(session: .observed(.init(state: .advertised, observedAt: Date()))).contains("advertises host messaging"))
         }
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
@@ -2133,7 +2133,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         var row = try await truck()
         XCTAssertEqual(row.projects, ["other", "partial"])
         XCTAssertEqual(row.enrollment, "Needs messaging peer")
-        XCTAssertTrue(row.details(session: .advertised(true)).contains("Two-way messaging requires"))
+        XCTAssertTrue(row.details(session: .observed(.init(state: .advertised, observedAt: Date()))).contains("Two-way messaging requires"))
 
         try await project("partial", "genie", ops: ["message", "notify", "prompt"])
         row = try await truck()
