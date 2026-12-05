@@ -14,6 +14,8 @@ pub struct Metrics {
     pub bus_published: AtomicU64,
     pub bus_received: AtomicU64,
     pub bus_oversize_dropped: AtomicU64,
+    #[cfg(feature = "host-senders")]
+    pub mailbox_unread: AtomicU64,
     pub slow_client_closes: AtomicU64,
     pub rate_limited_http: AtomicU64,
     pub rate_limited_ws: AtomicU64,
@@ -62,6 +64,8 @@ impl Metrics {
         let _ = writeln!(out, "# TYPE relay_rooms gauge");
         let _ = writeln!(out, "relay_rooms {rooms}");
         for (name, help, value) in [
+            #[cfg(feature = "host-senders")]
+            ("relay_mailbox_unread_total", "Unreadable or wrong-direction host mailbox frames dropped.", get(&self.mailbox_unread)),
             (
                 "relay_bus_published_total",
                 "Messages published to other replicas.",

@@ -1,0 +1,419 @@
+use super::*;
+use crate::{
+    cluster::ConnRef, remote_api::push_ingress::tests::Fixture, test_database::TestDatabase,
+};
+use atem_client::{
+    host_mail::{seal_envelope, EnvelopePlain, HostRef, MailFields},
+    host_route::{host_route_message, sign_host_route, HostChallenge, HostRouteBody},
+    keys::enc_kid,
+    membership::{entry::HostRecord, sign_entry, Action},
+    KeyId, KeyProvider,
+};
+use uuid::Uuid;
+
+impl RecoveryStore {
+    async fn mailbox_exchange(
+        &self,
+        link: &HostBinding,
+        call: Option<&MailboxToStation>,
+    ) -> Result<Option<Value>, Error> {
+        Ok(self
+            .mailbox_transaction(link, call)
+            .await?
+            .map(|(frame, _)| frame))
+    }
+}
+
+const ORIGIN: &str = "https://station-dev.agora.build";
+
+#[test]
+fn host_mail_quota_keeps_space_for_small_control_objects() {
+    let limit = Quotas::default().sender;
+    assert!(!exceeds(limit, 119, 0, 4097));
+    assert!(exceeds(limit, 120, 0, 4097));
+    assert!(!exceeds(limit, 127, limit.bytes as i64 - 4096, 4096));
+    assert!(exceeds(limit, 128, 0, 1));
+    assert!(exceeds(limit, 1, limit.bytes as i64, 1));
+    assert!(exceeds(limit, 1, limit.bytes as i64 - 4097, 4097));
+}
+fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+fn two_hosts() -> (Fixture, KeyId) {
+    let mut f = Fixture::new(now().wall_ms);
+    let b = KeyId::new("host-b-key");
+    f.keys.insert_ed25519(b.clone(), &[8; 32]);
+    let host = HostRecord {
+        host_id: "host-b".into(),
+        host_trust_gen: 1,
+        host_key: f.keys.public_key(&b).unwrap(),
+    };
+    let entry = sign_entry(
+        &f.keys,
+        &KeyId::new("manager"),
+        f.log.draft("phone", f.created, &Action::AddHost { host }),
+    )
+    .unwrap();
+    let mut entries = f.log.entries().to_vec();
+    entries.push(entry);
+    f.log = Membership::verify_chain(f.log.account_id(), &f.log.genesis_hash(), &entries, &now())
+        .unwrap()
+        .membership;
+    (f, b)
+}
+
+async fn prove(store: &RecoveryStore, f: &Fixture, host: &str, key: &KeyId) -> HostBinding {
+    let challenge = HostChallenge::new("phone");
+    let proof = sign_host_route(
+        &f.keys,
+        key,
+        &HostRouteBody::at(&f.log, host, host, &challenge),
+    )
+    .unwrap();
+    store
+        .admit_host(
+            &host_route_message(&proof).to_string(),
+            challenge.nonce,
+            "phone",
+            host,
+            ConnRef::new(&id(), "local"),
+        )
+        .await
+        .unwrap()
+        .0
+}
+
+fn envelope(f: &Fixture, expiry: u64, object_id: &str) -> MailboxToStation {
+    let enc = f.keys.public_key(&f.enc_key).unwrap();
+    let fields = MailFields {
+        account_id: f.log.account_id().into(),
+        genesis_hash: f.log.genesis_hash(),
+        sender: HostRef {
+            host_id: "host-a".into(),
+            host_trust_gen: 1,
+        },
+        recipient: HostRef {
+            host_id: "host-b".into(),
+            host_trust_gen: 1,
+        },
+        enc_kid: enc_kid(&enc).unwrap(),
+        id: object_id.into(),
+        created_at: f.created,
+        expires_at: expiry,
+        signed_at_head: f.log.head(),
+    };
+    let object = seal_envelope(
+        &f.keys,
+        &f.host_key,
+        &fields,
+        &EnvelopePlain::Cancel { task_id: id() },
+        &enc,
+    )
+    .unwrap();
+    MailboxToStation::Put(MailboxPut::new(id(), object))
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolation() {
+    let db = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 6).await;
+    let first = RecoveryStore::postgres(db.pool.clone());
+    first.configure_delegated(ORIGIN, 1).await.unwrap();
+    crate::station_integrations::tests::attach_test_room_owner(&first, ORIGIN).await;
+    let second = RecoveryStore::postgres(db.reconnect(4).await);
+    second.configure_delegated(ORIGIN, 1).await.unwrap();
+    second
+        .set_verifier_portal(first.verifier_portal.get().unwrap())
+        .unwrap();
+    let (f, b_key) = two_hosts();
+    f.publish(&first).await;
+    let a = prove(&first, &f, "host-a", &f.host_key).await;
+    let b = prove(&second, &f, "host-b", &b_key).await;
+    let msg_id = id();
+    let put = envelope(&f, f.created + 120_000, &msg_id);
+    let (one, two) = tokio::join!(
+        first.mailbox_exchange(&a, Some(&put)),
+        second.mailbox_exchange(&a, Some(&put))
+    );
+    for reply in [one, two] {
+        assert_eq!(reply.unwrap().unwrap()["op"], "mailbox_stored");
+    }
+    let own = second.mailbox_exchange(&b, None).await.unwrap().unwrap()["mailbox"].clone();
+    assert_eq!(own["head"], 1);
+    let mailbox = own["mailbox_id"].as_str().unwrap().to_owned();
+    let sync = MailboxToStation::Sync(MailboxSync {
+        request_id: id(),
+        mailbox_id: mailbox.clone(),
+        after: 0,
+    });
+    let done = MailboxToStation::Done(MailboxDone {
+        request_id: id(),
+        mailbox_id: mailbox.clone(),
+        position: 1,
+    });
+    for call in [&sync, &done] {
+        assert_eq!(
+            first
+                .mailbox_exchange(&a, Some(call))
+                .await
+                .unwrap()
+                .unwrap(),
+            forbidden(call).unwrap()
+        );
+    }
+    assert_eq!(
+        first
+            .mailbox_exchange(&b, Some(&put))
+            .await
+            .unwrap()
+            .unwrap()["code"],
+        "forbidden"
+    );
+    let reused = envelope(&f, f.created + 120_000, &msg_id);
+    assert_eq!(
+        first
+            .mailbox_exchange(&a, Some(&reused))
+            .await
+            .unwrap()
+            .unwrap()["code"],
+        "id_reused"
+    );
+    let expired = envelope(&f, f.created, &id());
+    assert_eq!(
+        first
+            .mailbox_exchange(&a, Some(&expired))
+            .await
+            .unwrap()
+            .unwrap()["code"],
+        "expired"
+    );
+    let replacement = prove(&second, &f, "host-b", &b_key).await;
+    assert!(first
+        .mailbox_exchange(&b, Some(&done))
+        .await
+        .unwrap()
+        .is_none());
+    let page = first
+        .mailbox_exchange(&replacement, Some(&sync))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page["objects"][0]["object"],
+        put.to_json().unwrap()["object"]
+    );
+    assert_eq!(page["through"], 1);
+    for _ in 0..2 {
+        assert_eq!(
+            second
+                .mailbox_exchange(&replacement, Some(&done))
+                .await
+                .unwrap()
+                .unwrap()["op"],
+            "mailbox_done_result"
+        );
+    }
+    assert_eq!(
+        first
+            .mailbox_exchange(&a, Some(&put))
+            .await
+            .unwrap()
+            .unwrap()["op"],
+        "mailbox_stored"
+    );
+    let page = first
+        .mailbox_exchange(&replacement, Some(&sync))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page["objects"][0]["position"], 2);
+    assert_eq!(page["through"], 2);
+    let reset = MailboxToStation::Sync(MailboxSync {
+        request_id: id(),
+        mailbox_id: mailbox.clone(),
+        after: 99,
+    });
+    let reset = second
+        .mailbox_exchange(&replacement, Some(&reset))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reset["through"], 2);
+    assert_eq!(reset["objects"], serde_json::json!([]));
+    // Rolled-back writes must never produce a stored receipt or allocate a position.
+    sqlx::query("ALTER TABLE station_host_mail ADD CONSTRAINT force_failure CHECK (position<3)")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let failing = envelope(&f, f.created + 120_000, &id());
+    assert!(first.mailbox_exchange(&a, Some(&failing)).await.is_err());
+    assert_eq!(
+        second
+            .mailbox_exchange(&replacement, None)
+            .await
+            .unwrap()
+            .unwrap()["mailbox"]["head"],
+        2
+    );
+    let next = Binding::new(ORIGIN, 2).unwrap();
+    assert!(!next.initialize(&db.pool, false).await.unwrap().ready);
+    assert!(first.mailbox_exchange(&a, Some(&put)).await.is_err());
+    drop(first);
+    drop(second);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_return_its_reply() {
+    use crate::relay::tests::{connect_atem, next_client_json, send_json, spawn_relay, TestSocket};
+    use atem_client::host_mail::{
+        seal_result, unseal_envelope, unseal_result, ResultPlain, VerifiedMail,
+    };
+    use atem_client::session::host_work::{digest, result_id, ReplyState, ResultReply};
+    async fn routed(socket: &mut TestSocket, f: &Fixture, name: &str, key: &KeyId) {
+        let challenge =
+            HostChallenge::parse(next_client_json(socket).await.to_string().as_bytes()).unwrap();
+        let proof = sign_host_route(
+            &f.keys,
+            key,
+            &HostRouteBody::at(&f.log, name, name, &challenge),
+        )
+        .unwrap();
+        send_json(socket, host_route_message(&proof)).await;
+        assert_eq!(next_client_json(socket).await["op"], "host_route_ok");
+        let first = next_client_json(socket).await;
+        assert_eq!(first["op"], "heads");
+        assert!(first.get("mailbox").is_none());
+    }
+    async fn wait_for(socket: &mut TestSocket, matches: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let frame = next_client_json(socket).await;
+                if matches(&frame) {
+                    return frame;
+                }
+                assert_eq!(frame["op"], "heads", "{frame}");
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let db = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 6).await;
+    let store = RecoveryStore::postgres(db.pool.clone());
+    store.configure_delegated(ORIGIN, 1).await.unwrap();
+    crate::station_integrations::tests::attach_test_room_owner(&store, ORIGIN).await;
+    let (mut f, b_key) = two_hosts();
+    let a_enc = KeyId::new("host-a-mail-key");
+    f.keys.insert_x25519(a_enc.clone(), &[9; 32]);
+    f.publish(&store).await;
+    let mut app = crate::tests::test_state();
+    app.recovery = store.clone();
+    app.relay.configure_recovery(store);
+    let watcher = app.relay.spawn_delegated_heads();
+    let (base, server) = spawn_relay(app).await;
+    let mut sender = connect_atem(&base, "phone", "host-a").await;
+    routed(&mut sender, &f, "host-a", &f.host_key).await;
+    let mut receiver = connect_atem(&base, "phone", "host-b").await;
+    let features =
+        serde_json::json!({"type":"relay","op":"host_features","v":1,"features":["host.senders"]});
+    send_json(&mut receiver, features.clone()).await;
+    routed(&mut receiver, &f, "host-b", &b_key).await;
+    send_json(&mut receiver, features.clone()).await;
+    let first = wait_for(&mut receiver, |v| v["mailbox"]["head"] == 0).await;
+    let mailbox = first["mailbox"]["mailbox_id"].as_str().unwrap();
+    let put = envelope(&f, f.created + 120_000, &id());
+    send_json(&mut sender, put.to_json().unwrap()).await;
+    let stored = wait_for(&mut sender, |v| v["op"] == "mailbox_stored").await;
+    let MailboxToStation::Put(put) = put else {
+        unreachable!()
+    };
+    MailboxStored::decode(stored.to_string().as_bytes())
+        .unwrap()
+        .answers(&put)
+        .unwrap();
+    let new_head = wait_for(&mut receiver, |v| v["mailbox"]["head"] == 1).await;
+    assert_eq!(new_head["mailbox"]["mailbox_id"], mailbox);
+    drop(receiver);
+    let mut receiver = connect_atem(&base, "phone", "host-b").await;
+    routed(&mut receiver, &f, "host-b", &b_key).await;
+    send_json(&mut receiver, features.clone()).await;
+    let resumed = wait_for(&mut receiver, |v| v["mailbox"]["head"] == 1).await;
+    assert_eq!(resumed["mailbox"]["mailbox_id"], mailbox);
+    let sync = MailboxSync {
+        request_id: id(),
+        mailbox_id: mailbox.into(),
+        after: 0,
+    };
+    send_json(&mut receiver, sync.to_json().unwrap()).await;
+    let page = wait_for(&mut receiver, |v| v["op"] == "mailbox_sync_result").await;
+    let page = MailboxSyncResult::decode(page.to_string().as_bytes()).unwrap();
+    page.answers(&sync).unwrap();
+    let obj = page.objects[0].parse_object().unwrap();
+    assert_eq!(obj, *put.object());
+    let verified = VerifiedMail::verify(&obj, &f.keys.public_key(&f.host_key).unwrap()).unwrap();
+    let EnvelopePlain::Cancel { task_id } =
+        unseal_envelope(&f.keys, &f.enc_key, &verified).unwrap()
+    else {
+        panic!("wrong envelope")
+    };
+    let text = "reply from the second host";
+    let expected = ResultPlain::Result {
+        task_id: task_id.clone(),
+        reply: ResultReply {
+            result_id: result_id(&task_id),
+            state: ReplyState::Submitted,
+            digest: digest(text.as_bytes()),
+            text: text.into(),
+            context: Vec::new(),
+            submitted_at: Some(f.created),
+            dropped: false,
+        },
+    };
+    let enc = f.keys.public_key(&a_enc).unwrap();
+    let (_, original) = put.mail().unwrap();
+    let fields = MailFields {
+        account_id: original.account_id,
+        genesis_hash: original.genesis_hash,
+        sender: original.recipient,
+        recipient: original.sender,
+        enc_kid: enc_kid(&enc).unwrap(),
+        id: id(),
+        created_at: f.created,
+        expires_at: f.created + 120_000,
+        signed_at_head: f.log.head(),
+    };
+    let reply = MailboxPut::new(
+        id(),
+        seal_result(&f.keys, &b_key, &fields, &expected, &enc).unwrap(),
+    );
+    send_json(&mut receiver, reply.to_json().unwrap()).await;
+    let stored = wait_for(&mut receiver, |v| v["op"] == "mailbox_stored").await;
+    MailboxStored::decode(stored.to_string().as_bytes())
+        .unwrap()
+        .answers(&reply)
+        .unwrap();
+    send_json(&mut sender, features).await;
+    let head = wait_for(&mut sender, |v| v["mailbox"]["head"] == 1).await;
+    let own = head["mailbox"]["mailbox_id"].as_str().unwrap();
+    assert_ne!(own, mailbox);
+    let sync = MailboxSync {
+        request_id: id(),
+        mailbox_id: own.into(),
+        after: 0,
+    };
+    send_json(&mut sender, sync.to_json().unwrap()).await;
+    let page = wait_for(&mut sender, |v| v["op"] == "mailbox_sync_result").await;
+    let page = MailboxSyncResult::decode(page.to_string().as_bytes()).unwrap();
+    page.answers(&sync).unwrap();
+    let obj = page.objects[0].parse_object().unwrap();
+    let verified = VerifiedMail::verify(&obj, &f.keys.public_key(&b_key).unwrap()).unwrap();
+    assert!(unseal_result(&f.keys, &f.enc_key, &verified).is_err());
+    assert_eq!(unseal_result(&f.keys, &a_enc, &verified).unwrap(), expected);
+    watcher.abort();
+    server.abort();
+    drop(sender);
+    drop(receiver);
+    db.cleanup().await;
+}

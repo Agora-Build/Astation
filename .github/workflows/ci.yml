@@ -228,6 +228,11 @@ jobs:
           cargo test --locked --features delegated-host-work
           cargo test --locked --features delegated-host-work delegated -- --ignored --test-threads=4
           cargo test --locked --features delegated-host-work verifier_replicas -- --ignored --test-threads=4
+      - name: Test sealed host mail over verified Station links
+        working-directory: relay-server
+        env:
+          RECOVERY_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:55433/postgres
+        run: cargo test --locked --features host-senders host_mail -- --include-ignored
       - name: Run relay Redis (Valkey) suites
         working-directory: relay-server
         env:

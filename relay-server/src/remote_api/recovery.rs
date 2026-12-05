@@ -37,6 +37,10 @@ pub(super) mod device_enrollment;
 #[path = "delegated.rs"]
 pub(crate) mod delegated;
 
+#[cfg(feature = "host-senders")]
+#[path = "host_mailbox.rs"]
+pub(crate) mod host_mailbox;
+
 #[path = "delegated_http.rs"]
 pub(crate) mod delegated_http;
 
@@ -94,7 +98,7 @@ pub(crate) struct HostBinding {
     pub host: String,
     // Older saved routes have no generation and require a fresh proof.
     #[serde(default)]
-    host_trust_gen: u64,
+    pub(crate) host_trust_gen: u64,
     pub connection: crate::cluster::ConnRef,
     pub room: String,
     pub atem_id: String,
@@ -834,6 +838,11 @@ impl RecoveryStore {
         let Some(pool) = &self.pool else {
             return Ok(());
         };
+        #[cfg(feature = "host-senders")]
+        if self.active_delegated_binding().is_some() {
+            sqlx::query("DELETE FROM station_host_mail WHERE expires_at <= $1")
+                .bind(now().wall_ms as i64).execute(pool).await?;
+        }
         let mut cursor = String::new();
         loop {
             let roots: Vec<(String, String)> = sqlx::query_as(

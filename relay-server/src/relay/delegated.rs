@@ -15,25 +15,26 @@ impl RelayHub {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tokio::select! {
-                    _ = interval.tick() => {},
-                    _ = hub.inner.delegated_updates.notified() => {},
+                let selected = tokio::select! {
+                    _ = interval.tick() => None,
+                    _ = hub.inner.delegated_updates.notified() => None,
+                    selected = hub.changed_mailbox_routes() => Some(selected),
                     changed = changes.changed() => {
                         if changed.is_err() { return; }
                         let _ = hub.inner.bus.broadcast(BroadcastMessage::DelegatedChanged {
                             source_replica: hub.inner.replica_id.clone(),
                         }).await;
+                        None
                     }
-                }
-                let bindings: Vec<_> = hub
-                    .inner
-                    .host_routes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .cloned()
-                    .collect();
-                hub.close_retired_binding_connections(store, &bindings).await;
+                };
+                let bindings = match selected {
+                    Some(bindings) => bindings,
+                    None => {
+                        let bindings = hub.host_bindings();
+                        hub.close_retired_binding_connections(store, &bindings).await;
+                        bindings
+                    }
+                };
                 let mut work = futures_util::stream::iter(bindings.into_iter().map(|binding| {
                     let hub = &hub;
                     async move {
@@ -60,6 +61,11 @@ impl RelayHub {
                 while work.next().await.is_some() {}
             }
         })
+    }
+
+    #[cfg(not(feature = "host-senders"))]
+    async fn changed_mailbox_routes(&self) -> Vec<HostBinding> {
+        std::future::pending().await
     }
 
     pub(crate) async fn close_retired_binding_connections(
@@ -119,6 +125,11 @@ impl RelayHub {
         let Some(store) = self.inner.recovery.get().filter(|s| s.delegated_enabled()) else {
             return true;
         };
+        #[cfg(feature = "host-senders")]
+        if self.mailbox_announced(binding) {
+            let sent = self.send_mailbox_frame(store, binding, None).await;
+            return sent || self.hold_suspended_proxy(binding, None).await;
+        }
         let sent = store
             .with_delegated_response(binding, None, |response| {
                 self.queue_delegated(binding, response)

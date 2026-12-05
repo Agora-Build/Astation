@@ -66,7 +66,14 @@ impl RelayHub {
         let Some(store) = self.inner.recovery.get() else { return false };
         store.with_host_suspension(binding, |_| async {
             if !self.proxy_current(&binding.connection.conn).await { return false; }
+            #[cfg(feature = "host-senders")]
+            self.retire_mailbox_announcement(binding);
             let refusal = request.and_then(|text| {
+                #[cfg(feature = "host-senders")]
+                if let Ok(call) = atem_client::host_mail::mailbox::MailboxToStation::decode(text.as_bytes()) {
+                    return crate::remote_api::recovery::host_mailbox::forbidden(&call).ok()
+                        .map(|frame| frame.to_string());
+                }
                 use atem_client::control::{CallRefused, RefusalCode, RefusedCall, ToStation};
                 let call = match ToStation::decode(text.as_bytes()).ok()? {
                     ToStation::ControlSync(_) => RefusedCall::ControlSync,
@@ -331,6 +338,13 @@ async fn run(
                         break;
                     }
                     let Some(route) = binding.as_ref() else { break };
+                    #[cfg(feature = "host-senders")]
+                    match hub.host_mail_frame(&id, &text).await {
+                        Ok(true) => continue,
+                        Ok(false) => {},
+                        Err(()) if hub.hold_suspended_proxy(route, Some(&text)).await => continue,
+                        Err(()) => break,
+                    }
                     if state
                         .recovery
                         .with_host_route(route, || async { () })
