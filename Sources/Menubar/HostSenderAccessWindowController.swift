@@ -333,6 +333,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     case let .createProject(name, hosts):
                         alert.messageText = "Allow messaging in " + name
                         alert.informativeText = hosts.joined(separator: " and ") + " can send messages, notifications and prompts to each other."
+                        if let notice = IntegrationAccessNotice.mailboxDisclosure(stationOrigin: coordinator.relayURL) {
+                            alert.informativeText += "\n\n" + notice
+                        }
                     case let .restrictProject(project, hosts, operations):
                         alert.messageText = "Restrict " + project.name + "?"
                         alert.informativeText = "Queued tasks that lose permission cannot start. Other projects may still grant access."
