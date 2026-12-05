@@ -170,7 +170,7 @@ private actor RecoveryMemoryRelay: RemoteControlStationTransport, RemoteDeviceEn
     var uploads: [String] = []
     var envelopes: [UInt64: String] = [:]
     var loseAppendReply = false
-    var loseAppendNumber: Int?
+    var loseAppendNumbers: Set<Int> = []
     var loseUploadReply = false
     var hostOnline = false
     var nextEntries: [String]?
@@ -353,7 +353,7 @@ private actor RecoveryMemoryRelay: RemoteControlStationTransport, RemoteDeviceEn
     func cancelEnrollment(_ invitation: RemoteDeviceEnrollmentInvitation) async throws { deviceMailboxes.removeValue(forKey: invitation.id) }
 
     func dropNextAppendReply() { loseAppendReply = true }
-    func dropAppendReply(number: Int) { loseAppendNumber = number }
+    func dropAppendReply(number: Int) { loseAppendNumbers.insert(number) }
     func dropNextUploadReply() { loseUploadReply = true }
     func setHostOnline(_ value: Bool) { hostOnline = value }
     func hostPublicKey() -> Data { hostKey.publicKey.rawRepresentation }
@@ -391,8 +391,8 @@ private actor RecoveryMemoryRelay: RemoteControlStationTransport, RemoteDeviceEn
                     entries: log!.entriesAfter(seq: request.expected.seq), more: false))
             }
         }
-        if loseAppendReply || loseAppendNumber == appends.count {
-            loseAppendReply = false; loseAppendNumber = nil
+        if loseAppendNumbers.remove(appends.count) != nil || loseAppendReply {
+            loseAppendReply = false
             throw RemoteRecoveryTransportError.unavailable
         }
         return .stored
@@ -1950,6 +1950,27 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTAssertNil(log.hostEncKey(hostId: "host-a"))
             XCTAssertEqual(try keys.remote().membershipEntries(log: log, managerID: "manager-a", commit: commit, reveal: reveal), chain)
         }
+    }
+
+    func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var manager: AstationRecoveryCoordinator? = try h.coordinator(authorizeNewMembership: { _, _ in })
+        let (commit, reveal, keys) = try await hostAttempt(try XCTUnwrap(manager), generation: 1)
+        let approval = try await XCTUnwrap(manager).prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+        let before = await h.relay.appends.count
+        await h.relay.dropAppendReply(number: before + 2)
+        await h.relay.dropAppendReply(number: before + 3)
+        let chain = try await XCTUnwrap(manager).commitHost(approval: approval,
+            confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(chain.last)).bodyJcs, approval.review.addHost.bodyJson)
+        XCTAssertNotNil(try checkpoint(h.store)["pendingPairingKey"])
+        manager = nil
+        let resumed = try h.coordinator(authorizeNewMembership: { _, _ in XCTFail("A stored key must never be signed again") })
+        let recovered = try await resumed.hostSenderMembership()
+        XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(recovered.entries().last)).bodyJcs, approval.review.encryptionKey.bodyJson)
+        XCTAssertNil(try checkpoint(h.store)["pendingPairingKey"])
+        let count = await h.relay.appends.count
+        XCTAssertEqual(count, before + 3)
     }
 
     func testHostHigherGenerationReconcilesLostCommittedReplyAcrossRestart() async throws {
