@@ -64,6 +64,8 @@ async fn capabilities(State(state): State<AppState>) -> Response {
             "admission_authority": "host_signed_membership",
             "recovery_storage_durable": state.recovery.is_durable(),
             "recovery_head_probe": state.recovery.is_durable(),
+            "host_messaging_enrollment": cfg!(feature = "host-senders")
+                && state.recovery.delegated_enabled() && state.recovery.verifier_replicas().is_some(),
             "required_session_revision": 9,
             "supported_session_revisions": [9],
             "transports": ["websocket"],
@@ -121,6 +123,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["status"], "not_ready");
         assert_eq!(value["admission_enabled"], false);
+        assert_eq!(value["host_messaging_enrollment"], false);
         assert_eq!(value["required_session_revision"], 9);
         assert_eq!(value["supported_session_revisions"], json!([9]));
         assert_eq!(value["transports"], json!(["websocket"]));

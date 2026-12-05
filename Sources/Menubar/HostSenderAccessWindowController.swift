@@ -7,19 +7,25 @@ import Combine
 final class HostSenderAccessWindowController: NSWindowController, NSWindowDelegate {
     enum SessionSupport {
         case disconnected
+        case lastObserved(HostMessagingObservation)
         case canOpen
         case session(AtemSessionClient.ConnectionStatus)
-        case advertised(Bool)
+        case observed(HostMessagingObservation)
+        case checking, checkFailed
 
         var message: String {
             switch self {
             case .disconnected: return "This Mac has no verified connection to this host."
+            case .lastObserved(let observation):
+                let date = observation.observedAt.formatted(date: .abbreviated, time: .shortened)
+                return "This Mac has no verified connection to this host.\nLast checked " + date + " · " + observation.state.label
             case .canOpen: return "Open a session to check host messaging support."
             case .session(let status) where status.phase == .ready:
                 return "Messaging support is unconfirmed for the reviewed device list."
             case .session(let status): return status.message
-            case .advertised(true): return "A connected session advertises host messaging."
-            case .advertised(false): return "Host messaging is unavailable on the connected session."
+            case .observed(let observation): return observation.state.description
+            case .checking: return "Checking this host's messaging setting..."
+            case .checkFailed: return "Could not read this host's messaging setting. Click Refresh to try again."
             }
         }
 
@@ -87,6 +93,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private var coordinator: AstationRecoveryCoordinator?
     private var current: (() -> Bool)?
     private var connectionUpdates: AnyCancellable?
+    private let history = HostMessagingHistory(defaults: .standard)
+    private var historyScopes: [String: HostMessagingHistory.Scope] = [:]
     private var pending: RemoteHostSenderReview?
     private var pendingInterrupt: AstationRecoveryCoordinator.HostInterruptReview?
 
@@ -170,6 +178,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func clearReview() {
+        historyScopes.removeAll()
         current = nil; coordinator = nil; reviewedHead = nil
         rows = []; projects = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
     }
@@ -250,7 +259,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                         hub.stationRelayUrl == origin && hub.signedInAccount == owner && hub.portalSettings?.issuer == issuer && !hub.accountSignInRequired
                 }
                 let coordinator = try hub.recoveryCoordinator()
-                let log = try await coordinator.hostSenderMembership()
+                let log = try await coordinator.hostSenderMembership(checkMessagingStation: true)
                 guard active(), !Task.isCancelled else { throw AccountLoginError.changed }
                 self.coordinator = coordinator; current = active
                 try populate(log: log, coordinator: coordinator, previous: previous)
@@ -273,6 +282,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         pending = try coordinator.pendingHostSenderReview()
         pendingInterrupt = try coordinator.pendingHostInterrupts().first
         rows = try Self.senderRows(log: log)
+        historyScopes.removeAll()
+        if let issuer = hub.portalSettings?.issuer {
+            for row in rows {
+                guard let host = log.host(hostId: row.hostID) else { continue }
+                historyScopes[row.hostID] = HostMessagingHistory.Scope(station: coordinator.relayURL, issuer: issuer,
+                    account: coordinator.accountID, genesis: log.genesisHash(), host: host)
+            }
+        }
         projects = log.projects()
         reviewedHead = log.head()
         hosts.removeAllItems()
@@ -281,10 +298,28 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func selectedHost() { render() }
-    private func sessionSupport(for row: Row, advertised: Bool?) -> SessionSupport {
-        if let advertised { return .advertised(advertised) }
-        guard !row.removed, current?() == true, let coordinator,
-              let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID) else { return .disconnected }
+    private func reviewedMessagingLinks() -> [String: AstationR9Connection] {
+        guard current?() == true, let head = reviewedHead else { return [:] }
+        var links: [String: AstationR9Connection] = [:]
+        for row in rows where !row.removed && (row.hostID == selectedRow?.hostID || row.hasMessagingKey && !row.revoked) {
+            guard let link = hub.messagingLink(for: row.hostID, head: head) else { continue }
+            link.checkMessagingStatus(review: generation)
+            if let observation = link.messagingObservation, let scope = historyScopes[row.hostID] {
+                history.record(observation, in: scope)
+            }
+            links[row.hostID] = link
+        }
+        return links
+    }
+
+    private func sessionSupport(for row: Row, link: AstationR9Connection?) -> SessionSupport {
+        guard !row.removed, current?() == true, let coordinator else { return .disconnected }
+        let scope = historyScopes[row.hostID]
+        if let observation = link?.messagingObservation { return .observed(observation) }
+        if let link, link.reportsMessagingStatus { return link.messagingStatusFailed ? .checkFailed : .checking }
+        guard let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID) else {
+            return scope.flatMap { history.last(in: $0) }.map(SessionSupport.lastObserved) ?? .disconnected
+        }
         guard let status = hub.sessionStatusByClientId[context.route.clientId], status.phase != .offline else { return .canOpen }
         return .session(status)
     }
@@ -301,10 +336,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
 
     private func render() {
         let row = selectedRow
-        let advertised = row.flatMap { row in
-            reviewedHead.flatMap { hub.messagingLink(for: row.hostID, head: $0)?.advertisesHostMessaging }
-        }
-        let session = row.map { sessionSupport(for: $0, advertised: advertised) } ?? .disconnected
+        let links = reviewedMessagingLinks()
+        let link = row.flatMap { links[$0.hostID] }
+        let session = row.map { sessionSupport(for: $0, link: link) } ?? .disconnected
         details.stringValue = row?.details(session: session) ?? (reviewedHead == nil ? "" : "No host senders.")
         let active = task == nil && current?() == true
         let ready = active && coordinator?.hostSenderControlsAvailable == true
@@ -320,9 +354,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let canReviewProject = messaging && task == nil && current?() == true && !hasSavedChange
         restrictProject.isEnabled = canReviewProject && !projects.isEmpty
         let canReview = canReviewProject && row?.removed == false
-        enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && advertised == true
-        createProject.isEnabled = canReview && row?.revoked == false && row?.hasMessagingKey == true &&
-            rows.filter { !$0.revoked && $0.hasMessagingKey }.count >= 2
+        let legacy = coordinator?.hostMessagingTestEnrollment == true
+        let hostReady = link?.canEnrollMessaging(allowLegacy: legacy) == true
+        enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && hostReady
+        let peerReady = rows.contains { peer in
+            peer.hostID != row?.hostID && peer.hasMessagingKey && !peer.revoked &&
+                links[peer.hostID]?.canEnrollMessaging(allowLegacy: legacy) == true
+        }
+        createProject.isEnabled = canReview && hostReady && row?.revoked == false && row?.hasMessagingKey == true && peerReady
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange
         readmit.isEnabled = ready && row?.revoked == true && !hasSavedChange
         interrupt.isEnabled = interruptReady && row?.latestRevokeSeq != nil && !hasSavedChange
@@ -339,10 +378,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func confirmMessagingKey() {
         guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
         let id = rows[hosts.indexOfSelectedItem].hostID
-        guard let link = hub.messagingLink(for: id, head: head), link.advertisesHostMessaging == true else {
+        let legacy = coordinator?.hostMessagingTestEnrollment == true
+        guard let link = hub.messagingLink(for: id, head: head), link.canEnrollMessaging(allowLegacy: legacy) else {
             render(); return
         }
-        runMessagingChange(head: head, linkCurrent: { link.advertisesHostMessaging == true && link.membershipHead == head }) {
+        runMessagingChange(head: head, linkCurrent: { link.canEnrollMessaging(allowLegacy: legacy) && link.membershipHead == head }) {
             .enrollKey(host: id, key: try await link.requestMessagingKey())
         }
     }
@@ -350,8 +390,12 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func createMessagingProject() {
         guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
         let first = rows[hosts.indexOfSelectedItem].hostID
+        let legacy = coordinator?.hostMessagingTestEnrollment == true
+        let links = reviewedMessagingLinks().filter { $0.value.canEnrollMessaging(allowLegacy: legacy) }
+        guard let firstLink = links[first] else { render(); return }
         let other = NSPopUpButton()
-        other.addItems(withTitles: rows.filter { !$0.revoked && $0.hasMessagingKey && $0.hostID != first }.map(\.hostID))
+        other.addItems(withTitles: rows.filter { !$0.revoked && $0.hasMessagingKey && $0.hostID != first && links[$0.hostID] != nil }.map(\.hostID))
+        guard other.numberOfItems > 0 else { render(); return }
         let name = NSTextField(string: "")
         name.placeholderString = "Project name"
         name.setAccessibilityLabel("Project name")
@@ -364,9 +408,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         alert.informativeText = "Choose a second host to exchange messages with " + first + "."
         alert.accessoryView = form
         alert.addButton(withTitle: "Review"); alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, let second = other.titleOfSelectedItem else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, let second = other.titleOfSelectedItem, let secondLink = links[second] else { return }
         let project = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        runMessagingChange(head: head) { .createProject(name: project, hosts: [first, second]) }
+        runMessagingChange(head: head, linkCurrent: {
+            [firstLink, secondLink].allSatisfy { $0.membershipHead == head && $0.canEnrollMessaging(allowLegacy: legacy) }
+        }) { .createProject(name: project, hosts: [first, second]) }
     }
 
     private func runMessagingChange(head: LogHead, linkCurrent: @escaping () -> Bool = { true },

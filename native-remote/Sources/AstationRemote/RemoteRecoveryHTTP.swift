@@ -56,6 +56,10 @@ public protocol RemoteControlStationTransport: RemoteRecoveryTransport, RemoteCo
     var controlStationOrigin: String { get }
 }
 
+public protocol RemoteHostMessagingStation: RemoteControlStationTransport {
+    func offersHostMessagingEnrollment() async throws -> Bool
+}
+
 private final class RecoveryRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -93,7 +97,7 @@ public struct RemoteStationSignerChallenge: Sendable {
 }
 
 /// TLS/account login limits storage access. Only the shared verifier grants cryptographic trust.
-public final class RemoteRecoveryHTTP: RemoteControlStationTransport, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteManagedServiceVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
+public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteManagedServiceVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
     private let baseURL: URL
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
@@ -213,6 +217,16 @@ public final class RemoteRecoveryHTTP: RemoteControlStationTransport, RemoteDevi
         url.queryItems = [URLQueryItem(name: "after", value: String(after))]
         let (_, data) = try await perform(url: url.url!, method: "GET")
         return try Self.page(data)
+    }
+
+    public func offersHostMessagingEnrollment() async throws -> Bool {
+        let url = URL(string: stationOrigin)!.appendingPathComponent("api/remote/v1/capabilities")
+        let (_, data) = try await perform(url: url, method: "GET")
+        let object = try Self.dictionary(data)
+        guard object["api"] as? String == "atem-remote",
+              let enabled = object["host_messaging_enrollment"] as? NSNumber,
+              CFGetTypeID(enabled) == CFBooleanGetTypeID() else { return false }
+        return enabled.boolValue
     }
 
     /// Announcements are synchronization hints, never a trusted device-list head.

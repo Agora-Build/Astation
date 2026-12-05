@@ -110,6 +110,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .prompt(session: "session", request: "durable-id", text: "test"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
+            .hostSendersStatus,
             .hostPolicyGet(desired: true),
             .hostPolicyRetry(relayOnly: true, request: "durable-mutation", expectedRevision: 4)
         ]

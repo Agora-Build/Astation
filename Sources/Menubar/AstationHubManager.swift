@@ -401,7 +401,8 @@ class AstationHubManager: ObservableObject {
     @MainActor func messagingLink(for hostID: String, head: LogHead) -> AstationR9Connection? {
         let links = Array(r9Connections.values) + Array(policyR9Connections.values)
         let matching = links.filter { $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head }
-        return matching.first { $0.advertisesHostMessaging == true } ?? matching.first { $0.advertisesHostMessaging == false }
+        return matching.first { $0.reportsMessagingStatus } ?? matching.first { $0.advertisesHostMessaging == true }
+            ?? matching.first { $0.advertisesHostMessaging == false }
     }
 
     @MainActor func messagingSessionContext(for hostID: String, account: String) -> AtemSessionContext? {
@@ -734,7 +735,7 @@ class AstationHubManager: ObservableObject {
                     guard let self, self.e2eDataAccount == commit.context.accountID else { throw AtemIdentityError.identityChanged }
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
                     let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
-                        collectVerifierReports: coordinator.hostMessagingEnrollmentAvailable)
+                        collectVerifierReports: await coordinator.stationOffersHostMessaging())
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in

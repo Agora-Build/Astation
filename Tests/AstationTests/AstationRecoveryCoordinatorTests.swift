@@ -159,8 +159,11 @@ private final class RecoveryMemoryKeys: AstationRecoveryDataKeys {
     func installRecovered(_ values: [AccountDataKey], dataAccount: String) throws { keys = values; installs += 1 }
 }
 
-private actor RecoveryMemoryRelay: RemoteControlStationTransport, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport {
+private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport {
     nonisolated let controlStationOrigin: String
+    private var messagingEnrollment = false
+    func setMessagingEnrollment(_ enabled: Bool) { messagingEnrollment = enabled }
+    func offersHostMessagingEnrollment() -> Bool { messagingEnrollment }
     init(stationOrigin: String = "https://configured.example", controlFeedID: String = UUID().uuidString.lowercased()) {
         controlStationOrigin = stationOrigin
         self.controlFeedID = controlFeedID
@@ -1959,8 +1962,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     func testMessagingKeysAndTwoHostProjectUseLiveReportsAndExactOwnerReview() async throws {
         let origin = "https://configured.example"
         let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator(enrollmentTestStation: origin, hostSenderTestAccount: "account-a",
-            confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
+        let coordinator = try h.coordinator(confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
+        await h.relay.setMessagingEnrollment(true)
         let mailbox = ApprovalReportMailbox(station: h.relay)
         var hostChannels = [String: Set<UUID>]()
         let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { request, log in
@@ -1983,6 +1986,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             hostChannels[id] = [UUID()]
         }
         await h.relay.setVerifierConnection(1)
+        _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
+        XCTAssertTrue(coordinator.hostMessagingEnrollmentAvailable)
+        XCTAssertFalse(coordinator.sdkVerifierEnrollmentAvailable)
         let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
         try await coordinator.acceptStationVerifierRoster(roster, current: { true })
         func reviewProcesses() async throws {
@@ -2022,6 +2028,19 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTFail("a service without verified custody must hold signing")
         } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers) }
         await mailbox.setManagedKey(PublicKeyData(alg: .p256, raw: serviceKey))
+        h.ownerConfirmation = { _ in
+            await h.relay.setMessagingEnrollment(false)
+            return true
+        }
+        do {
+            try await coordinator.approveHostMessaging(project, expected: head, collect: collect,
+                review: { _ in true }, current: { true })
+            XCTFail("A Station which withdrew enrollment during owner confirmation must hold the new signature")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
+        XCTAssertFalse(coordinator.hostMessagingEnrollmentAvailable)
+        h.ownerConfirmation = nil
+        await h.relay.setMessagingEnrollment(true)
         do {
             try await coordinator.approveHostMessaging(project, expected: head, collect: collect, review: { _ in
                 hostChannels["genie"] = [UUID()]
@@ -2053,8 +2072,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTAssertEqual(row.projects, ["builders"])
             XCTAssertTrue(row.details(session: .disconnected).contains("no verified connection"))
             XCTAssertTrue(row.details(session: .canOpen).contains("Open a session"))
-            XCTAssertTrue(row.details(session: .advertised(false)).contains("unavailable"))
-            XCTAssertTrue(row.details(session: .advertised(true)).contains("advertises host messaging"))
+            XCTAssertTrue(row.details(session: .observed(.init(state: .unavailable, observedAt: Date()))).contains("unavailable"))
+            XCTAssertTrue(row.details(session: .observed(.init(state: .advertised, observedAt: Date()))).contains("advertises host messaging"))
         }
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
@@ -2133,7 +2152,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         var row = try await truck()
         XCTAssertEqual(row.projects, ["other", "partial"])
         XCTAssertEqual(row.enrollment, "Needs messaging peer")
-        XCTAssertTrue(row.details(session: .advertised(true)).contains("Two-way messaging requires"))
+        XCTAssertTrue(row.details(session: .observed(.init(state: .advertised, observedAt: Date()))).contains("Two-way messaging requires"))
 
         try await project("partial", "genie", ops: ["message", "notify", "prompt"])
         row = try await truck()
