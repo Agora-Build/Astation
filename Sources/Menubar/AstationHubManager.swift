@@ -398,12 +398,10 @@ class AstationHubManager: ObservableObject {
         Set(verifierHostChannels(gate, requirement: nil).keys)
     }
 
-    @MainActor func messagingKeyLink(for hostID: String, head: LogHead) throws -> AstationR9Connection {
+    @MainActor func messagingLink(for hostID: String, head: LogHead) -> AstationR9Connection? {
         let links = Array(r9Connections.values) + Array(policyR9Connections.values)
-        guard let link = links.first(where: { $0.isCurrent && $0.context.account == e2eDataAccount &&
-            $0.context.device == hostID && $0.membershipHead == head && $0.hostPolicyBinding != nil })
-        else { throw RemoteChannelError.staleLink }
-        return link
+        let matching = links.filter { $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head }
+        return matching.first { $0.advertisesHostMessaging == true } ?? matching.first { $0.advertisesHostMessaging == false }
     }
 
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,

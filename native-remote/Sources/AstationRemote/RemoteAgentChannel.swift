@@ -62,6 +62,10 @@ public final class RemoteAgentChannel {
     public let route: RemoteChannelRoute
     public private(set) var phase = Phase.new
     public var hostPolicyReady: Bool { phase == .ready && core.hostPolicyReady }
+    public func advertises(_ feature: String) -> Bool? {
+        guard phase == .ready, let deadline, clock() < deadline else { return nil }
+        return core.welcomeFeatures?.contains(feature)
+    }
     public var sessions: [SessionInfo] { phase == .ready ? core.sessions : [] }
     private let core: RemoteChannelCore
     private let verifierEvidence: RemoteHostVerifierEvidence?
@@ -260,6 +264,7 @@ protocol RemoteChannelCore: AnyObject {
     var acceptDeadline: UInt64? { get }
     var isClosed: Bool { get }
     var hostPolicyReady: Bool { get }
+    var welcomeFeatures: [String]? { get }
     func start(now: UInt64) throws -> Data
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest
     func finish(_ signature: Data, now: UInt64) throws -> Data
@@ -272,6 +277,7 @@ protocol RemoteChannelCore: AnyObject {
 extension RemoteChannelCore {
     var sessions: [SessionInfo] { [] }
     var hostPolicyReady: Bool { false }
+    var welcomeFeatures: [String]? { nil }
 }
 
 @MainActor
@@ -288,6 +294,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
     var sessions: [SessionInfo] { connection.sessions() }
     var isClosed: Bool { connection.isClosed() }
     var hostPolicyReady: Bool { connection.hostPolicyReady() }
+    var welcomeFeatures: [String]? { connection.welcome()?.features }
     func start(now: UInt64) throws -> Data { try connection.start(log: log, nowMs: now) }
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest {
         try connection.onAcceptDeferred(frame: frame, log: log, nowMs: now)

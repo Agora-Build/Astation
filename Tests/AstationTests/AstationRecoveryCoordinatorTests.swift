@@ -1993,6 +1993,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             try await reviewProcesses()
             let log = try coordinator.channelMembership(hostID: id)
             let key = try XCTUnwrap(keys[id])
+            let before = try XCTUnwrap(HostSenderAccessWindowController.senderRows(log: log).first { $0.hostID == id })
+            XCTAssertEqual(before.enrollment, "Needs messaging key")
+            XCTAssertFalse(before.hasMessagingKey)
             var reviewed: SignRequest?
             try await coordinator.approveHostMessaging(.enrollKey(host: id, key: key), expected: log.head(), collect: collect,
                 review: { reviewed = $0; return true }, current: { true })
@@ -2000,6 +2003,9 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTAssertEqual(reviewed?.purpose, .hostEncKey)
             let latest = try coordinator.channelMembership(hostID: id)
             XCTAssertEqual(latest.hostEncKey(hostId: id)?.current.encKid, try encKid(encKey: key.publicKey))
+            let enrolledKey = try XCTUnwrap(HostSenderAccessWindowController.senderRows(log: latest).first { $0.hostID == id })
+            XCTAssertEqual(enrolledKey.enrollment, "Needs project")
+            XCTAssertTrue(enrolledKey.hasMessagingKey)
         }
         let serviceKey = P256.Signing.PrivateKey().publicKey.x963Representation
         try await append(["action": "add", "member": ["device_id": "service-test", "kind": "service", "roles": ["service"],
@@ -2041,6 +2047,14 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let latest = try coordinator.channelMembership(hostID: "truck")
         XCTAssertEqual(latest.projects(), [ProjectInfo(name: "builders", hosts: ["genie", "truck"], members: ["genie", "truck"],
             ops: ["message", "notify", "prompt"])])
+        let rows = try HostSenderAccessWindowController.senderRows(log: latest)
+        XCTAssertEqual(rows.map(\.enrollment), ["Enrolled", "Enrolled"])
+        for row in rows {
+            XCTAssertEqual(row.projects, ["builders"])
+            XCTAssertTrue(row.details(advertisesMessaging: nil).contains("Open a session"))
+            XCTAssertTrue(row.details(advertisesMessaging: false).contains("unavailable"))
+            XCTAssertTrue(row.details(advertisesMessaging: true).contains("advertises host messaging"))
+        }
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.first, attempts.last)
@@ -5888,7 +5902,7 @@ extension AstationRecoveryCoordinatorTests {
         try await append(["action": "remove_host", "host_id": "host-a"], harness: h)
         let log = try await coordinator.hostSenderMembership()
         XCTAssertEqual(try HostSenderAccessWindowController.senderRows(log: log), [
-            HostSenderAccessWindowController.Row(hostID: "host-a", projects: [], revoked: true, removed: true,
+            HostSenderAccessWindowController.Row(hostID: "host-a", projects: [], hasMessagingKey: false, revoked: true, removed: true,
                 latestRevokeSeq: try AstationRecoveryCoordinator.latestHostSenderRevocation(log: log, hostID: "host-a"))])
         let readmit = try await coordinator.prepareHostSender(hostID: "host-a", operation: .readmit, current: { true })
         let notice = HostSenderAccessWindowController.explanation(readmit)

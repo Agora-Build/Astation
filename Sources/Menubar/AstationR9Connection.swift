@@ -10,6 +10,11 @@ final class AstationR9Connection {
     let generation: UUID
     var isClosed: Bool { closed }
     var isCurrent: Bool { !closed && current() }
+    var advertisesHostMessaging: Bool? {
+        guard isCurrent, hostPolicyBinding != nil else { return nil }
+        return channel?.advertises("host.senders")
+    }
+    static let messagingConnectionChanged = Notification.Name("AstationR9MessagingConnectionChanged")
     private var router: RemoteChannelRouter!
     private var queue: RemoteSocketQueue!
     private var channel: RemoteAgentChannel?
@@ -176,12 +181,14 @@ final class AstationR9Connection {
         if let pending = keyRequest { finishKeyRequest(pending.id, .failure(RemoteChannelError.staleLink)) }
         preparation?.cancel(); preparation = nil
         controlCarriage?.disconnect(); controlCarriage = nil
+        let wasWelcomed = hostPolicyBinding != nil
         hostPolicyBinding = nil
         if !sendClose { queue.drain() }
         else if current(), let channel { queue.finish(with: RemoteChannelEnvelope.close(route: channel.route)) }
         else { queue.disconnect() }
         router.linkLost()
         channel = nil
+        if wasWelcomed { NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self) }
     }
 
     private func observe(_ event: RemoteAgentChannel.Event) {
@@ -207,6 +214,7 @@ final class AstationR9Connection {
             welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
             welcomed(welcome)
             policyWelcomed()
+            NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             if !closed, current() {
                 let carriage = RemoteControlCarriage(log: membershipLog, hostID: context.device,
                     records: { [signedHostControls] in try signedHostControls?(membershipLog) ?? [] }, send: { [weak self] operation in
