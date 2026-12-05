@@ -294,6 +294,18 @@ to Station, the loopback sign-in listener and the Recovery Kit save panel.
 Launch that bundle with `--relay-only-test` so the regular manager can keep
 serving local Atem clients on port 8080.
 
+To exercise the Release configuration on the same Mac, run
+`swift build -c release --product astation`, then package it with
+`--sandboxed --release` and the separate test bundle ID and output directory.
+For station-dev, launch the provisioned bundle with the dev endpoints and the
+same relay-only flag:
+
+```sh
+open --env ASTATION_PORTAL_URL=https://dev.agora.build \
+     --env ASTATION_RELAY_URL=https://station-dev.agora.build \
+     "$ASTATION_DEV_BUNDLE_DIR" --args --relay-only-test
+```
+
 This resolves local verification storage. Production release packaging
 still needs an authorized distribution profile, certificate, and
 notarization before shipping this flow.

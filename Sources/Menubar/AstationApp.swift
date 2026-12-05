@@ -37,11 +37,12 @@ struct StartupFailureAlertContent: Equatable {
 }
 
 class AstationApp: NSObject, NSApplicationDelegate {
-    #if DEBUG
-    static let relayOnlyTest = CommandLine.arguments.contains("--relay-only-test")
-    #else
-    static let relayOnlyTest = false
-    #endif
+    static let relayOnlyTest: Bool = {
+        #if !DEBUG
+        guard Bundle.main.object(forInfoDictionaryKey: "AstationIsolatedTestManager") as? Bool == true else { return false }
+        #endif
+        return CommandLine.arguments.contains("--relay-only-test")
+    }()
     var statusBarController: StatusBarController!
     var webSocketServer: AstationWebSocketServer!
     var hubManager: AstationHubManager!
