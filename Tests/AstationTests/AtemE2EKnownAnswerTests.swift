@@ -94,7 +94,11 @@ final class AtemE2EKnownAnswerTests: XCTestCase {
         var wireKeys = keys
         wireKeys.genesisHash = String(repeating: "bb", count: 32)
         var wireReveal = reveal
-        wireReveal.hostChannelPub = try Curve25519.Signing.PrivateKey(rawRepresentation: repeated(0xaa)).publicKey.rawRepresentation
+        let channel = try Curve25519.Signing.PrivateKey(rawRepresentation: repeated(0xaa))
+        wireKeys.accountID = "acct-test"
+        wireReveal.hostChannelPub = channel.publicKey.rawRepresentation
+        wireReveal.hostEncryptionKey = try testPairingHostKey(channel: channel, account: "acct-test",
+            genesis: XCTUnwrap(wireKeys.genesisHash), host: "dev-1", generation: 3)
         for message in [
             commit, .verifyKeys(wireKeys), .verifyReveal(wireReveal),
             .deviceVerified(AtemDeviceVerified(deviceVerified: certificate, accountState: state, grants: [grant])),

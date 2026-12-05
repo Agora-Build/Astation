@@ -4,11 +4,31 @@ import CryptoKit
 import XCTest
 @testable import Menubar
 
+func testPairingHostKey(channel: Curve25519.Signing.PrivateKey, account: String, genesis: String,
+    host: String, generation: UInt64) throws -> RemotePairingHostKey {
+    let key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+    let hash = Data(try stride(from: 0, to: genesis.utf8.count, by: 2).map { offset in
+        let start = genesis.index(genesis.startIndex, offsetBy: offset)
+        return try XCTUnwrap(UInt8(genesis[start..<genesis.index(start, offsetBy: 2)], radix: 16))
+    })
+    let input = encodeFields(fields: [Data("atem-host-enc-key-v1".utf8), Data(account.utf8), hash, Data(host.utf8),
+        withUnsafeBytes(of: generation.bigEndian) { Data($0) }, key])
+    func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+    }
+    let wire: [String: Any] = ["host_id": host, "host_trust_gen": generation,
+        "enc_key": ["alg": "x25519", "pub": base64URL(key)],
+        "enc_sig": try base64URL(channel.signature(for: input))]
+    return try JSONDecoder().decode(RemotePairingHostKey.self, from: JSONSerialization.data(withJSONObject: wire))
+}
+
 @MainActor
 private final class VerificationHarness {
     let storage = TestAtemStorage()
     let crypto = TestAtemCryptography()
     let device = Curve25519.KeyAgreement.PrivateKey()
+    let channel = Curve25519.Signing.PrivateKey()
     let route = AtemVerificationRoute(clientId: "client-1", connectionId: "connection-1", deviceId: "dev-1", deviceName: "Test Mac")
     let manager = AstationIdentity.shared.id
     var currentConnection = "connection-1"
@@ -35,7 +55,7 @@ private final class VerificationHarness {
     lazy var reveal = AtemVerifyReveal(devicePub: device.publicKey.rawRepresentation,
         deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
         unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
-        nonce: Data(repeating: 0x44, count: 32), hostChannelPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)
+        nonce: Data(repeating: 0x44, count: 32), hostChannelPub: channel.publicKey.rawRepresentation)
 
     func provider() throws -> AstationMembershipKeyProvider {
         AstationMembershipKeyProvider(identity: identity, keyID: manager, publicKey: try identity.remotePublicKeys().signing)
@@ -55,8 +75,10 @@ private final class VerificationHarness {
             log = try bootstrap.committedLog(now: AstationRecoveryCoordinator.clock())
         }
         try identity.markRecoverySaved(signingPublicKey: material.signing)
+        reveal.hostEncryptionKey = try testPairingHostKey(channel: channel, account: account,
+            genesis: log!.genesisHash(), host: route.deviceId, generation: 3)
         return AtemVerifyKeys(signPub: material.signing, encPub: material.encryption,
-            recoverySignPub: log!.recoveryKey().raw, nonce: nonce, genesisHash: log!.genesisHash())
+            recoverySignPub: log!.recoveryKey().raw, nonce: nonce, genesisHash: log!.genesisHash(), accountID: log!.accountId())
     }
 
     lazy var controller = AtemVerificationController(identity: identity, account: { [unowned self] in account },
@@ -109,6 +131,9 @@ private final class VerificationHarness {
         }, now: { [unowned self] in time })
 
     func begin() throws {
+        // The host commits to its channel key before learning the account and genesis.
+        reveal.hostEncryptionKey = try testPairingHostKey(channel: channel, account: account,
+            genesis: String(repeating: "00", count: 32), host: route.deviceId, generation: 3)
         controller.start(AtemVerifyCommit(deviceId: route.deviceId, commitment: try reveal.commitment(), hostTrustGeneration: 3), route: route, account: account)
         if !deferKeys { controller.reveal(reveal, route: route) }
     }
@@ -133,6 +158,7 @@ final class AtemVerificationControllerTests: XCTestCase {
         let sentKeys = try XCTUnwrap(h.messages.compactMap { message -> AtemVerifyKeys? in
             if case .verifyKeys(let keys) = message { return keys }; return nil
         }.first)
+        XCTAssertEqual(sentKeys.accountID, h.account)
         XCTAssertEqual(atemStatementFields(certificate.deviceVerified)[7],
             try h.reveal.remote().transcript(keys: sentKeys.remote()))
     }
@@ -155,6 +181,8 @@ final class AtemVerificationControllerTests: XCTestCase {
         for change in 0..<5 {
             let h = VerificationHarness()
             let original = h.account
+            h.reveal.hostEncryptionKey = try testPairingHostKey(channel: h.channel, account: original,
+                genesis: String(repeating: "00", count: 32), host: h.route.deviceId, generation: 3)
             if change == 0 { h.account = "other" }
             if change == 1 { h.currentConnection = "other" }
             h.controller.start(AtemVerifyCommit(deviceId: change == 2 ? "other" : h.route.deviceId,

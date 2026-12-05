@@ -457,11 +457,12 @@ final class AstationRecoveryCoordinator {
         let keys = try identity.remotePublicKeys()
         try requireManager(log)
         return AtemVerifyKeys(signPub: keys.signing, encPub: keys.encryption,
-            recoverySignPub: log.recoveryKey().raw, nonce: nonce, genesisHash: kit.genesisHash)
+            recoverySignPub: log.recoveryKey().raw, nonce: nonce, genesisHash: kit.genesisHash, accountID: log.accountId())
     }
 
     func prepareHost(commit: RemotePairingCommit, reveal: RemotePairingReveal, keys: AtemVerifyKeys) async throws -> SignRequest {
         try begin(); defer { busy = false }
+        try reveal.verifyHostKey(commit: commit, keys: keys.remote())
         guard saved.serviceApproval == nil, saved.serviceRemoval == nil else { throw RemoteRecoveryError.busy }
         guard let genesis = keys.genesisHash else { throw AtemIdentityError.invalidState }
         let log = try await refreshedLog(genesis: genesis)

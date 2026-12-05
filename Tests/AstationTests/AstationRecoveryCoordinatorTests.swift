@@ -1870,12 +1870,16 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     private func hostAttempt(_ coordinator: AstationRecoveryCoordinator, generation: UInt64, hostID: String = "host-a") async throws
         -> (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys) {
         let keys = try await coordinator.pairingKeys(nonce: Data(repeating: 8, count: 32))
+        let channel = Curve25519.Signing.PrivateKey()
+        let hostKey = try testPairingHostKey(channel: channel, account: XCTUnwrap(keys.accountID),
+            genesis: XCTUnwrap(keys.genesisHash), host: hostID, generation: generation)
         let reveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: [
             "type": "verifyReveal", "data": [
                 "device_pub": Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
                 "device_sign_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
                 "unlock_auth_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
-                "host_channel_pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation),
+                "host_channel_pub": recoveryTestBase64(channel.publicKey.rawRepresentation),
+                "host_enc_key": try JSONSerialization.jsonObject(with: JSONEncoder().encode(hostKey)),
                 "nonce": Data(repeating: 9, count: 32).base64EncodedString()
             ]]))
         let commit = try RemotePairingCommit(context: RemotePairingContext(accountID: "account-a", hostID: hostID, linkGeneration: UUID()),

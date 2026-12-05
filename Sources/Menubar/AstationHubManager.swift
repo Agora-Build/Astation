@@ -1687,6 +1687,14 @@ class AstationHubManager: ObservableObject {
             }
             return nil
 
+        case .invalidVerifyReveal:
+            guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.e2eDataAccount == context.account else { return }
+                self.atemVerification.rejectReveal(route: context.route)
+            }
+            return nil
+
         case .verifyAbort:
             guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
             DispatchQueue.main.async { [weak self] in

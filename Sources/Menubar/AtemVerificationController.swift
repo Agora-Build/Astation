@@ -94,7 +94,9 @@ final class AtemVerificationController {
                 guard let self, self.current(attempt) else { return }
                 do {
                     let keys = try result.get()
-                    _ = try keys.remote()
+                    guard try keys.remote().accountID == captured.context.accountID else {
+                        throw AtemIdentityError.identityChanged
+                    }
                     self.attempts[route]?.keys = keys
                     self.send(.verifyKeys(keys), route)
                 } catch { self.abort(route, reason: error.localizedDescription) }
@@ -114,9 +116,7 @@ final class AtemVerificationController {
         }
         do {
             let capturedReveal = try reveal.remote()
-            guard try capturedReveal.commitment() == attempt.commit.commitment else {
-                throw AtemIdentityError.invalidState
-            }
+            try capturedReveal.verifyHostKey(commit: attempt.commit, keys: keys.remote())
             guard approvalInFlight == nil else { throw RemoteRecoveryError.busy }
             attempts[route]?.approving = true
             approvalInFlight = attempt.id
@@ -169,6 +169,11 @@ final class AtemVerificationController {
             finishApproval(attempt)
             attempt.cancelPreparation?()
         }
+    }
+
+    func rejectReveal(route: AtemVerificationRoute) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        abort(route, reason: "Invalid host verification keys; upgrade Atem and retry")
     }
 
     func disconnect(clientId: String) {
