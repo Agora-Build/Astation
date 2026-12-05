@@ -8,6 +8,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let hostID: String
         let projects: [String]
         let hasMessagingKey: Bool
+        let hasMessagingPeer: Bool
         let revoked: Bool
         let removed: Bool
         let latestRevokeSeq: UInt64?
@@ -16,7 +17,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             if removed { return revoked ? "Removed and revoked" : "Removed" }
             if revoked { return "Revoked" }
             if !hasMessagingKey { return "Needs messaging key" }
-            return projects.isEmpty ? "Needs project" : "Enrolled"
+            if projects.isEmpty { return "Needs project" }
+            return hasMessagingPeer ? "Enrolled" : "Needs messaging peer"
         }
 
         func details(advertisesMessaging: Bool?) -> String {
@@ -29,7 +31,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             case false: session = "Host messaging is unavailable on the connected session."
             default: session = "Open a session to check host messaging support."
             }
-            return [key, projectList, session].joined(separator: "\n")
+            var lines = [key, projectList]
+            if !revoked && hasMessagingKey && !projects.isEmpty && !hasMessagingPeer {
+                lines.append("Two-way messaging requires another authorized host with a confirmed key and shared message, notify and prompt permissions.")
+            }
+            return (lines + [session]).joined(separator: "\n")
         }
     }
 
@@ -150,13 +156,21 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
             if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String { ids.insert(id) }
         }
+        let candidatePeers = Set(log.projects().flatMap(\.members)).filter { id in
+            guard case .authorized = log.hostSenderState(hostId: id) else { return false }
+            return log.hostEncKey(hostId: id) != nil
+        }
+        let required = Set(AstationRecoveryCoordinator.HostMessagingChange.projectOperations)
         return try ids.sorted().compactMap { id in
             guard let state = log.hostSenderState(hostId: id) else { return nil }
             let revoked: Bool
             switch state { case .authorized: revoked = false; case .revoked: revoked = true }
             let removed = log.host(hostId: id) == nil
+            let hasPeer = candidatePeers.contains(id) && candidatePeers.contains { peer in
+                peer != id && required.isSubset(of: log.projectOpsBetween(a: id, b: peer))
+            }
             return Row(hostID: id, projects: log.hostProjects(hostId: id), hasMessagingKey: !removed && log.hostEncKey(hostId: id) != nil,
-                revoked: revoked, removed: removed,
+                hasMessagingPeer: hasPeer, revoked: revoked, removed: removed,
                 latestRevokeSeq: try AstationRecoveryCoordinator.latestHostSenderRevocation(log: log, hostID: id))
         }
     }
