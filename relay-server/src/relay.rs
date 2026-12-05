@@ -43,6 +43,8 @@ use crate::AppState;
 mod verification;
 mod delegated;
 mod host_suspension;
+#[cfg(feature = "host-senders")]
+mod host_mail;
 pub(crate) mod proxy;
 
 /// A room code as it may appear in logs: the first 4 characters plus "…".
@@ -255,10 +257,20 @@ struct HubInner {
     recovery_probes: crate::remote_api::recovery_probe::ProbeBroker,
     remote_channels: crate::remote_api::channels::ChannelBroker,
     recovery: std::sync::OnceLock<Arc<crate::remote_api::recovery::RecoveryStore>>,
-    host_routes: std::sync::Mutex<HashMap<String, crate::remote_api::recovery::HostBinding>>,
+    host_routes: std::sync::Mutex<HashMap<String, TrackedHost>>,
     proxy_authorities: std::sync::Mutex<HashMap<String, Arc<proxy::NativeAuthority>>>,
     verifications: std::sync::Mutex<HashMap<String, verification::VerificationWindow>>,
     delegated_updates: tokio::sync::Notify,
+    #[cfg(feature = "host-senders")]
+    mailbox_updates: tokio::sync::Notify,
+}
+
+struct TrackedHost {
+    binding: crate::remote_api::recovery::HostBinding,
+    #[cfg(feature = "host-senders")]
+    host_senders: host_mail::Announcement,
+    #[cfg(feature = "host-senders")]
+    mailbox_dirty: bool,
 }
 
 /// The relay: this replica's sockets plus the shared room directory, the
@@ -317,6 +329,8 @@ impl RelayHub {
                 proxy_authorities: std::sync::Mutex::new(HashMap::new()),
                 verifications: std::sync::Mutex::new(HashMap::new()),
                 delegated_updates: tokio::sync::Notify::new(),
+                #[cfg(feature = "host-senders")]
+                mailbox_updates: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -341,7 +355,12 @@ impl RelayHub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(connection)
-            .cloned()
+            .map(|route| route.binding.clone())
+    }
+
+    fn host_bindings(&self) -> Vec<crate::remote_api::recovery::HostBinding> {
+        self.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner()).values()
+            .map(|route| route.binding.clone()).collect()
     }
 
     pub(crate) fn track_host_route(&self, binding: crate::remote_api::recovery::HostBinding) {
@@ -349,7 +368,13 @@ impl RelayHub {
             .host_routes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(binding.connection.conn.clone(), binding);
+            .insert(binding.connection.conn.clone(), TrackedHost {
+                binding,
+                #[cfg(feature = "host-senders")]
+                host_senders: host_mail::Announcement::Pending,
+                #[cfg(feature = "host-senders")]
+                mailbox_dirty: false,
+            });
     }
 
     async fn publish_host_route(
@@ -933,6 +958,10 @@ impl RelayHub {
                     BusEvent::Broadcast(BroadcastMessage::DelegatedChanged { source_replica }) => {
                         if source_replica != hub.inner.replica_id { hub.inner.delegated_updates.notify_one(); }
                     }
+                    #[cfg(feature = "host-senders")]
+                    BusEvent::Broadcast(BroadcastMessage::HostMailStored { source_replica, genesis, host, generation }) => {
+                        if source_replica != hub.inner.replica_id { hub.wake_mailbox(&genesis, &host, generation); }
+                    }
                     BusEvent::Broadcast(BroadcastMessage::KeyChanged { astation_id }) => {
                         let (keys, identity) = (hub.keys().clone(), identity.clone());
                         let hub = hub.clone();
@@ -1140,7 +1169,7 @@ impl RelayHub {
     /// - keep alive the rooms where this replica holds an Astation socket;
     /// - close local Atem sockets whose room is gone (as today's sweep did).
     pub async fn cleanup_expired(&self) {
-        let bindings: Vec<_> = self.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let bindings = self.host_bindings();
         for binding in &bindings {
             if let Some(store) = self.inner.recovery.get() {
                 let current = store.with_host_route(binding, || async { () }).await.is_some();
@@ -2679,7 +2708,7 @@ where S: futures_util::Sink<Message> + Unpin {
         return channels.notify(hub, sink, &frame.text).await.unwrap_or(true);
     }
     let proxy_heads = frame.route.as_ref().is_some_and(|(scope, binding)|
-        *scope == FrameScope::DelegatedFeed && binding.proxy.is_some())
+        *scope != FrameScope::HostRoute && binding.proxy.is_some())
         && serde_json::from_str::<serde_json::Value>(&frame.text).is_ok_and(|v| v["op"] == "heads");
     let send = || async move {
         match channels {
@@ -2693,6 +2722,8 @@ where S: futures_util::Sink<Message> + Unpin {
     let write = || async {
         if hub.host_binding(&binding.connection.conn).as_ref() != Some(&binding)
             || !hub.delegated_peer_current(&binding).await { return None; }
+        #[cfg(feature = "host-senders")]
+        if scope == FrameScope::MailboxHeads && !hub.mailbox_announced(&binding) { return None; }
         let sent = send().await;
         if sent && proxy_heads {
             if let Some(channels) = channels { channels.served_heads(); }
@@ -2702,6 +2733,8 @@ where S: futures_util::Sink<Message> + Unpin {
     let written = match scope {
         FrameScope::HostRoute => store.with_host_route(&binding, write).await,
         FrameScope::DelegatedFeed => store.with_delegated_route(&binding, write).await,
+        #[cfg(feature = "host-senders")]
+        FrameScope::MailboxHeads => store.with_delegated_route(&binding, write).await,
         FrameScope::ProxySuspension => unreachable!("handled before ordinary route writes"),
     }.flatten();
     match written {
@@ -3044,6 +3077,12 @@ async fn handle_ws(
                             atem_id
                         );
                         break;
+                    }
+                    #[cfg(feature = "host-senders")]
+                    match hub.host_mail_frame(&connection_id, &text).await {
+                        Ok(true) => continue,
+                        Ok(false) => {},
+                        Err(()) => { local.close_with(&connection_id, CLOSE_TRY_AGAIN, "Station mailbox unavailable"); flush_writer = true; break; }
                     }
                     let route = serde_json::from_str::<serde_json::Value>(&text)
                         .ok()

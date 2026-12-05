@@ -54,6 +54,8 @@ pub enum InboxMessage {
 pub enum BroadcastMessage {
     /// A durable append completed. Each replica re-reads its own authorized links.
     DelegatedChanged { source_replica: String },
+    #[cfg(feature = "host-senders")]
+    HostMailStored { source_replica: String, genesis: String, host: String, generation: u64 },
     /// An Astation key was registered, replaced or deleted: re-read it.
     KeyChanged { astation_id: String },
     /// A room's directory entry changed: drop any cached copy.

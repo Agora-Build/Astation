@@ -1,0 +1,248 @@
+use super::*;
+use crate::cluster::local::FrameScope;
+use crate::remote_api::recovery::{host_mailbox, HostBinding, RecoveryStore};
+use atem_client::canonical::StrictValue;
+use atem_client::control::relay::MAX_RELAY_MESSAGE_BYTES;
+use atem_client::host_mail::mailbox::{is_mailbox_op, MailboxToStation};
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Announcement {
+    Pending,
+    Advertised,
+    Retired,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_mail_feature_claim_is_strict_and_unknown_names_are_ignored() {
+        assert_eq!(
+            features(
+                r#"{"op":"host_features","type":"relay","v":1,"features":["future","host.senders"]}"#
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            features(r#"{"op":"host_features","type":"relay","v":1,"features":["future"]}"#),
+            Some(false)
+        );
+        for text in [
+            r#"{"op":"host_features","type":"relay","v":1,"features":["host.senders","host.senders"]}"#,
+            r#"{"op":"host_features","type":"relay","v":1,"features":[],"features":["host.senders"]}"#,
+            r#"{"op":"host_features","type":"relay","v":1,"features":[null]}"#,
+            r#"{"op":"host_features","type":"relay","v":2,"features":[]}"#,
+            r#"{"op":"host_features","type":"relay","v":1,"features":[],"other":false}"#,
+            r#"{"op":"host_features","type":"relay","v":1,"features":["1","2","3","4","5","6","7","8","9"]}"#,
+        ] {
+            assert_eq!(features(text), None);
+        }
+    }
+}
+
+// Serde skips the nested object without building a tree. The shared mailbox
+// reader applies the 512 KiB bound before interpreting its contents.
+#[derive(Deserialize)]
+struct Header<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(borrow)]
+    op: Cow<'a, str>,
+}
+
+fn features(text: &str) -> Option<bool> {
+    let parsed = StrictValue::parse(text.as_bytes(), MAX_RELAY_MESSAGE_BYTES).ok()?;
+    let o = parsed.value().as_object()?;
+    if o.len() != 4
+        || o.get("type")? != "relay"
+        || o.get("op")? != "host_features"
+        || o.get("v")? != 1
+    {
+        return None;
+    }
+    let list = o.get("features")?.as_array()?;
+    if list.len() > 8 {
+        return None;
+    }
+    let mut names = HashSet::new();
+    for entry in list {
+        if !names.insert(entry.as_str()?) {
+            return None;
+        }
+    }
+    Some(names.contains("host.senders"))
+}
+
+impl RelayHub {
+    // Coalesce bursts per live recipient. The periodic heads announcement
+    // covers a lost replica notification or a connection arriving after it.
+    pub(super) fn wake_mailbox(&self, genesis: &str, host: &str, generation: u64) {
+        let mut routes = self
+            .inner
+            .host_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for route in routes.values_mut() {
+            if route.host_senders == Announcement::Advertised
+                && route.binding.genesis == genesis
+                && route.binding.host == host
+                && route.binding.host_trust_gen == generation
+            {
+                route.mailbox_dirty = true;
+                self.inner.mailbox_updates.notify_one();
+            }
+        }
+    }
+
+    pub(super) async fn changed_mailbox_routes(&self) -> Vec<HostBinding> {
+        self.inner.mailbox_updates.notified().await;
+        self.inner
+            .host_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values_mut()
+            .filter_map(|route| {
+                (std::mem::take(&mut route.mailbox_dirty)
+                    && route.host_senders == Announcement::Advertised)
+                    .then(|| route.binding.clone())
+            })
+            .collect()
+    }
+
+    pub(super) fn mailbox_announced(&self, binding: &HostBinding) -> bool {
+        self.inner
+            .host_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&binding.connection.conn)
+            .is_some_and(|route| {
+                route.binding == *binding && route.host_senders == Announcement::Advertised
+            })
+    }
+
+    pub(super) fn retire_mailbox_announcement(&self, binding: &HostBinding) {
+        if let Some(route) = self
+            .inner
+            .host_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&binding.connection.conn)
+            .filter(|route| route.binding == *binding)
+        {
+            route.host_senders = Announcement::Retired;
+        }
+    }
+
+    pub(super) async fn send_mailbox_frame(
+        &self,
+        store: &RecoveryStore,
+        binding: &HostBinding,
+        call: Option<&MailboxToStation>,
+    ) -> bool {
+        if !self.delegated_peer_current(binding).await {
+            return false;
+        }
+        let (reply, recipient) = match store.mailbox_transaction(binding, call).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "Station mailbox transaction failed");
+                return false;
+            }
+        };
+        let scope = if call.is_none() {
+            FrameScope::MailboxHeads
+        } else {
+            FrameScope::DelegatedFeed
+        };
+        let queued = self.local().send_scoped(binding, scope, reply.to_string());
+        if let Some(recipient) = recipient {
+            self.wake_mailbox(
+                &binding.genesis,
+                &recipient.host_id,
+                recipient.host_trust_gen,
+            );
+            let notice = BroadcastMessage::HostMailStored {
+                source_replica: self.replica_id().into(),
+                genesis: binding.genesis.clone(),
+                host: recipient.host_id,
+                generation: recipient.host_trust_gen,
+            };
+            let _ = self.inner.bus.broadcast(notice).await;
+        }
+        queued
+    }
+
+    pub(super) async fn host_mail_frame(&self, conn: &str, text: &str) -> Result<bool, ()> {
+        let Ok(header) = serde_json::from_str::<Header>(text) else {
+            return Ok(false);
+        };
+        if header.kind != "relay" || (header.op != "host_features" && !is_mailbox_op(&header.op)) {
+            return Ok(false);
+        }
+        let store = self.inner.recovery.get().filter(|s| s.delegated_enabled());
+        let binding = self.host_binding(conn);
+        if header.op == "host_features" {
+            let Some(enabled) = features(text) else {
+                tracing::debug!("Ignoring malformed host_features");
+                return Ok(true);
+            };
+            let (Some(store), Some(binding)) = (store, binding) else {
+                return Ok(true);
+            };
+            if !self.delegated_peer_current(&binding).await {
+                return Ok(true);
+            }
+            let accept = store
+                .with_delegated_route(&binding, || async {
+                    let mut routes = self
+                        .inner
+                        .host_routes
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let Some(route) = routes.get_mut(conn).filter(|route| {
+                        route.binding == binding && route.host_senders == Announcement::Pending
+                    }) else {
+                        return false;
+                    };
+                    route.host_senders = if enabled {
+                        Announcement::Advertised
+                    } else {
+                        Announcement::Retired
+                    };
+                    enabled
+                })
+                .await;
+            if accept == Some(true) {
+                self.wake_mailbox(&binding.genesis, &binding.host, binding.host_trust_gen);
+            }
+            return Ok(true);
+        }
+        let Ok(call) = MailboxToStation::decode(text.as_bytes()) else {
+            crate::cluster::metrics::metrics()
+                .mailbox_unread
+                .fetch_add(1, Ordering::Relaxed);
+            tracing::debug!("Dropping unreadable or wrong-direction mailbox frame");
+            return Ok(true);
+        };
+        let (Some(store), Some(binding)) = (store, binding) else {
+            let reply = host_mailbox::forbidden(&call).map_err(|_| ())?;
+            return self
+                .local()
+                .send_required(conn, reply.to_string())
+                .then_some(true)
+                .ok_or(());
+        };
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.send_mailbox_frame(store, &binding, Some(&call)),
+        )
+        .await
+        .map_err(|_| ())?
+        .then_some(true)
+        .ok_or(())
+    }
+}

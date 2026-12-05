@@ -10,6 +10,8 @@ hosted-agent-api = []
 host-work-api = ["hosted-agent-api"]
 # Opt-in joint-test build; production activation remains a separate release gate.
 delegated-host-work = []
+# Station support for the isolated cross-host messaging run.
+host-senders = ["delegated-host-work"]
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

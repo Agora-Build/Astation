@@ -239,14 +239,10 @@ async fn postgres_delegated_proxy_resumes_on_its_current_local_authentication() 
     let binding = t
         .state
         .relay
-        .inner
-        .host_routes
-        .lock()
-        .unwrap()
-        .values()
+        .host_bindings()
+        .into_iter()
         .find(|b| b.proxy.is_some())
-        .unwrap()
-        .clone();
+        .unwrap();
     let policy = PolicyStore(db.reconnect(2).await);
     let portal = FeedBinding {
         issuer: "https://auth.example".into(),
@@ -478,14 +474,10 @@ async fn proxy_and_real_relay_coexist_with_control_feed_and_opaque_r9_routing() 
     let binding = t
         .state
         .relay
-        .inner
-        .host_routes
-        .lock()
-        .unwrap()
-        .values()
+        .host_bindings()
+        .into_iter()
         .find(|b| b.proxy.is_some())
-        .unwrap()
-        .clone();
+        .unwrap();
     let (handle, mut replies, _) = t
         .state
         .relay
@@ -684,14 +676,10 @@ async fn proxy_reconnect_retires_old_calls_and_refuses_cross_account_and_old_nat
     let previous = t
         .state
         .relay
-        .inner
-        .host_routes
-        .lock()
-        .unwrap()
-        .values()
+        .host_bindings()
+        .into_iter()
         .find(|b| b.proxy.is_some())
-        .unwrap()
-        .clone();
+        .unwrap();
     let mut second = t.proxy(RouteKind::Proxy).await;
     let _ = next_client_json(&mut second).await;
     let _ = next_client_json(&mut second).await;
@@ -704,14 +692,10 @@ async fn proxy_reconnect_retires_old_calls_and_refuses_cross_account_and_old_nat
     let current = t
         .state
         .relay
-        .inner
-        .host_routes
-        .lock()
-        .unwrap()
-        .values()
+        .host_bindings()
+        .into_iter()
         .find(|b| b.proxy.is_some() && b.connection != previous.connection)
-        .unwrap()
-        .clone();
+        .unwrap();
     t.state.recovery.retire_proxy(&previous).await;
     assert!(
         t.state
@@ -765,14 +749,10 @@ async fn native_proxy_writer_drops_already_queued_ciphertext_when_pairing_is_rem
     let old = t
         .state
         .relay
-        .inner
-        .host_routes
-        .lock()
-        .unwrap()
-        .values()
+        .host_bindings()
+        .into_iter()
         .find(|b| b.proxy.is_some())
-        .unwrap()
-        .clone();
+        .unwrap();
     let authority = t
         .state
         .relay
