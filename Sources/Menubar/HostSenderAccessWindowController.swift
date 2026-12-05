@@ -1,9 +1,37 @@
 import AppKit
 import AtemClient
 import AstationRemote
+import Combine
 
 @MainActor
 final class HostSenderAccessWindowController: NSWindowController, NSWindowDelegate {
+    enum SessionSupport {
+        case disconnected
+        case canOpen
+        case session(AtemSessionClient.ConnectionStatus)
+        case advertised(Bool)
+
+        var message: String {
+            switch self {
+            case .disconnected: return "This Mac has no verified connection to this host."
+            case .canOpen: return "Open a session to check host messaging support."
+            case .session(let status) where status.phase == .ready:
+                return "Messaging support is unconfirmed for the reviewed device list."
+            case .session(let status): return status.message
+            case .advertised(true): return "A connected session advertises host messaging."
+            case .advertised(false): return "Host messaging is unavailable on the connected session."
+            }
+        }
+
+        var actionTitle: String? {
+            switch self {
+            case .canOpen: return "Open Session"
+            case .session(let status) where status.canReconnect && !status.unsupportedVersion: return "Retry Session"
+            default: return nil
+            }
+        }
+    }
+
     struct Row: Equatable {
         let hostID: String
         let projects: [String]
@@ -21,21 +49,15 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             return hasMessagingPeer ? "Enrolled" : "Needs messaging peer"
         }
 
-        func details(advertisesMessaging: Bool?) -> String {
+        func details(session: SessionSupport) -> String {
             if removed { return "This host was removed from the device list." }
             let key = hasMessagingKey ? "Messaging key confirmed" : "Messaging key awaiting confirmation"
             let projectList = "Projects: " + (projects.isEmpty ? "None" : projects.joined(separator: ", "))
-            let session: String
-            switch advertisesMessaging {
-            case true: session = "A connected session advertises host messaging."
-            case false: session = "Host messaging is unavailable on the connected session."
-            default: session = "Open a session to check host messaging support."
-            }
             var lines = [key, projectList]
             if !revoked && hasMessagingKey && !projects.isEmpty && !hasMessagingPeer {
                 lines.append("Two-way messaging requires another authorized host with a confirmed key and shared message, notify and prompt permissions.")
             }
-            return (lines + [session]).joined(separator: "\n")
+            return (lines + [session.message]).joined(separator: "\n")
         }
     }
 
@@ -44,6 +66,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private let details = NSTextField(wrappingLabelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
     private let refresh = NSButton(title: "Refresh", target: nil, action: nil)
+    private let openSession = NSButton(title: "Open Session", target: nil, action: nil)
     private let servers = NSButton(title: "Review Station Servers...", target: nil, action: nil)
     private let processes = NSButton(title: "Review Member Processes...", target: nil, action: nil)
     private let checkProcesses = NSButton(title: "Check Live Processes", target: nil, action: nil)
@@ -63,6 +86,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private var generation = UUID()
     private var coordinator: AstationRecoveryCoordinator?
     private var current: (() -> Bool)?
+    private var connectionUpdates: AnyCancellable?
     private var pending: RemoteHostSenderReview?
     private var pendingInterrupt: AstationRecoveryCoordinator.HostInterruptReview?
 
@@ -76,7 +100,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         window.delegate = self
         let intro = NSTextField(wrappingLabelWithString:
             "Manage which Atem hosts can send work to other hosts on your account. Previously accepted work can keep running until you revoke the sender or interrupt it.")
-        let actions = NSStackView(views: [revoke, readmit, interrupt, refresh])
+        let actions = NSStackView(views: [openSession, revoke, readmit, interrupt, refresh])
         actions.spacing = 8
         let savedActions = NSStackView(views: [resume, cancel])
         savedActions.spacing = 8
@@ -98,7 +122,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         status.textColor = .secondaryLabelColor
         hosts.target = self; hosts.action = #selector(selectedHost)
         hosts.setAccessibilityLabel("Host sender")
-        for (button, action) in [(refresh, #selector(reload)), (servers, #selector(reviewServers)),
+        for (button, action) in [(refresh, #selector(reload)), (openSession, #selector(checkHostSession)), (servers, #selector(reviewServers)),
             (processes, #selector(reviewProcesses)), (checkProcesses, #selector(inspectLiveProcesses)), (revoke, #selector(revokeHost)),
             (readmit, #selector(readmitHost)), (interrupt, #selector(interruptHost)),
             (resume, #selector(resumeChange)), (cancel, #selector(cancelChange)), (enrollKey, #selector(confirmMessagingKey)),
@@ -107,6 +131,16 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         }
         NotificationCenter.default.addObserver(self, selector: #selector(connectionChanged),
             name: AstationR9Connection.messagingConnectionChanged, object: nil)
+        let routes = hub.$connectedClients.map { $0.filter { $0.clientType == "Atem" } }
+            .removeDuplicates { previous, current in
+                previous.elementsEqual(current) { lhs, rhs in
+                    lhs.id == rhs.id && lhs.atemId == rhs.atemId && lhs.authenticationSessionId == rhs.authenticationSessionId
+                        && lhs.isFocused == rhs.isFocused && lhs.connectedAt == rhs.connectedAt
+                }
+            }
+        connectionUpdates = routes.combineLatest(hub.$sessionStatusByClientId.removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.connectionChanged() }
         for name in [Notification.Name.accountLoginChanged, .serverInfoChanged, .relayIdentityKeyChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
@@ -247,16 +281,38 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func selectedHost() { render() }
+    private func sessionSupport(for row: Row, advertised: Bool?) -> SessionSupport {
+        if let advertised { return .advertised(advertised) }
+        guard !row.removed, current?() == true, let coordinator,
+              let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID) else { return .disconnected }
+        guard let status = hub.sessionStatusByClientId[context.route.clientId], status.phase != .offline else { return .canOpen }
+        return .session(status)
+    }
+
+    @objc private func checkHostSession() {
+        guard task == nil, pending == nil, pendingInterrupt == nil, current?() == true,
+              let row = selectedRow, !row.removed, let coordinator,
+              let head = reviewedHead, hub.messagingLink(for: row.hostID, head: head) == nil,
+              let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID),
+              let client = hub.sessionClient(for: context.route.clientId, atemId: row.hostID) else { return }
+        client.retryFailedChannel()
+        render()
+    }
+
     private func render() {
         let row = selectedRow
         let advertised = row.flatMap { row in
             reviewedHead.flatMap { hub.messagingLink(for: row.hostID, head: $0)?.advertisesHostMessaging }
         }
-        details.stringValue = row?.details(advertisesMessaging: advertised) ?? (reviewedHead == nil ? "" : "No host senders.")
+        let session = row.map { sessionSupport(for: $0, advertised: advertised) } ?? .disconnected
+        details.stringValue = row?.details(session: session) ?? (reviewedHead == nil ? "" : "No host senders.")
         let active = task == nil && current?() == true
         let ready = active && coordinator?.hostSenderControlsAvailable == true
         let interruptReady = active && coordinator?.delegatedControlsAvailable == true
         let hasSavedChange = pending != nil || pendingInterrupt != nil
+        openSession.isHidden = session.actionTitle == nil
+        openSession.title = session.actionTitle ?? "Open Session"
+        openSession.isEnabled = active && !hasSavedChange
         let messaging = coordinator?.hostMessagingEnrollmentAvailable == true
         enrollKey.isHidden = !messaging
         createProject.isHidden = !messaging
