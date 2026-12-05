@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-build_dir="$repo_dir/.build/debug"
+configuration=debug
 app_bundle="${ASTATION_DEV_BUNDLE_DIR:-$repo_dir/.build/Astation Dev.app}"
 app_executable="$app_bundle/Contents/MacOS/Astation"
 bundle_id="${ASTATION_DEV_BUNDLE_ID:-build.agora.astation}"
@@ -11,12 +11,14 @@ profile="${ASTATION_PROVISIONING_PROFILE:-}"
 entitlements=""
 sandboxed=0
 
-if [[ $# -eq 1 && "$1" == --sandboxed ]]; then
-    sandboxed=1
-elif [[ $# -ne 0 ]]; then
-    printf 'Usage: bash scripts/package-dev-app.sh [--sandboxed]\n' >&2
-    exit 2
-fi
+for option in "$@"; do
+    case "$option" in
+        --sandboxed) sandboxed=1 ;;
+        --release) configuration=release ;;
+        *) printf 'Usage: bash scripts/package-dev-app.sh [--sandboxed] [--release]\n' >&2; exit 2 ;;
+    esac
+done
+build_dir="$repo_dir/.build/$configuration"
 if [[ "$sandboxed" == 1 && -z "$profile" ]]; then
     printf 'Sandboxed development packaging requires a provisioning profile and its signing identity.\n' >&2
     exit 1
@@ -32,7 +34,7 @@ if [[ "$signing_identity" == - && -n "$profile" || "$signing_identity" != - && -
 fi
 
 if [[ ! -x "$build_dir/astation" ]]; then
-    printf 'Build the Swift app first: swift build\n' >&2
+    printf 'Build the Swift app first: swift build -c %s --product astation\n' "$configuration" >&2
     exit 1
 fi
 running_pids="$(/usr/sbin/lsof -t -a -d txt "$app_executable" 2>/dev/null || true)"
@@ -104,6 +106,9 @@ python3 "$repo_dir/scripts/stamp-app-build.py" "$app_bundle/Contents/Info.plist"
 if [[ "$bundle_id" != build.agora.astation ]]; then
     # An isolated local build must not claim the production SSO callback scheme.
     /usr/libexec/PlistBuddy -c 'Delete :CFBundleURLTypes' "$app_bundle/Contents/Info.plist"
+    if [[ "$sandboxed" == 1 ]]; then
+        /usr/libexec/PlistBuddy -c 'Add :AstationIsolatedTestManager bool true' "$app_bundle/Contents/Info.plist"
+    fi
 fi
 if [[ -n "$profile" ]]; then
     cp "$profile" "$app_bundle/Contents/embedded.provisionprofile"
