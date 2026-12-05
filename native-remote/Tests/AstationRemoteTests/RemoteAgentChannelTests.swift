@@ -8,6 +8,7 @@ private final class FakeCore: RemoteChannelCore {
     var acceptDeadline: UInt64? = 5_000
     var isClosed = false
     var hostPolicyReady = false
+    var welcomeFeatures: [String]?
     var disconnects = 0
     var finishCalls = 0
     var received = 0
@@ -28,7 +29,7 @@ private final class FakeCore: RemoteChannelCore {
     }
     func welcome(_ frame: Data, now: UInt64) throws -> WelcomeInfo {
         WelcomeInfo(principal: "device-a", clientKind: "native", permissions: ["view", "control"], revision: 9,
-                    features: [], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
+                    features: welcomeFeatures ?? [], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
                     attachmentGen: "attachment-a", controllerSession: "controller-a", runtimeGen: "runtime-a",
                     authorizationMsLeft: authorization, serverTime: 0, head: LogHead(seq: 1, hash: "head"),
             pendingRecovery: [], channelId: "channel-a", scopeJson: nil, verifier: nil, json: "{}")
@@ -120,6 +121,23 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertThrowsError(try h.channel.perform(.list))
         XCTAssertThrowsError(try h.channel.start())
         XCTAssertEqual(h.core.operations, operations)
+    }
+
+    @MainActor
+    func testHostMessagingAdvertisementIsScopedToTheAuthenticatedSession() async throws {
+        let capable = Harness()
+        capable.core.welcomeFeatures = ["host.senders"]
+        XCTAssertNil(capable.channel.advertises("host.senders"))
+        try await capable.welcome()
+        XCTAssertEqual(capable.channel.advertises("host.senders"), true)
+        capable.now += capable.core.authorization
+        XCTAssertNil(capable.channel.advertises("host.senders"), "Authorization has expired before the timer tick")
+        let replacement = Harness()
+        replacement.core.welcomeFeatures = []
+        try await replacement.welcome()
+        XCTAssertEqual(replacement.channel.advertises("host.senders"), false)
+        replacement.channel.disconnect()
+        XCTAssertNil(replacement.channel.advertises("host.senders"))
     }
 
     @MainActor
