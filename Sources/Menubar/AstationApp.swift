@@ -37,6 +37,11 @@ struct StartupFailureAlertContent: Equatable {
 }
 
 class AstationApp: NSObject, NSApplicationDelegate {
+    #if DEBUG
+    static let relayOnlyTest = CommandLine.arguments.contains("--relay-only-test")
+    #else
+    static let relayOnlyTest = false
+    #endif
     var statusBarController: StatusBarController!
     var webSocketServer: AstationWebSocketServer!
     var hubManager: AstationHubManager!
@@ -132,17 +137,19 @@ class AstationApp: NSObject, NSApplicationDelegate {
         transcriptionToast?.attachDictation(statusBarController.dictationManager)
         
         // One listener supports offline loopback and authenticated LAN clients concurrently.
-        let webSocketPort = 8080
-        do {
-            try webSocketServer.start(host: "0.0.0.0", port: webSocketPort)
-            let localIP = getLocalNetworkIP() ?? "127.0.0.1"
-            Log.info("WebSocket server started on all interfaces (port \(webSocketPort))")
-            Log.info("  Local (same-user): ws://127.0.0.1:\(webSocketPort)/ws")
-            Log.info("  LAN (paired):      ws://\(localIP):\(webSocketPort)/ws")
-        } catch {
-            Log.error("Failed to start WebSocket server: \(error)")
-            showStartupFailure(error, port: webSocketPort)
-            return
+        if !Self.relayOnlyTest {
+            let webSocketPort = 8080
+            do {
+                try webSocketServer.start(host: "0.0.0.0", port: webSocketPort)
+                let localIP = getLocalNetworkIP() ?? "127.0.0.1"
+                Log.info("WebSocket server started on all interfaces (port \(webSocketPort))")
+                Log.info("  Local (same-user): ws://127.0.0.1:\(webSocketPort)/ws")
+                Log.info("  LAN (paired):      ws://\(localIP):\(webSocketPort)/ws")
+            } catch {
+                Log.error("Failed to start WebSocket server: \(error)")
+                showStartupFailure(error, port: webSocketPort)
+                return
+            }
         }
 
         // Wire broadcast handler so hubManager can broadcast to all connected Atems
@@ -194,7 +201,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
             self?.hubManager.toggleVideo()
             self?.statusBarController.showStatus()
         }
-        hotkeyManager?.registerHotkeys()
+        if !Self.relayOnlyTest { hotkeyManager?.registerHotkeys() }
         hotkeyManager?.onRecordingToggle = { [weak recorder] in recorder?.toggleRecording() }
         hotkeyManager?.onRecordingPause = { [weak recorder] in recorder?.togglePause() }
         hotkeyManager?.onFloatingCaptionsToggle = { [weak recorder] in recorder?.transcription.toggleFloatingCaptions() }

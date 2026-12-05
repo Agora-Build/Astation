@@ -481,6 +481,10 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func updateServerStatus() {
         guard serverInfoLabel != nil else { return }
+        if AstationApp.relayOnlyTest {
+            serverInfoLabel.stringValue = "Relay-only test instance"
+            return
+        }
         let localIP = getLocalNetworkIP() ?? "127.0.0.1"
         serverInfoLabel.stringValue = "Direct Atem connections\nLocal: ws://127.0.0.1:8080/ws\nLAN: ws://\(localIP):8080/ws\nVPN: ws://<vpn-ip>:8080/ws"
     }

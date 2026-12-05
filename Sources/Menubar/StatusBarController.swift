@@ -420,14 +420,12 @@ class StatusBarController: NSObject, NSMenuDelegate {
         serverHeader.isEnabled = false
         statusMenu.addItem(serverHeader)
 
-        let wsUrl = "ws://127.0.0.1:8080/ws"
-        let wsServerItem = NSMenuItem(
-            title: "🌐 WebSocket: \(wsUrl)",
-            action: #selector(copyWebSocketURL),
-            keyEquivalent: ""
-        )
-        wsServerItem.target = self
-        statusMenu.addItem(wsServerItem)
+        if let port = webSocketServer.listeningPort {
+            let wsServerItem = NSMenuItem(title: "🌐 WebSocket: ws://127.0.0.1:\(port)/ws",
+                action: #selector(copyWebSocketURL), keyEquivalent: "")
+            wsServerItem.target = self
+            statusMenu.addItem(wsServerItem)
+        }
 
         let stationUrl = SettingsWindowController.currentAstationRelayUrl
         let stationItem = NSMenuItem(
@@ -504,7 +502,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
     @MainActor func showPairing(code: String) { pairingWindowController.showWindow(code: code) }
 
     @objc private func copyWebSocketURL() {
-        let url = "ws://127.0.0.1:8080/ws"
+        guard let port = webSocketServer.listeningPort else { return }
+        let url = "ws://127.0.0.1:\(port)/ws"
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(url, forType: .string)
