@@ -52,9 +52,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private let interrupt = NSButton(title: "Interrupt...", target: nil, action: nil)
     private let enrollKey = NSButton(title: "Confirm Messaging Key...", target: nil, action: nil)
     private let createProject = NSButton(title: "Create Messaging Project...", target: nil, action: nil)
+    private let restrictProject = NSButton(title: "Edit or Remove Project...", target: nil, action: nil)
     private let resume = NSButton(title: "Continue Saved Change...", target: nil, action: nil)
     private let cancel = NSButton(title: "Cancel Unsigned Change", target: nil, action: nil)
     private var rows: [Row] = []
+    private var projects: [ProjectInfo] = []
     private var reviewedHead: LogHead?
     private var verifierMembers: [String] = []
     private var task: Task<Void, Never>?
@@ -78,7 +80,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         actions.spacing = 8
         let savedActions = NSStackView(views: [resume, cancel])
         savedActions.spacing = 8
-        let stack = NSStackView(views: [intro, hosts, details, NSStackView(views: [enrollKey, createProject]), actions, savedActions,
+        let stack = NSStackView(views: [intro, hosts, details, NSStackView(views: [enrollKey, createProject, restrictProject]), actions, savedActions,
             NSStackView(views: [servers, processes, checkProcesses]), status])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         guard let content = window.contentView else { return }
@@ -100,7 +102,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             (processes, #selector(reviewProcesses)), (checkProcesses, #selector(inspectLiveProcesses)), (revoke, #selector(revokeHost)),
             (readmit, #selector(readmitHost)), (interrupt, #selector(interruptHost)),
             (resume, #selector(resumeChange)), (cancel, #selector(cancelChange)), (enrollKey, #selector(confirmMessagingKey)),
-            (createProject, #selector(createMessagingProject))] {
+            (createProject, #selector(createMessagingProject)), (restrictProject, #selector(restrictMessagingProject))] {
             button.bezelStyle = .rounded; button.target = self; button.action = action
         }
         NotificationCenter.default.addObserver(self, selector: #selector(connectionChanged),
@@ -135,7 +137,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
 
     private func clearReview() {
         current = nil; coordinator = nil; reviewedHead = nil
-        rows = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
+        rows = []; projects = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
     }
 
     @objc private func contextChanged() {
@@ -237,6 +239,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         pending = try coordinator.pendingHostSenderReview()
         pendingInterrupt = try coordinator.pendingHostInterrupts().first
         rows = try Self.senderRows(log: log)
+        projects = log.projects()
         reviewedHead = log.head()
         hosts.removeAllItems()
         hosts.addItems(withTitles: rows.map { $0.hostID + " - " + $0.enrollment })
@@ -255,7 +258,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let messaging = coordinator?.hostMessagingEnrollmentAvailable == true
         enrollKey.isHidden = !messaging
         createProject.isHidden = !messaging
-        let canReview = messaging && task == nil && current?() == true && !hasSavedChange && row?.removed == false
+        restrictProject.isHidden = !messaging
+        let canReviewProject = messaging && task == nil && current?() == true && !hasSavedChange
+        restrictProject.isEnabled = canReviewProject && !projects.isEmpty
+        let canReview = canReviewProject && row?.removed == false
         enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && advertised == true
         createProject.isEnabled = canReview && row?.revoked == false && row?.hasMessagingKey == true &&
             rows.filter { !$0.revoked && $0.hasMessagingKey }.count >= 2
@@ -319,6 +325,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
                     guard active(), NSApp.isActive, let body = request.bodyJson else { return false }
                     let alert = NSAlert()
+                    var reviewText = body
                     switch action {
                     case let .enrollKey(host, key):
                         alert.messageText = "Confirm messaging key for " + host
@@ -326,8 +333,23 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     case let .createProject(name, hosts):
                         alert.messageText = "Allow messaging in " + name
                         alert.informativeText = hosts.joined(separator: " and ") + " can send messages, notifications and prompts to each other."
+                    case let .restrictProject(project, hosts, operations):
+                        alert.messageText = "Restrict " + project.name + "?"
+                        alert.informativeText = "Queued tasks that lose permission cannot start. Other projects may still grant access."
+                        let removedHosts = project.members.filter { !hosts.contains($0) }
+                        let removedOps = project.ops.filter { !operations.contains($0) }
+                        reviewText = "Station: " + coordinator.relayURL +
+                            "\nHosts removed: " + (removedHosts.isEmpty ? "None" : removedHosts.joined(separator: ", ")) +
+                            "\nPermissions removed: " + (removedOps.isEmpty ? "None" : removedOps.joined(separator: ", ")) +
+                            "\n\n" + body
+                    case let .removeProject(project):
+                        alert.messageText = "Remove " + project.name + "?"
+                        alert.informativeText = "This ends the project's grant. Queued tasks that lose permission cannot start. Other projects may still grant access."
+                        reviewText = "Station: " + coordinator.relayURL +
+                            "\nCurrent hosts: " + (project.members.isEmpty ? "None" : project.members.joined(separator: ", ")) +
+                            "\nPermissions removed: " + project.ops.joined(separator: ", ") + "\n\n" + body
                     }
-                    alert.accessoryView = self.processEditor(body, editable: false).0
+                    alert.accessoryView = self.processEditor(reviewText, editable: false).0
                     alert.addButton(withTitle: "Confirm with Mac..."); alert.addButton(withTitle: "Cancel")
                     return alert.runModal() == .alertFirstButtonReturn
                 }, current: active)
@@ -339,6 +361,56 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()
+    }
+
+    @objc private func restrictMessagingProject() {
+        guard let head = reviewedHead, let current, current(), !projects.isEmpty else { return }
+        let picker = NSPopUpButton()
+        picker.addItems(withTitles: projects.map(\.name))
+        picker.sizeToFit()
+        picker.setAccessibilityLabel("Messaging project")
+        let choose = NSAlert()
+        choose.messageText = "Choose a project"
+        choose.accessoryView = picker
+        choose.addButton(withTitle: "Continue"); choose.addButton(withTitle: "Cancel")
+        guard choose.runModal() == .alertFirstButtonReturn, current(), reviewedHead == head,
+              let project = projects.first(where: { $0.name == picker.titleOfSelectedItem }) else { return }
+
+        let hostButtons = project.members.map { NSButton(checkboxWithTitle: $0, target: nil, action: nil) }
+        let opButtons = project.ops.map { NSButton(checkboxWithTitle: $0, target: nil, action: nil) }
+        for button in hostButtons + opButtons { button.state = .on }
+        let form = NSStackView(views: [NSTextField(labelWithString: "Hosts")] + hostButtons +
+            [NSTextField(labelWithString: "Permissions")] + opButtons)
+        form.orientation = .vertical; form.alignment = .leading
+        form.setFrameSize(form.fittingSize)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 430, height: min(240, form.frame.height)))
+        scroll.autohidesScrollers = true
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.documentView = form
+        if let first = form.arrangedSubviews.first { first.scrollToVisible(first.bounds) }
+        let edit = NSAlert()
+        edit.messageText = "Restrict " + project.name
+        edit.informativeText = "Uncheck the hosts or permissions to remove, or remove the entire project."
+        edit.accessoryView = scroll
+        edit.addButton(withTitle: "Review Changes"); edit.addButton(withTitle: "Cancel")
+        edit.addButton(withTitle: "Remove Project...")
+        while current(), reviewedHead == head {
+            let choice = edit.runModal()
+            guard current(), reviewedHead == head else { return }
+            if choice == .alertThirdButtonReturn {
+                runMessagingChange(head: head) { .removeProject(project) }
+                return
+            }
+            guard choice == .alertFirstButtonReturn else { return }
+            let hosts = Set(hostButtons.filter { $0.state == .on }.map(\.title))
+            let ops = Set(opButtons.filter { $0.state == .on }.map(\.title))
+            if let problem = AstationRecoveryCoordinator.HostMessagingChange.restrictionProblem(project, hosts: hosts, operations: ops) {
+                edit.informativeText = problem
+                continue
+            }
+            runMessagingChange(head: head) { .restrictProject(project, hosts: hosts, operations: ops) }
+            return
+        }
     }
 
     @objc private func inspectLiveProcesses() {
