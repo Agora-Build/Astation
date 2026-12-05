@@ -207,13 +207,23 @@ final class AtemSessionClient {
                                    reopenChannel: ((AtemSessionContext) -> Void)? = nil) {
         guard [.connecting, .ready, .failed].contains(phase),
               context == refreshed, refreshed == currentContext(), !journal.loadFailed else { return }
-        closeChannel(refreshed)
+        reopenVerifiedChannel(refreshed, message: "Account membership changed; opening a fresh encrypted r9 channel...",
+            open: reopenChannel ?? openChannel)
+    }
+
+    func retryFailedChannel() {
+        guard connectionStatus.canReconnect, !unsupportedVersion, let context else { return }
+        reopenVerifiedChannel(context, message: "Opening an encrypted r9 channel...", open: openChannel)
+    }
+
+    private func reopenVerifiedChannel(_ context: AtemSessionContext, message: String, open: (AtemSessionContext) -> Void) {
+        closeChannel(context)
         clearAttachment()
         retriedAfterVerification = true
         phase = .connecting
-        status = "Account membership changed; opening a fresh encrypted r9 channel..."
+        status = message
         connectingSince = now()
-        (reopenChannel ?? openChannel)(refreshed)
+        open(context)
         changed()
     }
 

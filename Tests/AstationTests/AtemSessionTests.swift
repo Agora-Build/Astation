@@ -1281,6 +1281,30 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertEqual(f.client.welcome?.attachment_gen, "77777777-7777-4777-8777-777777777777")
     }
 
+    func testRetryFailedChannelOnlyReopensTheCurrentHostChannel() throws {
+        let f = SessionFixture()
+        try f.ready()
+        let opens = f.opens
+        typealias Support = HostSenderAccessWindowController.SessionSupport
+        XCTAssertEqual(Support.canOpen.actionTitle, "Open Session")
+        XCTAssertNil(Support.disconnected.actionTitle)
+        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
+        f.client.retryFailedChannel()
+        XCTAssertEqual(f.opens, opens)
+        f.client.channelFailed("Connection timed out.")
+        XCTAssertEqual(Support.session(f.client.connectionStatus).actionTitle, "Retry Session")
+        f.client.retryFailedChannel()
+        XCTAssertEqual(f.opens, opens + [try XCTUnwrap(f.source)])
+        XCTAssertEqual(f.client.phase, .connecting)
+        XCTAssertTrue(f.reconnects.isEmpty)
+        f.client.retryFailedChannel()
+        XCTAssertEqual(f.opens.count, opens.count + 1)
+        f.client.channelFailed("Unsupported version.", unsupported: true)
+        XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
+        f.client.retryFailedChannel()
+        XCTAssertEqual(f.opens.count, opens.count + 1)
+    }
+
     func testVerificationAfterAWelcomeNeverReplacesTheAttachmentOrAcquiresControl() throws {
         let f = SessionFixture(); try f.ready(); try f.takeControl()
         let originalCount = f.sent.count

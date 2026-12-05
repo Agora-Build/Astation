@@ -404,6 +404,17 @@ class AstationHubManager: ObservableObject {
         return matching.first { $0.advertisesHostMessaging == true } ?? matching.first { $0.advertisesHostMessaging == false }
     }
 
+    @MainActor func messagingSessionContext(for hostID: String, account: String) -> AtemSessionContext? {
+        guard account == e2eDataAccount else { return nil }
+        // Filter before choosing between LAN and relay. A visible but blocked LAN
+        // connection must not hide this host's authenticated relay connection.
+        let routes = connectedClients.filter { client in
+            client.clientType == "Atem" && client.atemId == hostID && terminalConnection(for: client.id) != nil
+        }
+        guard let client = AtemClientListModel.onlineClients(routes).first else { return nil }
+        return sessionContext(for: client.id, atemId: hostID)
+    }
+
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
                                          requirement: VerifierRequirement?) -> [String: Set<UUID>] {
         let links = Array(r9Connections.values) + Array(policyR9Connections.values)

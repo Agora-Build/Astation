@@ -381,6 +381,7 @@ final class RemoteTerminalHubTests: XCTestCase {
 
         XCTAssertTrue(closed.isEmpty)
         XCTAssertEqual(f.hub.supportedAtemClients.map(\.id), [f.clientId])
+        XCTAssertEqual(f.hub.messagingSessionContext(for: f.deviceId, account: AstationIdentity.shared.id)?.route.clientId, f.clientId)
         XCTAssertEqual(f.hub.routeToFocusedAtem(), f.clientId, "A pinned direct socket cannot override relay-only")
         XCTAssertNil(f.hub.terminalConnection(for: directID))
         XCTAssertNotNil(f.hub.terminalConnection(for: f.clientId))
@@ -640,7 +641,15 @@ final class RemoteTerminalHubTests: XCTestCase {
 
     func testConnectionsAndTerminalShareOneR9ClientAndNeverSendPlaintextHello() async throws {
         let f = try TerminalHubFixture()
-        try await f.start(); try await f.authenticate()
+        let account = AstationIdentity.shared.id
+        try await f.start()
+        XCTAssertNil(f.hub.messagingSessionContext(for: f.deviceId, account: account))
+        try await f.authenticate()
+        let checked = try XCTUnwrap(f.hub.messagingSessionContext(for: f.deviceId, account: account))
+        XCTAssertEqual(checked.route.clientId, f.clientId)
+        XCTAssertEqual(checked.account, account)
+        XCTAssertNil(f.hub.messagingSessionContext(for: "another-host", account: account))
+        XCTAssertNil(f.hub.messagingSessionContext(for: f.deviceId, account: "another-account"))
         let client = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
         for _ in 0..<3 {
             XCTAssertTrue(f.hub.sessionClient(for: f.clientId) === client)
