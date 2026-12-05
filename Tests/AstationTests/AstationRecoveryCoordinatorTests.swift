@@ -2060,6 +2060,43 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(attempts.first, attempts.last)
     }
 
+    func testMessagingEnrollmentNeedsAKeyedPeerWithSharedTaskPermission() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in })
+        for id in ["truck", "genie"] {
+            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: id)
+            let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+            _ = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
+                current: { true })
+        }
+        try await append(["action": "add_host", "host": ["host_id": "keyless", "host_trust_gen": 1,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]], harness: h)
+        func project(_ name: String, _ peer: String, ops: [String]) async throws {
+            try await append(["action": "project_set", "project": ["name": name, "hosts": [peer, "truck"].sorted(), "ops": ops]],
+                harness: h, authorizeNewMembership: { _ in })
+        }
+        func truck() async throws -> HostSenderAccessWindowController.Row {
+            let log = try await coordinator.hostSenderMembership()
+            return try XCTUnwrap(HostSenderAccessWindowController.senderRows(log: log).first { $0.hostID == "truck" })
+        }
+        try await project("partial", "genie", ops: ["message", "prompt"])
+        try await project("other", "keyless", ops: ["message", "notify", "prompt"])
+        var row = try await truck()
+        XCTAssertEqual(row.projects, ["other", "partial"])
+        XCTAssertEqual(row.enrollment, "Needs messaging peer")
+        XCTAssertTrue(row.details(advertisesMessaging: true).contains("Two-way messaging requires"))
+
+        try await project("partial", "genie", ops: ["message", "notify", "prompt"])
+        row = try await truck()
+        XCTAssertEqual(row.enrollment, "Enrolled")
+        let revoke = try hostSenderRevokeAction(hostId: "genie", interruptRunning: false,
+            signedAt: AstationRecoveryCoordinator.clock().wallMs)
+        try await append(try XCTUnwrap(JSONSerialization.jsonObject(with: Data(revoke.utf8)) as? [String: Any]),
+            harness: h, authorizeNewMembership: { _ in })
+        row = try await truck()
+        XCTAssertEqual(row.enrollment, "Needs messaging peer")
+    }
+
     func testPairingKeyRecoversAfterBothResponsesAreLostAndTheManagerRestarts() async throws {
         let h = RecoveryCoordinatorHarness()
         var manager: AstationRecoveryCoordinator? = try h.coordinator(authorizeNewMembership: { _, _ in })
@@ -5902,7 +5939,7 @@ extension AstationRecoveryCoordinatorTests {
         try await append(["action": "remove_host", "host_id": "host-a"], harness: h)
         let log = try await coordinator.hostSenderMembership()
         XCTAssertEqual(try HostSenderAccessWindowController.senderRows(log: log), [
-            HostSenderAccessWindowController.Row(hostID: "host-a", projects: [], hasMessagingKey: false, revoked: true, removed: true,
+            HostSenderAccessWindowController.Row(hostID: "host-a", projects: [], hasMessagingKey: false, hasMessagingPeer: false, revoked: true, removed: true,
                 latestRevokeSeq: try AstationRecoveryCoordinator.latestHostSenderRevocation(log: log, hostID: "host-a"))])
         let readmit = try await coordinator.prepareHostSender(hostID: "host-a", operation: .readmit, current: { true })
         let notice = HostSenderAccessWindowController.explanation(readmit)

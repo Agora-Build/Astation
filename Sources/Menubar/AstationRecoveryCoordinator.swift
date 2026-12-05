@@ -673,6 +673,8 @@ final class AstationRecoveryCoordinator {
     }
 
     enum HostMessagingChange {
+        static let projectOperations = ["message", "notify", "prompt"]
+
         case enrollKey(host: String, key: RemotePairingHostKey)
         case createProject(name: String, hosts: [String])
 
@@ -693,7 +695,7 @@ final class AstationRecoveryCoordinator {
                           guard let host = log.host(hostId: id), case .authorized = log.hostSenderState(hostId: id) else { return false }
                           return log.hostEncKey(hostId: id)?.current.hostTrustGen == host.hostTrustGen
                       }) else { throw RemoteRecoveryError.requiresReview }
-                return try projectSetAction(name: name, hosts: hosts.sorted(), ops: ["message", "notify", "prompt"], signedAt: signedAt)
+                return try projectSetAction(name: name, hosts: hosts.sorted(), ops: Self.projectOperations, signedAt: signedAt)
             }
         }
     }
