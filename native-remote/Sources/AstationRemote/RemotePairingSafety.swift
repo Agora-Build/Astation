@@ -36,6 +36,18 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
               RemoteRecoveryKit.decodeBase64URL(signature, count: 64) != nil else { throw RemoteChannelError.invalidInput }
         try checkPublicKey(key: publicKey)
     }
+
+    /// Called after the r9 SDK has authenticated the channel and correlated this get.
+    public init(sessionReply raw: String, requestID: String) throws {
+        guard raw.utf8.count <= 65_536,
+              let root = try JSONSerialization.jsonObject(with: Data(try canonicalJson(json: raw).utf8)) as? [String: Any],
+              root["type"] as? String == "session", var fields = root["data"] as? [String: Any],
+              fields.removeValue(forKey: "op") as? String == "host_enc_key",
+              fields.removeValue(forKey: "re") as? String == requestID,
+              fields.removeValue(forKey: "v") as? UInt64 == 1,
+              fields.removeValue(forKey: "id") is String else { throw RemoteChannelError.invalidInput }
+        try self.init(fields: fields)
+    }
 }
 
 /// Required r9 reveal fields. The older ceremony fields are base64; the channel key is base64url.

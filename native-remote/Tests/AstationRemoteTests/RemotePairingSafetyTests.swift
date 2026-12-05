@@ -58,6 +58,22 @@ final class RemotePairingSafetyTests: XCTestCase {
         XCTAssertEqual(data["sign_pub"] as? String, try keys().signingPublicKey.base64EncodedString())
     }
 
+    func testMessagingKeyGetReadsOnlyTheCorrelatedCurrentKey() throws {
+        let reveal = try RemotePairingReveal(originalJSON: message(fields()))
+        let id = UUID().uuidString.lowercased()
+        var reply = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reveal.hostEncryptionKey)) as? [String: Any])
+        reply.merge(["v": 1, "op": "host_enc_key", "re": id, "id": UUID().uuidString.lowercased()]) { _, value in value }
+        func read(_ request: String) throws -> RemotePairingHostKey {
+            let bytes = try JSONSerialization.data(withJSONObject: ["type": "session", "data": reply])
+            return try RemotePairingHostKey(sessionReply: String(decoding: bytes, as: UTF8.self), requestID: request)
+        }
+        XCTAssertEqual(try read(id), reveal.hostEncryptionKey)
+        XCTAssertThrowsError(try read(UUID().uuidString.lowercased()))
+        reply["state"] = "pending"
+        reply["request_id"] = UUID().uuidString.lowercased()
+        XCTAssertThrowsError(try read(id))
+    }
+
     func testHostKeyAndGenesisChangesAlterTheCodeAndHostKeyAltersTheCommitment() throws {
         let original = try RemotePairingReveal(originalJSON: message(fields()))
         var changed = try fields()

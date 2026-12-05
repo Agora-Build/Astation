@@ -17,6 +17,7 @@ final class AstationR9Connection {
     private(set) var membershipHead: LogHead?
     private var membershipLog: MembershipLog?
     private var preparation: Task<Void, Never>?
+    private var keyRequest: (id: String, reply: CheckedContinuation<RemotePairingHostKey, Error>, timer: Task<Void, Never>)?
     private var closed = false
     private let current: () -> Bool
     private let welcomed: (AtemSessionMessage) -> Void
@@ -138,6 +139,32 @@ final class AstationR9Connection {
         catch { return false }
     }
 
+    func requestMessagingKey() async throws -> RemotePairingHostKey {
+        guard isCurrent, keyRequest == nil, channel?.phase == .ready else { throw RemoteChannelError.staleLink }
+        let id = UUID().uuidString.lowercased()
+        let message = #"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { reply in
+                let timer = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    self?.finishKeyRequest(id, .failure(URLError(.timedOut)))
+                }
+                keyRequest = (id, reply, timer)
+                if !sendHostWork(message) { finishKeyRequest(id, .failure(RemoteChannelError.staleLink)) }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.finishKeyRequest(id, .failure(CancellationError())) }
+        }
+    }
+
+    private func finishKeyRequest(_ id: String, _ result: Result<RemotePairingHostKey, Error>) {
+        guard let pending = keyRequest, pending.id == id else { return }
+        keyRequest = nil
+        pending.timer.cancel()
+        pending.reply.resume(with: result)
+    }
+
     func refreshControlRecords() {
         guard !closed, current() else { return }
         controlCarriage?.refresh()
@@ -146,6 +173,7 @@ final class AstationR9Connection {
     func disconnect(sendClose: Bool = true) {
         guard !closed else { return }
         closed = true
+        if let pending = keyRequest { finishKeyRequest(pending.id, .failure(RemoteChannelError.staleLink)) }
         preparation?.cancel(); preparation = nil
         controlCarriage?.disconnect(); controlCarriage = nil
         hostPolicyBinding = nil
@@ -199,6 +227,14 @@ final class AstationR9Connection {
                 policyEvent(update, channel?.hostPolicyReady == true)
             case .family(let family, let op, let json) where family == "session" && op == "host_work_result":
                 _ = hostWorkEvent(json)
+            case .family("session", "host_enc_key", let json):
+                if let pending = keyRequest,
+                   let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                   (root["data"] as? [String: Any])?["re"] as? String == pending.id {
+                    finishKeyRequest(pending.id, Result { try RemotePairingHostKey(sessionReply: json, requestID: pending.id) })
+                }
+            case .error(_, let re?, _, _) where keyRequest?.id == re:
+                finishKeyRequest(re, .failure(RemoteChannelError.staleLink))
             case .session(_, _, _, let json), .family(_, _, let json), .error(_, _, _, let json):
                 if case .error = update, hostWorkEvent(json) { return }
                 if case .error = update { policyEvent(update, false) }
