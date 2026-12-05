@@ -145,18 +145,23 @@ impl RelayHub {
         if !self.delegated_peer_current(binding).await {
             return false;
         }
-        let (reply, recipient) = match store.mailbox_transaction(binding, call).await {
-            Ok(Some(frame)) => frame,
+        let (reply, recipient, scope) = match store.mailbox_transaction(binding, call).await {
+            Ok(Some(host_mailbox::MailboxResponse::RelayOnly(frame))) => {
+                (frame, None, FrameScope::DelegatedFeed)
+            }
+            Ok(Some(host_mailbox::MailboxResponse::Served(frame, recipient))) => {
+                let scope = if call.is_none() {
+                    FrameScope::MailboxHeads
+                } else {
+                    FrameScope::MailboxReply
+                };
+                (frame, recipient, scope)
+            }
             Ok(None) => return false,
             Err(error) => {
                 tracing::warn!(%error, "Station mailbox transaction failed");
                 return false;
             }
-        };
-        let scope = if call.is_none() {
-            FrameScope::MailboxHeads
-        } else {
-            FrameScope::DelegatedFeed
         };
         let queued = self.local().send_scoped(binding, scope, reply.to_string());
         if let Some(recipient) = recipient {

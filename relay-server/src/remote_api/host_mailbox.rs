@@ -25,6 +25,11 @@ fn invalid(error: impl std::fmt::Display) -> Error {
     Error::Protocol(error.to_string())
 }
 
+pub(crate) enum MailboxResponse {
+    RelayOnly(Value),
+    Served(Value, Option<HostRef>),
+}
+
 pub(crate) fn forbidden(call: &MailboxToStation) -> Result<Value, Error> {
     let frame = match call {
         MailboxToStation::Put(put) => MailboxPutRefused {
@@ -248,7 +253,7 @@ impl RecoveryStore {
         &self,
         link: &HostBinding,
         call: Option<&MailboxToStation>,
-    ) -> Result<Option<(Value, Option<HostRef>)>, Error> {
+    ) -> Result<Option<MailboxResponse>, Error> {
         let Some(station) = self.active_delegated_binding() else {
             return Ok(None);
         };
@@ -268,19 +273,30 @@ impl RecoveryStore {
             Membership::from_stored(&root.account, &hash, &root.membership).map_err(invalid)?;
         let clock = now();
         log.advance(&clock);
-        if !delegated::current_link(&root, &log, &station.origin, link)
-            || Self::route_service(
-                &mut tx,
-                policy.as_ref(),
-                &owner,
-                &root.account,
-                &link.genesis,
-                &link.room,
-            )
-            .await?
-                != RouteService::Allowed
-        {
+        if !delegated::current_link(&root, &log, &station.origin, link) {
             return Ok(None);
+        }
+        match Self::route_service(
+            &mut tx,
+            policy.as_ref(),
+            &owner,
+            &root.account,
+            &link.genesis,
+            &link.room,
+        )
+        .await?
+        {
+            RouteService::Allowed => {}
+            RouteService::LegacyRoomOwner => {
+                // An enabled room owner can still use Part I before binding the list.
+                let frame = match call {
+                    Some(call) => forbidden(call)?,
+                    None => delegated::heads(&root, &station.origin, &log, clock.wall_ms)
+                        .map_err(|_| invalid("delegated heads unavailable"))?,
+                };
+                return Ok(Some(MailboxResponse::RelayOnly(frame)));
+            }
+            _ => return Ok(None),
         }
         let boxes = Mailboxes {
             station,
@@ -345,6 +361,6 @@ impl RecoveryStore {
             (value, None)
         };
         tx.commit().await?;
-        Ok(Some(reply))
+        Ok(Some(MailboxResponse::Served(reply.0, reply.1)))
     }
 }

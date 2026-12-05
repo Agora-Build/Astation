@@ -460,6 +460,7 @@ pub(in crate::remote_api::recovery) async fn route_service(
     {
         return Ok(RouteService::Unavailable);
     }
+    let never_bound = binding.is_none();
     let owner = match binding {
         Some(row) if row.binding_state == "bound" => Some(row.account),
         Some(_) => None,
@@ -485,6 +486,7 @@ pub(in crate::remote_api::recovery) async fn route_service(
     Ok(match owner {
         None => RouteService::NoOwner,
         Some(_) if disabled => RouteService::Disabled,
+        Some(_) if never_bound => RouteService::LegacyRoomOwner,
         Some(_) => RouteService::Allowed,
     })
 }
