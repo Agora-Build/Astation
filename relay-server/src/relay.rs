@@ -2734,7 +2734,7 @@ where S: futures_util::Sink<Message> + Unpin {
         FrameScope::HostRoute => store.with_host_route(&binding, write).await,
         FrameScope::DelegatedFeed => store.with_delegated_route(&binding, write).await,
         #[cfg(feature = "host-senders")]
-        FrameScope::MailboxHeads => store.with_delegated_route(&binding, write).await,
+        FrameScope::MailboxHeads | FrameScope::MailboxReply => store.with_mailbox_route(&binding, write).await,
         FrameScope::ProxySuspension => unreachable!("handled before ordinary route writes"),
     }.flatten();
     match written {

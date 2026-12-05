@@ -101,6 +101,8 @@ pub(crate) enum FrameScope {
     DelegatedFeed,
     #[cfg(feature = "host-senders")]
     MailboxHeads,
+    #[cfg(feature = "host-senders")]
+    MailboxReply,
     ProxySuspension,
 }
 

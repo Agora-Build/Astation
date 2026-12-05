@@ -20,11 +20,32 @@ impl RecoveryStore {
         Ok(self
             .mailbox_transaction(link, call)
             .await?
-            .map(|(frame, _)| frame))
+            .map(|reply| match reply {
+                MailboxResponse::RelayOnly(frame) | MailboxResponse::Served(frame, _) => frame,
+            }))
     }
 }
 
 const ORIGIN: &str = "https://station-dev.agora.build";
+
+async fn checkpoint_binding(store: &RecoveryStore, f: &Fixture, state: &str, version: u64) {
+    use crate::integration_checkpoint::PortalCheckpoint;
+    use crate::integration_feed::PolicyStore;
+    use crate::station_integrations::tests::OWNER;
+    let portal = store.verifier_portal.get().unwrap();
+    let policies = PolicyStore(store.pool().unwrap());
+    let before = policies.load(portal).await.unwrap();
+    let body = serde_json::json!({"cursor":before.cursor,"changes":[],"checkpoint":{
+        "at":"2026-11-24T10:00:00.000Z","integrations":[],"pendingReleases":[],
+        "accounts":{"complete":true,"disabled":[]},"bindings":[{"account":OWNER,
+        "accountId":f.log.account_id(),"genesisHash":f.log.genesis_hash().to_hex(),
+        "bindingId":"bind-mailbox","version":version,"bindingState":state}]}});
+    let snapshot = PortalCheckpoint::parse(body.to_string().as_bytes(), portal).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut next = before.apply_checkpoint(snapshot, now / 1000).unwrap();
+    next.record_completed_read(now, now);
+    policies.commit(&before, &next).await.unwrap();
+}
 
 #[test]
 fn host_mail_quota_keeps_space_for_small_control_objects() {
@@ -128,6 +149,7 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
         .unwrap();
     let (f, b_key) = two_hosts();
     f.publish(&first).await;
+    checkpoint_binding(&first, &f, "bound", 1).await;
     let a = prove(&first, &f, "host-a", &f.host_key).await;
     let b = prove(&second, &f, "host-b", &b_key).await;
     let msg_id = id();
@@ -310,7 +332,7 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     f.publish(&store).await;
     let mut app = crate::tests::test_state();
     app.recovery = store.clone();
-    app.relay.configure_recovery(store);
+    app.relay.configure_recovery(store.clone());
     let watcher = app.relay.spawn_delegated_heads();
     let (base, server) = spawn_relay(app).await;
     let mut sender = connect_atem(&base, "phone", "host-a").await;
@@ -321,6 +343,35 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     send_json(&mut receiver, features.clone()).await;
     routed(&mut receiver, &f, "host-b", &b_key).await;
     send_json(&mut receiver, features.clone()).await;
+    // Before the first binding, the proved socket keeps its ordinary heads.
+    let legacy = wait_for(&mut receiver, |v| v["op"] == "heads").await;
+    assert!(legacy.get("mailbox").is_none());
+    let test_put = envelope(&f, f.created + 120_000, &id());
+    let calls = [
+        test_put,
+        MailboxToStation::Sync(MailboxSync {
+            request_id: id(),
+            mailbox_id: id(),
+            after: 0,
+        }),
+        MailboxToStation::Done(MailboxDone {
+            request_id: id(),
+            mailbox_id: id(),
+            position: 1,
+        }),
+    ];
+    for call in calls {
+        send_json(&mut sender, call.to_json().unwrap()).await;
+        let refused = wait_for(&mut sender, |v| v["op"] != "heads").await;
+        assert_eq!(refused, forbidden(&call).unwrap());
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM station_host_mailboxes")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    checkpoint_binding(&store, &f, "bound", 1).await;
+    store.notify_delegated_change();
     let first = wait_for(&mut receiver, |v| v["mailbox"]["head"] == 0).await;
     let mailbox = first["mailbox"]["mailbox_id"].as_str().unwrap();
     let put = envelope(&f, f.created + 120_000, &id());
@@ -411,6 +462,23 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     let verified = VerifiedMail::verify(&obj, &f.keys.public_key(&b_key).unwrap()).unwrap();
     assert!(unseal_result(&f.keys, &f.enc_key, &verified).is_err());
     assert_eq!(unseal_result(&f.keys, &a_enc, &verified).unwrap(), expected);
+    let binding = prove(&store, &f, "host-a", &f.host_key).await;
+    assert_eq!(
+        store
+            .with_mailbox_route(&binding, || std::future::ready(()))
+            .await,
+        Some(())
+    );
+    checkpoint_binding(&store, &f, "released", 2).await;
+    assert!(store
+        .mailbox_exchange(&binding, None)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .with_mailbox_route(&binding, || std::future::ready(()))
+        .await
+        .is_none());
     watcher.abort();
     server.abort();
     drop(sender);

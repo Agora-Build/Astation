@@ -140,17 +140,22 @@ pub(crate) enum HostRouteError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RouteService {
     Allowed,
+    LegacyRoomOwner,
     Unavailable,
     Disabled,
     NoOwner,
 }
 
 impl RouteService {
+    fn allows_relay(self) -> bool {
+        matches!(self, Self::Allowed | Self::LegacyRoomOwner)
+    }
+
     fn suspension_text(self) -> Option<&'static str> {
         match self {
             Self::Disabled => Some("service suspended: account disabled at Agora.Build"),
             Self::NoOwner => Some("service suspended: no Agora.Build owner at this Station"),
-            Self::Allowed | Self::Unavailable => None,
+            Self::Allowed | Self::LegacyRoomOwner | Self::Unavailable => None,
         }
     }
 }
@@ -419,6 +424,17 @@ impl RecoveryStore {
             |_, _| action()).await
     }
 
+    #[cfg(feature = "host-senders")]
+    pub(crate) async fn with_mailbox_route<T, F, Fut>(&self, binding: &HostBinding, action: F) -> Option<T>
+    where F: FnOnce() -> Fut, Fut: std::future::Future<Output = T> {
+        let origin = self.delegated_origin.get()?;
+        self.with_root_service(&binding.genesis, &binding.room,
+            |root, log| delegated::current_link(root, log, origin, binding),
+            |_, _, service| async move {
+                if service == RouteService::Allowed { Some(action().await) } else { None }
+            }).await?
+    }
+
     /// Snapshot and queue admission share the membership/route lock. A delayed
     /// result cannot cross a trust-generation change or a replacement socket.
     pub(crate) async fn with_delegated_response<T, F, Fut>(&self, binding: &HostBinding,
@@ -548,7 +564,7 @@ impl RecoveryStore {
     where F: FnOnce(&'static str) -> Fut, Fut: std::future::Future<Output = T> {
         self.with_root_service(&binding.genesis, &binding.room,
             |root, log| root.current(binding) && binding.valid(log),
-            |_, _, suspended| async move { Some(action(suspended?).await) }).await?
+            |_, _, service| async move { Some(action(service.suspension_text()?).await) }).await?
     }
 
     pub(crate) async fn with_owner_route<T, F, Fut>(
@@ -668,8 +684,8 @@ impl RecoveryStore {
         F: FnOnce(&Root, &Membership) -> Fut,
         Fut: std::future::Future<Output = T>,
     {
-        self.with_root_service(genesis, room, predicate, |root, log, suspended| {
-            let action = suspended.is_none().then(|| action(root, log));
+        self.with_root_service(genesis, room, predicate, |root, log, service| {
+            let action = service.allows_relay().then(|| action(root, log));
             async move { Some(action?.await) }
         }).await?
     }
@@ -678,7 +694,7 @@ impl RecoveryStore {
         -> Option<T>
     where
         P: FnOnce(&Root, &Membership) -> bool,
-        F: FnOnce(&Root, &Membership, Option<&'static str>) -> Fut,
+        F: FnOnce(&Root, &Membership, RouteService) -> Fut,
         Fut: std::future::Future<Output = T>,
     {
         tokio::time::timeout(
@@ -699,7 +715,7 @@ impl RecoveryStore {
     ) -> Option<T>
     where
         P: FnOnce(&Root, &Membership) -> bool,
-        F: FnOnce(&Root, &Membership, Option<&'static str>) -> Fut,
+        F: FnOnce(&Root, &Membership, RouteService) -> Fut,
         Fut: std::future::Future<Output = T>,
     {
         let valid = |root: &Root| {
@@ -717,7 +733,7 @@ impl RecoveryStore {
             let roots = memory.lock().await;
             let (_, root) = roots.get(genesis)?;
             let log = valid(root)?;
-            return Some(action(root, &log, None).await);
+            return Some(action(root, &log, RouteService::Allowed).await);
         }
         let pool = self.pool.as_ref()?;
         let mut tx = pool.begin().await.ok()?;
@@ -739,12 +755,8 @@ impl RecoveryStore {
         let root: Root = serde_json::from_value(state).ok()?;
         let log = valid(&root)?;
         let service = Self::route_service(&mut tx, policy.as_ref(), &principal, &root.account, genesis, room).await.ok()?;
-        let suspended = match service {
-            RouteService::Allowed => None,
-            other => Some(other.suspension_text()?),
-        };
         // No state changes: dropping the read transaction releases its locks.
-        Some(action(&root, &log, suspended).await)
+        Some(action(&root, &log, service).await)
     }
 
     // A Portal refresh can hold the policy row while reconciling this same root.
@@ -789,7 +801,7 @@ impl RecoveryStore {
         };
         // The current room must be served, and this registration's owner
         // must still be entitled to its list after any ownership transfer.
-        Ok(Self::route_service(db, Some(policy), owner, account, genesis, room).await? == RouteService::Allowed
+        Ok(Self::route_service(db, Some(policy), owner, account, genesis, room).await?.allows_relay()
             && verifier_reports::portal_allows(db, &policy.binding, owner, account, genesis).await?)
     }
 
@@ -1045,7 +1057,7 @@ impl RecoveryStore {
         }
         if let Some(room) = admitted_room {
             let service = Self::route_service(connection, policy.as_ref(), &owner, &root.account, genesis, &room).await?;
-            if service != RouteService::Allowed {
+            if !service.allows_relay() {
                 // apply verified the exact route proof before the owner lookup.
                 if let Some(text) = service.suspension_text().filter(|_| admitting_proof) {
                     let refusal = RelayReply::suspended(text).map_err(|_| sqlx::Error::Protocol("invalid suspension text".into()))?;
