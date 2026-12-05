@@ -388,12 +388,14 @@ final class AstationRecoveryCoordinator {
         return value
     }
 
+    private enum KeyBackupPolicy { case required, allowEmptyGenesis, importingKey }
+
     /// Setup is an explicit owner-confirmed creation, never an automatic restore fallback.
     func setup() async throws -> RemoteRecoveryKit {
-        try await setup(backupCurrentKeys: true)
+        try await setup(backup: .required)
     }
 
-    private func setup(backupCurrentKeys: Bool) async throws -> RemoteRecoveryKit {
+    private func setup(backup policy: KeyBackupPolicy) async throws -> RemoteRecoveryKit {
         try begin(); defer { busy = false }
         if let text = saved.restoreKit {
             let kit = try RemoteRecoveryKit(text: text)
@@ -401,7 +403,7 @@ final class AstationRecoveryCoordinator {
             guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
             if log.member(deviceId: managerID)?.status == .active {
                 try requireManager(log)
-                if backupCurrentKeys { try await finishBackup() }
+                if policy != .importingKey { try await finishBackup() }
             }
             return try kit.replacingRelayURL(relayURL)
         }
@@ -444,13 +446,21 @@ final class AstationRecoveryCoordinator {
             try operation.markKitSaved(originalKit, now: now())
         }
         try identity.markRecoverySaved(signingPublicKey: identity.remotePublicKeys().signing)
-        if backupCurrentKeys { try await finishBackup() }
+        // A new manager can reach its first owner-approved verification before it
+        // has an encryption state. Only the untouched local genesis has no key to back up.
+        if policy == .allowEmptyGenesis, currentLog.head().seq == 1,
+           saved.pendingDataKey == nil, saved.backup == nil, !allowNewDataKey(),
+           try identity.state(account: accountID) == nil,
+           try dataKeys.recoveryKeys(dataAccount: accountID).isEmpty {
+            return kit
+        }
+        if policy != .importingKey { try await finishBackup() }
         return kit
     }
 
     /// Rotation and imported AEK1 keys are backed up with all retained keys before use.
     func installBackedUpKey(_ value: AccountDataKey) async throws {
-        _ = try await setup(backupCurrentKeys: false)
+        _ = try await setup(backup: .importingKey)
         try begin(); defer { busy = false }
         if let pending = saved.pendingDataKey {
             guard pending.kid == value.kid, pending.bytes == value.key else { throw RemoteRecoveryError.requiresReview }
@@ -462,7 +472,7 @@ final class AstationRecoveryCoordinator {
     }
 
     func exportedKit() async throws -> RemoteRecoveryKit {
-        try await setup()
+        try await setup(backup: .allowEmptyGenesis)
     }
 
     var securitySetupComplete: Bool {
@@ -474,7 +484,7 @@ final class AstationRecoveryCoordinator {
     }
 
     func pairingKeys(nonce: Data) async throws -> AtemVerifyKeys {
-        let kit = try await setup()
+        let kit = try await setup(backup: .allowEmptyGenesis)
         let log = try await refreshedLog(genesis: kit.genesisHash)
         let keys = try identity.remotePublicKeys()
         try requireManager(log)

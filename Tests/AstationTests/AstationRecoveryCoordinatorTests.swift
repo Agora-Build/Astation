@@ -543,6 +543,7 @@ private final class RecoveryCoordinatorHarness {
     lazy var identity = AtemE2EIdentity(storage: identityStorage, crypto: identityCryptography)
     var ownerRequests: [SignRequest] = []
     var savedKits: [String] = []
+    var allowNewDataKey = true
     var approve = true
     var save = true
     var ownerConfirmation: ((SignRequest) async throws -> Bool)?
@@ -562,7 +563,7 @@ private final class RecoveryCoordinatorHarness {
         now: @escaping () -> HostClock = { AstationRecoveryCoordinator.clock() }) throws -> AstationRecoveryCoordinator {
         try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: identity,
             relayURL: relayURL, store: checkpointStore ?? store, transport: transport ?? relay, dataKeys: keys,
-            allowNewDataKey: { true }, confirmOwner: { [unowned self] request in
+            allowNewDataKey: { [unowned self] in self.allowNewDataKey }, confirmOwner: { [unowned self] request in
                 ownerRequests.append(request)
                 if let ownerConfirmation {
                     do { return try await ownerConfirmation(request) }
@@ -3838,6 +3839,34 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(log.kBackup()?.kids, ["0123abcd"])
         XCTAssertEqual(log.head().seq, 2)
         XCTAssertEqual(kit.genesisHash, log.genesisHash())
+    }
+
+    func testFreshManagerCanReachFirstVerificationBeforeAnEncryptionStateExists() async throws {
+        let h = RecoveryCoordinatorHarness()
+        h.allowNewDataKey = false
+        let kit = try await h.coordinator().exportedKit()
+        let coordinator = try h.coordinator()
+        let nonce = Data(repeating: 9, count: 32)
+        let keys = try await coordinator.pairingKeys(nonce: nonce)
+        XCTAssertEqual(keys.genesisHash, kit.genesisHash)
+        XCTAssertEqual(h.ownerRequests.map(\.purpose), [.genesis])
+        XCTAssertEqual(h.savedKits, [kit.text()])
+        XCTAssertNil(try h.identity.state(account: "account-a"))
+        XCTAssertTrue(h.keys.keys.isEmpty)
+        do {
+            _ = try await coordinator.setup()
+            XCTFail("An operation requiring a backup must still refuse")
+        } catch AtemIdentityError.invalidState {}
+
+        // Simulate losing access to the keys after a backup has been committed.
+        h.allowNewDataKey = true
+        _ = try await coordinator.setup()
+        h.keys.keys = []
+        h.allowNewDataKey = false
+        do {
+            _ = try await h.coordinator().pairingKeys(nonce: nonce)
+            XCTFail("An existing backup requires its retained keys")
+        } catch AtemIdentityError.invalidState {}
     }
 
     func testLostGenesisReplyRestartsWithTheExactSignedEntryAndNoSecondGenesisConfirmation() async throws {
