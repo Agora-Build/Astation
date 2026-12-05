@@ -2710,31 +2710,41 @@ where S: futures_util::Sink<Message> + Unpin {
     let proxy_heads = frame.route.as_ref().is_some_and(|(scope, binding)|
         *scope != FrameScope::HostRoute && binding.proxy.is_some())
         && serde_json::from_str::<serde_json::Value>(&frame.text).is_ok_and(|v| v["op"] == "heads");
-    let send = || async move {
+    #[cfg(feature = "host-senders")]
+    let mailbox_head = if matches!(&frame.route, Some((FrameScope::MailboxHeads, _))) {
+        use atem_client::control::{relay::Accept, Heads};
+        Heads::decode_with(frame.text.as_bytes(), Accept { mailbox: true }).ok().and_then(|v| v.mailbox)
+    } else { None };
+    let send = |text| async move {
         match channels {
-            Some(channels) => channels.write(sink, frame.text).await,
-            None => sink.send(Message::Text(frame.text)).await.is_ok(),
+            Some(channels) => channels.write(sink, text).await,
+            None => sink.send(Message::Text(text)).await.is_ok(),
         }
     };
-    let Some((scope, binding)) = frame.route else { return send().await };
+    let Some((scope, binding)) = frame.route else { return send(frame.text).await };
     let Some(hub) = hub else { return false };
     let Some(store) = hub.inner.recovery.get() else { return false };
-    let write = || async {
+    let write = |text| async {
         if hub.host_binding(&binding.connection.conn).as_ref() != Some(&binding)
             || !hub.delegated_peer_current(&binding).await { return None; }
         #[cfg(feature = "host-senders")]
         if scope == FrameScope::MailboxHeads && !hub.mailbox_announced(&binding) { return None; }
-        let sent = send().await;
+        let sent = send(text).await;
         if sent && proxy_heads {
             if let Some(channels) = channels { channels.served_heads(); }
         }
         Some(sent)
     };
     let written = match scope {
-        FrameScope::HostRoute => store.with_host_route(&binding, write).await,
-        FrameScope::DelegatedFeed => store.with_delegated_route(&binding, write).await,
+        FrameScope::HostRoute => store.with_host_route(&binding, || write(frame.text)).await,
+        FrameScope::DelegatedFeed => store.with_delegated_route(&binding, || write(frame.text)).await,
         #[cfg(feature = "host-senders")]
-        FrameScope::MailboxHeads | FrameScope::MailboxReply => store.with_mailbox_route(&binding, write).await,
+        FrameScope::MailboxHeads => match mailbox_head {
+            Some(head) => store.with_current_mailbox_head(&binding, &head, write).await,
+            None => None,
+        },
+        #[cfg(feature = "host-senders")]
+        FrameScope::MailboxReply => store.with_mailbox_route(&binding, || write(frame.text)).await,
         FrameScope::ProxySuspension => unreachable!("handled before ordinary route writes"),
     }.flatten();
     match written {
