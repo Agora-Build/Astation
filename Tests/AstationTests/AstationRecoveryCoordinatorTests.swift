@@ -5842,6 +5842,16 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertThrowsError(try ordinary.sign(request: request))
         XCTAssertThrowsError(try h.identity.signMembership(request, expectedPublicKey: key))
         XCTAssertEqual(h.ownerRequests.count, before)
+        for (station, account) in [(coordinator.relayURL, "other-account"), ("https://other.example", coordinator.accountID)] {
+            let other = try h.coordinator(enrollmentTestStation: station, hostSenderTestAccount: account)
+            XCTAssertFalse(other.hostSenderControlsAvailable)
+            do {
+                try await other.commitHostSender(review, collect: { _, _ in
+                    XCTFail("An out-of-scope review cannot collect signing evidence"); throw RemoteRecoveryError.requiresReview
+                }, current: { true })
+                XCTFail("Out-of-scope host sender change")
+            } catch { XCTAssertEqual(error as? AstationDelegatedControlError, .notVerified) }
+        }
     }
 
     func testNativeHostSenderRevokeAndReadmitCommitTheReviewedSharedEntries() async throws {
@@ -5869,6 +5879,80 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertEqual(admitted.hostSenderState(hostId: "host-a"), .authorized(generation: admitted.head().seq))
         XCTAssertEqual(h.ownerRequests.count, confirmations + 2)
         XCTAssertTrue(h.ownerRequests.suffix(2).allSatisfy { $0.purpose == .hostSender && $0.freshConfirmation })
+    }
+
+    func testHostSenderLiveReportsBindRevokeAndReadmitToTheConfirmedConnections() async throws {
+        let h = RecoveryCoordinatorHarness(), origin = "https://configured.example"
+        func manager() throws -> AstationRecoveryCoordinator {
+            try h.coordinator(enrollmentTestStation: origin, hostSenderTestAccount: "account-a",
+                confirmVerifierRoster: { _ in true }, confirmProcessRoster: { true })
+        }
+        var coordinator = try manager()
+        try await senderHost(coordinator, harness: h)
+        XCTAssertTrue(coordinator.hostSenderControlsAvailable)
+        XCTAssertFalse(coordinator.delegatedControlsAvailable)
+        let mailbox = ApprovalReportMailbox(station: h.relay)
+        var connection = UUID()
+        let collect: AstationRecoveryCoordinator.CollectMembershipCheck = { request, log in
+            XCTAssertEqual(request.purpose, .hostSender)
+            return try await coordinator.hostMembershipVerifier(request: request, log: log, portal: nil, current: { true },
+                channels: { _, _ in ["host-a": [connection]] }, transport: { _, _ in mailbox }, waitForReport: {})
+        }
+        await h.relay.setVerifierConnection(1)
+        let roster = try await coordinator.prepareStationVerifierRoster(current: { true })
+        try await coordinator.acceptStationVerifierRoster(roster, current: { true })
+        func confirmProcesses() async throws {
+            let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
+            try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
+        }
+        try await confirmProcesses()
+        let head = try await coordinator.hostSenderMembership().head()
+        let revoke = try await coordinator.prepareHostSender(hostID: "host-a", operation: .revoke(interruptRunning: false),
+            expected: head, current: { true })
+        let before = await h.relay.appends.count
+        let approvals = h.ownerRequests.count
+        do {
+            try await coordinator.commitHostSender(revoke, current: { true })
+            XCTFail("The enrollment scope alone cannot authorize a signature")
+        } catch { XCTAssertEqual(error as? AstationDelegatedControlError, .notVerified) }
+        XCTAssertEqual(h.ownerRequests.count, approvals)
+        h.ownerConfirmation = { _ in connection = UUID(); return true }
+        do {
+            try await coordinator.commitHostSender(revoke, collect: collect, current: { true })
+            XCTFail("A replaced host connection must invalidate confirmation")
+        } catch { XCTAssertEqual(error as? RemoteVerifierGateError, .staleConnection) }
+        let afterChange = await h.relay.appends.count
+        XCTAssertEqual(afterChange, before)
+        XCTAssertEqual(try coordinator.pendingHostSenderReview(), revoke)
+        h.ownerConfirmation = nil
+        await h.relay.dropNextAppendReply()
+        do {
+            try await coordinator.commitHostSender(revoke, collect: collect, current: { true })
+            XCTFail("Expected the lost append response")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        let afterSignature = h.ownerRequests.count
+        coordinator = try manager()
+        try await coordinator.commitHostSender(revoke, collect: { _, _ in
+            XCTFail("Already signed"); throw RemoteRecoveryError.requiresReview
+        }, reviewChange: { XCTFail("Already confirmed"); return false }, current: { true })
+        XCTAssertEqual(h.ownerRequests.count, afterSignature)
+        let committed = await h.relay.appends.count
+        XCTAssertEqual(committed, before + 1)
+        let revoked = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(revoked.hostSenderState(hostId: "host-a"), .revoked(seq: revoked.head().seq))
+        try await confirmProcesses()
+        let readmit = try await coordinator.prepareHostSender(hostID: "host-a", operation: .readmit,
+            expected: revoked.head(), current: { true })
+        let beforeReadmit = h.ownerRequests.count
+        do {
+            try await coordinator.commitHostSender(readmit, collect: collect, reviewChange: { false }, current: { true })
+            XCTFail("Dismissing review must leave readmission pending")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertEqual(h.ownerRequests.count, beforeReadmit)
+        try await coordinator.commitHostSender(readmit, collect: collect, current: { true })
+        let admitted = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(admitted.hostSenderState(hostId: "host-a"), .authorized(generation: admitted.head().seq))
+        XCTAssertEqual(h.ownerRequests.last, try readmit.signingRequest(managerID: coordinator.managerID))
     }
 
     func testNativeHostSenderLostReplyReconcilesAfterRestartWithoutSigningOrAppendingAgain() async throws {

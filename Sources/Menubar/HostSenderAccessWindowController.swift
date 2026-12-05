@@ -253,7 +253,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             reviewedHead.flatMap { hub.messagingLink(for: row.hostID, head: $0)?.advertisesHostMessaging }
         }
         details.stringValue = row?.details(advertisesMessaging: advertised) ?? (reviewedHead == nil ? "" : "No host senders.")
-        let ready = task == nil && current?() == true && coordinator?.hostSenderControlsAvailable == true
+        let active = task == nil && current?() == true
+        let ready = active && coordinator?.hostSenderControlsAvailable == true
+        let interruptReady = active && coordinator?.delegatedControlsAvailable == true
         let hasSavedChange = pending != nil || pendingInterrupt != nil
         let messaging = coordinator?.hostMessagingEnrollmentAvailable == true
         enrollKey.isHidden = !messaging
@@ -267,9 +269,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             rows.filter { !$0.revoked && $0.hasMessagingKey }.count >= 2
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange
         readmit.isEnabled = ready && row?.revoked == true && !hasSavedChange
-        interrupt.isEnabled = ready && row?.latestRevokeSeq != nil && !hasSavedChange
+        interrupt.isEnabled = interruptReady && row?.latestRevokeSeq != nil && !hasSavedChange
         resume.isHidden = !hasSavedChange; cancel.isHidden = !hasSavedChange
-        resume.isEnabled = ready && hasSavedChange; cancel.isEnabled = ready && hasSavedChange
+        resume.isEnabled = pending != nil ? ready : pendingInterrupt != nil && interruptReady
+        cancel.isEnabled = resume.isEnabled
         hosts.isEnabled = task == nil && !hasSavedChange
         refresh.isEnabled = task == nil
         servers.isEnabled = task == nil && current?() == true && coordinator?.verifierRosterReviewAvailable == true
@@ -654,7 +657,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func change(readmitting: Bool) {
-        guard task == nil, rows.indices.contains(hosts.indexOfSelectedItem), let coordinator, let current, current() else { return }
+        guard task == nil, rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead,
+              let coordinator, let current, current() else { return }
         let row = rows[hosts.indexOfSelectedItem]
         var operation: RemoteHostSenderReview.Operation = .readmit
         if !readmitting {
@@ -668,7 +672,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             operation = .revoke(interruptRunning: interrupt.state == .on)
         }
         let selected = operation
-        runChange { try await coordinator.prepareHostSender(hostID: row.hostID, operation: selected, current: current) }
+        runChange { try await coordinator.prepareHostSender(hostID: row.hostID, operation: selected, expected: head, current: current) }
     }
 
     @objc private func resumeChange() {
@@ -726,13 +730,20 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 let review = try await prepare()
                 guard current(), NSApp.isActive, !Task.isCancelled else { throw AccountLoginError.changed }
                 pending = review
-                let alert = NSAlert()
-                alert.messageText = "Confirm host sending change"
-                alert.informativeText = Self.explanation(review) + "\n\nStation: " + review.stationOrigin
-                alert.addButton(withTitle: "Confirm..."); alert.addButton(withTitle: "Later")
-                guard alert.runModal() == .alertFirstButtonReturn, current(), NSApp.isActive else { return }
-                status.stringValue = "Confirm with Touch ID or your Mac password..."
-                try await coordinator.commitHostSender(review, current: { current() && NSApp.isActive })
+                let active = { current() && NSApp.isActive && !Task.isCancelled }
+                status.stringValue = "Checking host messaging access..."
+                try await coordinator.commitHostSender(review, collect: { request, log in
+                    let collect = try self.hub.hostMembershipCollector(for: coordinator, current: active)
+                    return try await collect(request, log)
+                }, reviewChange: {
+                    let alert = NSAlert()
+                    alert.messageText = "Confirm host sending change"
+                    alert.informativeText = Self.explanation(review) + "\n\nStation: " + review.stationOrigin
+                    alert.addButton(withTitle: "Confirm..."); alert.addButton(withTitle: "Later")
+                    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+                    self.status.stringValue = "Confirm with Touch ID or your Mac password..."
+                    return true
+                }, current: active)
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
                 let log = try await coordinator.hostSenderMembership()
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
