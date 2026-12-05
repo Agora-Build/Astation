@@ -324,37 +324,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 let action = try await change()
                 try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
                     guard active(), NSApp.isActive, let body = request.bodyJson else { return false }
-                    let alert = NSAlert()
-                    var reviewText = body
-                    switch action {
-                    case let .enrollKey(host, key):
-                        alert.messageText = "Confirm messaging key for " + host
-                        alert.informativeText = "Key ID " + ((try? encKid(encKey: key.publicKey)) ?? "") + " on " + coordinator.relayURL
-                    case let .createProject(name, hosts):
-                        alert.messageText = "Allow messaging in " + name
-                        alert.informativeText = hosts.joined(separator: " and ") + " can send messages, notifications and prompts to each other."
-                        if let notice = IntegrationAccessNotice.mailboxDisclosure(stationOrigin: coordinator.relayURL) {
-                            alert.informativeText += "\n\n" + notice
-                        }
-                    case let .restrictProject(project, hosts, operations):
-                        alert.messageText = "Restrict " + project.name + "?"
-                        alert.informativeText = "Queued tasks that lose permission cannot start. Other projects may still grant access."
-                        let removedHosts = project.members.filter { !hosts.contains($0) }
-                        let removedOps = project.ops.filter { !operations.contains($0) }
-                        reviewText = "Station: " + coordinator.relayURL +
-                            "\nHosts removed: " + (removedHosts.isEmpty ? "None" : removedHosts.joined(separator: ", ")) +
-                            "\nPermissions removed: " + (removedOps.isEmpty ? "None" : removedOps.joined(separator: ", ")) +
-                            "\n\n" + body
-                    case let .removeProject(project):
-                        alert.messageText = "Remove " + project.name + "?"
-                        alert.informativeText = "This ends the project's grant. Queued tasks that lose permission cannot start. Other projects may still grant access."
-                        reviewText = "Station: " + coordinator.relayURL +
-                            "\nCurrent hosts: " + (project.members.isEmpty ? "None" : project.members.joined(separator: ", ")) +
-                            "\nPermissions removed: " + project.ops.joined(separator: ", ") + "\n\n" + body
-                    }
-                    alert.accessoryView = self.processEditor(reviewText, editable: false).0
-                    alert.addButton(withTitle: "Confirm with Mac..."); alert.addButton(withTitle: "Cancel")
-                    return alert.runModal() == .alertFirstButtonReturn
+                    return self.reviewMessagingChange(action, body: body, station: coordinator.relayURL)
                 }, current: active)
                 guard current() else { return }
                 let updated = try await coordinator.hostSenderMembership()
@@ -364,6 +334,39 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()
+    }
+
+    private func reviewMessagingChange(_ action: AstationRecoveryCoordinator.HostMessagingChange, body: String, station: String) -> Bool {
+        let alert = NSAlert()
+        var reviewText = body
+        switch action {
+        case let .enrollKey(host, key):
+            alert.messageText = "Confirm messaging key for " + host
+            alert.informativeText = "Key ID " + ((try? encKid(encKey: key.publicKey)) ?? "") + " on " + station
+        case let .createProject(name, hosts):
+            alert.messageText = "Allow messaging in " + name
+            alert.informativeText = hosts.joined(separator: " and ") + " can send messages, notifications and prompts to each other."
+            if let notice = IntegrationAccessNotice.mailboxDisclosure(stationOrigin: station) {
+                alert.informativeText += "\n\n" + notice
+            }
+        case let .restrictProject(project, hosts, operations):
+            alert.messageText = "Restrict " + project.name + "?"
+            alert.informativeText = "Queued tasks that lose permission cannot start. Other projects may still grant access."
+            let removedHosts = project.members.filter { !hosts.contains($0) }
+            let removedOps = project.ops.filter { !operations.contains($0) }
+            let removed = removedHosts.isEmpty ? "None" : removedHosts.joined(separator: ", ")
+            let permissions = removedOps.isEmpty ? "None" : removedOps.joined(separator: ", ")
+            reviewText = ["Station: " + station, "Hosts removed: " + removed, "Permissions removed: " + permissions, "", body].joined(separator: "\n")
+        case let .removeProject(project):
+            alert.messageText = "Remove " + project.name + "?"
+            alert.informativeText = "This ends the project's grant. Queued tasks that lose permission cannot start. Other projects may still grant access."
+            let members = project.members.isEmpty ? "None" : project.members.joined(separator: ", ")
+            let permissions = project.ops.joined(separator: ", ")
+            reviewText = ["Station: " + station, "Current hosts: " + members, "Permissions removed: " + permissions, "", body].joined(separator: "\n")
+        }
+        alert.accessoryView = processEditor(reviewText, editable: false).0
+        alert.addButton(withTitle: "Confirm with Mac..."); alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func restrictMessagingProject() {
