@@ -2,12 +2,61 @@ import AtemClient
 import CryptoKit
 import Foundation
 
+public struct RemotePairingHostKey: Codable, Equatable, Sendable {
+    public struct Key: Codable, Equatable, Sendable {
+        public let alg: String
+        public let pub: String
+    }
+
+    public let hostID: String
+    public let generation: UInt64
+    public let encKey: Key
+    public let signature: String
+
+    enum CodingKeys: String, CodingKey {
+        case hostID = "host_id", generation = "host_trust_gen", encKey = "enc_key", signature = "enc_sig"
+    }
+
+    public var publicKey: PublicKeyData {
+        get throws {
+            guard encKey.alg == "x25519", let bytes = RemoteRecoveryKit.decodeBase64URL(encKey.pub, count: 32) else {
+                throw RemoteChannelError.invalidInput
+            }
+            return PublicKeyData(alg: .x25519, raw: bytes)
+        }
+    }
+
+    fileprivate init(fields: [String: Any]) throws {
+        guard Set(fields.keys) == ["host_id", "host_trust_gen", "enc_key", "enc_sig"],
+              let key = fields["enc_key"] as? [String: Any], Set(key.keys) == ["alg", "pub"] else {
+            throw RemoteChannelError.invalidInput
+        }
+        self = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: fields))
+        guard RemoteRecoveryKit.validID(hostID), (1...9_007_199_254_740_991).contains(generation),
+              RemoteRecoveryKit.decodeBase64URL(signature, count: 64) != nil else { throw RemoteChannelError.invalidInput }
+        try checkPublicKey(key: publicKey)
+    }
+
+    /// Called after the r9 SDK has authenticated the channel and correlated this get.
+    public init(sessionReply raw: String, requestID: String) throws {
+        guard raw.utf8.count <= 65_536,
+              let root = try JSONSerialization.jsonObject(with: Data(try canonicalJson(json: raw).utf8)) as? [String: Any],
+              root["type"] as? String == "session", var fields = root["data"] as? [String: Any],
+              fields.removeValue(forKey: "op") as? String == "host_enc_key",
+              fields.removeValue(forKey: "re") as? String == requestID,
+              fields.removeValue(forKey: "v") as? UInt64 == 1,
+              fields.removeValue(forKey: "id") is String else { throw RemoteChannelError.invalidInput }
+        try self.init(fields: fields)
+    }
+}
+
 /// Required r9 reveal fields. The older ceremony fields are base64; the channel key is base64url.
 public struct RemotePairingReveal: Equatable, Sendable {
     public let devicePublicKey: Data
     public let deviceSigningPublicKey: Data
     public let unlockAuthPublicKey: Data
     public let hostChannelPublicKey: Data
+    public let hostEncryptionKey: RemotePairingHostKey
     public let nonce: Data
 
     public init(originalJSON: Data) throws {
@@ -18,19 +67,32 @@ public struct RemotePairingReveal: Equatable, Sendable {
         let canonical = try canonicalJson(json: raw)
         guard let object = try JSONSerialization.jsonObject(with: Data(canonical.utf8)) as? [String: Any],
               object["type"] as? String == "verifyReveal", let fields = object["data"] as? [String: Any],
-              Set(fields.keys) == ["device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce"],
+              Set(fields.keys) == ["device_pub", "device_sign_pub", "unlock_auth_pub", "host_channel_pub", "nonce", "host_enc_key"],
+              let encryptionKey = fields["host_enc_key"] as? [String: Any],
               let host = fields["host_channel_pub"] as? String,
               let hostKey = RemoteRecoveryKit.decodeBase64URL(host, count: 32) else { throw RemoteChannelError.invalidInput }
         devicePublicKey = try Self.base64(fields["device_pub"])
         deviceSigningPublicKey = try Self.base64(fields["device_sign_pub"])
         unlockAuthPublicKey = try Self.base64(fields["unlock_auth_pub"])
         hostChannelPublicKey = hostKey
+        hostEncryptionKey = try RemotePairingHostKey(fields: encryptionKey)
         nonce = try Self.base64(fields["nonce"])
         try checkPublicKey(key: PublicKeyData(alg: .x25519, raw: devicePublicKey))
         _ = try Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(
             with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: devicePublicKey))
         for key in [deviceSigningPublicKey, unlockAuthPublicKey, hostChannelPublicKey] {
             try checkPublicKey(key: PublicKeyData(alg: .ed25519, raw: key))
+        }
+    }
+
+    public func verifyHostKey(commit: RemotePairingCommit, keys: RemotePairingKeys) throws {
+        let binding = hostEncryptionKey
+        guard try commitment() == commit.commitment, keys.accountID == commit.context.accountID,
+              binding.hostID == commit.context.hostID, binding.generation == commit.hostTrustGeneration,
+              try verifyHostEncSig(hostKey: PublicKeyData(alg: .ed25519, raw: hostChannelPublicKey),
+                accountId: keys.accountID, genesisHash: keys.genesisHash, hostId: binding.hostID,
+                hostTrustGen: binding.generation, encKey: binding.publicKey, encSigB64u: binding.signature) else {
+            throw RemoteChannelError.invalidInput
         }
     }
 
@@ -83,6 +145,7 @@ public struct RemotePairingReveal: Equatable, Sendable {
 }
 
 public struct RemotePairingKeys: Equatable, Sendable {
+    public let accountID: String
     public let signingPublicKey: Data
     public let encryptionPublicKey: Data
     public let recoverySigningPublicKey: Data
@@ -90,8 +153,10 @@ public struct RemotePairingKeys: Equatable, Sendable {
     public let nonce: Data
 
     public init(signingPublicKey: Data, encryptionPublicKey: Data, recoverySigningPublicKey: Data,
-        genesisHash: String, nonce: Data) throws {
-        guard RemoteRecoveryKit.validHash(genesisHash), nonce.count == 32 else { throw RemoteChannelError.invalidInput }
+        genesisHash: String, nonce: Data, accountID: String) throws {
+        guard (1...128).contains(accountID.utf8.count), RemoteRecoveryKit.validHash(genesisHash),
+              nonce.count == 32 else { throw RemoteChannelError.invalidInput }
+        self.accountID = accountID
         try checkPublicKey(key: PublicKeyData(alg: .p256, raw: signingPublicKey))
         try checkPublicKey(key: PublicKeyData(alg: .x25519, raw: encryptionPublicKey))
         _ = try Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(
@@ -108,26 +173,42 @@ public struct RemotePairingKeys: Equatable, Sendable {
         try JSONSerialization.data(withJSONObject: ["type": "verifyKeys", "data": [
             "sign_pub": signingPublicKey.base64EncodedString(), "enc_pub": encryptionPublicKey.base64EncodedString(),
             "recovery_sign_pub": recoverySigningPublicKey.base64EncodedString(), "genesis_hash": genesisHash,
-            "nonce": nonce.base64EncodedString()]])
+            "nonce": nonce.base64EncodedString(), "account_id": accountID]])
     }
 
     /// The final chain must end at this attempt's exact host entry, signed by this manager.
     public func membershipEntries(log: MembershipLog, managerID: String, commit: RemotePairingCommit,
         reveal: RemotePairingReveal) throws -> [String] {
-        guard commit.context.accountID == log.accountId(), log.genesisHash() == genesisHash,
+        try reveal.verifyHostKey(commit: commit, keys: self)
+        guard accountID == log.accountId(), log.genesisHash() == genesisHash,
               log.frozen() == nil, let manager = log.member(deviceId: managerID), manager.status == .active,
               manager.authKey == PublicKeyData(alg: .p256, raw: signingPublicKey), manager.roles.contains("manage"),
               manager.encKey == PublicKeyData(alg: .x25519, raw: encryptionPublicKey),
               log.recoveryKey() == PublicKeyData(alg: .ed25519, raw: recoverySigningPublicKey),
               let host = log.host(hostId: commit.context.hostID), host.hostTrustGen == commit.hostTrustGeneration,
               host.hostKey == PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPublicKey),
-              try reveal.commitment() == commit.commitment, let last = log.entries().last else {
+              let last = log.entries().last else {
             throw RemoteChannelError.invalidInput
         }
-        let info = try signedObjectInfo(json: last)
-        let body = try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any]
-        let entryHost = body?["host"] as? [String: Any]
-        guard body?["action"] as? String == "add_host", body?["signer"] as? String == managerID,
+        func fields(_ entry: String) throws -> [String: Any] {
+            let info = try signedObjectInfo(json: entry)
+            guard let body = try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any] else {
+                throw RemoteChannelError.invalidInput
+            }
+            return body
+        }
+        var body = try fields(last)
+        if body["action"] as? String == "host_enc_key" {
+            let binding = reveal.hostEncryptionKey
+            guard body["signer"] as? String == managerID, body["host_id"] as? String == binding.hostID,
+                  body["host_trust_gen"] as? UInt64 == binding.generation,
+                  body["enc_sig"] as? String == binding.signature,
+                  body["enc_key"] as? [String: String] == ["alg": binding.encKey.alg, "pub": binding.encKey.pub],
+                  let prior = log.entries().dropLast().last else { throw RemoteChannelError.invalidInput }
+            body = try fields(prior)
+        }
+        let entryHost = body["host"] as? [String: Any]
+        guard body["action"] as? String == "add_host", body["signer"] as? String == managerID,
               entryHost?["host_id"] as? String == commit.context.hostID else { throw RemoteChannelError.invalidInput }
         return log.entries()
     }

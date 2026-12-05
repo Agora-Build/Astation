@@ -52,6 +52,25 @@ enum AtemAuthenticationLayout {
         return card(stack, accented: true)
     }
 
+    static func reviewedEntries(_ entries: [String], label: String) -> NSView {
+        let title = NSTextField(labelWithString: label)
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        let scroll = NSTextView.scrollableTextView()
+        let text = scroll.documentView as! NSTextView
+        text.isEditable = false
+        text.isRichText = false
+        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        text.string = entries.joined(separator: "\n\n")
+        text.setAccessibilityLabel(label)
+        scroll.hasVerticalScroller = true
+        scroll.widthAnchor.constraint(equalToConstant: width - 32).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 82).isActive = true
+        let stack = NSStackView(views: [title, scroll])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        return card(stack)
+    }
+
     static func touchID(_ authentication: LAAuthenticationView, status: NSTextField,
                         passwordButton: NSButton) -> NSView {
         let size = authentication.fittingSize

@@ -32,12 +32,23 @@ final class AtemSafetyCodePrompt: NSObject, NSWindowDelegate {
         safetyCode.alignment = .center
         safetyCode.isSelectable = true
         safetyCode.setAccessibilityLabel("Atem safety code")
-        alert.accessoryView = AtemAuthenticationLayout.content([
-            AtemAuthenticationLayout.details([("Device", AtemVerificationUI.displayText(request.deviceName))]),
-            AtemAuthenticationLayout.code(safetyCode),
+        var details = [("Device", AtemVerificationUI.displayText(request.deviceName))]
+        var sections = [NSView]()
+        if let membership = request.membership {
+            details.append(("Messaging key", membership.review.keyID))
+            sections.append(AtemAuthenticationLayout.details(details))
+            let bodies = [membership.review.addHost.bodyJson,
+                membership.includesEncryptionKey ? membership.review.encryptionKey.bodyJson : nil].compactMap { $0 }
+            let label = membership.includesEncryptionKey ? "Device and proposed messaging key entries" : "Device entry (messaging key pending)"
+            sections.append(AtemAuthenticationLayout.reviewedEntries(bodies, label: label))
+        } else {
+            sections.append(AtemAuthenticationLayout.details(details))
+        }
+        sections.append(contentsOf: [AtemAuthenticationLayout.code(safetyCode),
             AtemAuthenticationLayout.touchID(authenticationView, status: status, passwordButton: passwordButton),
             AtemAuthenticationLayout.note("If the codes differ, choose Deny and pair again.")
         ])
+        alert.accessoryView = AtemAuthenticationLayout.content(sections)
     }
 
     func show() {

@@ -22,12 +22,19 @@ struct AtemVerificationRoute: Hashable, Codable {
 struct AtemVerificationApproval {
     let deviceName: String
     let safetyCode: String
+    var membership: AtemPairingMembershipApproval?
+}
+
+struct AtemPairingMembershipApproval {
+    let review: RemotePairingMembershipReview
+    let includesEncryptionKey: Bool
 }
 
 struct AtemPreparedHostMembership {
     // The exact body is already protected before the safety-code prompt appears.
     let publish: (UInt64, @escaping () -> Bool, @escaping (Result<[String], Error>) -> Void) -> Void
     var cancel: () -> Void = {}
+    var membership: AtemPairingMembershipApproval?
 }
 
 final class AtemVerificationController {
@@ -94,7 +101,9 @@ final class AtemVerificationController {
                 guard let self, self.current(attempt) else { return }
                 do {
                     let keys = try result.get()
-                    _ = try keys.remote()
+                    guard try keys.remote().accountID == captured.context.accountID else {
+                        throw AtemIdentityError.identityChanged
+                    }
                     self.attempts[route]?.keys = keys
                     self.send(.verifyKeys(keys), route)
                 } catch { self.abort(route, reason: error.localizedDescription) }
@@ -114,9 +123,7 @@ final class AtemVerificationController {
         }
         do {
             let capturedReveal = try reveal.remote()
-            guard try capturedReveal.commitment() == attempt.commit.commitment else {
-                throw AtemIdentityError.invalidState
-            }
+            try capturedReveal.verifyHostKey(commit: attempt.commit, keys: keys.remote())
             guard approvalInFlight == nil else { throw RemoteRecoveryError.busy }
             attempts[route]?.approving = true
             approvalInFlight = attempt.id
@@ -129,7 +136,7 @@ final class AtemVerificationController {
                     let prepared = try result.get()
                     self.attempts[route]?.cancelPreparation = prepared.cancel
                     let approval = try AtemVerificationApproval(deviceName: route.deviceName,
-                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()))
+                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()), membership: prepared.membership)
                     self.presentPrompt({ self.approve(approval, $0) }) { [weak self] accepted in
                         guard let self else { return }
                         guard self.current(attempt) else { self.finishApproval(attempt); return }
@@ -169,6 +176,11 @@ final class AtemVerificationController {
             finishApproval(attempt)
             attempt.cancelPreparation?()
         }
+    }
+
+    func rejectReveal(route: AtemVerificationRoute) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        abort(route, reason: "Invalid host verification keys; upgrade Atem and retry")
     }
 
     func disconnect(clientId: String) {

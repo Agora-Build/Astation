@@ -72,10 +72,17 @@ public final class RemoteManagedServiceVerifierEvidence {
 
     public init(gate: RemoteVerifierSigningGate, roster: RemoteStationVerifierRoster, log: MembershipLog, memberIDs: [String],
                 prospectiveRequest: SignRequest? = nil, renewalRequest: SignRequest? = nil,
-                sessionRestriction: (request: SignRequest, sessions: [String])? = nil) throws {
+                sessionRestriction: (request: SignRequest, sessions: [String])? = nil,
+                hostMembershipRequest: SignRequest? = nil) throws {
         try gate.requireMembership(log)
-        let requests = [prospectiveRequest, renewalRequest, sessionRestriction?.request].compactMap { $0 }
+        let requests = [prospectiveRequest, renewalRequest, sessionRestriction?.request, hostMembershipRequest].compactMap { $0 }
         guard requests.count <= 1 else { throw RemoteVerifierGateError.unsupportedEntry }
+        if let request = hostMembershipRequest {
+            guard [.hostEncKey, .project, .hostSender].contains(request.purpose), let body = request.bodyJson,
+                  request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
+                  let manager = log.member(deviceId: request.keyId), manager.kind == "native",
+                  manager.status == .active, manager.roles.contains("manage") else { throw RemoteVerifierGateError.unsupportedEntry }
+        }
         if let request = renewalRequest ?? sessionRestriction?.request {
             guard let body = request.bodyJson,
                   request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: request.keyId)),
@@ -140,17 +147,31 @@ public final class RemoteManagedServiceVerifierEvidence {
     public func refreshEnrollment(using transport: any RemoteManagedServiceVerifierTransport,
                                   custody: (approval: RemoteServiceApproval, portal: PortalIntegrationHTTP)? = nil,
                                   current: () throws -> Void) async throws -> [UInt64] {
+        if let (approval, portal) = custody {
+            guard approval.bodyJSON == reviewedRequest?.bodyJson, approval.genesisHash == log.genesisHash(),
+                  approval.stationOrigin == roster.origin, portal.confirmsBuiltInOrigin(for: approval) else {
+                throw RemoteVerifierGateError.staleMembership
+            }
+        }
+        return try await refresh(using: transport, custodyPortal: custody?.portal, current: current)
+    }
+
+    public func refreshHostMembership(using transport: any RemoteManagedServiceVerifierTransport,
+        custodyPortal: PortalIntegrationHTTP?, current: () throws -> Void) async throws -> [UInt64] {
+        guard let reviewedRequest, [.hostEncKey, .project, .hostSender].contains(reviewedRequest.purpose),
+              custodyPortal?.confirmsBuiltInStation(roster.origin) != false else { throw RemoteVerifierGateError.staleMembership }
+        return try await refresh(using: transport, custodyPortal: custodyPortal, current: current)
+    }
+
+    private func refresh(using transport: any RemoteManagedServiceVerifierTransport,
+                         custodyPortal: PortalIntegrationHTTP?, current: () throws -> Void) async throws -> [UInt64] {
         guard reviewedRequest != nil else { throw RemoteVerifierGateError.unsupportedEntry }
         let expected = try begin()
         var received = false
         do {
             try current()
             var lapsed: Set<String>?
-            if let (approval, portal) = custody {
-                guard approval.bodyJSON == reviewedRequest?.bodyJson, approval.genesisHash == log.genesisHash(),
-                      approval.stationOrigin == roster.origin, portal.confirmsBuiltInOrigin(for: approval) else {
-                    throw RemoteVerifierGateError.staleMembership
-                }
+            if let portal = custodyPortal {
                 let ids = try gate.expiredServices().intersection(members)
                 if let reviewedLapsedMembers, ids != reviewedLapsedMembers {
                     throw RemoteVerifierGateError.staleMembership
@@ -189,7 +210,13 @@ public final class RemoteManagedServiceVerifierEvidence {
             if let missing = lapsed?.first(where: { snapshot.services[$0] == nil || snapshot.services[$0] != keys[$0] }) {
                 throw RemoteVerifierGateError.expiredEnrolledService(missing)
             }
-            lapsedCustody = lapsed
+            // Each host-membership page covers only its own services. An empty set
+            // checks expiry for every service on this page without exempting any.
+            if let purpose = reviewedRequest?.purpose, [.hostEncKey, .project, .hostSender].contains(purpose) {
+                lapsedCustody = lapsed ?? []
+            } else {
+                lapsedCustody = lapsed
+            }
             try requireEnrollment(log: log)
             reviewedLapsedMembers = lapsed
             reviewedGenerations = generations

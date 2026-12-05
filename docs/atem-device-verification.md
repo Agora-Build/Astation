@@ -285,6 +285,15 @@ open ".build/Astation Local.app"
 and certificate fingerprints before applying the entitlements. Without
 these options it preserves ad hoc development packaging.
 
+For the two-host messaging test, provision a separate bundle ID and use its
+matching profile with `bash scripts/package-dev-app.sh --sandboxed`. Set
+`ASTATION_DEV_BUNDLE_DIR` to a separate output bundle. Its sandbox gives the
+test manager its own Application Support directory, and its bundle ID selects
+its own protected Keychain group. The sandbox entitlements cover connections
+to Station, the loopback sign-in listener and the Recovery Kit save panel.
+Launch that bundle with `--relay-only-test` so the regular manager can keep
+serving local Atem clients on port 8080.
+
 This resolves local verification storage. Production release packaging
 still needs an authorized distribution profile, certificate, and
 notarization before shipping this flow.

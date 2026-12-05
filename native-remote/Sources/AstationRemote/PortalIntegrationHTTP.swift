@@ -96,7 +96,11 @@ public struct PortalIntegrationHTTP: Sendable {
 
     public func confirmsBuiltInOrigin(for approval: RemoteServiceApproval) -> Bool {
         guard ownerAccount == approval.ownerAccount, configuration.issuer == approval.issuer else { return false }
-        switch (approval.stationOrigin, portalOrigin, configuration.issuer) {
+        return confirmsBuiltInStation(approval.stationOrigin)
+    }
+
+    public func confirmsBuiltInStation(_ stationOrigin: String) -> Bool {
+        switch (stationOrigin, portalOrigin, configuration.issuer) {
         case ("https://station-dev.agora.build", "https://dev.agora.build", "https://auth.dev.agora.build"),
              ("https://station.agora.build", "https://agora.build", "https://auth.agora.build"):
             return true

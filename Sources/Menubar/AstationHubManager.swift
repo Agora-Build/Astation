@@ -398,6 +398,14 @@ class AstationHubManager: ObservableObject {
         Set(verifierHostChannels(gate, requirement: nil).keys)
     }
 
+    @MainActor func messagingKeyLink(for hostID: String, head: LogHead) throws -> AstationR9Connection {
+        let links = Array(r9Connections.values) + Array(policyR9Connections.values)
+        guard let link = links.first(where: { $0.isCurrent && $0.context.account == e2eDataAccount &&
+            $0.context.device == hostID && $0.membershipHead == head && $0.hostPolicyBinding != nil })
+        else { throw RemoteChannelError.staleLink }
+        return link
+    }
+
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
                                          requirement: VerifierRequirement?) -> [String: Set<UUID>] {
         let links = Array(r9Connections.values) + Array(policyR9Connections.values)
@@ -421,6 +429,19 @@ class AstationHubManager: ObservableObject {
             guard try await auth.current()?.session.subject == owner, await current() else { throw AccountLoginError.changed }
             return token
         })
+    }
+
+    @MainActor func hostMembershipCollector(for coordinator: AstationRecoveryCoordinator,
+        current: @escaping () -> Bool) throws -> AstationRecoveryCoordinator.CollectMembershipCheck {
+        let context = try verifierContext(for: coordinator)
+        let active: @MainActor @Sendable () -> Bool = { context() && current() && !Task.isCancelled }
+        let portal = try controlPortal()
+        return { [weak self] request, log in
+            guard let self, active() else { throw AccountLoginError.changed }
+            return try await coordinator.hostMembershipVerifier(request: request, log: log, portal: portal,
+                current: active, channels: self.verifierHostChannels(_:requirement:),
+                transport: self.verifierTransport(for:current:))
+        }
     }
 
     @MainActor private func pollLocalVerifier() {
@@ -703,20 +724,26 @@ class AstationHubManager: ObservableObject {
                 do {
                     guard let self, self.e2eDataAccount == commit.context.accountID else { throw AtemIdentityError.identityChanged }
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
-                    let request = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+                    let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
+                        collectVerifierReports: coordinator.hostMessagingEnrollmentAvailable)
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in
-                            do { reply(.success(try await coordinator.commitHost(request: request, confirmedAt: confirmedAt, current: current))) }
+                            do {
+                                // A missing verifier context can defer the messaging key while the device still pairs.
+                                let collect = approval.includesEncryptionKey ? try? self.hostMembershipCollector(for: coordinator, current: current) : nil
+                                reply(.success(try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt,
+                                    collect: collect, current: current)))
+                            }
                             catch { reply(.failure(error)) }
                         }
                     }, cancel: {
                         publishing?.cancel()
                         Task { @MainActor in
-                            do { try coordinator.cancelUnsignedHost(request: request) }
+                            do { try coordinator.cancelUnsignedHost(request: approval.review.addHost) }
                             catch { Log.warn("[Recovery] Membership preparation could not be reconciled: \(error.localizedDescription)") }
                         }
-                    })))
+                    }, membership: approval)))
                 } catch { completion(.failure(error)) }
             }
         }
@@ -1684,6 +1711,14 @@ class AstationHubManager: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.e2eDataAccount == context.account else { return }
                 self.atemVerification.reveal(reveal, route: context.route)
+            }
+            return nil
+
+        case .invalidVerifyReveal:
+            guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.e2eDataAccount == context.account else { return }
+                self.atemVerification.rejectReveal(route: context.route)
             }
             return nil
 

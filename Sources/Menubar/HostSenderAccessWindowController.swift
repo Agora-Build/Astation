@@ -23,9 +23,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private let revoke = NSButton(title: "Revoke...", target: nil, action: nil)
     private let readmit = NSButton(title: "Readmit...", target: nil, action: nil)
     private let interrupt = NSButton(title: "Interrupt...", target: nil, action: nil)
+    private let enrollKey = NSButton(title: "Confirm Messaging Key...", target: nil, action: nil)
+    private let createProject = NSButton(title: "Create Messaging Project...", target: nil, action: nil)
     private let resume = NSButton(title: "Continue Saved Change...", target: nil, action: nil)
     private let cancel = NSButton(title: "Cancel Unsigned Change", target: nil, action: nil)
     private var rows: [Row] = []
+    private var keyedHosts = Set<String>()
+    private var reviewedHead: LogHead?
     private var verifierMembers: [String] = []
     private var task: Task<Void, Never>?
     private var generation = UUID()
@@ -36,7 +40,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
 
     init(hub: AstationHubManager) {
         self.hub = hub
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 470),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Host Sending Access"
         window.isReleasedWhenClosed = false
@@ -48,7 +52,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         actions.spacing = 8
         let savedActions = NSStackView(views: [resume, cancel])
         savedActions.spacing = 8
-        let stack = NSStackView(views: [intro, hosts, details, actions, savedActions,
+        let stack = NSStackView(views: [intro, hosts, details, NSStackView(views: [enrollKey, createProject]), actions, savedActions,
             NSStackView(views: [servers, processes, checkProcesses]), status])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         guard let content = window.contentView else { return }
@@ -69,7 +73,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         for (button, action) in [(refresh, #selector(reload)), (servers, #selector(reviewServers)),
             (processes, #selector(reviewProcesses)), (checkProcesses, #selector(inspectLiveProcesses)), (revoke, #selector(revokeHost)),
             (readmit, #selector(readmitHost)), (interrupt, #selector(interruptHost)),
-            (resume, #selector(resumeChange)), (cancel, #selector(cancelChange))] {
+            (resume, #selector(resumeChange)), (cancel, #selector(cancelChange)), (enrollKey, #selector(confirmMessagingKey)),
+            (createProject, #selector(createMessagingProject))] {
             button.bezelStyle = .rounded; button.target = self; button.action = action
         }
         render()
@@ -151,7 +156,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 guard active(), !Task.isCancelled else { throw AccountLoginError.changed }
                 self.coordinator = coordinator; current = active
                 try populate(log: log, coordinator: coordinator)
-                status.stringValue = coordinator.hostSenderControlsAvailable
+                status.stringValue = coordinator.hostSenderControlsAvailable || coordinator.hostMessagingEnrollmentAvailable
                     ? "Changes require Touch ID or your Mac password."
                     : "Host sending controls are not enabled for this account."
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
@@ -166,6 +171,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         pending = try coordinator.pendingHostSenderReview()
         pendingInterrupt = try coordinator.pendingHostInterrupts().first
         rows = try Self.senderRows(log: log)
+        reviewedHead = log.head()
+        keyedHosts = Set(rows.filter { !$0.removed && log.hostEncKey(hostId: $0.hostID) != nil }.map(\.hostID))
         hosts.removeAllItems()
         hosts.addItems(withTitles: rows.map { $0.hostID + ($0.revoked ? " - Revoked" : " - Authorized") + ($0.removed ? " (removed)" : "") })
         if let index = rows.firstIndex(where: { $0.hostID == (pending?.hostID ?? pendingInterrupt?.hostID ?? previous) }) { hosts.selectItem(at: index) }
@@ -174,9 +181,20 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func selectedHost() { render() }
     private func render() {
         let row = rows.indices.contains(hosts.indexOfSelectedItem) ? rows[hosts.indexOfSelectedItem] : nil
-        details.stringValue = row.map { "Projects: " + ($0.projects.isEmpty ? "None" : $0.projects.joined(separator: ", ")) } ?? "No host senders."
+        details.stringValue = row.map {
+            let projects = "Projects: " + ($0.projects.isEmpty ? "None" : $0.projects.joined(separator: ", "))
+            guard coordinator?.hostMessagingEnrollmentAvailable == true, !$0.removed else { return projects }
+            return projects + (keyedHosts.contains($0.hostID) ? "\nMessaging key confirmed" : "\nMessaging key awaiting confirmation")
+        } ?? "No host senders."
         let ready = task == nil && current?() == true && coordinator?.hostSenderControlsAvailable == true
         let hasSavedChange = pending != nil || pendingInterrupt != nil
+        let messaging = coordinator?.hostMessagingEnrollmentAvailable == true
+        enrollKey.isHidden = !messaging
+        createProject.isHidden = !messaging
+        let canReview = messaging && task == nil && current?() == true && !hasSavedChange && row?.removed == false
+        enrollKey.isEnabled = canReview && row.map { !keyedHosts.contains($0.hostID) } == true
+        createProject.isEnabled = canReview && row?.revoked == false && row.map { keyedHosts.contains($0.hostID) } == true &&
+            rows.filter { !$0.revoked && keyedHosts.contains($0.hostID) }.count >= 2
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange
         readmit.isEnabled = ready && row?.revoked == true && !hasSavedChange
         interrupt.isEnabled = ready && row?.latestRevokeSeq != nil && !hasSavedChange
@@ -187,6 +205,76 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         servers.isEnabled = task == nil && current?() == true && coordinator?.verifierRosterReviewAvailable == true
         processes.isEnabled = task == nil && current?() == true && coordinator?.processReviewAvailable == true && !verifierMembers.isEmpty
         checkProcesses.isEnabled = task == nil && current?() == true && coordinator != nil
+    }
+
+    @objc private func confirmMessagingKey() {
+        guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
+        let id = rows[hosts.indexOfSelectedItem].hostID
+        do {
+            let link = try hub.messagingKeyLink(for: id, head: head)
+            runMessagingChange(head: head, linkCurrent: { link.isCurrent && link.membershipHead == head }) {
+                .enrollKey(host: id, key: try await link.requestMessagingKey())
+            }
+        } catch { status.stringValue = "Open a session connection to " + id + " and refresh." }
+    }
+
+    @objc private func createMessagingProject() {
+        guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
+        let first = rows[hosts.indexOfSelectedItem].hostID
+        let other = NSPopUpButton()
+        other.addItems(withTitles: rows.filter { !$0.revoked && keyedHosts.contains($0.hostID) && $0.hostID != first }.map(\.hostID))
+        let name = NSTextField(string: "")
+        name.placeholderString = "Project name"
+        name.setAccessibilityLabel("Project name")
+        other.setAccessibilityLabel("Second host")
+        let form = NSStackView(views: [name, other])
+        form.orientation = .vertical
+        form.frame = NSRect(x: 0, y: 0, width: 360, height: 64)
+        let alert = NSAlert()
+        alert.messageText = "Create a messaging project"
+        alert.informativeText = "Choose a second host to exchange messages with " + first + "."
+        alert.accessoryView = form
+        alert.addButton(withTitle: "Review"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, let second = other.titleOfSelectedItem else { return }
+        let project = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        runMessagingChange(head: head) { .createProject(name: project, hosts: [first, second]) }
+    }
+
+    private func runMessagingChange(head: LogHead, linkCurrent: @escaping () -> Bool = { true },
+        change: @escaping () async throws -> AstationRecoveryCoordinator.HostMessagingChange) {
+        guard task == nil, let coordinator, let current, current() else { return }
+        let epoch = generation
+        let active = { current() && linkCurrent() && !Task.isCancelled }
+        status.stringValue = "Checking host messaging access..."
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { task = nil; render() }
+            do {
+                let collect = try hub.hostMembershipCollector(for: coordinator, current: active)
+                let action = try await change()
+                try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
+                    guard active(), NSApp.isActive, let body = request.bodyJson else { return false }
+                    let alert = NSAlert()
+                    switch action {
+                    case let .enrollKey(host, key):
+                        alert.messageText = "Confirm messaging key for " + host
+                        alert.informativeText = "Key ID " + ((try? encKid(encKey: key.publicKey)) ?? "") + " on " + coordinator.relayURL
+                    case let .createProject(name, hosts):
+                        alert.messageText = "Allow messaging in " + name
+                        alert.informativeText = hosts.joined(separator: " and ") + " can send messages, notifications and prompts to each other."
+                    }
+                    alert.accessoryView = self.processEditor(body, editable: false).0
+                    alert.addButton(withTitle: "Confirm with Mac..."); alert.addButton(withTitle: "Cancel")
+                    return alert.runModal() == .alertFirstButtonReturn
+                }, current: active)
+                guard current() else { return }
+                let updated = try await coordinator.hostSenderMembership()
+                guard current() else { return }
+                try populate(log: updated, coordinator: coordinator)
+                status.stringValue = "Messaging access saved."
+            } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
+        }
+        render()
     }
 
     @objc private func inspectLiveProcesses() {

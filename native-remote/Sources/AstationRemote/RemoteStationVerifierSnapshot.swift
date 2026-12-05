@@ -184,8 +184,9 @@ public final class RemoteStationVerifierEvidence {
     }
 
     /// One approval checks the same replica processes before and after consent.
+    @discardableResult
     public func refreshApproval(using transport: any RemoteStationVerifierTransport, requirement: VerifierRequirement,
-                                current: @MainActor () throws -> Void) async throws {
+                                current: @MainActor () throws -> Void) async throws -> [UInt64] {
         try await fetch(using: transport, current: current) { snapshot in
             let processes = snapshot.replicas.compactMap(\.connectionGeneration)
             guard processes.count == roster.replicas.count, approvalGenerations == nil || approvalGenerations == processes,
@@ -201,6 +202,7 @@ public final class RemoteStationVerifierEvidence {
             approvalGenerations = processes
             approvalDeadline = bound
             approvalCurrent = true
+            return processes
         }
     }
 

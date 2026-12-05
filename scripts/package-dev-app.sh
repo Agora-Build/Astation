@@ -9,6 +9,18 @@ bundle_id="${ASTATION_DEV_BUNDLE_ID:-build.agora.astation}"
 signing_identity="${ASTATION_SIGNING_IDENTITY:--}"
 profile="${ASTATION_PROVISIONING_PROFILE:-}"
 entitlements=""
+sandboxed=0
+
+if [[ $# -eq 1 && "$1" == --sandboxed ]]; then
+    sandboxed=1
+elif [[ $# -ne 0 ]]; then
+    printf 'Usage: bash scripts/package-dev-app.sh [--sandboxed]\n' >&2
+    exit 2
+fi
+if [[ "$sandboxed" == 1 && -z "$profile" ]]; then
+    printf 'Sandboxed development packaging requires a provisioning profile and its signing identity.\n' >&2
+    exit 1
+fi
 
 if [[ ! "$bundle_id" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
     printf 'Invalid development bundle identifier: %s\n' "$bundle_id" >&2
@@ -37,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 if [[ -n "$profile" ]]; then
     entitlements="$(mktemp "$repo_dir/.build/dev-entitlements.XXXXXX")"
-    python3 - "$profile" "$bundle_id" "$signing_identity" "$entitlements" <<'PY'
+    python3 - "$profile" "$bundle_id" "$signing_identity" "$entitlements" "$sandboxed" <<'PY'
 import datetime
 import fnmatch
 import hashlib
@@ -47,7 +59,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-profile_path, bundle_id, identity, destination = sys.argv[1:]
+profile_path, bundle_id, identity, destination, sandboxed = sys.argv[1:]
 decoded = subprocess.run(["security", "cms", "-D", "-i", profile_path], capture_output=True, check=True)
 profile = plistlib.loads(decoded.stdout)
 allowed = profile["Entitlements"]
@@ -68,6 +80,13 @@ entitlements = {
     "com.apple.developer.team-identifier": profile["TeamIdentifier"][0],
     "keychain-access-groups": [app_id],
 }
+if sandboxed == "1":
+    entitlements.update({
+        "com.apple.security.app-sandbox": True,
+        "com.apple.security.network.client": True,  # Station HTTPS and WebSocket
+        "com.apple.security.network.server": True,  # OAuth loopback callback
+        "com.apple.security.files.user-selected.read-write": True,  # Recovery Kit save panel
+    })
 if allowed.get("com.apple.security.get-task-allow"):
     entitlements["com.apple.security.get-task-allow"] = True
 if allowed.get("com.apple.developer.aps-environment") in ("development", "production"):

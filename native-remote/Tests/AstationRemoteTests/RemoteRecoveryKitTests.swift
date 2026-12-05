@@ -531,17 +531,21 @@ final class RemoteRecoveryRestoreTests: XCTestCase {
     @MainActor
     func testPairingMembershipEndsAtTheCapturedHostAndMatchesItsKeysAndGeneration() throws {
         let f = try RestoreFixture()
-        let fields: [String: String] = [
+        let binding = try pairingTestBinding(channel: f.hostKey, account: f.kit.accountID, genesis: f.kit.genesisHash,
+            host: "host-a", generation: 4)
+        let fields: [String: Any] = [
             "device_pub": Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
             "device_sign_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
             "unlock_auth_pub": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
             "host_channel_pub": RemoteRecoveryKit.base64URL(f.hostKey.publicKey.rawRepresentation),
+            "host_enc_key": binding,
             "nonce": Data(repeating: 3, count: 32).base64EncodedString()]
         let raw = try JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": fields])
         let reveal = try RemotePairingReveal(originalJSON: raw)
         let keys = try RemotePairingKeys(signingPublicKey: f.setup.keys.key.publicKey.x963Representation,
             encryptionPublicKey: XCTUnwrap(f.log.member(deviceId: "manager-a")?.encKey).raw,
-            recoverySigningPublicKey: f.kit.handle.recoveryKey().raw, genesisHash: f.kit.genesisHash, nonce: Data(repeating: 4, count: 32))
+            recoverySigningPublicKey: f.kit.handle.recoveryKey().raw, genesisHash: f.kit.genesisHash,
+            nonce: Data(repeating: 4, count: 32), accountID: f.log.accountId())
         let commitRaw = try JSONSerialization.data(withJSONObject: ["type": "verifyCommit", "data": [
             "device_id": "host-a", "commitment": reveal.commitment().base64EncodedString(), "host_trust_gen": 4]])
         let commit = try RemotePairingCommit(originalJSON: commitRaw,
@@ -551,6 +555,15 @@ final class RemoteRecoveryRestoreTests: XCTestCase {
             "host_key": ["alg": "ed25519", "pub": fields["host_channel_pub"]!]]], log: f.log, fixture: f.setup)
         XCTAssertEqual(try keys.membershipEntries(log: f.log, managerID: "manager-a", commit: commit, reveal: reveal), f.log.entries())
         XCTAssertThrowsError(try keys.membershipEntries(log: f.log, managerID: "other", commit: commit, reveal: reveal))
+        var action = binding
+        action["action"] = "host_enc_key"
+        try RestoreFixture.append(action, log: f.log, fixture: f.setup)
+        XCTAssertEqual(try keys.membershipEntries(log: f.log, managerID: "manager-a", commit: commit, reveal: reveal), f.log.entries())
+        var other = fields
+        other["host_enc_key"] = try pairingTestBinding(channel: f.hostKey, account: f.kit.accountID, genesis: f.kit.genesisHash,
+            host: "host-a", generation: 4)
+        let otherReveal = try RemotePairingReveal(originalJSON: JSONSerialization.data(withJSONObject: ["type": "verifyReveal", "data": other]))
+        XCTAssertThrowsError(try keys.membershipEntries(log: f.log, managerID: "manager-a", commit: commit, reveal: otherReveal))
     }
 
     @MainActor

@@ -31,6 +31,15 @@ final class AtemPairingPacketTests: XCTestCase {
         XCTAssertEqual(abort?["type"] as? String, "verifyAbort")
     }
 
+    func testMissingHostEncryptionKeyProducesAnExplicitAbort() throws {
+        let packet = Data(#"{"type":"verifyReveal","data":{}}"#.utf8)
+        guard case .invalidVerifyReveal = try AstationMessage.decodePacket(packet) else {
+            return XCTFail("The missing encryption key must abort the pending ceremony")
+        }
+        let encoded = try JSONEncoder().encode(AstationMessage.invalidVerifyReveal)
+        guard case .verifyAbort = try AstationMessage.decodePacket(encoded) else { return XCTFail("Expected verifyAbort") }
+    }
+
     func testDuplicateFieldsCannotReachThePlatformDecoder() {
         let duplicate = String(decoding: packet("3"), as: UTF8.self)
             .replacingOccurrences(of: "\"host_trust_gen\":3", with: "\"host_trust_gen\":3,\"host_trust_gen\":4")
