@@ -1050,7 +1050,7 @@ final class AstationRecoveryCoordinator {
     }
 
     var sdkVerifierEnrollmentAvailable: Bool { enrollmentTestStation == relayURL }
-    private var hostMessagingTestEnrollment: Bool { sdkVerifierEnrollmentAvailable && hostSenderTestAccount == accountID }
+    var hostMessagingTestEnrollment: Bool { sdkVerifierEnrollmentAvailable && hostSenderTestAccount == accountID }
     var hostMessagingEnrollmentAvailable: Bool {
         hostMessagingTestEnrollment || (hostMessagingStationGenesis != nil && hostMessagingStationGenesis == membershipLog?.genesisHash())
     }

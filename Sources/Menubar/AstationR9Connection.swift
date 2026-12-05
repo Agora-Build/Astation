@@ -15,9 +15,29 @@ final class AstationR9Connection {
         return channel?.advertises("host.senders")
     }
     private var welcomeReceivedAt: Date?
+    private let messagingQuery = HostMessagingStatusQuery()
+    var reportsMessagingStatus: Bool { isCurrent && hostPolicyBinding != nil && channel?.advertises("host.senders.status") == true }
+    var messagingStatusFailed: Bool { messagingQuery.phase == .failed }
     var messagingObservation: HostMessagingObservation? {
         guard let advertised = advertisesHostMessaging, let welcomeReceivedAt else { return nil }
+        if reportsMessagingStatus {
+            guard case .received(let observation) = messagingQuery.phase else { return nil }
+            return observation
+        }
         return HostMessagingObservation(state: advertised ? .advertised : .unavailable, observedAt: welcomeReceivedAt)
+    }
+
+    func checkMessagingStatus(review: UUID) {
+        guard reportsMessagingStatus, let channel else { return }
+        messagingQuery.check(review: review, send: { try channel.perform(.hostSendersStatus) }, timedOut: { [weak self] in
+            guard let self, isCurrent else { return }
+            NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
+        })
+    }
+
+    func canEnrollMessaging(allowLegacy: Bool) -> Bool {
+        guard advertisesHostMessaging == true else { return false }
+        return reportsMessagingStatus ? messagingObservation?.state == .enabled : allowLegacy
     }
     static let messagingConnectionChanged = Notification.Name("AstationR9MessagingConnectionChanged")
     private var router: RemoteChannelRouter!
@@ -183,6 +203,7 @@ final class AstationR9Connection {
     func disconnect(sendClose: Bool = true) {
         guard !closed else { return }
         closed = true
+        messagingQuery.reset()
         if let pending = keyRequest { finishKeyRequest(pending.id, .failure(RemoteChannelError.staleLink)) }
         preparation?.cancel(); preparation = nil
         controlCarriage?.disconnect(); controlCarriage = nil
@@ -241,6 +262,10 @@ final class AstationR9Connection {
                 policyEvent(update, channel?.hostPolicyReady == true)
             case .family(let family, let op, let json) where family == "session" && op == "host_work_result":
                 _ = hostWorkEvent(json)
+            case let .hostSendersStatus(re, state):
+                if messagingQuery.finish(id: re, state: state) {
+                    NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
+                }
             case .family("session", "host_enc_key", let json):
                 if let pending = keyRequest,
                    let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
@@ -249,6 +274,9 @@ final class AstationR9Connection {
                 }
             case .error(_, let re?, _, _) where keyRequest?.id == re:
                 finishKeyRequest(re, .failure(RemoteChannelError.staleLink))
+            case .error(_, let re?, _, _) where messagingQuery.phase == .waiting(re):
+                messagingQuery.finish(id: re, state: nil)
+                NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             case .session(_, _, _, let json), .family(_, _, let json), .error(_, _, _, let json):
                 if case .error = update, hostWorkEvent(json) { return }
                 if case .error = update { policyEvent(update, false) }
