@@ -64,6 +64,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
     var hub: AstationHubManager!
     let portalStorage: StationTestSession
     let stationStorage: StationTestSession
+    var modes: [AccountAuthorizationMode] = []
     var portalSignIns = 0
     var authorizePortal: (() async throws -> AccountLoginSession)?
     var signIns = 0
@@ -83,15 +84,17 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         portalStorage = StationTestSession(configuration: portalConfig, token: "test-portal-token")
         stationStorage = StationTestSession(configuration: stationConfig, token: "test-station-token", subject: stationSubject)
         let portal = AstationAccountAuth(configuration: portalConfig, storage: portalStorage, http: http,
-            authorize: { [weak self] _, _ in
+            authorize: { [weak self] _, mode in
                 guard let self else { throw CancellationError() }
+                self.modes.append(mode)
                 self.portalSignIns += 1
                 guard let authorize = self.authorizePortal else { throw AccountLoginError.cancelled }
                 return try await authorize()
             })
         let station = AstationAccountAuth(configuration: stationConfig, storage: stationStorage, http: http,
-            authorize: { [weak self] _, _ in
+            authorize: { [weak self] _, mode in
                 guard let self else { throw CancellationError() }
+                self.modes.append(mode)
                 self.signIns += 1
                 guard let authorize = self.authorize else { throw AccountLoginError.cancelled }
                 return try await authorize()
@@ -159,6 +162,99 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         socket.emit(#"{"type":"relayAuthResult","status":"verified"}"#)
         try await waitUntil { socket.registrations.count == 1 }
         return socket
+    }
+
+    private func session(_ storage: StationTestSession, as subject: String) throws -> AccountLoginSession {
+        let previous = try XCTUnwrap(storage.read()).session
+        return AccountLoginSession(configuration: previous.configuration, subject: subject,
+            accessToken: "new-access", refreshToken: "new-refresh", expiresAt: Date().addingTimeInterval(600), authenticatedAt: nil)
+    }
+
+    func testSwitchChoosesOnceAndPublishesOnlyMatchingSubjects() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let portal = try session(fixture.portalStorage, as: "second-owner")
+        let station = try session(fixture.stationStorage, as: "second-owner")
+        fixture.authorizePortal = { portal }
+        fixture.authorize = {
+            XCTAssertNil(try fixture.portalStorage.read())
+            XCTAssertNil(try fixture.stationStorage.read())
+            XCTAssertNil(fixture.hub.signedInAccount)
+            return station
+        }
+        try await fixture.hub.switchAccount()
+        XCTAssertEqual(fixture.modes, [.selectAccount, .continueWithSelectedAccount])
+        XCTAssertEqual(try fixture.portalStorage.read()?.session, portal)
+        XCTAssertEqual(try fixture.stationStorage.read()?.session, station)
+        XCTAssertEqual(fixture.hub.signedInAccount, "second-owner")
+        XCTAssertFalse(fixture.hub.needsAccountSignIn)
+    }
+
+    func testCancelBeforeAndAfterChoosingADifferentAccount() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let oldPortal = try fixture.portalStorage.read()?.session
+        let oldStation = try fixture.stationStorage.read()?.session
+        fixture.authorizePortal = { throw AccountLoginError.cancelled }
+        do { try await fixture.hub.switchAccount(); XCTFail("Expected chooser cancellation") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .cancelled) }
+        XCTAssertEqual(try fixture.portalStorage.read()?.session, oldPortal)
+        XCTAssertEqual(try fixture.stationStorage.read()?.session, oldStation)
+        XCTAssertEqual(fixture.hub.signedInAccount, "test-owner")
+        fixture.authorizePortal = { throw AccountLoginError.cancelledAfterSwitch }
+        do { try await fixture.hub.switchAccount(); XCTFail("Expected cancellation after switching") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .cancelledAfterSwitch) }
+        XCTAssertEqual(fixture.signIns, 0)
+        XCTAssertNil(try fixture.portalStorage.read())
+        XCTAssertNil(try fixture.stationStorage.read())
+        XCTAssertNil(fixture.hub.signedInAccount)
+    }
+
+    func testContinuingAsCurrentAccountThenCancellingStationKeepsExistingGrants() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let portal = try XCTUnwrap(fixture.portalStorage.read()).session
+        let station = try XCTUnwrap(fixture.stationStorage.read()).session
+        fixture.authorizePortal = { portal }
+        fixture.authorize = { throw AccountLoginError.cancelled }
+        do { try await fixture.hub.switchAccount(); XCTFail("Expected cancellation") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .cancelled) }
+        XCTAssertEqual(try fixture.portalStorage.read()?.session, portal)
+        XCTAssertEqual(try fixture.stationStorage.read()?.session, station)
+        XCTAssertEqual(fixture.hub.signedInAccount, portal.subject)
+    }
+
+    func testSignOutDuringStationAuthorizationFencesTheSwitch() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let primary = try session(fixture.portalStorage, as: "second-owner")
+        let station = try session(fixture.stationStorage, as: "second-owner")
+        fixture.authorizePortal = { primary }
+        var reply: CheckedContinuation<AccountLoginSession, Error>?
+        fixture.authorize = { try await withCheckedThrowingContinuation { reply = $0 } }
+        let pending = Task { try await fixture.hub.switchAccount() }
+        try await waitUntil { reply != nil }
+        try await fixture.hub.signOutAccount()
+        reply?.resume(returning: station)
+        do { try await pending.value; XCTFail("Restored a signed-out account") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        XCTAssertNil(try fixture.portalStorage.read())
+        XCTAssertNil(try fixture.stationStorage.read())
+        XCTAssertNil(fixture.hub.signedInAccount)
+    }
+
+    func testMismatchedStationSubjectNeverPublishesEitherAccount() async throws {
+        let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
+        _ = try await connected(fixture)
+        let primary = try session(fixture.portalStorage, as: "second-owner")
+        let wrong = try session(fixture.stationStorage, as: "test-owner")
+        fixture.authorizePortal = { primary }
+        fixture.authorize = { wrong }
+        do { try await fixture.hub.switchAccount(); XCTFail("Admitted mixed subjects") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        XCTAssertNil(fixture.hub.signedInAccount)
+        XCTAssertNil(try fixture.portalStorage.read())
+        XCTAssertNil(try fixture.stationStorage.read())
     }
 
     func testStartupConfiguresStationAudienceWithoutDeveloperOverrides() throws {

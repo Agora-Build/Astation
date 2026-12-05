@@ -1154,7 +1154,74 @@ class AstationHubManager: ObservableObject {
         }
     }
 
+    @MainActor func switchAccount() async throws {
+        guard !accountSignInInProgress else { throw AccountLoginError.busy }
+        try configureStationAccountAuth()
+        guard let portal = portalAuth else { throw AccountLoginError.configuration }
+        let station = accountAuth
+        let origin = stationRelayUrl
+        var epoch = accountGeneration
+        func checkContext() throws {
+            guard epoch == accountGeneration, portal === portalAuth,
+                  station === accountAuth, origin == stationRelayUrl else { throw AccountLoginError.changed }
+            try Task.checkCancellation()
+        }
+
+        accountSignInInProgress = true
+        defer { accountSignInInProgress = false }
+        let previous = try await portal.current()?.session.subject
+        try checkContext()
+        // A Station change can retire this attempt while Auth is still switching the
+        // browser. Only discard the original primary session if it still belongs here.
+        func discardPreviousAccount() async throws {
+            guard let previous, portal === portalAuth,
+                  try await portal.current()?.session.subject == previous, portal === portalAuth else { return }
+            try await signOutAccount()
+        }
+        let primary: AccountLoginSession
+        do {
+            primary = try await portal.requestSession(.selectAccount)
+        } catch {
+            if error as? AccountLoginError == .cancelledAfterSwitch || error is AccountSwitchError {
+                try await discardPreviousAccount()
+            }
+            throw error
+        }
+        do { try checkContext() } catch {
+            if primary.subject != previous { try await discardPreviousAccount() }
+            throw error
+        }
+        if primary.subject != previous {
+            epoch = try await clearAccountSessions()
+            try checkContext()
+        }
+
+        do {
+            let relay = try await station.requestSession(.continueWithSelectedAccount)
+            try checkContext()
+            guard relay.subject == primary.subject else { throw AccountLoginError.changed }
+            // Publish the primary identity last. Both resource grants have been verified.
+            try await station.install(relay)
+            try checkContext()
+            try await portal.install(primary)
+            try checkContext()
+        } catch {
+            if epoch == accountGeneration, error as? AccountLoginError != .cancelled {
+                try await signOutAccount()
+            }
+            throw error
+        }
+        signedInAccount = primary.subject
+        accountSignInRequired = false
+        stationAccountSignInRequired = false
+        accountSessionChanged()
+    }
+
     @MainActor func signOutAccount() async throws {
+        _ = try await clearAccountSessions()
+    }
+
+    @MainActor private func clearAccountSessions() async throws -> UUID {
         accountGeneration = UUID()
         stationRouteAccountDuringTransition = nil
         stationRoutes?.invalidate(); closeRetainedRouteRelays()
@@ -1162,6 +1229,7 @@ class AstationHubManager: ObservableObject {
         let epoch = accountGeneration
         let oldPortal = portalAuth, oldRelay = accountAuth
         var retainedAuthorizations = Array(stationAuthorizations.values)
+        if let integrationAuth { retainedAuthorizations.append(integrationAuth) }
         if !retainedAuthorizations.contains(where: { $0 === oldRelay }) { retainedAuthorizations.append(oldRelay) }
         projectLoadTask?.cancel()
         signedInAccount = nil; agoraConnection = nil
@@ -1169,15 +1237,17 @@ class AstationHubManager: ObservableObject {
         stationAccountSignInRequired = true
         projects = []; selectedProject = nil; portalProjects = [:]
         projectCacheUpdatedAt = nil; usingSavedProjects = false
-        try projectCache?.clear()
         try await oldPortal?.clearSession()
+        try projectCache?.clear()
         guard epoch == accountGeneration else { throw AccountLoginError.changed }
         for authorization in retainedAuthorizations {
             try await authorization.clearSession()
             guard epoch == accountGeneration else { throw AccountLoginError.changed }
         }
         stationAuthorizations = [:]
+        integrationAuth = nil
         accountSessionChanged()
+        return accountGeneration
     }
 
     @MainActor func updateAccountServices(_ settings: AccountServiceSettings) async throws {

@@ -124,4 +124,25 @@ final class AccountAuthBoundaryTests: XCTestCase {
         } catch { await listener.close(); throw error }
         await listener.close()
     }
+    func testPostSwitchCancellationSurvivesLoopbackAndRequiresMatchingState() async throws {
+        let attempt = try AccountLoginAttempt()
+        let listener = try await AccountLoopbackListener.bind(attempt: attempt, deadline: .seconds(5))
+        do {
+            var callback = URLComponents(string: "http://127.0.0.1:\(listener.port)/callback")!
+            func url(state: String) -> URL {
+                callback.queryItems = [URLQueryItem(name: "state", value: state),
+                    URLQueryItem(name: "error", value: "access_denied"),
+                    URLQueryItem(name: "error_description", value: "The account was switched, then this sign-in was cancelled.")]
+                return callback.url!
+            }
+            let (_, wrong) = try await URLSession.shared.data(from: url(state: "other"))
+            XCTAssertEqual((wrong as? HTTPURLResponse)?.statusCode, 400)
+            let (_, valid) = try await URLSession.shared.data(from: url(state: attempt.state))
+            XCTAssertEqual((valid as? HTTPURLResponse)?.statusCode, 200)
+            do { _ = try await listener.code(); XCTFail("Accepted cancelled authorization") }
+            catch { XCTAssertEqual(error as? AccountLoginError, .cancelledAfterSwitch) }
+        } catch { await listener.close(); throw error }
+        await listener.close()
+    }
+
 }

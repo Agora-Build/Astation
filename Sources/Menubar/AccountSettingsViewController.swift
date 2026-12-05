@@ -8,6 +8,7 @@ final class AccountSettingsViewController: NSViewController {
     private let identity = NSTextField(wrappingLabelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
     private lazy var signIn = NSButton(title: "Sign in to Agora.Build", target: self, action: #selector(login))
+    private lazy var switchAccount = NSButton(title: "Switch account", target: self, action: #selector(chooseAccount))
     private lazy var signOut = NSButton(title: "Sign out", target: self, action: #selector(logout))
     private lazy var stationOwnership = NSButton(title: "Review Station Ownership…", target: self, action: #selector(reviewStationOwnership))
     private lazy var incomingConsent = NSButton(title: "Review Incoming Ownership Request…", target: self, action: #selector(reviewIncomingConsent))
@@ -31,8 +32,8 @@ final class AccountSettingsViewController: NSViewController {
         description.textColor = .secondaryLabelColor
         identity.font = .systemFont(ofSize: 13, weight: .medium); identity.isSelectable = true
         status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
-        let actions = NSStackView(views: [signIn, signOut]); actions.spacing = 10
-        [signIn, signOut, stationOwnership, incomingConsent].forEach { $0.bezelStyle = .rounded }
+        let actions = NSStackView(views: [signIn, switchAccount, signOut]); actions.spacing = 10
+        [signIn, switchAccount, signOut, stationOwnership, incomingConsent].forEach { $0.bezelStyle = .rounded }
         [title, description, identity, actions, stationOwnership, incomingConsent, status].forEach { stack.addArrangedSubview($0) }
         stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -56,7 +57,7 @@ final class AccountSettingsViewController: NSViewController {
             self.refresh()
         }
     }
-    private func refresh() {
+    private func refresh(message: String? = nil) {
         stationOwnership.isHidden = !["https://station-dev.agora.build", "https://station.agora.build"].contains(hub.stationRelayUrl)
         incomingConsent.isHidden = stationOwnership.isHidden
         stationOwnership.isEnabled = !busy && !hub.needsAccountSignIn
@@ -74,11 +75,14 @@ final class AccountSettingsViewController: NSViewController {
                     : hub.stationAccountSignInRequired ? "Sign in again to authorize the selected Station. Your Agora.Build account is still signed in."
                     : "Account credentials are saved in this device's Keychain."
                 status.textColor = .secondaryLabelColor
+                if let message { status.stringValue = message; status.textColor = .systemRed }
+                switchAccount.isEnabled = auth?.configuration != nil
                 signIn.title = record == nil ? "Sign in to Agora.Build" : "Sign in again"
                 signIn.isEnabled = auth?.configuration != nil; signOut.isEnabled = record != nil
             } catch {
                 identity.stringValue = "Sign in to Agora.Build"
                 status.stringValue = error.localizedDescription; status.textColor = .secondaryLabelColor
+                switchAccount.isEnabled = auth?.configuration != nil
                 signIn.isEnabled = auth?.configuration != nil; signOut.isEnabled = true
             }
         }
@@ -187,14 +191,19 @@ final class AccountSettingsViewController: NSViewController {
         }
     }
 
-    @objc private func login() {
-        guard !busy else { return }; busy = true; signIn.isEnabled = false; signOut.isEnabled = false
+    @objc private func login() { startLogin(switching: false) }
+    @objc private func chooseAccount() { startLogin(switching: true) }
+
+    private func startLogin(switching: Bool) {
+        guard !busy else { return }; busy = true; signIn.isEnabled = false; switchAccount.isEnabled = false; signOut.isEnabled = false
         let context = auth
         loginAuth = context
         status.stringValue = "Continue sign-in in your browser..."; status.textColor = .secondaryLabelColor
         loginTask = Task { @MainActor in
             do {
-                if hub.signedInAccount != nil, !hub.accountSignInRequired, hub.stationAccountSignInRequired {
+                if switching {
+                    try await hub.switchAccount()
+                } else if hub.signedInAccount != nil, !hub.accountSignInRequired, hub.stationAccountSignInRequired {
                     try await hub.prepareAccountSecurityAccess()
                 } else { try await hub.signInAccount() }
                 guard !Task.isCancelled, loginAuth === context else { return }
@@ -204,8 +213,8 @@ final class AccountSettingsViewController: NSViewController {
             catch {
                 guard !Task.isCancelled, loginAuth === context else { return }
                 loginTask = nil; loginAuth = nil
-                busy = false; status.stringValue = error.localizedDescription; status.textColor = .systemRed
-                signIn.isEnabled = true; signOut.isEnabled = true
+                busy = false
+                refresh(message: switching && error as? AccountLoginError == .cancelled ? nil : error.localizedDescription)
             }
         }
     }

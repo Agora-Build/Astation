@@ -128,6 +128,17 @@ private struct AccountFixture {
 final class AccountOIDCTests: XCTestCase {
     private static let unauthorized: @Sendable (Error) -> Bool = { $0 as? AccountAPIFailure == .unauthorized }
 
+    func testSwitchAuthorizationPromptsOnlyForPortal() async throws {
+        let f = try AccountFixture(); try await f.prepare()
+        for (mode, prompt) in [(AccountAuthorizationMode.selectAccount, "select_account"), (.continueWithSelectedAccount, nil)] {
+            let url = try await f.client.authorizationURL(attempt: f.attempt,
+                redirectURI: "http://127.0.0.1:49152/callback", mode: mode)
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(items.filter { $0.name == "prompt" }.compactMap(\.value), prompt.map { [$0] } ?? [])
+            XCTAssertFalse(items.contains { $0.name == "max_age" })
+        }
+    }
+
     func testMobileRedirectsAreExactAndCannotChangeTheMacCallback() async throws {
         for (clientID, redirect) in [
             ("astation-ios", "build.agora.astation.ios:/oauth/callback"),
