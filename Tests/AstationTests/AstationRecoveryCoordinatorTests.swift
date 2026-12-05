@@ -2058,6 +2058,54 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let attempts = Array(await h.relay.appends.dropFirst(prior))
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.first, attempts.last)
+
+        let grant = try XCTUnwrap(latest.projects().first)
+        let reduce = AstationRecoveryCoordinator.HostMessagingChange.restrictProject(grant,
+            hosts: Set(grant.members), operations: ["message"])
+        try await reviewProcesses()
+        try await coordinator.approveHostMessaging(reduce, expected: latest.head(), collect: collect,
+            review: { $0.purpose == .project }, current: { true })
+        let restricted = try await coordinator.hostSenderMembership()
+        let remaining = try XCTUnwrap(restricted.projects().first)
+        XCTAssertEqual(remaining.ops, ["message"])
+        XCTAssertThrowsError(try AstationRecoveryCoordinator.HostMessagingChange.removeProject(grant)
+            .action(log: restricted, signedAt: AstationRecoveryCoordinator.clock().wallMs))
+        try await reviewProcesses()
+        let beforeRemove = await h.relay.appends.count
+        let remove = AstationRecoveryCoordinator.HostMessagingChange.removeProject(remaining)
+        do {
+            try await coordinator.approveHostMessaging(remove, expected: restricted.head(), collect: collect,
+                review: { _ in false }, current: { true })
+            XCTFail("Cancelling project removal must keep the grant")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        let stillStored = await h.relay.appends.count
+        XCTAssertEqual(stillStored, beforeRemove)
+        await h.relay.dropAppendReply(number: beforeRemove + 1)
+        var removalReview: SignRequest?
+        try await coordinator.approveHostMessaging(remove, expected: restricted.head(), collect: collect,
+            review: { removalReview = $0; return true }, current: { true })
+        XCTAssertEqual(removalReview?.purpose, .project)
+        XCTAssertEqual(h.ownerRequests.last, removalReview)
+        let removed = try await coordinator.hostSenderMembership()
+        XCTAssertTrue(removed.projects().isEmpty)
+        XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(removed.entries().last)).bodyJcs, removalReview?.bodyJson)
+        let retries = Array(await h.relay.appends.dropFirst(beforeRemove))
+        XCTAssertEqual(retries.count, 2)
+        XCTAssertEqual(retries.first, retries.last)
+    }
+
+    func testMessagingProjectRestrictionCanOnlyReduceEffectiveMembershipAndPermissions() {
+        let grant = ProjectInfo(name: "builders", hosts: ["genie", "removed", "truck", "vm"],
+            members: ["genie", "truck", "vm"], ops: ["message", "notify", "prompt"])
+        let validate = AstationRecoveryCoordinator.HostMessagingChange.restrictionProblem
+        XCTAssertNil(validate(grant, ["genie", "truck"], Set(grant.ops)))
+        XCTAssertNil(validate(grant, Set(grant.members), ["message"]))
+        XCTAssertNotNil(validate(grant, ["removed", "truck"], ["message"]))
+        XCTAssertNotNil(validate(grant, Set(grant.members), ["launch"]))
+        XCTAssertNotNil(validate(grant, ["truck"], ["message"]))
+        XCTAssertNotNil(validate(grant, Set(grant.members), []))
+        XCTAssertNotNil(validate(grant, Set(grant.members), ["message", "notify"]))
+        XCTAssertNotNil(validate(grant, Set(grant.members), Set(grant.ops)))
     }
 
     func testMessagingEnrollmentNeedsAKeyedPeerWithSharedTaskPermission() async throws {

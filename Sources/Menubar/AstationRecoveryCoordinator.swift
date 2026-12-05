@@ -677,6 +677,22 @@ final class AstationRecoveryCoordinator {
 
         case enrollKey(host: String, key: RemotePairingHostKey)
         case createProject(name: String, hosts: [String])
+        case restrictProject(ProjectInfo, hosts: Set<String>, operations: Set<String>)
+        case removeProject(ProjectInfo)
+
+        static func restrictionProblem(_ project: ProjectInfo, hosts: Set<String>, operations: Set<String>) -> String? {
+            let members = Set(project.members), existing = Set(project.ops)
+            guard hosts.isSubset(of: members), operations.isSubset(of: existing) else {
+                return "Choose only current project members and permissions."
+            }
+            guard hosts.count >= 2, !operations.isEmpty else {
+                return "Keep at least two hosts and one permission, or remove the project."
+            }
+            if operations.contains("notify") && !operations.isSuperset(of: ["message", "prompt"]) {
+                return "Keeping notify also requires message and prompt."
+            }
+            return hosts == members && operations == existing ? "Remove a host or permission to review a change." : nil
+        }
 
         func action(log: MembershipLog, signedAt: UInt64) throws -> String {
             switch self {
@@ -696,6 +712,14 @@ final class AstationRecoveryCoordinator {
                           return log.hostEncKey(hostId: id)?.current.hostTrustGen == host.hostTrustGen
                       }) else { throw RemoteRecoveryError.requiresReview }
                 return try projectSetAction(name: name, hosts: hosts.sorted(), ops: Self.projectOperations, signedAt: signedAt)
+            case let .restrictProject(project, hosts, operations):
+                guard log.projects().contains(project),
+                      Self.restrictionProblem(project, hosts: hosts, operations: operations) == nil
+                else { throw RemoteRecoveryError.requiresReview }
+                return try projectSetAction(name: project.name, hosts: hosts.sorted(), ops: operations.sorted(), signedAt: signedAt)
+            case let .removeProject(project):
+                guard log.projects().contains(project) else { throw RemoteRecoveryError.requiresReview }
+                return try projectRemoveAction(name: project.name, signedAt: signedAt)
             }
         }
     }
