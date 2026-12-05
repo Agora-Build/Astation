@@ -703,20 +703,20 @@ class AstationHubManager: ObservableObject {
                 do {
                     guard let self, self.e2eDataAccount == commit.context.accountID else { throw AtemIdentityError.identityChanged }
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
-                    let request = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+                    let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in
-                            do { reply(.success(try await coordinator.commitHost(request: request, confirmedAt: confirmedAt, current: current))) }
+                            do { reply(.success(try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt, current: current))) }
                             catch { reply(.failure(error)) }
                         }
                     }, cancel: {
                         publishing?.cancel()
                         Task { @MainActor in
-                            do { try coordinator.cancelUnsignedHost(request: request) }
+                            do { try coordinator.cancelUnsignedHost(request: approval.review.addHost) }
                             catch { Log.warn("[Recovery] Membership preparation could not be reconciled: \(error.localizedDescription)") }
                         }
-                    })))
+                    }, membership: approval)))
                 } catch { completion(.failure(error)) }
             }
         }

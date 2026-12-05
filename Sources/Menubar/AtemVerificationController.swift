@@ -22,12 +22,19 @@ struct AtemVerificationRoute: Hashable, Codable {
 struct AtemVerificationApproval {
     let deviceName: String
     let safetyCode: String
+    var membership: AtemPairingMembershipApproval?
+}
+
+struct AtemPairingMembershipApproval {
+    let review: RemotePairingMembershipReview
+    let includesEncryptionKey: Bool
 }
 
 struct AtemPreparedHostMembership {
     // The exact body is already protected before the safety-code prompt appears.
     let publish: (UInt64, @escaping () -> Bool, @escaping (Result<[String], Error>) -> Void) -> Void
     var cancel: () -> Void = {}
+    var membership: AtemPairingMembershipApproval?
 }
 
 final class AtemVerificationController {
@@ -129,7 +136,7 @@ final class AtemVerificationController {
                     let prepared = try result.get()
                     self.attempts[route]?.cancelPreparation = prepared.cancel
                     let approval = try AtemVerificationApproval(deviceName: route.deviceName,
-                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()))
+                        safetyCode: capturedReveal.safetyCode(keys: keys.remote()), membership: prepared.membership)
                     self.presentPrompt({ self.approve(approval, $0) }) { [weak self] accepted in
                         guard let self else { return }
                         guard self.current(attempt) else { self.finishApproval(attempt); return }

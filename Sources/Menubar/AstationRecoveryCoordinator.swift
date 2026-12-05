@@ -32,6 +32,15 @@ enum AstationHostEnrollmentError: LocalizedError {
 @MainActor
 final class AstationRecoveryCoordinator {
     private struct SavedKey: Codable { let kid: String; let bytes: Data; var initializeOff: Bool? }
+    private struct PendingPairingKey: Codable {
+        let station: String
+        let genesis: String
+        let entry: String
+        let hash: String
+        let previous: String
+        let sequence: UInt64
+        var append: AppendRequest { AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence, hash: previous)) }
+    }
     private struct Saved: Codable {
         var version = 2
         let accountID: String
@@ -41,6 +50,7 @@ final class AstationRecoveryCoordinator {
         var membership: String?
         var publication: Data?
         var hostBody: String?
+        var pendingPairingKey: PendingPairingKey?
         var supersededHostPublications: [Data]?
         var serviceApproval: Data?
         var supersededServiceReviews: [Data]?
@@ -233,7 +243,8 @@ final class AstationRecoveryCoordinator {
         self.now = now
         if let data = try store.read() {
             saved = try PropertyListDecoder().decode(Saved.self, from: data)
-            guard (2...11).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+            guard (2...12).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+                  saved.version >= 12 || saved.pendingPairingKey == nil,
                   saved.version >= 11 || !(saved.processRosters ?? [:]).values.contains(where: {
                       $0.values.contains { $0.reviewedIncidents != nil }
                   }),
@@ -327,6 +338,7 @@ final class AstationRecoveryCoordinator {
         change(&next)
         // Older readers must refuse rather than rewrite away recovery signatures.
         next.version = max(saved.version, next.version)
+        if next.pendingPairingKey != nil { next.version = max(next.version, 12) }
         if !(next.controlRecoveryPublications ?? [:]).isEmpty { next.version = max(next.version, 4) }
         if !(next.processRosters ?? [:]).isEmpty { next.version = max(next.version, 5) }
         do {
@@ -529,6 +541,10 @@ final class AstationRecoveryCoordinator {
 
     func commitHost(request: SignRequest, confirmedAt: UInt64, current: () -> Bool) async throws -> [String] {
         try begin(); defer { busy = false }
+        return try await publishHost(request: request, confirmedAt: confirmedAt, current: current)
+    }
+
+    private func publishHost(request: SignRequest, confirmedAt: UInt64, current: () -> Bool) async throws -> [String] {
         guard current(), let publication, let body = saved.hostBody,
               request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)),
               let genesis = try currentKit()?.genesisHash else { throw RemoteChannelError.staleLink }
@@ -556,6 +572,90 @@ final class AstationRecoveryCoordinator {
         guard !busy, saved.hostBody == request.bodyJson, try publication?.outstanding() == nil else { return }
         try persist { $0.publication = nil; $0.hostBody = nil }
         publication = nil
+    }
+
+    func prepareHostApproval(commit: RemotePairingCommit, reveal: RemotePairingReveal,
+        keys: AtemVerifyKeys) async throws -> AtemPairingMembershipApproval {
+        let host = try await prepareHost(commit: commit, reveal: reveal, keys: keys)
+        do {
+            let review = try RemotePairingMembershipReview(addHost: host, commit: commit, keys: keys.remote(), reveal: reveal)
+            // The key entry follows the add. Its gate must check the head which actually
+            // contains that add, including the newly enrolled host, after confirmation.
+            return AtemPairingMembershipApproval(review: review, includesEncryptionKey: authorizeNewMembership != nil)
+        } catch {
+            try cancelUnsignedHost(request: host)
+            throw error
+        }
+    }
+
+    func commitHost(approval: AtemPairingMembershipApproval, confirmedAt: UInt64, current: () -> Bool) async throws -> [String] {
+        try begin(); defer { busy = false }
+        let review = approval.review
+        let hostEntries = try await publishHost(request: review.addHost, confirmedAt: confirmedAt, current: current)
+        guard approval.includesEncryptionKey, let authorizeNewMembership, let genesis = membershipLog?.genesisHash() else {
+            return hostEntries
+        }
+        do {
+            let log = try await refreshedLog(genesis: genesis)
+            guard current(), !Task.isCancelled, log.entries() == hostEntries, saved.pendingPairingKey == nil else {
+                return hostEntries
+            }
+            try requireManager(log)
+            let body = try log.draftEntry(signer: managerID, signedAt: review.signedAt, actionJson: review.keyAction)
+            guard body == review.encryptionKey.bodyJson else { throw RemoteRecoveryError.requiresReview }
+            try authorizeNewMembership(review.encryptionKey, log)
+            let provider = AstationMembershipKeyProvider(identity: identity, keyID: managerID,
+                publicKey: try identity.remotePublicKeys().signing,
+                authorizeNewMembership: { request in try authorizeNewMembership(request, log) })
+            let signer = try RemoteConfirmedSigner(provider: provider, request: review.encryptionKey,
+                confirmedAt: confirmedAt, now: { Self.clock().monoMs })
+            let writer = EntryPublisher()
+            try writer.prepare(log: log, bodyJson: body)
+            let append = try writer.sign(provider: signer, keyId: managerID, cosignKit: nil)
+            let pending = PendingPairingKey(station: relayURL, genesis: genesis, entry: append.entryJson,
+                hash: append.entryHash, previous: append.expected.hash, sequence: append.expected.seq)
+            try persist { $0.pendingPairingKey = pending }
+            do { try await reconcilePairingKey(pending, log: log) }
+            catch {
+                // A lost response may follow a committed write. Only resend its saved signature.
+                guard current(), !uncertain, saved.pendingPairingKey != nil else { return hostEntries }
+                try await reconcilePairingKey(pending, log: log)
+            }
+            if let matching = log.entriesAfter(seq: append.expected.seq).first,
+               try signedObjectInfo(json: matching).entryHash == append.entryHash {
+                return hostEntries + [matching]
+            }
+        } catch {
+            Log.warn("[Pairing] Device enrolled; its messaging key still needs confirmation or delivery")
+        }
+        return hostEntries
+    }
+
+    private func reconcilePairingKey(_ pending: PendingPairingKey, log: MembershipLog) async throws {
+        try requireDurableRecoveryCheckpoint()
+        guard pending.genesis == log.genesisHash(),
+              log.frozen() == nil, pending.sequence >= 1, pending.sequence <= log.head().seq,
+              try signedObjectInfo(json: log.entries()[Int(pending.sequence - 1)]).entryHash == pending.previous,
+              try signedObjectInfo(json: pending.entry).entryHash == pending.hash else {
+            throw RemoteRecoveryError.invalidCheckpoint
+        }
+        if log.head().seq == pending.sequence {
+            guard pending.station == relayURL else { throw RemoteRecoveryError.requiresReview }
+            let candidate = log.snapshot()
+            let change = try candidate.extend(entries: [pending.entry], now: now())
+            guard change.appended == 1, change.stop == nil else { throw RemoteRecoveryError.invalidCheckpoint }
+            switch try await http.append(genesisHash: pending.genesis, request: pending.append) {
+            case .stored:
+                try requireDurableRecoveryCheckpoint()
+                let applied = try log.extend(entries: [pending.entry], now: now())
+                guard applied.appended == 1, applied.stop == nil else { throw RemoteRecoveryError.requiresReview }
+            case .conflict:
+                try await RemoteMembershipCheckpoint.refresh(log, from: http, now: now,
+                    check: requireDurableRecoveryCheckpoint, commit: { try self.commitLog($0) })
+                guard log.head().seq > pending.sequence else { throw RemoteRecoveryError.requiresReview }
+            }
+        }
+        try commitLog(log) { $0.pendingPairingKey = nil }
     }
 
     private func deviceTransport() throws -> any RemoteDeviceEnrollmentTransport {
@@ -1311,6 +1411,9 @@ final class AstationRecoveryCoordinator {
         }
         try await RemoteMembershipCheckpoint.refresh(log, from: transport ?? http, now: now,
             check: requireDurableRecoveryCheckpoint, commit: { try self.commitLog($0) })
+        if let pending = saved.pendingPairingKey {
+            try await reconcilePairingKey(pending, log: log)
+        }
         return log
     }
 

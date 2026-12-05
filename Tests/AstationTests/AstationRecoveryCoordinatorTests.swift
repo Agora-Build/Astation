@@ -1908,6 +1908,50 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         _ = try replacementKeys.remote().membershipEntries(log: log, managerID: "manager-a", commit: replacement, reveal: replacementReveal)
     }
 
+    func testHostPairingPublishesBothReviewedBodiesAndRetriesOnlyTheSignedKey() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(authorizeNewMembership: { request, log in
+            XCTAssertEqual(request.purpose, .hostEncKey)
+            XCTAssertEqual(log.host(hostId: "host-a")?.hostTrustGen, 1)
+        })
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
+        let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+        XCTAssertTrue(approval.includesEncryptionKey)
+        XCTAssertEqual(approval.review.keyID, try encKid(encKey: reveal.hostEncryptionKey.publicKey))
+        let before = await h.relay.appends.count
+        await h.relay.dropAppendReply(number: before + 2)
+        let prompts = h.ownerRequests.count
+        let chain = try await coordinator.commitHost(approval: approval,
+            confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        let appends = Array(await h.relay.appends.dropFirst(before))
+        XCTAssertEqual(appends.count, 3)
+        XCTAssertEqual(appends.suffix(2).first, appends.last)
+        let bodies = try chain.suffix(2).map { try signedObjectInfo(json: $0).bodyJcs }
+        XCTAssertEqual(bodies, [try XCTUnwrap(approval.review.addHost.bodyJson), try XCTUnwrap(approval.review.encryptionKey.bodyJson)])
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertNil(try checkpoint(h.store)["pendingPairingKey"])
+        _ = try keys.remote().membershipEntries(log: coordinator.channelMembership(hostID: "host-a"),
+            managerID: "manager-a", commit: commit, reveal: reveal)
+    }
+
+    func testClosedOrChangedVerifierGateCompletesPairingWithOnlyTheHostEntry() async throws {
+        for installed in [false, true] {
+            let h = RecoveryCoordinatorHarness()
+            let gate: ((SignRequest, MembershipLog) throws -> Void)? = installed
+                ? { _, _ in throw RemoteVerifierGateError.unconfirmedVerifiers } : nil
+            let coordinator = try h.coordinator(authorizeNewMembership: gate)
+            let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
+            let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys)
+            XCTAssertEqual(approval.includesEncryptionKey, installed)
+            let chain = try await coordinator.commitHost(approval: approval, confirmedAt: AstationRecoveryCoordinator.clock().monoMs,
+                current: { true })
+            XCTAssertEqual(try signedObjectInfo(json: XCTUnwrap(chain.last)).bodyJcs, approval.review.addHost.bodyJson)
+            let log = try coordinator.channelMembership(hostID: "host-a")
+            XCTAssertNil(log.hostEncKey(hostId: "host-a"))
+            XCTAssertEqual(try keys.remote().membershipEntries(log: log, managerID: "manager-a", commit: commit, reveal: reveal), chain)
+        }
+    }
+
     func testHostHigherGenerationReconcilesLostCommittedReplyAcrossRestart() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
