@@ -93,6 +93,7 @@ final class AstationRecoveryCoordinator {
     private let controlRecoveryAuthority: RemoteControlRecoveryAuthorizing?
     private let enrollmentTestStation: String?
     private let hostSenderTestAccount: String?
+    private var hostMessagingStationGenesis: String?
     nonisolated static var configuredHostSenderTestAccount: String? {
 #if DEBUG
         ProcessInfo.processInfo.environment["ASTATION_HOST_SENDER_TEST_ACCOUNT"]
@@ -727,11 +728,12 @@ final class AstationRecoveryCoordinator {
     func approveHostMessaging(_ change: HostMessagingChange, expected: LogHead, collect: CollectMembershipCheck,
         review: (SignRequest) -> Bool, current: @escaping () -> Bool) async throws {
         try begin(); defer { busy = false }
-        guard hostMessagingEnrollmentAvailable, current(), let kit = try currentKit(),
+        guard current(), let kit = try currentKit(),
               saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.requiresReview }
         var log = try await refreshedLog(genesis: kit.genesisHash)
         guard current(), log.head() == expected else { throw RemoteRecoveryError.requiresReview }
         try requireManager(log, createKeys: false)
+        guard await stationOffersHostMessaging(), current() else { throw RemoteRecoveryError.requiresReview }
         let stamp = now().wallMs
         let action = try change.action(log: log, signedAt: stamp)
         guard try log.checkChange(actionJson: action, nowMs: stamp) == nil else { throw RemoteRecoveryError.requiresReview }
@@ -746,6 +748,7 @@ final class AstationRecoveryCoordinator {
         log = try await refreshedLog(genesis: kit.genesisHash)
         guard current(), log.head() == expected else { throw RemoteRecoveryError.requiresReview }
         try requireManager(log, createKeys: false)
+        guard await stationOffersHostMessaging(), current() else { throw RemoteRecoveryError.requiresReview }
         try before.check(request, log)
         let after = try await before.refresh(log)
         _ = try await publishHostMembership(request, log: log, confirmedAt: confirmedAt, authorize: { request, latest in
@@ -1047,7 +1050,16 @@ final class AstationRecoveryCoordinator {
     }
 
     var sdkVerifierEnrollmentAvailable: Bool { enrollmentTestStation == relayURL }
-    var hostMessagingEnrollmentAvailable: Bool { sdkVerifierEnrollmentAvailable && hostSenderTestAccount == accountID }
+    private var hostMessagingTestEnrollment: Bool { sdkVerifierEnrollmentAvailable && hostSenderTestAccount == accountID }
+    var hostMessagingEnrollmentAvailable: Bool {
+        hostMessagingTestEnrollment || (hostMessagingStationGenesis != nil && hostMessagingStationGenesis == membershipLog?.genesisHash())
+    }
+
+    func stationOffersHostMessaging() async -> Bool {
+        if hostSenderTestAccount != nil { return hostMessagingTestEnrollment }
+        guard let station = http as? RemoteHostMessagingStation, station.controlStationOrigin == relayURL else { return false }
+        return (try? await station.offersHostMessagingEnrollment()) == true
+    }
 
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
@@ -2641,11 +2653,13 @@ extension AstationRecoveryCoordinator {
         return try saved.hostSenderReview.map { try JSONDecoder().decode(RemoteHostSenderReview.self, from: $0) }
     }
 
-    func hostSenderMembership() async throws -> MembershipLog {
+    func hostSenderMembership(checkMessagingStation: Bool = false) async throws -> MembershipLog {
         try begin(hostSender: true); defer { busy = false }
+        if checkMessagingStation { hostMessagingStationGenesis = nil }
         guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
         let log = try await refreshedLog(genesis: kit.genesisHash)
         try requireManager(log)
+        if checkMessagingStation, await stationOffersHostMessaging() { hostMessagingStationGenesis = log.genesisHash() }
         return log.snapshot()
     }
 

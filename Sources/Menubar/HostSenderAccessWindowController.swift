@@ -256,7 +256,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                         hub.stationRelayUrl == origin && hub.signedInAccount == owner && hub.portalSettings?.issuer == issuer && !hub.accountSignInRequired
                 }
                 let coordinator = try hub.recoveryCoordinator()
-                let log = try await coordinator.hostSenderMembership()
+                let log = try await coordinator.hostSenderMembership(checkMessagingStation: true)
                 guard active(), !Task.isCancelled else { throw AccountLoginError.changed }
                 self.coordinator = coordinator; current = active
                 try populate(log: log, coordinator: coordinator, previous: previous)

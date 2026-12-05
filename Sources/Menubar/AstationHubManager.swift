@@ -734,7 +734,7 @@ class AstationHubManager: ObservableObject {
                     guard let self, self.e2eDataAccount == commit.context.accountID else { throw AtemIdentityError.identityChanged }
                     let coordinator = try self.recoveryCoordinator(account: commit.context.accountID)
                     let approval = try await coordinator.prepareHostApproval(commit: commit, reveal: reveal, keys: keys,
-                        collectVerifierReports: coordinator.hostMessagingEnrollmentAvailable)
+                        collectVerifierReports: await coordinator.stationOffersHostMessaging())
                     var publishing: Task<Void, Never>?
                     completion(.success(AtemPreparedHostMembership(publish: { confirmedAt, current, reply in
                         publishing = Task { @MainActor in

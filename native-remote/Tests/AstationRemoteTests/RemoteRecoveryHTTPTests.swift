@@ -34,6 +34,25 @@ final class RecoveryHTTPStub: URLProtocol, @unchecked Sendable {
 
 final class RemoteRecoveryHTTPTests: XCTestCase {
     private let genesis = String(repeating: "ab", count: 32)
+
+    func testOnlySelectedStationExplicitBooleanEnablesMessagingEnrollment() async throws {
+        for (fields, expected) in [
+            (#""api":"atem-remote","host_messaging_enrollment":true"#, true),
+            (#""api":"atem-remote","host_messaging_enrollment":false"#, false),
+            (#""api":"atem-remote""#, false),
+            (#""api":"another-api","host_messaging_enrollment":true"#, false),
+            (#""api":"atem-remote","host_messaging_enrollment":1"#, false)
+        ] {
+            let (http, host) = try transport { request in
+                XCTAssertEqual(request.url?.path, "/api/remote/v1/capabilities")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-account-token")
+                return (200, Data(("{" + fields + "}").utf8))
+            }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            let offersEnrollment = try await http.offersHostMessagingEnrollment()
+            XCTAssertEqual(offersEnrollment, expected)
+        }
+    }
     private func transport(handler: @escaping RecoveryHTTPStub.Handler) throws -> (RemoteRecoveryHTTP, String) {
         let host = "recovery-" + UUID().uuidString.lowercased() + ".example"
         RecoveryHTTPStub.install(host: host, handler: handler)
