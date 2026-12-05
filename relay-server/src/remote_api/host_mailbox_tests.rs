@@ -278,6 +278,69 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
             .unwrap()["mailbox"]["head"],
         2
     );
+    // Restore this isolated mailbox to an earlier committed position on one
+    // replica. The other replica must discard a queued pre-restore head but
+    // still be able to deliver the genuine lower head.
+    let before_restore = MailboxHead {
+        mailbox_id: mailbox.clone(),
+        head: 2,
+    };
+    let mut restore = db.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM station_host_mail WHERE mailbox_id=$1")
+        .bind(&mailbox)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE station_host_mailboxes SET head=0 WHERE mailbox_id=$1")
+        .bind(&mailbox)
+        .execute(&mut *restore)
+        .await
+        .unwrap();
+    restore.commit().await.unwrap();
+    let write_head = |text: String| async move {
+        Heads::decode_with(
+            text.as_bytes(),
+            atem_client::control::relay::Accept { mailbox: true },
+        )
+        .unwrap()
+        .mailbox
+        .unwrap()
+    };
+    assert!(second
+        .with_current_mailbox_head(&replacement, &before_restore, write_head)
+        .await
+        .is_none());
+    let rewound = MailboxHead {
+        mailbox_id: mailbox.clone(),
+        head: 0,
+    };
+    assert_eq!(
+        second
+            .with_current_mailbox_head(&replacement, &rewound, write_head)
+            .await,
+        Some(rewound.clone())
+    );
+    let new_id = id();
+    sqlx::query("UPDATE station_host_mailboxes SET mailbox_id=$2 WHERE mailbox_id=$1")
+        .bind(&mailbox)
+        .bind(&new_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(second
+        .with_current_mailbox_head(&replacement, &rewound, write_head)
+        .await
+        .is_none());
+    let new_history = MailboxHead {
+        mailbox_id: new_id,
+        head: 0,
+    };
+    assert_eq!(
+        second
+            .with_current_mailbox_head(&replacement, &new_history, write_head)
+            .await,
+        Some(new_history.clone())
+    );
     let next = Binding::new(ORIGIN, 2).unwrap();
     assert!(!next.initialize(&db.pool, false).await.unwrap().ready);
     assert!(first.mailbox_exchange(&a, Some(&put)).await.is_err());
@@ -333,6 +396,7 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     let mut app = crate::tests::test_state();
     app.recovery = store.clone();
     app.relay.configure_recovery(store.clone());
+    let hub = app.relay.clone();
     let watcher = app.relay.spawn_delegated_heads();
     let (base, server) = spawn_relay(app).await;
     let mut sender = connect_atem(&base, "phone", "host-a").await;
@@ -386,6 +450,47 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
         .unwrap();
     let new_head = wait_for(&mut receiver, |v| v["mailbox"]["head"] == 1).await;
     assert_eq!(new_head["mailbox"]["mailbox_id"], mailbox);
+    // A heads producer can finish its older snapshot before the page but reach
+    // the socket queue afterwards. Check delivery through the real writer.
+    let page_request = MailboxSync {
+        request_id: id(),
+        mailbox_id: mailbox.into(),
+        after: 0,
+    };
+    send_json(&mut receiver, page_request.to_json().unwrap()).await;
+    let page = wait_for(&mut receiver, |v| v["op"] == "mailbox_sync_result").await;
+    let page = MailboxSyncResult::decode(page.to_string().as_bytes()).unwrap();
+    page.answers(&page_request).unwrap();
+    assert_eq!(page.objects[0].position, 1);
+    let binding: sqlx::types::Json<HostBinding> = sqlx::query_scalar(
+        "SELECT state->'routes'->'host-b' FROM remote_recovery_roots WHERE genesis_hash=$1",
+    )
+    .bind(f.log.genesis_hash().to_hex())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(hub.local().send_scoped(
+        &binding,
+        crate::cluster::local::FrameScope::MailboxHeads,
+        first.to_string()
+    ));
+    let barrier = serde_json::json!({"test": "after delayed notification"});
+    assert!(hub
+        .local()
+        .send_required(&binding.connection.conn, barrier.to_string()));
+    let mut saw_current_head = false;
+    loop {
+        let frame = next_client_json(&mut receiver).await;
+        if frame == barrier {
+            break;
+        }
+        assert_eq!(
+            frame["mailbox"]["head"], 1,
+            "a delayed head followed a newer page"
+        );
+        saw_current_head = true;
+    }
+    assert!(saw_current_head);
     drop(receiver);
     let mut receiver = connect_atem(&base, "phone", "host-b").await;
     routed(&mut receiver, &f, "host-b", &b_key).await;

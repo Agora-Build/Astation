@@ -10,7 +10,7 @@ use atem_client::{
         Heads, RefusalCode,
     },
     host_mail::{mailbox::*, object_hash, reference::MAX_LIFETIME_MS, HostRef, Quota, Quotas},
-    membership::Membership,
+    membership::{HostNow, Membership},
     signed::SignedObject,
     Hash32,
 };
@@ -28,6 +28,26 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 pub(crate) enum MailboxResponse {
     RelayOnly(Value),
     Served(Value, Option<HostRef>),
+}
+
+struct MailboxRoute {
+    root: Root,
+    log: Membership,
+    service: RouteService,
+    clock: HostNow,
+}
+
+impl MailboxRoute {
+    fn heads(&self, origin: &str, mailbox: MailboxHead) -> Result<Value, Error> {
+        let raw = delegated::heads(&self.root, origin, &self.log, self.clock.wall_ms)
+            .map_err(|_| invalid("delegated heads unavailable"))?;
+        HeadsWithMailbox {
+            heads: Heads::decode(raw.to_string().as_bytes()).map_err(invalid)?,
+            mailbox: Some(mailbox),
+        }
+        .to_json()
+        .map_err(invalid)
+    }
 }
 
 pub(crate) fn forbidden(call: &MailboxToStation) -> Result<Value, Error> {
@@ -249,6 +269,93 @@ fn exceeds(limit: Quota, count: i64, used: i64, size: i64) -> bool {
 }
 
 impl RecoveryStore {
+    async fn locked_mailbox_route(
+        &self,
+        db: &mut PgConnection,
+        station: &Binding,
+        link: &HostBinding,
+    ) -> Result<Option<MailboxRoute>, Error> {
+        self.lock_delegated_recovery(db).await?;
+        let policy = self.lock_route_policy(db).await?;
+        let Some((owner, value)) = Self::locked_root(db, &link.genesis).await? else {
+            return Ok(None);
+        };
+        let root: Root = serde_json::from_value(value).map_err(invalid)?;
+        let hash = Hash32::from_hex(&link.genesis).map_err(invalid)?;
+        let mut log =
+            Membership::from_stored(&root.account, &hash, &root.membership).map_err(invalid)?;
+        let clock = now();
+        log.advance(&clock);
+        if !delegated::current_link(&root, &log, &station.origin, link) {
+            return Ok(None);
+        }
+        let service = Self::route_service(
+            db,
+            policy.as_ref(),
+            &owner,
+            &root.account,
+            &link.genesis,
+            &link.room,
+        )
+        .await?;
+        Ok(Some(MailboxRoute {
+            root,
+            log,
+            service,
+            clock,
+        }))
+    }
+
+    /// A notification can wait in a socket queue after another replica has
+    /// advanced or replaced this mailbox. Hold the same root lock as a put
+    /// through the write. Refresh advances and discard a superseded history.
+    pub(crate) async fn with_current_mailbox_head<T, F, Fut>(
+        &self,
+        link: &HostBinding,
+        head: &MailboxHead,
+        write: F,
+    ) -> Option<T>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let station = self.active_delegated_binding()?;
+            let mut tx = self.pool.as_ref()?.begin().await.ok()?;
+            let route = self
+                .locked_mailbox_route(&mut tx, station, link)
+                .await
+                .ok()??;
+            if route.service != RouteService::Allowed {
+                return None;
+            }
+            let boxes = Mailboxes {
+                station,
+                genesis: &link.genesis,
+            };
+            let (id, position) = boxes
+                .lookup(&mut tx, &link.host, link.host_trust_gen)
+                .await
+                .ok()??;
+            let position = u64::try_from(position).ok()?;
+            if id != head.mailbox_id || position < head.head {
+                return None;
+            }
+            let current = route
+                .heads(
+                    &station.origin,
+                    MailboxHead {
+                        mailbox_id: id,
+                        head: position,
+                    },
+                )
+                .ok()?;
+            Some(write(current.to_string()).await)
+        })
+        .await
+        .ok()?
+    }
+
     pub(crate) async fn mailbox_transaction(
         &self,
         link: &HostBinding,
@@ -262,37 +369,20 @@ impl RecoveryStore {
             .as_ref()
             .ok_or_else(|| invalid("mailbox requires durable storage"))?;
         let mut tx = pool.begin().await?;
-        self.lock_delegated_recovery(&mut tx).await?;
-        let policy = self.lock_route_policy(&mut tx).await?;
-        let Some((owner, value)) = Self::locked_root(&mut tx, &link.genesis).await? else {
+        let Some(route) = self.locked_mailbox_route(&mut tx, station, link).await? else {
             return Ok(None);
         };
-        let root: Root = serde_json::from_value(value).map_err(invalid)?;
-        let hash = Hash32::from_hex(&link.genesis).map_err(invalid)?;
-        let mut log =
-            Membership::from_stored(&root.account, &hash, &root.membership).map_err(invalid)?;
-        let clock = now();
-        log.advance(&clock);
-        if !delegated::current_link(&root, &log, &station.origin, link) {
-            return Ok(None);
-        }
-        match Self::route_service(
-            &mut tx,
-            policy.as_ref(),
-            &owner,
-            &root.account,
-            &link.genesis,
-            &link.room,
-        )
-        .await?
-        {
+        let clock = &route.clock;
+        match route.service {
             RouteService::Allowed => {}
             RouteService::LegacyRoomOwner => {
                 // An enabled room owner can still use Part I before binding the list.
                 let frame = match call {
                     Some(call) => forbidden(call)?,
-                    None => delegated::heads(&root, &station.origin, &log, clock.wall_ms)
-                        .map_err(|_| invalid("delegated heads unavailable"))?,
+                    None => {
+                        delegated::heads(&route.root, &station.origin, &route.log, clock.wall_ms)
+                            .map_err(|_| invalid("delegated heads unavailable"))?
+                    }
                 };
                 return Ok(Some(MailboxResponse::RelayOnly(frame)));
             }
@@ -306,7 +396,9 @@ impl RecoveryStore {
             WHERE m.mailbox_id=b.mailbox_id AND b.origin=$1 AND b.genesis_hash=$2 AND m.expires_at<=$3")
             .bind(&station.origin).bind(&link.genesis).bind(clock.wall_ms as i64).execute(&mut *tx).await?;
         let reply = if let Some(MailboxToStation::Put(put)) = call {
-            boxes.put(&mut tx, link, &log, put, clock.wall_ms).await?
+            boxes
+                .put(&mut tx, link, &route.log, put, clock.wall_ms)
+                .await?
         } else {
             let own = boxes
                 .lookup(&mut tx, &link.host, link.host_trust_gen)
@@ -321,17 +413,13 @@ impl RecoveryStore {
                                 .await?
                         }
                     };
-                    let raw = delegated::heads(&root, &station.origin, &log, clock.wall_ms)
-                        .map_err(|_| invalid("delegated heads unavailable"))?;
-                    HeadsWithMailbox {
-                        heads: Heads::decode(raw.to_string().as_bytes()).map_err(invalid)?,
-                        mailbox: Some(MailboxHead {
+                    route.heads(
+                        &station.origin,
+                        MailboxHead {
                             mailbox_id,
                             head: head as u64,
-                        }),
-                    }
-                    .to_json()
-                    .map_err(invalid)?
+                        },
+                    )?
                 }
                 Some(MailboxToStation::Sync(sync))
                     if own.as_ref().is_some_and(|(id, _)| id == &sync.mailbox_id) =>
