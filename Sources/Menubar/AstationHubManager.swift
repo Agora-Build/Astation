@@ -1197,7 +1197,7 @@ class AstationHubManager: ObservableObject {
         }
 
         do {
-            let relay = try await station.requestSession(.continueWithSelectedAccount)
+            let relay = try await station.requestSession(.consent)
             try checkContext()
             guard relay.subject == primary.subject else { throw AccountLoginError.changed }
             // Publish the primary identity last. Both resource grants have been verified.

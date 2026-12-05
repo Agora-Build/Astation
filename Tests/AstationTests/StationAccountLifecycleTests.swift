@@ -183,7 +183,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             return station
         }
         try await fixture.hub.switchAccount()
-        XCTAssertEqual(fixture.modes, [.selectAccount, .continueWithSelectedAccount])
+        XCTAssertEqual(fixture.modes, [.selectAccount, .consent])
         XCTAssertEqual(try fixture.portalStorage.read()?.session, portal)
         XCTAssertEqual(try fixture.stationStorage.read()?.session, station)
         XCTAssertEqual(fixture.hub.signedInAccount, "second-owner")

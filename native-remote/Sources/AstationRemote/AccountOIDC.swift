@@ -80,7 +80,7 @@ public struct AccountOIDCConfiguration: Codable, Equatable, Sendable {
 }
 
 public enum AccountAuthorizationMode: Sendable {
-    case consent, fresh, selectAccount, continueWithSelectedAccount
+    case consent, fresh, selectAccount
 }
 
 public struct AccountLoginAttempt: Sendable {
@@ -250,9 +250,9 @@ public actor AccountOIDCClient {
             URLQueryItem(name: "resource", value: configuration.resource),
             URLQueryItem(name: "state", value: attempt.state), URLQueryItem(name: "nonce", value: attempt.nonce),
             URLQueryItem(name: "code_challenge", value: attempt.challenge), URLQueryItem(name: "code_challenge_method", value: "S256")]
-        if mode != .continueWithSelectedAccount {
-            parts.queryItems?.append(URLQueryItem(name: "prompt", value: mode == .selectAccount ? "select_account" : "consent"))
-        }
+        // The issuer drops offline_access unless consent is present, including during account selection.
+        let prompt = mode == .selectAccount ? "select_account consent" : "consent"
+        parts.queryItems?.append(URLQueryItem(name: "prompt", value: prompt))
         if mode == .fresh { parts.queryItems?.append(URLQueryItem(name: "max_age", value: "0")) }
         guard let url = parts.url else { throw AccountLoginError.configuration }
         return url
