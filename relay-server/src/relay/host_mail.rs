@@ -2,7 +2,6 @@ use super::*;
 use crate::cluster::local::FrameScope;
 use crate::remote_api::recovery::{host_mailbox, HostBinding, RecoveryStore};
 use atem_client::canonical::StrictValue;
-use atem_client::control::relay::MAX_RELAY_MESSAGE_BYTES;
 use atem_client::host_mail::mailbox::{is_mailbox_op, MailboxToStation};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -41,6 +40,38 @@ mod tests {
             assert_eq!(features(text), None);
         }
     }
+
+    #[test]
+    fn host_mail_feature_names_and_frame_match_the_shared_wire_limits() {
+        let frame = |name: &str| {
+            serde_json::json!({
+                "type": "relay", "op": "host_features", "v": 1, "features": ["host.senders", name]
+            })
+            .to_string()
+        };
+        let max_name = "a".repeat(64);
+        assert_eq!(features(&frame("future.v2_0-rc1")), Some(true));
+        assert_eq!(features(&frame(&max_name)), Some(true));
+        for invalid in [
+            "",
+            "Host.Senders",
+            "host senders",
+            "host/next",
+            "h\u{00e9}",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(
+                features(&frame(invalid)),
+                None,
+                "invalid feature {invalid:?}"
+            );
+        }
+        let mut padded = frame(&max_name);
+        padded.push_str(&" ".repeat(1024 - padded.len()));
+        assert_eq!(features(&padded), Some(true));
+        padded.push(' ');
+        assert_eq!(features(&padded), None);
+    }
 }
 
 // Serde skips the nested object without building a tree. The shared mailbox
@@ -54,7 +85,8 @@ struct Header<'a> {
 }
 
 fn features(text: &str) -> Option<bool> {
-    let parsed = StrictValue::parse(text.as_bytes(), MAX_RELAY_MESSAGE_BYTES).ok()?;
+    const MAX_HOST_FEATURES_BYTES: usize = 1024;
+    let parsed = StrictValue::parse(text.as_bytes(), MAX_HOST_FEATURES_BYTES).ok()?;
     let o = parsed.value().as_object()?;
     if o.len() != 4
         || o.get("type")? != "relay"
@@ -69,7 +101,13 @@ fn features(text: &str) -> Option<bool> {
     }
     let mut names = HashSet::new();
     for entry in list {
-        if !names.insert(entry.as_str()?) {
+        let name = entry.as_str()?;
+        if !(1..=64).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+            || !names.insert(name)
+        {
             return None;
         }
     }
