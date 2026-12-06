@@ -56,7 +56,7 @@ public struct AccountOIDCConfiguration: Codable, Equatable, Sendable {
         guard var relay = URLComponents(string: value), let api = URLComponents(string: resource) else { return false }
         if relay.scheme == "wss" { relay.scheme = "https" }
         if relay.scheme == "ws" { relay.scheme = "http" }
-        return relay.user == nil && relay.password == nil && relay.host == api.host && relay.scheme == api.scheme
+        return relay.user == nil && relay.password == nil && relay.host?.lowercased() == api.host?.lowercased() && relay.scheme == api.scheme
             && (relay.port ?? (relay.scheme == "https" ? 443 : 80)) == (api.port ?? (api.scheme == "https" ? 443 : 80))
     }
 
@@ -142,6 +142,38 @@ public struct AccountLoginSession: Codable, Equatable, Sendable {
     public func removingAccessToken() -> Self {
         Self(configuration: configuration, subject: subject, accessToken: "", refreshToken: refreshToken,
             expiresAt: .distantPast, authenticatedAt: nil)
+    }
+}
+
+public struct AccountSignInGrants: Sendable {
+    public let portal: AccountLoginSession
+    public let station: AccountLoginSession
+
+    public init(portal: AccountLoginSession, station: AccountLoginSession) throws {
+        try portal.configuration.validateStationGrant(station.configuration)
+        guard portal.subject == station.subject, portal.refreshToken != station.refreshToken else {
+            throw AccountLoginError.rejected
+        }
+        self.portal = portal
+        self.station = station
+    }
+}
+
+private extension AccountOIDCConfiguration {
+    var macAccountResource: Bool {
+        mobileRedirectURI == nil && (Set(apiScopes) == ["agora:projects", "agora:certificates"] || apiScopes == ["astation.remote"])
+    }
+
+    func validateStationGrant(_ station: Self) throws {
+        func isOrigin(_ value: String) -> Bool {
+            guard let url = URLComponents(string: value), url.host?.isEmpty == false,
+                  url.percentEncodedPath.isEmpty else { return false }
+            return url.port.map { (1...65535).contains($0) } ?? true
+        }
+        guard mobileRedirectURI == nil, issuer == station.issuer, clientID == station.clientID,
+              Set(apiScopes) == ["agora:projects", "agora:certificates"], station.apiScopes == ["astation.remote"],
+              isOrigin(resource), isOrigin(station.resource), !permitsRelay(station.resource)
+        else { throw AccountLoginError.configuration }
     }
 }
 
@@ -240,16 +272,19 @@ public actor AccountOIDCClient {
         try await authorizationURL(attempt: attempt, redirectURI: redirectURI, mode: fresh ? .fresh : .consent)
     }
 
-    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode) async throws -> URL {
+    public func authorizationURL(attempt: AccountLoginAttempt, redirectURI: String, mode: AccountAuthorizationMode,
+                                 station: AccountOIDCConfiguration? = nil) async throws -> URL {
         try configuration.validateRedirect(redirectURI)
+        if let station { try configuration.validateStationGrant(station) }
         let metadata = try await discovery()
         var parts = URLComponents(url: try endpoint(metadata.authorization_endpoint), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: configuration.clientID), URLQueryItem(name: "redirect_uri", value: redirectURI),
-            URLQueryItem(name: "scope", value: "openid profile offline_access " + configuration.apiScopes.joined(separator: " ")),
+            URLQueryItem(name: "scope", value: (["openid", "profile", "offline_access"] + configuration.apiScopes + (station?.apiScopes ?? [])).joined(separator: " ")),
             URLQueryItem(name: "resource", value: configuration.resource),
             URLQueryItem(name: "state", value: attempt.state), URLQueryItem(name: "nonce", value: attempt.nonce),
             URLQueryItem(name: "code_challenge", value: attempt.challenge), URLQueryItem(name: "code_challenge_method", value: "S256")]
+        if let station { parts.queryItems?.append(URLQueryItem(name: "resource", value: station.resource)) }
         // The issuer drops offline_access unless consent is present, including during account selection.
         let prompt = mode == .selectAccount ? "select_account consent" : "consent"
         parts.queryItems?.append(URLQueryItem(name: "prompt", value: prompt))
@@ -274,18 +309,33 @@ public actor AccountOIDCClient {
         return try object(data)
     }
 
-    public func exchange(code: String, attempt: AccountLoginAttempt, redirectURI: String) async throws -> AccountLoginSession {
+    private func redeem(code: String, attempt: AccountLoginAttempt, redirectURI: String) async throws -> (result: [String: Any], id: [String: Any], subject: String) {
         try configuration.validateRedirect(redirectURI)
         let result = try await token(["grant_type": "authorization_code", "client_id": configuration.clientID,
             "code": code, "code_verifier": attempt.verifier, "redirect_uri": redirectURI, "resource": configuration.resource])
         guard let idToken = result["id_token"] as? String else { throw AccountLoginError.invalidResponse }
         let id = try await claims(idToken, type: "JWT", audience: configuration.clientID)
         guard id["nonce"] as? String == attempt.nonce, let subject = id["sub"] as? String else { throw AccountLoginError.rejected }
-        let login = try await session(result, expectedSubject: subject, oldRefresh: nil)
+        return (result, id, subject)
+    }
+
+    public func exchange(code: String, attempt: AccountLoginAttempt, redirectURI: String) async throws -> AccountLoginSession {
+        let (result, id, subject) = try await redeem(code: code, attempt: attempt, redirectURI: redirectURI)
+        let login = try await session(result, for: configuration, expectedSubject: subject, oldRefresh: nil)
         if configuration.mobileRedirectURI != nil {
             guard let authenticatedAt = integer(id["auth_time"]), login.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
         }
         return login
+    }
+
+    public func exchangeAccountGrants(code: String, attempt: AccountLoginAttempt, redirectURI: String,
+                                      station: AccountOIDCConfiguration) async throws -> AccountSignInGrants {
+        try configuration.validateStationGrant(station)
+        let (result, _, subject) = try await redeem(code: code, attempt: attempt, redirectURI: redirectURI)
+        guard let second = result["station_grant"] as? [String: Any] else { throw AccountLoginError.invalidResponse }
+        let primary = try await session(result, for: configuration, expectedSubject: subject, oldRefresh: nil)
+        let relay = try await session(second, for: station, expectedSubject: subject, oldRefresh: nil)
+        return try AccountSignInGrants(portal: primary, station: relay)
     }
 
     public func refresh(_ old: AccountLoginSession) async throws -> AccountLoginSession {
@@ -299,28 +349,30 @@ public actor AccountOIDCClient {
                 guard integer(id["auth_time"]) == authenticatedAt else { throw AccountLoginError.rejected }
             }
         }
-        let next = try await session(result, expectedSubject: old.subject, oldRefresh: old.refreshToken)
+        let next = try await session(result, for: configuration, expectedSubject: old.subject, oldRefresh: old.refreshToken)
         if let authenticatedAt = old.authenticatedAt {
             guard next.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
         }
         return next
     }
 
-    private func session(_ result: [String: Any], expectedSubject: String, oldRefresh: String?) async throws -> AccountLoginSession {
+    private func session(_ result: [String: Any], for resource: AccountOIDCConfiguration, expectedSubject: String, oldRefresh: String?) async throws -> AccountLoginSession {
         guard (result["token_type"] as? String)?.lowercased() == "bearer",
               let access = result["access_token"] as? String, let refresh = result["refresh_token"] as? String,
               !refresh.isEmpty, refresh.utf8.count <= 16384, refresh != oldRefresh else { throw AccountLoginError.invalidResponse }
-        let value = try await claims(access, type: "at+jwt", audience: configuration.resource)
+        let value = try await claims(access, type: "at+jwt", audience: resource.resource, singleAudience: resource.macAccountResource)
         guard value["sub"] as? String == expectedSubject,
-              value["client_id"] as? String == configuration.clientID,
+              value["client_id"] as? String == resource.clientID,
               let scopes = value["scope"] as? String,
-              Set(configuration.apiScopes).isSubset(of: Set(scopes.split(separator: " ").map(String.init))),
               let exp = integer(value["exp"]) else { throw AccountLoginError.rejected }
-        return AccountLoginSession(configuration: configuration, subject: expectedSubject, accessToken: access,
+        let apiScopes = Set(scopes.split(separator: " ").map(String.init)).subtracting(["openid", "profile", "offline_access"])
+        let required = Set(resource.apiScopes)
+        guard required.isSubset(of: apiScopes), !resource.macAccountResource || apiScopes == required else { throw AccountLoginError.rejected }
+        return AccountLoginSession(configuration: resource, subject: expectedSubject, accessToken: access,
             refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: Double(exp)), authenticatedAt: integer(value["auth_time"]))
     }
 
-    private func claims(_ token: String, type: String, audience: String) async throws -> [String: Any] {
+    private func claims(_ token: String, type: String, audience: String, singleAudience: Bool = false) async throws -> [String: Any] {
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
         guard token.utf8.count <= 16384, parts.count == 3 else { throw AccountLoginError.rejected }
         let header = try object(Self.decode(String(parts[0])))
@@ -329,6 +381,7 @@ public actor AccountOIDCClient {
               header["crit"] == nil, let kid = header["kid"] as? String, !kid.isEmpty, kid.utf8.count <= 128 else { throw AccountLoginError.rejected }
         let payload = try object(Self.decode(String(parts[1])))
         let audiences = (payload["aud"] as? [String]) ?? (payload["aud"] as? String).map { [$0] } ?? []
+        if singleAudience, audiences != [audience] { throw AccountLoginError.rejected }
         if type == "JWT", audiences.count > 1 || payload["azp"] != nil {
             guard payload["azp"] as? String == configuration.clientID else { throw AccountLoginError.rejected }
         }
@@ -426,14 +479,18 @@ public actor AccountTokenProvider {
         generation = UUID(); refresh?.cancel(); refresh = nil; login = generation; liveSession = nil
         return generation
     }
-    public func finishLogin(_ session: AccountLoginSession, attempt: UUID) throws {
+    public func finishLogin(_ session: AccountLoginSession, attempt: UUID,
+                            persist: (@Sendable (AccountSessionRecord) throws -> Void)? = nil) throws {
         guard generation == attempt, login == attempt, session.configuration == configuration else { throw AccountLoginError.changed }
-        do { try storage.write(AccountSessionRecord(session: session)) }
+        do {
+            let record = AccountSessionRecord(session: session)
+            if let persist { try persist(record) } else { try storage.write(record) }
+        }
         catch { uncertain = true; login = nil; throw AccountLoginError.storage }
         liveSession = session; uncertain = false; login = nil
     }
-    public func install(_ session: AccountLoginSession) throws {
-        try finishLogin(session, attempt: beginLogin())
+    public func install(_ session: AccountLoginSession, persist: (@Sendable (AccountSessionRecord) throws -> Void)? = nil) throws {
+        try finishLogin(session, attempt: beginLogin(), persist: persist)
     }
     public func cancelLogin(_ attempt: UUID) { if login == attempt { login = nil } }
     public func signOut() throws {

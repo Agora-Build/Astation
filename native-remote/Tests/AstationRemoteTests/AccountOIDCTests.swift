@@ -86,8 +86,8 @@ private struct AccountFixture {
     static let subject = "ab01234567890123456789012345"
 
     init(issuer: String = "https://auth.example", resource: String = "https://station.example",
-         requiredScope: String = "station:account", clientID: String = "astation") throws {
-        config = try AccountOIDCConfiguration(issuer: issuer, clientID: clientID, resource: resource, requiredScope: requiredScope)
+         requiredScope: String = "station:account", additionalScopes: [String] = [], clientID: String = "astation") throws {
+        config = try AccountOIDCConfiguration(issuer: issuer, clientID: clientID, resource: resource, requiredScope: requiredScope, additionalScopes: additionalScopes)
         attempt = try AccountLoginAttempt()
         client = AccountOIDCClient(configuration: config, http: http, now: { [clock] in clock.now() })
     }
@@ -105,7 +105,7 @@ private struct AccountFixture {
     func jwt(_ overrides: [String: Any] = [:], id: Bool = false, header: [String: Any] = [:], signer: P256.Signing.PrivateKey? = nil) throws -> String {
         let now = Int64(clock.now().timeIntervalSince1970)
         var payload: [String: Any] = ["iss": config.issuer, "sub": Self.subject, "aud": id ? config.clientID : config.resource,
-            "iat": now, "exp": now + (id ? 3600 : 900), "client_id": config.clientID, "scope": "openid " + config.requiredScope]
+            "iat": now, "exp": now + (id ? 3600 : 900), "client_id": config.clientID, "scope": "openid " + config.apiScopes.joined(separator: " ")]
         if id { payload["nonce"] = attempt.nonce; payload["auth_time"] = now }
         if config.mobileRedirectURI != nil { payload["auth_time"] = now }
         payload.merge(overrides) { _, next in next }
@@ -128,15 +128,123 @@ private struct AccountFixture {
 final class AccountOIDCTests: XCTestCase {
     private static let unauthorized: @Sendable (Error) -> Bool = { $0 as? AccountAPIFailure == .unauthorized }
 
-    func testSwitchAuthorizationPromptsOnlyForPortal() async throws {
-        let f = try AccountFixture(); try await f.prepare()
-        for (mode, prompt) in [(AccountAuthorizationMode.selectAccount, "select_account consent"), (.consent, "consent")] {
-            let url = try await f.client.authorizationURL(attempt: f.attempt,
-                redirectURI: "http://127.0.0.1:49152/callback", mode: mode)
-            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-            XCTAssertEqual(items.filter { $0.name == "prompt" }.compactMap(\.value), [prompt])
-            XCTAssertFalse(items.contains { $0.name == "max_age" })
+    private let callback = "http://127.0.0.1:49152/callback"
+
+    private func portalFixture(_ origin: String = "https://portal.example") throws -> AccountFixture {
+        try AccountFixture(resource: origin, requiredScope: "agora:projects", additionalScopes: ["agora:certificates"])
+    }
+
+    private func station(_ f: AccountFixture, origin: String = "https://station.example:8443") throws -> AccountOIDCConfiguration {
+        try AccountOIDCConfiguration(issuer: f.config.issuer, clientID: f.config.clientID,
+                                     resource: origin, requiredScope: "astation.remote")
+    }
+
+    private func groupedResponse(_ f: AccountFixture, _ station: AccountOIDCConfiguration,
+                                 portalClaims: [String: Any] = [:], stationClaims: [String: Any] = [:],
+                                 stationRefresh: String = "station-refresh") async throws {
+        var claims: [String: Any] = ["aud": station.resource, "scope": "astation.remote"]
+        claims.merge(stationClaims) { _, new in new }
+        try await f.http.set("/token", ["id_token": f.jwt(id: true), "token_type": "Bearer",
+            "access_token": f.jwt(portalClaims), "refresh_token": "portal-refresh",
+            "station_grant": ["token_type": "Bearer", "access_token": f.jwt(claims), "refresh_token": stationRefresh]])
+    }
+
+    func testOneAuthorizationNamesBothExactResourcesForSignInAndSwitch() async throws {
+        for (portalOrigin, stationOrigin) in [("https://dev.agora.build", "https://station-dev.agora.build"),
+                                               ("https://agora.build", "https://station.agora.build"),
+                                               ("https://dev.agora.build", "https://station.example:8443")] {
+            let f = try portalFixture(portalOrigin), selected = try station(f, origin: stationOrigin)
+            try await f.prepare()
+            for (mode, prompt) in [(AccountAuthorizationMode.selectAccount, "select_account consent"), (.consent, "consent")] {
+                let url = try await f.client.authorizationURL(attempt: f.attempt, redirectURI: callback, mode: mode, station: selected)
+                let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                func values(_ key: String) -> [String] { items.filter { $0.name == key }.compactMap(\.value) }
+                XCTAssertEqual(values("resource"), [portalOrigin, stationOrigin])
+                XCTAssertEqual(values("scope"), ["openid profile offline_access agora:projects agora:certificates astation.remote"])
+                XCTAssertEqual(values("prompt"), [prompt])
+                XCTAssertEqual(values("state"), [f.attempt.state])
+                XCTAssertEqual(values("nonce"), [f.attempt.nonce])
+                XCTAssertEqual(values("code_challenge"), [f.attempt.challenge])
+                XCTAssertEqual(values("code_challenge_method"), ["S256"])
+            }
         }
+    }
+
+    func testOneCodeYieldsTwoIndependentlyRotatingGrants() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        try await groupedResponse(f, selected)
+        let pair = try await f.client.exchangeAccountGrants(code: "only-code", attempt: f.attempt, redirectURI: callback, station: selected)
+        let count = await f.http.count("/token")
+        XCTAssertEqual(count, 1)
+        func form() async throws -> [String: String] {
+            let last = await f.http.last("/token")
+            let body = String(decoding: try XCTUnwrap(last?.httpBody), as: UTF8.self)
+            let fields = try XCTUnwrap(URLComponents(string: "?" + body)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
+        }
+        let codeForm = try await form()
+        XCTAssertEqual(codeForm, ["resource": f.config.resource, "grant_type": "authorization_code", "client_id": f.config.clientID,
+                                   "code": "only-code", "code_verifier": f.attempt.verifier, "redirect_uri": callback])
+        let relay = AccountOIDCClient(configuration: selected, http: f.http, now: { f.clock.now() })
+        for (client, session) in [(relay, pair.station), (f.client, pair.portal)] {
+            let config = session.configuration
+            try await f.response(access: ["aud": config.resource, "scope": config.apiScopes.joined(separator: " ")],
+                                 refresh: session.refreshToken + "-rotated", includeID: false)
+            let next = try await client.refresh(session)
+            let refreshForm = try await form()
+            XCTAssertEqual(refreshForm["refresh_token"], session.refreshToken)
+            XCTAssertEqual(refreshForm["resource"], config.resource)
+            XCTAssertEqual(next.refreshToken, session.refreshToken + "-rotated")
+        }
+    }
+
+    func testGroupedAuthorizationRejectsAliasedOrUnboundResourcesBeforeDiscovery() async throws {
+        let f = try portalFixture()
+        for invalid in [
+            try station(f, origin: "https://PORTAL.example:443"),
+            try station(f, origin: "https://station.example/path"),
+            try AccountOIDCConfiguration(issuer: "https://other.example", clientID: f.config.clientID,
+                                         resource: "https://station.example", requiredScope: "astation.remote"),
+            try AccountOIDCConfiguration(issuer: f.config.issuer, clientID: "astation-ios",
+                                         resource: "https://station.example", requiredScope: "astation.remote")
+        ] {
+            do {
+                _ = try await f.client.authorizationURL(attempt: f.attempt, redirectURI: callback, mode: .consent, station: invalid)
+                XCTFail("Accepted a mismatched resource")
+            } catch { XCTAssertEqual(error as? AccountLoginError, .configuration) }
+        }
+        let discoveries = await f.http.count("/.well-known/openid-configuration")
+        XCTAssertEqual(discoveries, 0)
+    }
+
+    func testIncompleteOrOverbroadAccountApprovalFailsAfterOneRedemption() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        // The old Portal-only response has no Station grant.
+        func refused(_ expected: AccountLoginError) async {
+            let before = await f.http.count("/token")
+            do {
+                _ = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
+                XCTFail("Accepted invalid resource grants")
+            } catch { XCTAssertEqual(error as? AccountLoginError, expected) }
+            let after = await f.http.count("/token")
+            XCTAssertEqual(after, before + 1)
+        }
+        await refused(.invalidResponse)
+        for wrong: [String: Any] in [["aud": "https://station.example"], ["aud": [selected.resource, f.config.resource]],
+                                     ["scope": "astation.remote agora:projects"], ["scope": "profile"],
+                                     ["sub": "ab11234567890123456789012345"], ["iss": "https://other.example"], ["client_id": "another-client"]] {
+            try await groupedResponse(f, selected, stationClaims: wrong)
+            await refused(.rejected)
+        }
+        for wrong: [String: Any] in [["aud": selected.resource], ["scope": "agora:projects"],
+                                     ["scope": "agora:projects agora:certificates astation.remote"]] {
+            try await groupedResponse(f, selected, portalClaims: wrong)
+            await refused(.rejected)
+        }
+        try await groupedResponse(f, selected, stationRefresh: "portal-refresh")
+        await refused(.rejected)
     }
 
     func testMobileRedirectsAreExactAndCannotChangeTheMacCallback() async throws {

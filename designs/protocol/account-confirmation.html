@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Astation sign-in preview | Agora Build</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #272d28;
+      --muted: #586255;
+      --paper: #f5f4ee;
+      --surface: #fffef9;
+      --rule: #dedfd3;
+      --accent: #bf421c;
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; min-height: 100vh; color: var(--ink); font: 16px/1.5 var(--sans);
+      -webkit-font-smoothing: antialiased;
+      background: radial-gradient(#82876e32 .7px, transparent .8px) 0 0 / 24px 24px, var(--paper);
+    }
+    main { width: min(660px, calc(100% - 40px)); margin: clamp(28px, 7vh, 76px) auto 32px; }
+    .brand { display: flex; align-items: baseline; gap: 12px; margin: 0 0 24px; }
+    .wordmark { font-size: 23px; font-weight: 640; letter-spacing: -1.2px; }
+    .brand small, .account-id, .origin, .preview label { font-family: var(--mono); }
+    .brand small { color: var(--muted); font-size: 10px; letter-spacing: 1.4px; }
+    .card {
+      padding: clamp(24px, 5vw, 40px); border: 1px solid var(--rule); border-top: 3px solid var(--accent);
+      border-radius: 6px; background: var(--surface); box-shadow: 0 6px 24px #30332006;
+    }
+    h1 { font-size: clamp(32px, 4vw, 44px); font-weight: 550; letter-spacing: -.055em; line-height: 1.08; margin: 0; }
+    .intro { margin: 12px 0 27px; color: var(--muted); }
+    .resources { border-block: 1px solid var(--rule); }
+    .resource { padding: 20px 0; }
+    .resource + .resource { border-top: 1px solid var(--rule); }
+    .resource-head, .actions, .review, .preview { display: flex; align-items: center; flex-wrap: wrap; }
+    .resource-head { gap: 3px 12px; justify-content: space-between; }
+    h2 { font-size: 16px; line-height: 1.4; font-weight: 650; margin: 0; letter-spacing: -.02em; }
+    .origin { font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+    .resource p { margin: 7px 0 0; font-size: 15px; line-height: 1.55; }
+    .persistent { color: var(--muted); font-size: 14px; margin: 16px 0 23px; }
+    .actions { gap: 10px; }
+    button, select { font: inherit; cursor: pointer; }
+    button { min-height: 44px; padding: 9px 18px; border-radius: 5px; font-size: 15px; font-weight: 570; }
+    .primary { border: 1px solid var(--accent); color: #fff; background: var(--accent); }
+    .primary:hover { background: #a23817; }
+    .secondary { border: 1px solid #bdc3b7; color: var(--ink); background: transparent; }
+    .secondary:hover { background: #f0f1e9; }
+    .account-id { margin-left: auto; color: var(--muted); font-size: 11px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    .review { justify-content: space-between; gap: 5px 12px; padding: 12px 2px 0; color: var(--muted); font-size: 13px; }
+    .preview { gap: 8px; }
+    .preview label { font-size: 11px; }
+    select { min-height: 38px; max-width: 100%; border: 0; background: transparent; color: var(--ink); font-size: 13px; }
+    .review a { color: inherit; padding: 8px 0; text-underline-offset: 3px; }
+    .result p { margin: 14px 0 24px; color: var(--muted); overflow-wrap: anywhere; }
+    @media (max-width: 575px) {
+      main { width: min(100% - 28px, 660px); margin-top: 24px; }
+      .brand { margin: 0 4px 18px; }
+      .card { padding: 25px 21px; }
+      .resource-head { align-items: start; flex-direction: column; }
+      .intro { margin-bottom: 21px; }
+      .resource { padding: 16px 0; }
+      .account-id { width: 100%; margin: 3px 0 0; }
+    }
+    @media (max-width: 350px) {
+      .review { flex-direction: column; align-items: start; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .card { animation: arrive 180ms ease-out; }
+      @keyframes arrive { from { opacity: .6; transform: translateY(3px); } }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <span class="wordmark">b_ Agora Build</span><small>ACCOUNT</small>
+    </header>
+    <section class="card" aria-labelledby="title">
+      <h1 id="title" tabindex="-1">Sign in to Astation?</h1>
+      <div id="confirmation">
+        <p class="intro">Continue if you started this sign-in on your Mac.</p>
+        <div class="resources" role="group" aria-label="Requested access">
+          <section class="resource">
+            <div class="resource-head">
+              <h2>Agora.Build Portal</h2>
+              <bdi class="origin" id="portal">https://dev.agora.build</bdi>
+            </div>
+            <p>Read your profile. For linked Agora Console projects, view names and App IDs and use App Certificates to generate tokens on this Mac.</p>
+          </section>
+          <section class="resource">
+            <div class="resource-head">
+              <h2>Selected Station</h2>
+              <bdi class="origin" id="station">https://station-dev.agora.build</bdi>
+            </div>
+            <p>Connect this Mac to your Station and access your device list and encrypted recovery data.</p>
+          </section>
+        </div>
+        <p class="persistent">Astation can stay signed in on this Mac.</p>
+        <div class="actions">
+          <button type="button" class="primary" id="approve">Continue as Ezra</button>
+          <button type="button" class="secondary" id="cancel">Cancel</button>
+          <span class="account-id">Account &hellip;K7P2M</span>
+        </div>
+      </div>
+      <div id="result" class="result" hidden>
+        <p id="outcome"></p>
+        <button type="button" class="secondary" id="back">Return to confirmation</button>
+      </div>
+    </section>
+    <footer class="review" aria-label="Design review tools">
+      <div class="preview">
+        <label for="environment">Design preview</label>
+        <select id="environment">
+          <option value="dev">Dev built-in</option>
+          <option value="prod">Production built-in</option>
+          <option value="custom">Custom Station</option>
+        </select>
+      </div>
+      <a href="account-identity-integration.md#one-confirmation-for-astation-sign-in">Design notes</a>
+    </footer>
+  </main>
+  <script>
+    const origins = {
+      dev: ['https://dev.agora.build', 'https://station-dev.agora.build'],
+      prod: ['https://agora.build', 'https://station.agora.build'],
+      custom: ['https://dev.agora.build', 'https://station.example.org:8443']
+    };
+    const element = id => document.getElementById(id);
+    function showConfirmation() {
+      const [portal, station] = origins[element('environment').value];
+      element('portal').textContent = portal;
+      element('station').textContent = station;
+      element('title').textContent = 'Sign in to Astation?';
+      element('confirmation').hidden = false;
+      element('result').hidden = true;
+    }
+    function finish(approved) {
+      element('title').textContent = approved ? 'Approval preview' : 'Cancellation preview';
+      element('outcome').textContent = approved
+        ? 'One confirmation would give Astation the listed access to ' + element('portal').textContent + ' and ' + element('station').textContent + '.'
+        : 'Astation would close this request without granting new access.';
+      element('confirmation').hidden = true;
+      element('result').hidden = false;
+      element('title').focus();
+    }
+    element('environment').addEventListener('change', showConfirmation);
+    element('approve').addEventListener('click', () => finish(true));
+    element('cancel').addEventListener('click', () => finish(false));
+    element('back').addEventListener('click', () => {
+      showConfirmation();
+      element('approve').focus();
+    });
+  </script>
+</body>
+</html>

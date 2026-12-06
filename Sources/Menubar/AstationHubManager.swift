@@ -172,7 +172,27 @@ class AstationHubManager: ObservableObject {
             do { _ = try await portal.accessToken() }
             catch AccountLoginError.signInRequired {
                 guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
-                try await reauthorizeAccount(portal, owner: owner, allowSignIn: allowSignIn, willSignIn: willSignIn)
+                guard allowSignIn else { throw AccountLoginError.signInRequired }
+                var needsBoth = station?.session.subject != owner || station?.refreshPending == true
+                if !needsBoth {
+                    do { _ = try await auth.accessToken(relayURL: origin) }
+                    catch AccountLoginError.signInRequired { needsBoth = true }
+                }
+                guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
+                if needsBoth {
+                    guard !accountSignInInProgress else { throw AccountLoginError.busy }
+                    accountSignInInProgress = true
+                    defer { accountSignInInProgress = false }
+                    willSignIn()
+                    let grants = try await requestAccountGrants(portal: portal, station: auth, mode: .consent)
+                    guard grants.portal.subject == owner else { throw AccountLoginError.changed }
+                    try await installAccountGrants(grants, portal: portal, station: auth) {
+                        try Task.checkCancellation()
+                        guard epoch == self.accountGeneration, origin == self.stationRelayUrl else { throw AccountLoginError.changed }
+                    }
+                } else {
+                    try await reauthorizeAccount(portal, owner: owner, allowSignIn: true, willSignIn: willSignIn)
+                }
             }
             try Task.checkCancellation()
             let recovered = try await portal.current()
@@ -185,7 +205,9 @@ class AstationHubManager: ObservableObject {
             NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
         }
         do {
-            if let station, station.session.subject != owner {
+            let currentStation = try await auth.current()
+            guard epoch == accountGeneration, origin == stationRelayUrl else { throw AccountLoginError.changed }
+            if let currentStation, currentStation.session.subject != owner {
                 invalidateStationRegistration()
                 throw AccountLoginError.signInRequired
             }
@@ -1119,42 +1141,34 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor func signInAccount() async throws {
-        guard !accountSignInInProgress else { throw AccountLoginError.busy }
-        accountSignInInProgress = true
-        defer { accountSignInInProgress = false }
-        guard let portalAuth else { throw AccountLoginError.configuration }
-        accountGeneration = UUID()
-        stationRouteAccountDuringTransition = nil
-        stationRoutes?.invalidate(); closeRetainedRouteRelays()
-        pairingSession?.contextChanged()
-        projectLoadTask?.cancel()
-        projects = []; selectedProject = nil; portalProjects = [:]; agoraConnection = nil; signedInAccount = nil
-        accountSignInRequired = true
-        stationAccountSignInRequired = true
-        projectCacheUpdatedAt = nil; usingSavedProjects = false
-        try projectCache?.clear()
-        let epoch = accountGeneration
-        try await portalAuth.signIn()
-        let primary = try await portalAuth.current()
-        guard epoch == accountGeneration else { throw AccountLoginError.changed }
-        signedInAccount = primary?.session.subject
-        accountSignInRequired = primary == nil || primary?.refreshPending == true
-        defer { if epoch == accountGeneration { accountSessionChanged() } }
-        // Relay credentials have a separate resource audience. Never substitute Portal tokens.
-        if accountAuth.configuration != nil {
-            let relayAuth = accountAuth
-            try await relayAuth.signIn()
-            let relay = try await relayAuth.current()
-            guard epoch == accountGeneration else { throw AccountLoginError.changed }
-            guard relay?.session.subject == signedInAccount else {
-                try await relayAuth.clearSession()
-                throw AccountLoginError.changed
-            }
-            stationAccountSignInRequired = false
-        }
+        try await authorizeAccount(.consent)
     }
 
     @MainActor func switchAccount() async throws {
+        try await authorizeAccount(.selectAccount)
+    }
+
+    @MainActor private func requestAccountGrants(portal: AstationAccountAuth, station: AstationAccountAuth,
+                                                 mode: AccountAuthorizationMode) async throws -> AccountSignInGrants {
+        guard let settings = portalSettings, settings.portalURL == settings.resource else { throw AccountLoginError.configuration }
+        return try await portal.requestAccountGrants(station: station, mode: mode)
+    }
+
+    @MainActor private func installAccountGrants(_ grants: AccountSignInGrants, portal: AstationAccountAuth,
+                                                 station: AstationAccountAuth, checkContext: () throws -> Void) async throws {
+        guard portal.configuration == grants.portal.configuration, station.configuration == grants.station.configuration
+        else { throw AccountLoginError.changed }
+        let approval = AccountGrantCommit(grants)
+        try checkContext()
+        try await station.stage(grants.station, for: approval)
+        try checkContext()
+        try await portal.stage(grants.portal, for: approval)
+        try checkContext()
+        // Both Keychain items become readable at this single write, including after a restart.
+        try portal.commit(approval)
+    }
+
+    @MainActor private func authorizeAccount(_ mode: AccountAuthorizationMode) async throws {
         guard !accountSignInInProgress else { throw AccountLoginError.busy }
         try configureStationAccountAuth()
         guard let portal = portalAuth else { throw AccountLoginError.configuration }
@@ -1178,15 +1192,16 @@ class AstationHubManager: ObservableObject {
                   try await portal.current()?.session.subject == previous, portal === portalAuth else { return }
             try await signOutAccount()
         }
-        let primary: AccountLoginSession
+        let grants: AccountSignInGrants
         do {
-            primary = try await portal.requestSession(.selectAccount)
+            grants = try await requestAccountGrants(portal: portal, station: station, mode: mode)
         } catch {
             if error as? AccountLoginError == .cancelledAfterSwitch || error is AccountSwitchError {
                 try await discardPreviousAccount()
             }
             throw error
         }
+        let primary = grants.portal
         do { try checkContext() } catch {
             if primary.subject != previous { try await discardPreviousAccount() }
             throw error
@@ -1197,13 +1212,7 @@ class AstationHubManager: ObservableObject {
         }
 
         do {
-            let relay = try await station.requestSession(.consent)
-            try checkContext()
-            guard relay.subject == primary.subject else { throw AccountLoginError.changed }
-            // Publish the primary identity last. Both resource grants have been verified.
-            try await station.install(relay)
-            try checkContext()
-            try await portal.install(primary)
+            try await installAccountGrants(grants, portal: portal, station: station, checkContext: checkContext)
             try checkContext()
         } catch {
             if epoch == accountGeneration, error as? AccountLoginError != .cancelled {
