@@ -4,38 +4,6 @@ import XCTest
 @testable import Menubar
 
 final class AccountAuthBoundaryTests: XCTestCase {
-    func testRestartCannotReadEitherStagedCredentialUntilBothAreCommitted() throws {
-        final class Bytes: AccountDataStorage, @unchecked Sendable {
-            private var data: Data?
-            func read() -> Data? { data }
-            func write(_ data: Data?) { self.data = data }
-        }
-        let portalBytes = Bytes(), stationBytes = Bytes(), marker = Bytes()
-        func open(_ bytes: Bytes) -> AccountKeychainStorage {
-            AccountKeychainStorage(bytes: bytes, markerStorage: { _ in marker })
-        }
-        let settings = try AccountServiceSettings(portalURL: "https://portal.example", issuer: "https://auth.example",
-                                                  clientID: "astation", resource: "https://portal.example")
-        func session(_ config: AccountOIDCConfiguration, _ token: String) -> AccountLoginSession {
-            AccountLoginSession(configuration: config, subject: "test-owner", accessToken: token + "-access",
-                                refreshToken: token + "-refresh", expiresAt: Date().addingTimeInterval(600), authenticatedAt: nil)
-        }
-        let portal = try session(settings.oidcConfiguration, "portal")
-        let station = try session(AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
-                                                           resource: "https://station.example:8443", requiredScope: "astation.remote"), "station")
-        let grants = try AccountSignInGrants(portal: portal, station: station)
-        let approval = AccountGrantCommit(grants)
-        try open(portalBytes).commit(AccountGrantCommit(grants)) // An earlier approval for these origins.
-        try open(stationBytes).stage(AccountSessionRecord(session: station), for: approval)
-        XCTAssertNil(try open(stationBytes).read())
-        try open(portalBytes).stage(AccountSessionRecord(session: portal), for: approval)
-        XCTAssertNil(try open(portalBytes).read())
-        XCTAssertNil(try open(stationBytes).read())
-        try open(portalBytes).commit(approval)
-        XCTAssertEqual(try open(portalBytes).read()?.session, portal.removingAccessToken())
-        XCTAssertEqual(try open(stationBytes).read()?.session, station.removingAccessToken())
-    }
-
     func testOutcomeResolutionOptInMatchesTheActiveDevStationAndExactHost() {
         let dev = AccountServerEnvironment.development.stationURL
         let prod = AccountServerEnvironment.production.stationURL
@@ -102,6 +70,11 @@ final class AccountAuthBoundaryTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(raw.read()).range(of: Data(session.accessToken.utf8)))
         try store.write(AccountSessionRecord(session:session,refreshPending:true))
         XCTAssertEqual(try store.read()?.refreshPending,true)
+        let reopened = AccountKeychainStorage(service: service)
+        let pending = try XCTUnwrap(reopened.read())
+        XCTAssertThrowsError(try store.replace(AccountSessionRecord(session: session), with: nil))
+        XCTAssertEqual(try reopened.read()?.refreshPending, true)
+        try reopened.replace(pending, with: nil)
         try store.write(nil); XCTAssertNil(try store.read())
     }
     func testAccountConfigurationNeverReusesAgoraServiceConfiguration() {

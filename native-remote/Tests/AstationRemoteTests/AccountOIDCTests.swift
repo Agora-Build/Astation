@@ -25,9 +25,7 @@ private final class AccountTestStorage: AccountSessionStorage, @unchecked Sendab
     }
     private func persisted(_ record: AccountSessionRecord?) -> AccountSessionRecord? {
         guard refreshOnly, let record else { return record }
-        let session = record.session
-        return AccountSessionRecord(session: AccountLoginSession(configuration: session.configuration, subject: session.subject,
-            accessToken: "", refreshToken: session.refreshToken, expiresAt: .distantPast, authenticatedAt: nil), refreshPending: record.refreshPending)
+        return record.removingAccessToken()
     }
 }
 private actor AccountHTTPGate {
@@ -39,6 +37,19 @@ private actor AccountHTTPGate {
 private actor AccountTestHTTP: AccountOIDCHTTP {
     private var responses: [String: (Data, Int)] = [:]
     private var requests: [URLRequest] = []
+    private var rotations: [String: (String, Data)] = [:]
+    func expectRefresh(_ token: String, resource: String, response: [String: Any]) throws {
+        rotations[token] = (resource, try JSONSerialization.data(withJSONObject: response))
+    }
+    func forms() -> [[String: String]] {
+        requests.filter { $0.url?.path == "/token" }.map(Self.form)
+    }
+    private static func form(_ request: URLRequest) -> [String: String] {
+        let fields = URLComponents(string: "?" + String(decoding: request.httpBody ?? Data(), as: UTF8.self))?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
+    }
+    private var temporaryRefusals: Set<String> = []
+    func temporarilyRefuse(_ refresh: String) { temporaryRefusals.insert(refresh) }
     var tokenGate: AccountHTTPGate?
     func set(_ path: String, _ object: [String: Any], status: Int = 200) throws {
         responses[path] = (try JSONSerialization.data(withJSONObject: object), status)
@@ -48,6 +59,13 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
         requests.append(request)
         let path = request.url!.path
         if path == "/token", let gate = tokenGate { await gate.wait() }
+        if path == "/token", let token = Self.form(request)["refresh_token"], temporaryRefusals.remove(token) != nil {
+            return (Data(#"{"error":"temporarily_unavailable"}"#.utf8), 503)
+        }
+        if path == "/token", let token = Self.form(request)["refresh_token"], let expected = rotations.removeValue(forKey: token) {
+            guard expected.0 == Self.form(request)["resource"] else { throw AccountLoginError.rejected }
+            return (expected.1, 200)
+        }
         guard let response = responses[path] else { throw AccountLoginError.unavailable }
         return response
     }
@@ -145,8 +163,9 @@ final class AccountOIDCTests: XCTestCase {
         var claims: [String: Any] = ["aud": station.resource, "scope": "astation.remote"]
         claims.merge(stationClaims) { _, new in new }
         try await f.http.set("/token", ["id_token": f.jwt(id: true), "token_type": "Bearer",
-            "access_token": f.jwt(portalClaims), "refresh_token": "portal-refresh",
-            "station_grant": ["token_type": "Bearer", "access_token": f.jwt(claims), "refresh_token": stationRefresh]])
+            "access_token": f.jwt(portalClaims), "refresh_token": "portal-refresh"])
+        try await f.http.expectRefresh("portal-refresh", resource: station.resource,
+            response: ["token_type": "Bearer", "access_token": f.jwt(claims), "refresh_token": stationRefresh])
     }
 
     func testOneAuthorizationNamesBothExactResourcesForSignInAndSwitch() async throws {
@@ -170,33 +189,59 @@ final class AccountOIDCTests: XCTestCase {
         }
     }
 
-    func testOneCodeYieldsTwoIndependentlyRotatingGrants() async throws {
+    func testOneCodeAndConcurrentResourceRotationsUseOneDurableRefreshFamily() async throws {
         let f = try portalFixture(), selected = try station(f)
         try await f.prepare()
         try await groupedResponse(f, selected)
         let pair = try await f.client.exchangeAccountGrants(code: "only-code", attempt: f.attempt, redirectURI: callback, station: selected)
-        let count = await f.http.count("/token")
-        XCTAssertEqual(count, 1)
-        func form() async throws -> [String: String] {
-            let last = await f.http.last("/token")
-            let body = String(decoding: try XCTUnwrap(last?.httpBody), as: UTF8.self)
-            let fields = try XCTUnwrap(URLComponents(string: "?" + body)?.queryItems)
-            return Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
-        }
-        let codeForm = try await form()
-        XCTAssertEqual(codeForm, ["resource": f.config.resource, "grant_type": "authorization_code", "client_id": f.config.clientID,
-                                   "code": "only-code", "code_verifier": f.attempt.verifier, "redirect_uri": callback])
-        let relay = AccountOIDCClient(configuration: selected, http: f.http, now: { f.clock.now() })
-        for (client, session) in [(relay, pair.station), (f.client, pair.portal)] {
-            let config = session.configuration
-            try await f.response(access: ["aud": config.resource, "scope": config.apiScopes.joined(separator: " ")],
-                                 refresh: session.refreshToken + "-rotated", includeID: false)
-            let next = try await client.refresh(session)
-            let refreshForm = try await form()
-            XCTAssertEqual(refreshForm["refresh_token"], session.refreshToken)
-            XCTAssertEqual(refreshForm["resource"], config.resource)
-            XCTAssertEqual(next.refreshToken, session.refreshToken + "-rotated")
-        }
+        let initial = await f.http.forms()
+        XCTAssertEqual(initial, [
+            ["resource": f.config.resource, "grant_type": "authorization_code", "client_id": f.config.clientID,
+             "code": "only-code", "code_verifier": f.attempt.verifier, "redirect_uri": callback],
+            ["grant_type": "refresh_token", "client_id": f.config.clientID, "refresh_token": "portal-refresh", "resource": selected.resource]
+        ])
+        let store = AccountTestStorage(pair.portal)
+        store.refreshOnly = true
+        let first = f.provider(store)
+        try await first.install(pair)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "station-refresh")
+        let resumed = f.provider(store)
+        let portalJWT = try f.jwt()
+        let stationJWT = try f.jwt(["aud": selected.resource, "scope": "astation.remote"])
+        try await f.http.expectRefresh("station-refresh", resource: f.config.resource,
+            response: ["token_type": "Bearer", "access_token": portalJWT, "refresh_token": "rotation-3"])
+        try await f.http.expectRefresh("rotation-3", resource: selected.resource,
+            response: ["token_type": "Bearer", "access_token": stationJWT, "refresh_token": "rotation-4"])
+        let gate = AccountHTTPGate()
+        await f.http.blockTokens(gate)
+        let portalRequest = Task { try await resumed.validToken() }
+        try await waitUntil { await f.http.count("/token") == 3 }
+        let stationRequest = Task { try await resumed.validToken(for: selected) }
+        await gate.release()
+        let portalToken = try await portalRequest.value
+        let stationToken = try await stationRequest.value
+        XCTAssertEqual(portalToken, portalJWT)
+        XCTAssertEqual(stationToken, stationJWT)
+        let cachedPortal = try await resumed.validToken(), cachedStation = try await resumed.validToken(for: selected)
+        XCTAssertEqual(cachedPortal, portalJWT)
+        XCTAssertEqual(cachedStation, stationJWT)
+        let forms = await f.http.forms()
+        XCTAssertEqual(forms.count, 4)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "rotation-4")
+        XCTAssertEqual(try store.read()?.station, selected)
+        XCTAssertEqual(try store.read()?.session.accessToken, "")
+    }
+
+    func testInitialStationGrantRetriesAnExplicitRefusalWithoutSpendingTheCodeAgain() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        try await groupedResponse(f, selected)
+        await f.http.temporarilyRefuse("portal-refresh")
+        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
+        XCTAssertEqual(pair.portal.refreshToken, pair.station.refreshToken)
+        let forms = await f.http.forms()
+        XCTAssertEqual(forms.map { $0["grant_type"] }, ["authorization_code", "refresh_token", "refresh_token"])
+        XCTAssertEqual(forms[1], forms[2])
     }
 
     func testGroupedAuthorizationRejectsAliasedOrUnboundResourcesBeforeDiscovery() async throws {
@@ -218,18 +263,18 @@ final class AccountOIDCTests: XCTestCase {
         XCTAssertEqual(discoveries, 0)
     }
 
-    func testIncompleteOrOverbroadAccountApprovalFailsAfterOneRedemption() async throws {
+    func testIncompleteOrOverbroadAccountApprovalRefusesTheAttempt() async throws {
         let f = try portalFixture(), selected = try station(f)
         try await f.prepare()
-        // The old Portal-only response has no Station grant.
-        func refused(_ expected: AccountLoginError) async {
+        // The issuer repeats its Portal-only response for the Station refresh.
+        func refused(_ expected: AccountLoginError, requests: Int = 2) async {
             let before = await f.http.count("/token")
             do {
                 _ = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
                 XCTFail("Accepted invalid resource grants")
             } catch { XCTAssertEqual(error as? AccountLoginError, expected) }
             let after = await f.http.count("/token")
-            XCTAssertEqual(after, before + 1)
+            XCTAssertEqual(after, before + requests)
         }
         await refused(.invalidResponse)
         for wrong: [String: Any] in [["aud": "https://station.example"], ["aud": [selected.resource, f.config.resource]],
@@ -241,10 +286,10 @@ final class AccountOIDCTests: XCTestCase {
         for wrong: [String: Any] in [["aud": selected.resource], ["scope": "agora:projects"],
                                      ["scope": "agora:projects agora:certificates astation.remote"]] {
             try await groupedResponse(f, selected, portalClaims: wrong)
-            await refused(.rejected)
+            await refused(.rejected, requests: 1)
         }
         try await groupedResponse(f, selected, stationRefresh: "portal-refresh")
-        await refused(.rejected)
+        await refused(.invalidResponse)
     }
 
     func testMobileRedirectsAreExactAndCannotChangeTheMacCallback() async throws {

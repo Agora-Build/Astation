@@ -7,69 +7,45 @@ import NIO
 import NIOHTTP1
 import Security
 
-struct AccountGrantCommit: Codable, Equatable, Sendable {
-    let pair: String
-    let id: UUID
-
-    init(_ grants: AccountSignInGrants) {
-        let portal = grants.portal.configuration
-        let origins = [portal.issuer, portal.clientID, portal.resource, grants.station.configuration.resource]
-        pair = SHA256.hash(data: Data(origins.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
-        id = UUID()
-    }
-
-    var marker: AccountKeychainDataStorage {
-        AccountKeychainDataStorage(service: "build.agora.astation.account-grant-commit", account: pair)
-    }
-}
-
-protocol AccountGrantStorage: AccountSessionStorage {
-    func stage(_ record: AccountSessionRecord, for approval: AccountGrantCommit) throws
-    func commit(_ approval: AccountGrantCommit) throws
-}
-
-struct AccountKeychainStorage: AccountGrantStorage {
-    private struct Staged: Codable {
-        let record: AccountSessionRecord
-        let approval: AccountGrantCommit
-    }
-    private let bytes: AccountDataStorage & Sendable
-    private let markerStorage: @Sendable (AccountGrantCommit) -> AccountDataStorage & Sendable
+struct AccountKeychainStorage: AccountSessionStorage {
+    private let bytes: AccountKeychainDataStorage
+    private let lockURL: URL
     init(service: String = "build.agora.astation.oidc-account-v1") {
         bytes = AccountKeychainDataStorage(service: service, account: "account-session")
-        markerStorage = { $0.marker }
+        let key = SHA256.hash(data: Data(service.utf8)).map { String(format: "%02x", $0) }.joined()
+        lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("astation-account-" + key + ".lock")
     }
-    init(bytes: AccountDataStorage & Sendable,
-         markerStorage: @escaping @Sendable (AccountGrantCommit) -> AccountDataStorage & Sendable) {
-        self.bytes = bytes
-        self.markerStorage = markerStorage
+
+    // The two consumers use one actor in the app. Fence simultaneous Keychain users in another process too.
+    private func locked<T>(_ operation: () throws -> T) throws -> T {
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw AccountLoginError.storage }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw AccountLoginError.storage }
+        return try operation()
     }
-    func read() throws -> AccountSessionRecord? {
+
+    func read() throws -> AccountSessionRecord? { try locked { try readRecord() } }
+
+    private func readRecord() throws -> AccountSessionRecord? {
         guard let data = try bytes.read() else { return nil }
-        if let staged = try? PropertyListDecoder().decode(Staged.self, from: data) {
-            guard try markerStorage(staged.approval).read() == Data(staged.approval.id.uuidString.utf8) else { return nil }
-            return staged.record
-        }
         guard let record = try? PropertyListDecoder().decode(AccountSessionRecord.self, from: data) else { throw AccountLoginError.storage }
-        let stored = Self.refreshOnly(record)
-        if record.session != stored.session { try write(stored) }
+        let stored = record.removingAccessToken()
+        if record.session != stored.session { try writeRecord(stored) }
         return stored
     }
-    func write(_ record: AccountSessionRecord?) throws {
-        try bytes.write(record.map { try PropertyListEncoder().encode(Self.refreshOnly($0)) })
+
+    private func writeRecord(_ record: AccountSessionRecord?) throws {
+        try bytes.write(record.map { try PropertyListEncoder().encode($0.removingAccessToken()) })
     }
 
-    func stage(_ record: AccountSessionRecord, for approval: AccountGrantCommit) throws {
-        try bytes.write(PropertyListEncoder().encode(Staged(record: Self.refreshOnly(record), approval: approval)))
-    }
+    func write(_ record: AccountSessionRecord?) throws { try locked { try writeRecord(record) } }
 
-    func commit(_ approval: AccountGrantCommit) throws {
-        try markerStorage(approval).write(Data(approval.id.uuidString.utf8))
-    }
-
-    private static func refreshOnly(_ record: AccountSessionRecord) -> AccountSessionRecord {
-        return AccountSessionRecord(session: record.session.removingAccessToken(),
-            refreshPending: record.refreshPending)
+    func replace(_ previous: AccountSessionRecord, with next: AccountSessionRecord?) throws {
+        try locked {
+            guard let saved = try readRecord(), saved.matchesCredential(previous) else { throw AccountLoginError.changed }
+            try writeRecord(next)
+        }
     }
 }
 
@@ -124,7 +100,7 @@ final class AstationAccountAuth: Sendable {
     let configuration: AccountOIDCConfiguration?
     private let client: AccountOIDCClient?
     private let provider: AccountTokenProvider?
-    private let grantStorage: AccountGrantStorage?
+    private let portalProvider: AccountTokenProvider?
     private let authorize: Authorize
     private let authorizeAccount: AuthorizeAccount
 
@@ -133,7 +109,7 @@ final class AstationAccountAuth: Sendable {
          defaults: UserDefaults = .standard) {
         authorize = { client, mode in try await Self.authorizeInBrowser(client: client, mode: mode) }
         authorizeAccount = Self.authorizeAccountInBrowser
-        grantStorage = storage as? AccountGrantStorage
+        portalProvider = nil
         func value(_ env: String, _ key: String) -> String? { environment[env] ?? defaults.string(forKey: key) ?? info[key] as? String }
         let settings = try? AccountServiceSettings.load(defaults: defaults, environment: environment, info: info)
         if let clientID = settings?.clientID,
@@ -156,40 +132,54 @@ final class AstationAccountAuth: Sendable {
         self.configuration = configuration
         self.authorize = authorize
         self.authorizeAccount = authorizeAccount
-        grantStorage = storage as? AccountGrantStorage
+        portalProvider = nil
         let oidc = AccountOIDCClient(configuration: configuration, http: http)
         client = oidc
         provider = AccountTokenProvider(configuration: configuration, client: oidc, storage: storage)
     }
 
+    init(station: AstationAccountAuth, sharingGrantWith portal: AstationAccountAuth?) {
+        configuration = station.configuration
+        client = station.client
+        provider = station.provider
+        authorize = station.authorize
+        authorizeAccount = station.authorizeAccount
+        portalProvider = portal?.provider
+    }
+
+    func sharesGrant(with portal: AstationAccountAuth?) -> Bool { portalProvider === portal?.provider }
+
+    private func tokenProvider() async throws -> AccountTokenProvider {
+        guard let provider, let configuration else { throw AccountLoginError.configuration }
+        // An independently authorized Station (e.g. a fresh offline merge proof) owns its own grant.
+        if let portalProvider, try await provider.current() == nil,
+           try await portalProvider.current(for: configuration) != nil { return portalProvider }
+        return provider
+    }
+
     func accessToken() async throws -> String {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.validToken()
+        try await tokenProvider().validToken(for: configuration)
     }
 
     func performAuthorized<Value: Sendable>(
         _ operation: @Sendable (String) async throws -> Value,
         unauthorized: @Sendable (Error) -> Bool
     ) async throws -> Value {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.performAuthorized(operation, unauthorized: unauthorized)
+        try await tokenProvider().performAuthorized(operation, unauthorized: unauthorized, for: configuration)
     }
 
     func clearSession() async throws { try await provider?.signOut() }
 
     func accessToken(relayURL: String) async throws -> String {
-        guard let configuration, let provider else { throw AccountLoginError.configuration }
-        guard configuration.permitsRelay(relayURL) else { throw AccountLoginError.configuration }
-        return try await provider.validToken()
+        guard let configuration, configuration.permitsRelay(relayURL) else { throw AccountLoginError.configuration }
+        return try await accessToken()
     }
+
     func current() async throws -> AccountSessionRecord? {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.current()
+        try await tokenProvider().current(for: configuration)
     }
-    func signOut() async throws {
-        guard let provider else { throw AccountLoginError.configuration }
-        try await provider.signOut()
-    }
+
+    func signOut() async throws { try await tokenProvider().signOut() }
 
     @MainActor func signIn(fresh: Bool = false) async throws {
         guard let client, let provider else { throw AccountLoginError.configuration }
@@ -205,14 +195,9 @@ final class AstationAccountAuth: Sendable {
         return try await authorizeAccount(client, stationConfiguration, mode)
     }
 
-    func stage(_ session: AccountLoginSession, for approval: AccountGrantCommit) async throws {
-        guard let provider, let grantStorage else { throw AccountLoginError.configuration }
-        try await provider.install(session) { try grantStorage.stage($0, for: approval) }
-    }
-
-    func commit(_ approval: AccountGrantCommit) throws {
-        guard let grantStorage else { throw AccountLoginError.configuration }
-        try grantStorage.commit(approval)
+    func install(_ grants: AccountSignInGrants) async throws {
+        guard let provider else { throw AccountLoginError.configuration }
+        try await provider.install(grants)
     }
 
     @MainActor static func authorizeInBrowser(client: AccountOIDCClient, mode: AccountAuthorizationMode) async throws -> AccountLoginSession {

@@ -52,9 +52,9 @@ person can continue or cancel.
 
 ### Native request and issuer contract
 
-The Mac implements the following contract for Auth/Portal review. Auth owns
+Auth and Astation agreed on one RFC 8707 grant covering both resources. Auth owns
 the live confirmation page and code issuance. The Portal and Station each
-consume their existing single-audience bearer tokens.
+consume their existing single-audience bearer tokens. [Issuer contract](https://github.com/Agora-Build/Auth/issues/27#issuecomment-7454008562)
 
 1. **Authorize.** The Mac sends one code-flow request to the discovered
    authorization endpoint. It includes the registered native client and
@@ -72,34 +72,22 @@ consume their existing single-audience bearer tokens.
    outstanding code, client, redirect, nonce and PKCE challenge. Denying
    either resource cancels the attempt. A prior browser session cannot grant
    the second resource. Console linking is a separate Portal action.
-3. **Redeem once.** The Mac posts `grant_type=authorization_code`, the code,
-   client ID, redirect URI, verifier and the Portal `resource` to the token
-   endpoint. Auth consumes the code once and issues the two grants together.
-   The additional `station_grant` response member is an Astation-specific
-   extension proposed to Auth. The two-resource request follows RFC 8707.
-
-   ```json
-   {
-     "token_type": "Bearer",
-     "id_token": "<signed ID token with the request nonce>",
-     "access_token": "<Portal access token>",
-     "refresh_token": "<Portal refresh token>",
-     "station_grant": {
-       "token_type": "Bearer",
-       "access_token": "<selected Station access token>",
-       "refresh_token": "<selected Station refresh token>"
-     }
-   }
-   ```
-
-4. **Use and renew.** Verify the ID token and both signed access tokens.
-   Both access tokens carry the same issuer, client and subject, with a
-   single exact audience each. Portal API scopes are `agora:projects` and
-   `agora:certificates`. Station API scope is `astation.remote`. Each
-   resource has its own rotating refresh-token family. A refresh uses the
-   existing single-resource request and can only renew its original grant.
-   The Mac stages both refresh credentials in the device Keychain and makes
-   them readable with one commit for the current account and Station.
+3. **Redeem once for the Portal.** Post the code, client ID, redirect URI,
+   PKCE verifier and the Portal `resource` to the token endpoint. Auth returns
+   a nonce-bound ID token, a Portal access token and the initial refresh token.
+4. **Request the Station token.** Post `grant_type=refresh_token`, the same
+   client ID, the initial refresh token and the exact selected Station
+   `resource` to the same endpoint. Auth returns a Station access token and
+   the next refresh token. Validate the subject, issuer, client, single
+   audience, lifetime and API scopes of each signed token. The Portal receives
+   `agora:projects agora:certificates`; the Station receives `astation.remote`.
+   After both tokens validate, one Keychain write stores the approved resources
+   and latest refresh credential. Access tokens are cached in memory by resource.
+   Serialize subsequent rotations across both audiences. Persist a pending
+   marker before sending the current refresh credential and replace it on success.
+   An explicit temporary refusal of the initial Station request can be retried
+   once with the same credential.
+   Restart or uncertain delivery requires sign-in if that marker is still present.
 5. **Cancel or fail.** An ordinary cancellation preserves a valid login.
    If Auth signed out the old identity during Switch Account, return the
    existing post-switch cancellation signal. A cancelled-after-switch or
@@ -109,13 +97,13 @@ consume their existing single-audience bearer tokens.
 
 ### Joint dev acceptance
 
-Auth/Portal reviews the wire extension, the project and certificate wording,
-and the binding of custom Stations to the native registration. Deploy issuer
+Auth/Portal confirmed the resource and scope contract, disclosure text and
+registration requirement for custom Stations. Deploy issuer
 support before distributing the replacement Mac app. Verify fresh Sign in and
 Switch Account with linked and unlinked users. Count one resource confirmation
 after authentication or account selection. Check built-in and registered custom
 origins, cancellation before and after switching, refusal of an unregistered
-Station, code replay, independent refresh and access to each intended API.
+Station, code replay, interleaved resource refreshes and access to each intended API.
 The HTML file is a review prototype. Live approval belongs on the Auth origin.
 
 ## Separate accounts and service connections
@@ -126,8 +114,8 @@ uses the shared local Atem library, with previously loaded project credentials
 stored in the device-only Keychain for offline use. The cache is isolated by
 account and environment and cleared on sign-out; it conveys no relay or device
 authority. Upstream Agora tokens remain on the portal.
-Relay account/recovery requests use a separate resource grant for the same
-issuer and subject. Previously consented legacy service credentials remain
+Relay account/recovery requests use the Station-audience access token from the same
+grant and subject. Previously consented legacy service credentials remain
 isolated for existing Atem consumers; neither account token substitutes for
 those credentials. No direct Agora login remains in the native UI.
 
@@ -182,7 +170,7 @@ service credentials. A token-free, explicitly versioned bootstrap may supply
 the native routing identity; it must not grant device membership or supply
 trusted account identity. The existing authenticated identity connection,
 safety-code comparison, owner authentication and signed membership ceremony
-remain required. Portal and Station access/refresh tokens must never be
+remain required. Access tokens and the shared refresh credential must never be
 substituted into legacy `credentialSync`, and empty or fabricated credentials
 must not be used to make the old receiver proceed.
 

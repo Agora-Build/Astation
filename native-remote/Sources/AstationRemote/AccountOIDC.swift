@@ -139,6 +139,11 @@ public struct AccountLoginSession: Codable, Equatable, Sendable {
     public let expiresAt: Date
     public let authenticatedAt: Int64?
 
+    func withRefreshToken(_ token: String) -> Self {
+        Self(configuration: configuration, subject: subject, accessToken: accessToken, refreshToken: token,
+             expiresAt: expiresAt, authenticatedAt: authenticatedAt)
+    }
+
     public func removingAccessToken() -> Self {
         Self(configuration: configuration, subject: subject, accessToken: "", refreshToken: refreshToken,
             expiresAt: .distantPast, authenticatedAt: nil)
@@ -154,7 +159,8 @@ public struct AccountSignInGrants: Sendable {
         guard portal.subject == station.subject, portal.refreshToken != station.refreshToken else {
             throw AccountLoginError.rejected
         }
-        self.portal = portal
+        // Minting the Station token spent the refresh credential in the code response.
+        self.portal = portal.withRefreshToken(station.refreshToken)
         self.station = station
     }
 }
@@ -293,13 +299,19 @@ public actor AccountOIDCClient {
         return url
     }
 
-    private func token(_ fields: [String: String]) async throws -> [String: Any] {
+    private func token(_ fields: [String: String], retryTemporaryRefusal: Bool = false) async throws -> [String: Any] {
         let metadata = try await discovery()
         var request = URLRequest(url: try endpoint(metadata.token_endpoint)); request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var form = URLComponents(); form.queryItems = fields.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
-        let (data, status) = try await http.send(request)
+        var (data, status) = try await http.send(request)
+        // An explicit temporary refusal left the request unfulfilled. A lost reply is ambiguous.
+        if retryTemporaryRefusal, [400, 503].contains(status),
+           (try? object(data)["error"] as? String) == "temporarily_unavailable" {
+            try Task.checkCancellation()
+            (data, status) = try await http.send(request)
+        }
         guard status == 200 else {
             if status == 400, (try? object(data)["error"] as? String) == "invalid_grant" {
                 throw AccountLoginError.signInRequired
@@ -331,17 +343,21 @@ public actor AccountOIDCClient {
     public func exchangeAccountGrants(code: String, attempt: AccountLoginAttempt, redirectURI: String,
                                       station: AccountOIDCConfiguration) async throws -> AccountSignInGrants {
         try configuration.validateStationGrant(station)
-        let (result, _, subject) = try await redeem(code: code, attempt: attempt, redirectURI: redirectURI)
-        guard let second = result["station_grant"] as? [String: Any] else { throw AccountLoginError.invalidResponse }
-        let primary = try await session(result, for: configuration, expectedSubject: subject, oldRefresh: nil)
-        let relay = try await session(second, for: station, expectedSubject: subject, oldRefresh: nil)
-        return try AccountSignInGrants(portal: primary, station: relay)
+        let portal = try await exchange(code: code, attempt: attempt, redirectURI: redirectURI)
+        let relay = try await refresh(portal, for: station, retryTemporaryRefusal: true)
+        return try AccountSignInGrants(portal: portal, station: relay)
     }
 
     public func refresh(_ old: AccountLoginSession) async throws -> AccountLoginSession {
         guard old.configuration == configuration else { throw AccountLoginError.changed }
+        return try await refresh(old, for: configuration)
+    }
+
+    fileprivate func refresh(_ old: AccountLoginSession, for resource: AccountOIDCConfiguration,
+                             retryTemporaryRefusal: Bool = false) async throws -> AccountLoginSession {
+        if resource != configuration { try configuration.validateStationGrant(resource) }
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
-            "refresh_token": old.refreshToken, "resource": configuration.resource])
+            "refresh_token": old.refreshToken, "resource": resource.resource], retryTemporaryRefusal: retryTemporaryRefusal)
         if let idToken = result["id_token"] as? String {
             let id = try await claims(idToken, type: "JWT", audience: configuration.clientID)
             guard id["sub"] as? String == old.subject else { throw AccountLoginError.changed }
@@ -349,7 +365,7 @@ public actor AccountOIDCClient {
                 guard integer(id["auth_time"]) == authenticatedAt else { throw AccountLoginError.rejected }
             }
         }
-        let next = try await session(result, for: configuration, expectedSubject: old.subject, oldRefresh: old.refreshToken)
+        let next = try await session(result, for: resource, expectedSubject: old.subject, oldRefresh: old.refreshToken)
         if let authenticatedAt = old.authenticatedAt {
             guard next.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
         }
@@ -442,11 +458,36 @@ public actor AccountOIDCClient {
 public struct AccountSessionRecord: Codable, Sendable {
     public let session: AccountLoginSession
     public var refreshPending: Bool
-    public init(session: AccountLoginSession, refreshPending: Bool = false) { self.session = session; self.refreshPending = refreshPending }
+    public let station: AccountOIDCConfiguration?
+    public init(session: AccountLoginSession, refreshPending: Bool = false, station: AccountOIDCConfiguration? = nil) {
+        self.session = session
+        self.refreshPending = refreshPending
+        self.station = station
+    }
+
+    public func removingAccessToken() -> Self {
+        Self(session: session.removingAccessToken(), refreshPending: refreshPending, station: station)
+    }
 }
+
 public protocol AccountSessionStorage: Sendable {
     func read() throws -> AccountSessionRecord?
     func write(_ record: AccountSessionRecord?) throws
+    func replace(_ previous: AccountSessionRecord, with next: AccountSessionRecord?) throws
+}
+
+public extension AccountSessionStorage {
+    func replace(_ previous: AccountSessionRecord, with next: AccountSessionRecord?) throws {
+        guard let saved = try read(), saved.matchesCredential(previous) else { throw AccountLoginError.changed }
+        try write(next)
+    }
+}
+
+public extension AccountSessionRecord {
+    func matchesCredential(_ other: Self) -> Bool {
+        session.configuration == other.session.configuration && session.subject == other.session.subject &&
+            session.refreshToken == other.session.refreshToken && station == other.station && refreshPending == other.refreshPending
+    }
 }
 
 /// Persist the one-use refresh intent before network I/O. A lost reply never
@@ -458,65 +499,78 @@ public actor AccountTokenProvider {
     private let now: @Sendable () -> Date
     private var generation = UUID()
     private var login: UUID?
-    private var refresh: Task<String, Error>?
+    private var refresh: (resource: AccountOIDCConfiguration, task: Task<String, Error>)?
     private var uncertain = false
     private var liveSession: AccountLoginSession?
 
     public init(configuration: AccountOIDCConfiguration, client: AccountOIDCClient, storage: AccountSessionStorage, now: @escaping @Sendable () -> Date = { Date() }) {
         self.configuration = configuration; self.client = client; self.storage = storage; self.now = now
     }
-    public func current() throws -> AccountSessionRecord? {
-        let record = try storage.read()
-        guard record == nil || record?.session.configuration == configuration else { throw AccountLoginError.changed }
-        if let record, !record.refreshPending, let liveSession,
-           liveSession.subject == record.session.subject, liveSession.refreshToken == record.session.refreshToken {
-            return AccountSessionRecord(session: liveSession)
+    private var liveStation: AccountLoginSession?
+
+    public func current(for resource: AccountOIDCConfiguration? = nil) throws -> AccountSessionRecord? {
+        guard let record = try storage.read() else { return nil }
+        guard record.session.configuration == configuration else { throw AccountLoginError.changed }
+        let target = resource ?? configuration
+        let primary = target == configuration
+        guard primary || record.station == target else { return nil }
+        if !record.refreshPending, let cached = primary ? liveSession : liveStation,
+           cached.configuration == target, cached.subject == record.session.subject, cached.refreshToken == record.session.refreshToken {
+            return AccountSessionRecord(session: cached, station: record.station)
         }
-        return record
+        if primary { return record }
+        let session = AccountLoginSession(configuration: target, subject: record.session.subject, accessToken: "",
+            refreshToken: record.session.refreshToken, expiresAt: .distantPast, authenticatedAt: nil)
+        return AccountSessionRecord(session: session, refreshPending: record.refreshPending, station: record.station)
     }
+
     public func beginLogin() throws -> UUID {
         guard login == nil else { throw AccountLoginError.busy }
-        generation = UUID(); refresh?.cancel(); refresh = nil; login = generation; liveSession = nil
+        generation = UUID(); refresh?.task.cancel(); refresh = nil; login = generation
+        liveSession = nil; liveStation = nil
         return generation
     }
-    public func finishLogin(_ session: AccountLoginSession, attempt: UUID,
-                            persist: (@Sendable (AccountSessionRecord) throws -> Void)? = nil) throws {
+
+    public func finishLogin(_ session: AccountLoginSession, attempt: UUID) throws {
+        try saveLogin(session, station: nil, attempt: attempt)
+    }
+
+    private func saveLogin(_ session: AccountLoginSession, station: AccountLoginSession?, attempt: UUID) throws {
         guard generation == attempt, login == attempt, session.configuration == configuration else { throw AccountLoginError.changed }
-        do {
-            let record = AccountSessionRecord(session: session)
-            if let persist { try persist(record) } else { try storage.write(record) }
-        }
+        do { try storage.write(AccountSessionRecord(session: session, station: station?.configuration)) }
         catch { uncertain = true; login = nil; throw AccountLoginError.storage }
-        liveSession = session; uncertain = false; login = nil
+        liveSession = session; liveStation = station; uncertain = false; login = nil
     }
-    public func install(_ session: AccountLoginSession, persist: (@Sendable (AccountSessionRecord) throws -> Void)? = nil) throws {
-        try finishLogin(session, attempt: beginLogin(), persist: persist)
+
+    public func install(_ grants: AccountSignInGrants) throws {
+        try saveLogin(grants.portal, station: grants.station, attempt: beginLogin())
     }
+
     public func cancelLogin(_ attempt: UUID) { if login == attempt { login = nil } }
     public func signOut() throws {
-        generation = UUID(); login = nil; refresh?.cancel(); refresh = nil; liveSession = nil
+        generation = UUID(); login = nil; refresh?.task.cancel(); refresh = nil; liveSession = nil; liveStation = nil
         do { try storage.write(nil); uncertain = false }
         catch { uncertain = true; throw AccountLoginError.storage }
     }
-    public func validToken() async throws -> String {
-        try await validToken(rejectedToken: nil)
+    public func validToken(for resource: AccountOIDCConfiguration? = nil) async throws -> String {
+        try await validToken(for: resource ?? configuration, rejectedToken: nil)
     }
 
     /// Explicit renewal shares the same rotation and crash-safety gates as API retries.
     public func renewToken() async throws -> String {
         let token = try current()?.session.accessToken
-        return try await validToken(rejectedToken: token)
+        return try await validToken(for: configuration, rejectedToken: token)
     }
 
     /// Retry a rejected access token once, sharing rotation with concurrent callers.
     /// A sign-out or new login fences both the retry and its eventual response.
     public func performAuthorized<Value: Sendable>(
         _ operation: @Sendable (String) async throws -> Value,
-        unauthorized: @Sendable (Error) -> Bool
+        unauthorized: @Sendable (Error) -> Bool, for resource: AccountOIDCConfiguration? = nil
     ) async throws -> Value {
         try Task.checkCancellation()
         let epoch = generation
-        let token = try await validToken()
+        let token = try await validToken(for: resource)
         try Task.checkCancellation()
         guard generation == epoch else { throw AccountLoginError.changed }
         do {
@@ -529,7 +583,7 @@ public actor AccountTokenProvider {
             guard generation == epoch else { throw AccountLoginError.changed }
             guard unauthorized(error) else { throw error }
         }
-        let replacement = try await validToken(rejectedToken: token)
+        let replacement = try await validToken(for: resource ?? configuration, rejectedToken: token)
         try Task.checkCancellation()
         guard generation == epoch else { throw AccountLoginError.changed }
         let value = try await operation(replacement)
@@ -538,48 +592,59 @@ public actor AccountTokenProvider {
         return value
     }
 
-    private func validToken(rejectedToken: String?) async throws -> String {
+    private func validToken(for resource: AccountOIDCConfiguration, rejectedToken: String?) async throws -> String {
+        let epoch = generation
+        while let refresh {
+            let value = try await refresh.task.value
+            guard generation == epoch else { throw AccountLoginError.changed }
+            if refresh.resource == resource { return value }
+            // A rotation for the other audience has persisted its replacement. Read it before the next request.
+        }
         guard !uncertain else { throw AccountLoginError.storage }
         guard login == nil else { throw AccountLoginError.busy }
-        if let refresh {
-            let epoch = generation
-            let token = try await refresh.value
-            guard generation == epoch else { throw AccountLoginError.changed }
-            return token
-        }
-        guard let record = try current(), !record.refreshPending else { throw AccountLoginError.signInRequired }
+        guard let record = try current(for: resource), !record.refreshPending else { throw AccountLoginError.signInRequired }
         if !record.session.accessToken.isEmpty, record.session.accessToken != rejectedToken,
            record.session.expiresAt.timeIntervalSince(now()) > 60 { return record.session.accessToken }
-        let epoch = generation
-        let task = Task { try await self.rotate(record.session, epoch: epoch) }
-        refresh = task
-        defer { if generation == epoch { refresh = nil } }
+        let task = Task {
+            defer { if generation == epoch { refresh = nil } }
+            return try await rotate(record.session, epoch: epoch)
+        }
+        refresh = (resource, task)
         let token = try await task.value
         guard generation == epoch else { throw AccountLoginError.changed }
         return token
     }
+
     private func rotate(_ session: AccountLoginSession, epoch: UUID) async throws -> String {
-        guard generation == epoch else { throw AccountLoginError.changed }
-        do { try storage.write(AccountSessionRecord(session: session, refreshPending: true)) }
+        guard generation == epoch, let previous = try current(), !previous.refreshPending,
+              previous.session.refreshToken == session.refreshToken else { throw AccountLoginError.changed }
+        var pending = previous
+        pending.refreshPending = true
+        do { try storage.replace(previous, with: pending) }
+        catch AccountLoginError.changed { throw AccountLoginError.changed }
         catch { uncertain = true; throw AccountLoginError.storage }
+
         let next: AccountLoginSession
-        do { next = try await client.refresh(session) }
+        do { next = try await client.refresh(session, for: session.configuration) }
         catch AccountLoginError.signInRequired {
             guard generation == epoch else { throw AccountLoginError.changed }
-            liveSession = nil
-            do { try storage.write(nil) }
-            catch { uncertain = true; throw AccountLoginError.storage }
+            liveSession = nil; liveStation = nil
+            try storage.replace(pending, with: nil)
             throw AccountLoginError.signInRequired
         }
         guard generation == epoch, login == nil else { throw AccountLoginError.changed }
-        do { try storage.write(AccountSessionRecord(session: next)) }
+        let primary = next.configuration == configuration ? next : previous.session.withRefreshToken(next.refreshToken)
+        do { try storage.replace(pending, with: AccountSessionRecord(session: primary, station: previous.station)) }
+        catch AccountLoginError.changed { throw AccountLoginError.changed }
         catch {
-            liveSession = nil; uncertain = true
-            // If deletion also fails, the durable pending marker still prevents reuse.
-            try? storage.write(nil)
+            liveSession = nil; liveStation = nil; uncertain = true
+            try? storage.replace(pending, with: nil)
             throw AccountLoginError.storage
         }
-        liveSession = next
+        liveSession = primary
+        if next.configuration != configuration { liveStation = next }
+        else if liveStation?.refreshToken == session.refreshToken { liveStation = liveStation?.withRefreshToken(next.refreshToken) }
+        else { liveStation = nil }
         return next.accessToken
     }
 }

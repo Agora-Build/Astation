@@ -112,7 +112,7 @@ class AstationHubManager: ObservableObject {
         guard let settings = portalSettings else { throw AccountLoginError.configuration }
         let configuration = try AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
             resource: origin, requiredScope: "astation.remote")
-        if accountAuth.configuration == configuration { return }
+        if accountAuth.configuration == configuration, accountAuth.sharesGrant(with: portalAuth) { return }
         let reconnect = identityRelayActive
         pauseIdentityRelay()
         accountGeneration = UUID(); accountRecovery = nil
@@ -130,14 +130,14 @@ class AstationHubManager: ObservableObject {
         let expected = try AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
             resource: origin, requiredScope: "astation.remote")
         if let current = accountAuth.configuration, current.issuer == settings.issuer,
-           current.clientID == settings.clientID {
+           current.clientID == settings.clientID, accountAuth.sharesGrant(with: portalAuth) {
             stationAuthorizations[current.resource] = accountAuth
         }
         if let existing = stationAuthorizations[origin], existing.configuration == expected { return existing }
         guard stationAuthorizations.count < 64 || stationAuthorizations[origin] != nil else {
             throw AccountLoginError.configuration
         }
-        let created = try makeStationAccountAuth(settings, origin)
+        let created = try AstationAccountAuth(station: makeStationAccountAuth(settings, origin), sharingGrantWith: portalAuth)
         stationAuthorizations[origin] = created
         return created
     }
@@ -899,10 +899,12 @@ class AstationHubManager: ObservableObject {
         self.configuredStationOrigin = station
         let makeStationAccountAuth = makeStationAccountAuth ?? { try Self.stationAccountAuth(settings: $0, origin: $1) }
         self.makeStationAccountAuth = makeStationAccountAuth
-        self.accountAuth = stationAuth ?? portalSettings.flatMap { try? makeStationAccountAuth($0, station) }
-            ?? AstationAccountAuth(defaults: accountDefaults)
         self.portalSettings = portalSettings
-        self.portalAuth = portalAuth ?? Self.makePortalAuth(settings: portalSettings)
+        let primary = portalAuth ?? Self.makePortalAuth(settings: portalSettings)
+        self.portalAuth = primary
+        let selected = stationAuth ?? portalSettings.flatMap { try? makeStationAccountAuth($0, station) }
+            ?? AstationAccountAuth(defaults: accountDefaults)
+        self.accountAuth = AstationAccountAuth(station: selected, sharingGrantWith: primary)
         self.portalAPI = portalAPI
         self.projectCache = projectCache ?? portalSettings.map(PortalProjectCache.init(settings:))
         self.deviceSessionStore = deviceSessionStore
@@ -1158,14 +1160,11 @@ class AstationHubManager: ObservableObject {
                                                  station: AstationAccountAuth, checkContext: () throws -> Void) async throws {
         guard portal.configuration == grants.portal.configuration, station.configuration == grants.station.configuration
         else { throw AccountLoginError.changed }
-        let approval = AccountGrantCommit(grants)
         try checkContext()
-        try await station.stage(grants.station, for: approval)
+        // Retire any separately authorized Station grant. The Portal item owns the new family.
+        try await station.clearSession()
         try checkContext()
-        try await portal.stage(grants.portal, for: approval)
-        try checkContext()
-        // Both Keychain items become readable at this single write, including after a restart.
-        try portal.commit(approval)
+        try await portal.install(grants)
     }
 
     @MainActor private func authorizeAccount(_ mode: AccountAuthorizationMode) async throws {

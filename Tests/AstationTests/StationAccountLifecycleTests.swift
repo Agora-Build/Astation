@@ -4,38 +4,22 @@ import CryptoKit
 import XCTest
 @testable import Menubar
 
-private final class StationTestCommits: @unchecked Sendable {
-    private let lock = NSLock()
-    private var commits: [String: UUID] = [:]
-    func contains(_ commit: AccountGrantCommit) -> Bool { lock.withLock { commits[commit.pair] == commit.id } }
-    func save(_ commit: AccountGrantCommit) { lock.withLock { commits[commit.pair] = commit.id } }
-}
-
-private final class StationTestSession: AccountGrantStorage, @unchecked Sendable {
+private final class StationTestSession: AccountSessionStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var record: AccountSessionRecord?
-    private let commits: StationTestCommits
-    private var pending: AccountGrantCommit?
-    var refuseStage = false
-    init(configuration: AccountOIDCConfiguration, token: String, subject: String = "test-owner",
-         commits: StationTestCommits = StationTestCommits()) {
-        self.commits = commits
+    var refuseGrant = false
+    init(configuration: AccountOIDCConfiguration, token: String, subject: String = "test-owner") {
         record = AccountSessionRecord(session: AccountLoginSession(configuration: configuration,
             subject: subject, accessToken: token, refreshToken: token + "-refresh",
             expiresAt: Date().addingTimeInterval(600), authenticatedAt: nil))
     }
-    func read() throws -> AccountSessionRecord? {
-        lock.withLock { pending.map(commits.contains) == false ? nil : record }
-    }
-    func stage(_ value: AccountSessionRecord, for approval: AccountGrantCommit) throws {
+    func read() throws -> AccountSessionRecord? { lock.withLock { record } }
+    func write(_ value: AccountSessionRecord?) throws {
         try lock.withLock {
-            if refuseStage { throw AccountLoginError.storage }
+            if refuseGrant, value?.station != nil { throw AccountLoginError.storage }
             record = value
-            pending = approval
         }
     }
-    func commit(_ approval: AccountGrantCommit) throws { commits.save(approval) }
-    func write(_ value: AccountSessionRecord?) throws { lock.lock(); defer { lock.unlock() }; pending = nil; record = value }
 }
 
 private final class StationTestCache: AccountDataStorage {
@@ -104,9 +88,8 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         let stationConfig = try AccountOIDCConfiguration(issuer: settings.issuer, clientID: settings.clientID,
             resource: origin, requiredScope: "astation.remote")
         let http = StationTestHTTP(tokenStatus: tokenStatus)
-        let commits = StationTestCommits()
-        portalStorage = StationTestSession(configuration: portalConfig, token: "test-portal-token", commits: commits)
-        stationStorage = StationTestSession(configuration: stationConfig, token: "test-station-token", subject: stationSubject, commits: commits)
+        portalStorage = StationTestSession(configuration: portalConfig, token: "test-portal-token")
+        stationStorage = StationTestSession(configuration: stationConfig, token: "test-station-token", subject: stationSubject)
         let portal = AstationAccountAuth(configuration: portalConfig, storage: portalStorage, http: http,
             authorize: { [weak self] _, mode in
                 guard let self else { throw CancellationError() }
@@ -214,8 +197,13 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             if mode == .selectAccount { try await fixture.hub.switchAccount() } else { try await fixture.hub.signInAccount() }
             XCTAssertEqual(fixture.modes, [mode])
             XCTAssertEqual(fixture.signIns + fixture.portalSignIns, 0)
-            XCTAssertEqual(try fixture.portalStorage.read()?.session, portal)
-            XCTAssertEqual(try fixture.stationStorage.read()?.session, station)
+            let family = try XCTUnwrap(fixture.portalStorage.read())
+            XCTAssertEqual(family.session.accessToken, portal.accessToken)
+            XCTAssertEqual(family.session.refreshToken, station.refreshToken)
+            XCTAssertEqual(family.station, station.configuration)
+            XCTAssertNil(try fixture.stationStorage.read())
+            let stationView = try await fixture.hub.accountAuth.current()
+            XCTAssertEqual(stationView?.session, station)
             XCTAssertEqual(fixture.hub.signedInAccount, "second-owner")
             XCTAssertFalse(fixture.hub.needsAccountSignIn)
         }
@@ -267,7 +255,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         let grants = try AccountSignInGrants(portal: session(fixture.portalStorage, as: "second-owner"),
                                              station: session(fixture.stationStorage, as: "second-owner"))
         fixture.authorizeBoth = { grants }
-        fixture.portalStorage.refuseStage = true
+        fixture.portalStorage.refuseGrant = true
         do { try await fixture.hub.signInAccount(); XCTFail("Accepted a partial installation") }
         catch { XCTAssertEqual(error as? AccountLoginError, .storage) }
         XCTAssertNil(try fixture.stationStorage.read())
