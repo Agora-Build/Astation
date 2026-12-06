@@ -8,6 +8,9 @@ and the [account integration design](../../designs/protocol/account-identity-int
 for trust boundaries. The permanent subject format is now
 `ab` plus a 26-character Crockford ULID; no existing identity is silently renamed.
 
+The replacement macOS sign-in screen lists Portal and selected Station access in
+one confirmation. [UI preview and Auth/Portal review plan](../../designs/protocol/account-identity-integration.md#one-confirmation-for-astation-sign-in)
+
 ## Goal
 
 Give Astation, Atem, Vox, and future agora.build products one account and a

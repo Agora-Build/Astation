@@ -1,5 +1,6 @@
 import AppKit
 import AstationRemote
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import NIO
@@ -8,23 +9,43 @@ import Security
 
 struct AccountKeychainStorage: AccountSessionStorage {
     private let bytes: AccountKeychainDataStorage
+    private let lockURL: URL
     init(service: String = "build.agora.astation.oidc-account-v1") {
         bytes = AccountKeychainDataStorage(service: service, account: "account-session")
-    }
-    func read() throws -> AccountSessionRecord? {
-        guard let data = try bytes.read() else { return nil }
-        guard let record = try? PropertyListDecoder().decode(AccountSessionRecord.self, from: data) else { throw AccountLoginError.storage }
-        let stored = Self.refreshOnly(record)
-        if record.session != stored.session { try write(stored) }
-        return stored
-    }
-    func write(_ record: AccountSessionRecord?) throws {
-        try bytes.write(record.map { try PropertyListEncoder().encode(Self.refreshOnly($0)) })
+        let key = SHA256.hash(data: Data(service.utf8)).map { String(format: "%02x", $0) }.joined()
+        lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("astation-account-" + key + ".lock")
     }
 
-    private static func refreshOnly(_ record: AccountSessionRecord) -> AccountSessionRecord {
-        return AccountSessionRecord(session: record.session.removingAccessToken(),
-            refreshPending: record.refreshPending)
+    // The two consumers use one actor in the app. Fence simultaneous Keychain users in another process too.
+    private func locked<T>(_ operation: () throws -> T) throws -> T {
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw AccountLoginError.storage }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw AccountLoginError.storage }
+        return try operation()
+    }
+
+    func read() throws -> AccountSessionRecord? { try locked { try readRecord() } }
+
+    private func readRecord() throws -> AccountSessionRecord? {
+        guard let data = try bytes.read() else { return nil }
+        guard let record = try? PropertyListDecoder().decode(AccountSessionRecord.self, from: data) else { throw AccountLoginError.storage }
+        let stored = record.removingAccessToken()
+        if record.session != stored.session { try writeRecord(stored) }
+        return stored
+    }
+
+    private func writeRecord(_ record: AccountSessionRecord?) throws {
+        try bytes.write(record.map { try PropertyListEncoder().encode($0.removingAccessToken()) })
+    }
+
+    func write(_ record: AccountSessionRecord?) throws { try locked { try writeRecord(record) } }
+
+    func replace(_ previous: AccountSessionRecord, with next: AccountSessionRecord?) throws {
+        try locked {
+            guard let saved = try readRecord(), saved.matchesCredential(previous) else { throw AccountLoginError.changed }
+            try writeRecord(next)
+        }
     }
 }
 
@@ -75,15 +96,20 @@ enum AccountSwitchError: LocalizedError {
 
 final class AstationAccountAuth: Sendable {
     typealias Authorize = @MainActor @Sendable (AccountOIDCClient, AccountAuthorizationMode) async throws -> AccountLoginSession
+    typealias AuthorizeAccount = @MainActor @Sendable (AccountOIDCClient, AccountOIDCConfiguration, AccountAuthorizationMode) async throws -> AccountSignInGrants
     let configuration: AccountOIDCConfiguration?
     private let client: AccountOIDCClient?
     private let provider: AccountTokenProvider?
+    private let portalProvider: AccountTokenProvider?
     private let authorize: Authorize
+    private let authorizeAccount: AuthorizeAccount
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment,
          info: [String: Any] = Bundle.main.infoDictionary ?? [:], storage: AccountSessionStorage = AccountKeychainStorage(),
          defaults: UserDefaults = .standard) {
         authorize = { client, mode in try await Self.authorizeInBrowser(client: client, mode: mode) }
+        authorizeAccount = Self.authorizeAccountInBrowser
+        portalProvider = nil
         func value(_ env: String, _ key: String) -> String? { environment[env] ?? defaults.string(forKey: key) ?? info[key] as? String }
         let settings = try? AccountServiceSettings.load(defaults: defaults, environment: environment, info: info)
         if let clientID = settings?.clientID,
@@ -102,42 +128,58 @@ final class AstationAccountAuth: Sendable {
          http: AccountOIDCHTTP = AccountURLSessionHTTP(),
          authorize: @escaping Authorize = { client, mode in
              try await AstationAccountAuth.authorizeInBrowser(client: client, mode: mode)
-         }) {
+         }, authorizeAccount: @escaping AuthorizeAccount = AstationAccountAuth.authorizeAccountInBrowser) {
         self.configuration = configuration
         self.authorize = authorize
+        self.authorizeAccount = authorizeAccount
+        portalProvider = nil
         let oidc = AccountOIDCClient(configuration: configuration, http: http)
         client = oidc
         provider = AccountTokenProvider(configuration: configuration, client: oidc, storage: storage)
     }
 
+    init(station: AstationAccountAuth, sharingGrantWith portal: AstationAccountAuth?) {
+        configuration = station.configuration
+        client = station.client
+        provider = station.provider
+        authorize = station.authorize
+        authorizeAccount = station.authorizeAccount
+        portalProvider = portal?.provider
+    }
+
+    func sharesGrant(with portal: AstationAccountAuth?) -> Bool { portalProvider === portal?.provider }
+
+    private func tokenProvider() async throws -> AccountTokenProvider {
+        guard let provider, let configuration else { throw AccountLoginError.configuration }
+        // An independently authorized Station (e.g. a fresh offline merge proof) owns its own grant.
+        if let portalProvider, try await provider.current() == nil,
+           try await portalProvider.current(for: configuration) != nil { return portalProvider }
+        return provider
+    }
+
     func accessToken() async throws -> String {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.validToken()
+        try await tokenProvider().validToken(for: configuration)
     }
 
     func performAuthorized<Value: Sendable>(
         _ operation: @Sendable (String) async throws -> Value,
         unauthorized: @Sendable (Error) -> Bool
     ) async throws -> Value {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.performAuthorized(operation, unauthorized: unauthorized)
+        try await tokenProvider().performAuthorized(operation, unauthorized: unauthorized, for: configuration)
     }
 
     func clearSession() async throws { try await provider?.signOut() }
 
     func accessToken(relayURL: String) async throws -> String {
-        guard let configuration, let provider else { throw AccountLoginError.configuration }
-        guard configuration.permitsRelay(relayURL) else { throw AccountLoginError.configuration }
-        return try await provider.validToken()
+        guard let configuration, configuration.permitsRelay(relayURL) else { throw AccountLoginError.configuration }
+        return try await accessToken()
     }
+
     func current() async throws -> AccountSessionRecord? {
-        guard let provider else { throw AccountLoginError.configuration }
-        return try await provider.current()
+        try await tokenProvider().current(for: configuration)
     }
-    func signOut() async throws {
-        guard let provider else { throw AccountLoginError.configuration }
-        try await provider.signOut()
-    }
+
+    func signOut() async throws { try await tokenProvider().signOut() }
 
     @MainActor func signIn(fresh: Bool = false) async throws {
         guard let client, let provider else { throw AccountLoginError.configuration }
@@ -148,27 +190,43 @@ final class AstationAccountAuth: Sendable {
         } catch { await provider.cancelLogin(generation); throw error }
     }
 
-    @MainActor func requestSession(_ mode: AccountAuthorizationMode) async throws -> AccountLoginSession {
-        guard let client else { throw AccountLoginError.configuration }
-        return try await authorize(client, mode)
+    @MainActor func requestAccountGrants(station: AstationAccountAuth, mode: AccountAuthorizationMode) async throws -> AccountSignInGrants {
+        guard let client, let stationConfiguration = station.configuration else { throw AccountLoginError.configuration }
+        return try await authorizeAccount(client, stationConfiguration, mode)
     }
 
-    func install(_ session: AccountLoginSession) async throws {
+    func install(_ grants: AccountSignInGrants) async throws {
         guard let provider else { throw AccountLoginError.configuration }
-        try await provider.install(session)
+        try await provider.install(grants)
     }
 
     @MainActor static func authorizeInBrowser(client: AccountOIDCClient, mode: AccountAuthorizationMode) async throws -> AccountLoginSession {
+        try await withBrowserCode(client: client, mode: mode, station: nil) { code, attempt, redirect in
+            try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
+        }
+    }
+
+    @MainActor static func authorizeAccountInBrowser(client: AccountOIDCClient, station: AccountOIDCConfiguration,
+                                                     mode: AccountAuthorizationMode) async throws -> AccountSignInGrants {
+        try await withBrowserCode(client: client, mode: mode, station: station) { code, attempt, redirect in
+            try await client.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: station)
+        }
+    }
+
+    @MainActor private static func withBrowserCode<Result: Sendable>(
+        client: AccountOIDCClient, mode: AccountAuthorizationMode, station: AccountOIDCConfiguration?,
+        exchange: (String, AccountLoginAttempt, String) async throws -> Result
+    ) async throws -> Result {
         let attempt = try AccountLoginAttempt()
         let listener = try await AccountLoopbackListener.bind(attempt: attempt)
         var chooserOpened = false
         do {
             let redirect = "http://127.0.0.1:\(listener.port)/callback"
-            let url = try await client.authorizationURL(attempt: attempt, redirectURI: redirect, mode: mode)
+            let url = try await client.authorizationURL(attempt: attempt, redirectURI: redirect, mode: mode, station: station)
             guard NSWorkspace.shared.open(url) else { throw AccountLoginError.unavailable }
             chooserOpened = mode == .selectAccount
             let code = try await listener.code()
-            let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
+            let session = try await exchange(code, attempt, redirect)
             await listener.close()
             return session
         } catch {

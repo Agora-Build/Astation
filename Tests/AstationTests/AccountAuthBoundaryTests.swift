@@ -70,6 +70,11 @@ final class AccountAuthBoundaryTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(raw.read()).range(of: Data(session.accessToken.utf8)))
         try store.write(AccountSessionRecord(session:session,refreshPending:true))
         XCTAssertEqual(try store.read()?.refreshPending,true)
+        let reopened = AccountKeychainStorage(service: service)
+        let pending = try XCTUnwrap(reopened.read())
+        XCTAssertThrowsError(try store.replace(AccountSessionRecord(session: session), with: nil))
+        XCTAssertEqual(try reopened.read()?.refreshPending, true)
+        try reopened.replace(pending, with: nil)
         try store.write(nil); XCTAssertNil(try store.read())
     }
     func testAccountConfigurationNeverReusesAgoraServiceConfiguration() {

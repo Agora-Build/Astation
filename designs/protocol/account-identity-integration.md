@@ -1,15 +1,112 @@
 # Account identity integration
 
-Status: Astation account login uses the configurable agora.build portal and OIDC
-issuer. Current development URLs are `https://dev.agora.build` and
+The macOS app signs in to the configured Agora.Build Portal and the selected
+Station. Account sign-in and account switching use one browser approval for both resources.
+
+**October 2026 baseline.** Development URLs were `https://dev.agora.build` and
 `https://auth.dev.agora.build`; discovery and the portal auth configuration are
 reachable as of 2026-10-23. The login/project integration and registration
 handoff are in [agora-build-login.md](../../docs/agora-build-login.md), reviewed
 against Auth PR #8 `edef0b8` and Portal PR #13 `a211c7a`. App APIs use
 `/api/v1/...` and the resource is the exact Portal origin, without a trailing
 slash. Portal login worked before that audience/API migration; the new grant
-needs sign-in again. The separate Station grant/deployment and live relay
-recovery ceremony remain unverified. Shared handoff: vault `v-xZDT9aGD`.
+needed sign-in again. At that point the separate Station grant/deployment and
+live relay recovery ceremony still needed verification. Shared handoff: vault `v-xZDT9aGD`.
+
+<a id="one-confirmation-for-astation-sign-in"></a>
+## One confirmation for Astation sign-in
+
+**Owner decision.** Replace the two macOS sign-in confirmations with a single
+approval for the Portal and selected Station. This applies to Sign in and
+Switch Account for linked and unlinked accounts. The previous two-account
+switch on Truck provides the acceptance baseline.
+[Interactive confirmation design](account-confirmation.html) ·
+[Switch Account acceptance](https://github.com/Agora-Build/Portal/issues/52#issuecomment-7447196213)
+
+### What the person sees
+
+After the person signs in or chooses an account, show its display name and
+account ID suffix, the requesting app, and the following access in the main
+card. Use the verified origins for this request, including any custom port.
+
+| Resource | Access shown before Continue |
+| --- | --- |
+| Agora.Build Portal · exact Portal origin | Read the account profile. For linked Agora Console projects, list names and App IDs and retrieve App Certificates to generate tokens on this Mac. |
+| Selected Station · exact Station origin | Connect this Mac to the Station and access the account's device list and encrypted recovery data. |
+| Continued access | Astation can stay signed in on this Mac. |
+
+**Continue as [name]** approves the displayed resources together. **Cancel**
+ends the attempt. Use the same conditional project wording for linked and
+unlinked accounts. Linking Agora Console stays a separate action in the
+Portal. The confirmation can be rendered from the authorized request without
+looking up a person's linking status. Sign-in identifies the account.
+Existing device verification, integration approval and agent-control checks
+still govern those actions.
+
+The dev example uses `dev.agora.build` and `station-dev.agora.build`.
+The release example uses `agora.build` and `station.agora.build`. A custom
+Station shows its own registered origin. Changing the selected Station calls
+for approval of the new origin. The environment picker in the prototype is a
+review control. On the live page Auth displays the requested origins and the
+person can continue or cancel.
+
+### Native request and issuer contract
+
+Auth and Astation agreed on one RFC 8707 grant covering both resources. Auth owns
+the live confirmation page and code issuance. The Portal and Station each
+consume their existing single-audience bearer tokens. [Issuer contract](https://github.com/Agora-Build/Auth/issues/27#issuecomment-7454008562)
+
+1. **Authorize.** The Mac sends one code-flow request to the discovered
+   authorization endpoint. It includes the registered native client and
+   loopback redirect, state, nonce, an S256 PKCE challenge, and two RFC 8707
+   `resource` parameters. Their values are the exact Portal origin and the
+   selected Station origin. The requested scopes are
+   `openid profile offline_access agora:projects agora:certificates astation.remote`.
+   Sign in requests `prompt=consent`. Switch Account requests
+   `prompt=select_account consent` so the person chooses an identity before
+   reviewing access.
+2. **Approve.** Auth checks both resources and their scope assignments
+   against the client registration, including the selected custom Station
+   and its port. It renders the verified origins on one page. On Continue,
+   bind the selected subject, both resources and their scopes to the one
+   outstanding code, client, redirect, nonce and PKCE challenge. Denying
+   either resource cancels the attempt. A prior browser session cannot grant
+   the second resource. Console linking is a separate Portal action.
+3. **Redeem once for the Portal.** Post the code, client ID, redirect URI,
+   PKCE verifier and the Portal `resource` to the token endpoint. Auth returns
+   a nonce-bound ID token, a Portal access token and the initial refresh token.
+4. **Request the Station token.** Post `grant_type=refresh_token`, the same
+   client ID, the initial refresh token and the exact selected Station
+   `resource` to the same endpoint. Auth returns a Station access token and
+   the next refresh token. Validate the subject, issuer, client, single
+   audience, lifetime and API scopes of each signed token. The Portal receives
+   `agora:projects agora:certificates`; the Station receives `astation.remote`.
+   After both tokens validate, one Keychain write stores the approved resources
+   and latest refresh credential. Access tokens are cached in memory by resource.
+   Serialize subsequent rotations across both audiences. Persist a pending
+   marker before sending the current refresh credential and replace it on success.
+   For the initial Station request, Auth checks the selected target before spending
+   the refresh token. Only HTTP 400 with `invalid_target` permits one retry.
+   A 5xx, timeout or lost connection ends the attempt. On a later Station
+   refresh, `invalid_target` preserves the current credential for the Portal.
+   Restart or uncertain delivery requires sign-in if that marker is still present.
+5. **Cancel or fail.** An ordinary cancellation preserves a valid login.
+   If Auth signed out the old identity during Switch Account, return the
+   existing post-switch cancellation signal. A cancelled-after-switch or
+   indeterminate browser switch clears the previous local identity. A
+   missing grant, validation failure or changed Station ends the attempt.
+   There is no second browser request, capability probe or legacy fallback.
+
+### Joint dev acceptance
+
+Auth/Portal confirmed the resource and scope contract, disclosure text and
+registration requirement for custom Stations. Deploy issuer
+support before distributing the replacement Mac app. Verify fresh Sign in and
+Switch Account with linked and unlinked users. Count one resource confirmation
+after authentication or account selection. Check built-in and registered custom
+origins, cancellation before and after switching, refusal of an unregistered
+Station, code replay, interleaved resource refreshes and access to each intended API.
+The HTML file is a review prototype. Live approval belongs on the Auth origin.
 
 ## Separate accounts and service connections
 
@@ -19,8 +116,8 @@ uses the shared local Atem library, with previously loaded project credentials
 stored in the device-only Keychain for offline use. The cache is isolated by
 account and environment and cleared on sign-out; it conveys no relay or device
 authority. Upstream Agora tokens remain on the portal.
-Relay account/recovery requests use a separate resource grant for the same
-issuer and subject. Previously consented legacy service credentials remain
+Relay account/recovery requests use the Station-audience access token from the same
+grant and subject. Previously consented legacy service credentials remain
 isolated for existing Atem consumers; neither account token substitutes for
 those credentials. No direct Agora login remains in the native UI.
 
@@ -75,7 +172,7 @@ service credentials. A token-free, explicitly versioned bootstrap may supply
 the native routing identity; it must not grant device membership or supply
 trusted account identity. The existing authenticated identity connection,
 safety-code comparison, owner authentication and signed membership ceremony
-remain required. Portal and Station access/refresh tokens must never be
+remain required. Access tokens and the shared refresh credential must never be
 substituted into legacy `credentialSync`, and empty or fabricated credentials
 must not be used to make the old receiver proceed.
 

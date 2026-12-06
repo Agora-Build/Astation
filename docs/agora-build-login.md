@@ -53,7 +53,10 @@ grant is never silently retargeted. Sign in again to obtain the new grant.
 The menu-bar **Sign in to Agora.Build...** action starts browser sign-in
 directly. While it is pending, the menu shows **Signing in to Agora.Build...**
 and prevents duplicate attempts. After signing in, the account item opens
-Settings > Account for account management.
+Settings > Account for account management. Sign in and Switch Account request
+one browser approval naming the Portal and the exact selected Station. The Mac redeems the code for Portal, then uses the same grant to request the
+Station token. It saves the latest refresh credential after validating both. See the
+[confirmation design and issuer contract](../designs/protocol/account-identity-integration.md#one-confirmation-for-astation-sign-in).
 
 The resource must match Auth's registered resource and Portal's
 `PORTAL_API_AUDIENCE`; it does not add a token-generation API call. Portal/client
@@ -184,12 +187,12 @@ The maintainers must confirm the **actual deployed** native registration:
 - Working portal Agora-connection deployment, including its OAuth callback and
   encrypted provider-token storage. No provider secret belongs in Astation.
 
-The relay account/recovery API has a separate audience and grant. Its existing
+The relay account/recovery API has its own audience within the shared native grant. Its existing
 `ASTATION_ACCOUNT_RESOURCE` / `ASTATION_ACCOUNT_SCOPE` and matching
 `ACCOUNT_OIDC_ISSUER` / `ACCOUNT_OIDC_AUDIENCE` /
 `ACCOUNT_OIDC_REQUIRED_SCOPE` remain explicit operator configuration. Astation
-obtains that separate grant through the normal browser SSO after portal login
-when the relay resource is configured; it checks that both subjects agree.
+obtains the Station token with the refresh credential received at code redemption.
+It checks that they identify the same account before publishing the sign-in.
 The grant is an internal authorization detail with no separate recovery
 sign-in block. Security explains when online recovery is not configured.
 Portal access tokens never authenticate relay recovery. The native client must be registered for the relay resource
