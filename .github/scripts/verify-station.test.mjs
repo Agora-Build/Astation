@@ -51,10 +51,18 @@ test('deployment requires an explicit HTTPS origin and a valid hosted build gate
   }
   const env = { STATION_URL: 'https://station-dev.agora.build', STATION_MIN_REPLICAS: '2', STATION_REQUIRE_REDIS: '1' };
   assert.deepEqual(deploymentSettingsFromEnv(env), {
-    origin: env.STATION_URL, minReplicas: 2, requireRedis: true, expectedCommit: null, hostedAgentApi: 'false',
+    origin: env.STATION_URL, minReplicas: 2, requireRedis: true, expectedCommit: null, hostedAgentApi: 'false', devHostWork: 'false',
   });
   assert.equal(deploymentSettingsFromEnv({ ...env, STATION_HOSTED_AGENT_API: 'true' }).hostedAgentApi, 'true');
   assert.throws(() => deploymentSettingsFromEnv({ ...env, STATION_HOSTED_AGENT_API: '1' }), /STATION_HOSTED_AGENT_API/);
+});
+
+test('the dev host-work image requires the dev origin and hosted API', () => {
+  const env = { STATION_URL: 'https://station-dev.agora.build', STATION_HOSTED_AGENT_API: 'true', STATION_DEV_HOST_WORK: 'true' };
+  assert.equal(deploymentSettingsFromEnv(env).devHostWork, 'true');
+  assert.throws(() => deploymentSettingsFromEnv({ ...env, STATION_HOSTED_AGENT_API: 'false' }), /requires/);
+  assert.throws(() => deploymentSettingsFromEnv({ ...env, STATION_URL: 'https://station.agora.build' }), /requires/);
+  assert.throws(() => deploymentSettingsFromEnv({ ...env, STATION_DEV_HOST_WORK: '1' }), /STATION_DEV_HOST_WORK/);
 });
 
 test('build verification is optional and rejects a stale or missing commit', () => {

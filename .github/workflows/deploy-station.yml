@@ -14,6 +14,7 @@ env:
   STATION_URL: ${{ vars.STATION_URL }}
   # Enable only for a deployment that passed the hosted execution release gate.
   STATION_HOSTED_AGENT_API: ${{ vars.STATION_HOSTED_AGENT_API || 'false' }}
+  STATION_DEV_HOST_WORK: ${{ vars.STATION_DEV_HOST_WORK || 'false' }}
 
 # Keep image publication and the relay and webapp deployments in one serial run.
 concurrency:
@@ -73,6 +74,28 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Publish the dev host-work relay
+        if: matrix.image == 'station-relay-server' && env.STATION_DEV_HOST_WORK == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: relay-server
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            ASTATION_BUILD_COMMIT=${{ github.sha }}
+            ASTATION_HOSTED_AGENT_API=${{ env.STATION_HOSTED_AGENT_API }}
+            ASTATION_DEV_HOST_WORK=true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/station-relay-server:main-dev-host-work
+            ghcr.io/${{ steps.meta.outputs.owner }}/station-relay-server:sha-${{ github.sha }}-dev-host-work
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: |
+            type=gha,scope=station-relay-server-dev-host-work
+            type=gha,scope=station-relay-server
+          cache-to: type=gha,mode=max,scope=station-relay-server-dev-host-work
 
   deploy:
     name: Deploy and verify Station
