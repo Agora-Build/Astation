@@ -178,8 +178,8 @@ The Coolify resources on Volumetric are:
 
 | Resource | Coolify UUID | Image | Host port |
 | --- | --- | --- | --- |
-| Relay A (`relay-a`, the original relay) | `oss4444o8ss40ckgwc40og4c` | `ghcr.io/agora-build/station-relay-server:main-hosted` | none |
-| Relay B (`relay-b`) | `am8lrcacts572trbli1bmvnu` | `ghcr.io/agora-build/station-relay-server:main-hosted` | none |
+| Relay A (`relay-a`, the original relay) | `oss4444o8ss40ckgwc40og4c` | `ghcr.io/agora-build/station-relay-server:main-dev-host-work` | none |
+| Relay B (`relay-b`) | `am8lrcacts572trbli1bmvnu` | `ghcr.io/agora-build/station-relay-server:main-dev-host-work` | none |
 | Valkey (relay live state) | `minf9gdzuc2fwzxoq188eiw8` | `valkey/valkey:8` | none |
 | Webapp | `c0wwgk4c0owk0w4gsww4k0ss` | `ghcr.io/agora-build/station-webapp:main` | `3010` |
 
@@ -203,6 +203,11 @@ GitHub Actions repository variables:
 - `STATION_HOSTED_AGENT_API`: `true` builds the relay with the approved hosted
   execution feature. Unset means `false`. This is a build-time release gate,
   not a runtime permission or bypass of Auth, policy or R9 admission.
+- `STATION_DEV_HOST_WORK`: `true` also publishes `:main-dev-host-work` and
+  `:sha-<commit>-dev-host-work` with `host-work-api,host-senders`, the Cargo
+  features used for delegated work and cross-host messaging on station-dev.
+  It requires the exact dev origin and the hosted API flag. The default is
+  `false`. The standard hosted and release tags keep their own feature sets.
 - `STATION_REQUIRE_REDIS`: `1` makes the health waits and the final check
   require `"redis":"ok"`. Any other value, or unset, skips the check.
 - `STATION_MIN_REPLICAS`: the minimum live relay replicas (`"replicas"` in
@@ -210,7 +215,8 @@ GitHub Actions repository variables:
   dev deployment. Unset or `0` skips the check.
 
 Coolify must track the workflow's `ghcr.io/agora-build/*:main` images, or
-`:main-hosted` for the approved enabled relay. Enabled relay builds never
+the matching relay tag (`:main-dev-host-work` on station-dev, or
+`:main-hosted` for hosted execution alone). Enabled relay builds never
 replace the default-disabled `:main` image. A manually pinned local-registry image will restart
 successfully but fail the final expected-commit check because it was not
 updated. Changing the image reference must retain existing environment,

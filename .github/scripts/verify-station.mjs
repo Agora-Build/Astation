@@ -58,7 +58,12 @@ export function deploymentSettingsFromEnv(env = process.env) {
   if (!['true', 'false'].includes(hostedAgentApi)) {
     throw new Error('STATION_HOSTED_AGENT_API must be true or false');
   }
-  return { ...settingsFromEnv({ ...env, STATION_URL: origin }), hostedAgentApi };
+  const devHostWork = env.STATION_DEV_HOST_WORK || 'false';
+  if (!['true', 'false'].includes(devHostWork)) throw new Error('STATION_DEV_HOST_WORK must be true or false');
+  if (devHostWork === 'true' && (origin !== 'https://station-dev.agora.build' || hostedAgentApi !== 'true')) {
+    throw new Error('Dev host work requires station-dev.agora.build and STATION_HOSTED_AGENT_API=true');
+  }
+  return { ...settingsFromEnv({ ...env, STATION_URL: origin }), hostedAgentApi, devHostWork };
 }
 
 async function fetchHealth(origin, fetchImpl) {
@@ -234,8 +239,8 @@ export async function verifyStation({ origin, minReplicas, requireRedis, expecte
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const run = async () => {
     if (process.argv.includes('--check-deployment')) {
-      const { origin, hostedAgentApi } = deploymentSettingsFromEnv();
-      console.log(`Deployment Station: ${origin}; hosted agent API: ${hostedAgentApi}`);
+      const { origin, hostedAgentApi, devHostWork } = deploymentSettingsFromEnv();
+      console.log(`Deployment Station: ${origin}; hosted agent API: ${hostedAgentApi}; dev host work: ${devHostWork}`);
       return;
     }
     const settings = settingsFromEnv();

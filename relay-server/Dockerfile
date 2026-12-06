@@ -19,13 +19,16 @@ COPY src/ src/
 COPY migrations/ migrations/
 ARG ASTATION_BUILD_COMMIT=unknown
 ARG ASTATION_HOSTED_AGENT_API=false
+ARG ASTATION_DEV_HOST_WORK=false
 # Touch main.rs so cargo knows it changed (avoids "nothing to compile").
 RUN touch src/main.rs && \
-    case "$ASTATION_HOSTED_AGENT_API" in \
-      true) ASTATION_BUILD_COMMIT="$ASTATION_BUILD_COMMIT" cargo build --release --features hosted-agent-api ;; \
-      false) ASTATION_BUILD_COMMIT="$ASTATION_BUILD_COMMIT" cargo build --release ;; \
-      *) echo 'ASTATION_HOSTED_AGENT_API must be true or false' >&2; exit 1 ;; \
-    esac
+    case "$ASTATION_HOSTED_AGENT_API:$ASTATION_DEV_HOST_WORK" in \
+      false:false) set -- ;; \
+      true:false) set -- --features hosted-agent-api ;; \
+      true:true) set -- --features host-work-api,host-senders ;; \
+      *) echo 'Invalid relay build flags: dev host work requires hosted API' >&2; exit 1 ;; \
+    esac && \
+    ASTATION_BUILD_COMMIT="$ASTATION_BUILD_COMMIT" cargo build --locked --release "$@"
 
 FROM debian:bookworm-slim
 
