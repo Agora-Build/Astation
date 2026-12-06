@@ -5,10 +5,11 @@ import Security
 
 public enum AccountLoginError: Error, LocalizedError, Equatable {
     case configuration, unavailable, invalidResponse, rejected, cancelled, signInRequired, storage, changed, busy, freshProofUnavailable
-    case cancelledAfterSwitch
+    case cancelledAfterSwitch, invalidTarget
     public var errorDescription: String? {
         switch self {
         case .configuration: return "Check the agora.build server URLs and client registration in Settings > General."
+        case .invalidTarget: return "This account cannot access the requested resource."
         case .unavailable: return "The agora.build account service is unavailable. Try again later."
         case .invalidResponse, .rejected: return "The account service returned an invalid or rejected sign-in."
         case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."
@@ -313,8 +314,9 @@ public actor AccountOIDCClient {
             (data, status) = try await http.send(request)
         }
         guard status == 200 else {
-            if status == 400, (try? object(data)["error"] as? String) == "invalid_grant" {
-                throw AccountLoginError.signInRequired
+            if status == 400, let error = try? object(data)["error"] as? String {
+                if error == "invalid_grant" { throw AccountLoginError.signInRequired }
+                if error == "invalid_target" { throw AccountLoginError.invalidTarget }
             }
             throw status >= 500 ? AccountLoginError.unavailable : AccountLoginError.rejected
         }
@@ -595,9 +597,9 @@ public actor AccountTokenProvider {
     private func validToken(for resource: AccountOIDCConfiguration, rejectedToken: String?) async throws -> String {
         let epoch = generation
         while let refresh {
-            let value = try await refresh.task.value
+            let result = await refresh.task.result
             guard generation == epoch else { throw AccountLoginError.changed }
-            if refresh.resource == resource { return value }
+            if refresh.resource == resource { return try result.get() }
             // A rotation for the other audience has persisted its replacement. Read it before the next request.
         }
         guard !uncertain else { throw AccountLoginError.storage }
@@ -626,6 +628,13 @@ public actor AccountTokenProvider {
 
         let next: AccountLoginSession
         do { next = try await client.refresh(session, for: session.configuration) }
+        catch AccountLoginError.invalidTarget where previous.station == session.configuration {
+            guard generation == epoch else { throw AccountLoginError.changed }
+            // Auth refuses a removed Station before spending the credential. Portal remains authorized.
+            try storage.replace(pending, with: AccountSessionRecord(session: previous.session))
+            liveStation = nil
+            throw AccountLoginError.invalidTarget
+        }
         catch AccountLoginError.signInRequired {
             guard generation == epoch else { throw AccountLoginError.changed }
             liveSession = nil; liveStation = nil

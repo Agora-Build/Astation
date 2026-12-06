@@ -244,6 +244,33 @@ final class AccountOIDCTests: XCTestCase {
         XCTAssertEqual(forms[1], forms[2])
     }
 
+    func testRemovedStationLeavesTheRefreshCredentialUsableOnlyForPortal() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        try await groupedResponse(f, selected)
+        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
+        let store = AccountTestStorage(pair.portal)
+        store.refreshOnly = true
+        try await f.provider(store).install(pair)
+        let restored = f.provider(store)
+        try await f.http.set("/token", ["error": "invalid_target"], status: 400)
+        do { _ = try await restored.validToken(for: selected); XCTFail("Authorized a removed Station") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .invalidTarget) }
+        let afterRefusal = try XCTUnwrap(store.read())
+        XCTAssertNil(afterRefusal.station)
+        XCTAssertFalse(afterRefusal.refreshPending)
+        XCTAssertEqual(afterRefusal.session.refreshToken, pair.station.refreshToken)
+        let token = try f.jwt()
+        try await f.http.expectRefresh(pair.station.refreshToken, resource: f.config.resource,
+            response: ["token_type": "Bearer", "refresh_token": "portal-next", "access_token": token])
+        let portal = try await restored.validToken()
+        XCTAssertEqual(portal, token)
+        do { _ = try await restored.validToken(for: selected); XCTFail("Retried the removed Station") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .signInRequired) }
+        let forms = await f.http.forms()
+        XCTAssertEqual(forms.count, 4)
+    }
+
     func testGroupedAuthorizationRejectsAliasedOrUnboundResourcesBeforeDiscovery() async throws {
         let f = try portalFixture()
         for invalid in [
