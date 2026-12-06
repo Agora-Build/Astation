@@ -48,8 +48,10 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
         let fields = URLComponents(string: "?" + String(decoding: request.httpBody ?? Data(), as: UTF8.self))?.queryItems ?? []
         return Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
     }
-    private var temporaryRefusals: Set<String> = []
-    func temporarilyRefuse(_ refresh: String) { temporaryRefusals.insert(refresh) }
+    private var refusals: [String: (Data, Int)] = [:]
+    func refuseOnce(_ refresh: String, code: String, status: Int) throws {
+        refusals[refresh] = (try JSONSerialization.data(withJSONObject: ["error": code]), status)
+    }
     var tokenGate: AccountHTTPGate?
     func set(_ path: String, _ object: [String: Any], status: Int = 200) throws {
         responses[path] = (try JSONSerialization.data(withJSONObject: object), status)
@@ -59,8 +61,8 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
         requests.append(request)
         let path = request.url!.path
         if path == "/token", let gate = tokenGate { await gate.wait() }
-        if path == "/token", let token = Self.form(request)["refresh_token"], temporaryRefusals.remove(token) != nil {
-            return (Data(#"{"error":"temporarily_unavailable"}"#.utf8), 503)
+        if path == "/token", let token = Self.form(request)["refresh_token"], let refusal = refusals.removeValue(forKey: token) {
+            return refusal
         }
         if path == "/token", let token = Self.form(request)["refresh_token"], let expected = rotations.removeValue(forKey: token) {
             guard expected.0 == Self.form(request)["resource"] else { throw AccountLoginError.rejected }
@@ -232,16 +234,32 @@ final class AccountOIDCTests: XCTestCase {
         XCTAssertEqual(try store.read()?.session.accessToken, "")
     }
 
-    func testInitialStationGrantRetriesAnExplicitRefusalWithoutSpendingTheCodeAgain() async throws {
+    func testInitialStationGrantRetriesOnlyAnUnspentTargetRefusal() async throws {
         let f = try portalFixture(), selected = try station(f)
         try await f.prepare()
         try await groupedResponse(f, selected)
-        await f.http.temporarilyRefuse("portal-refresh")
+        try await f.http.refuseOnce("portal-refresh", code: "invalid_target", status: 400)
         let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
         XCTAssertEqual(pair.portal.refreshToken, pair.station.refreshToken)
         let forms = await f.http.forms()
         XCTAssertEqual(forms.map { $0["grant_type"] }, ["authorization_code", "refresh_token", "refresh_token"])
         XCTAssertEqual(forms[1], forms[2])
+    }
+
+    func testInitialStationRefreshNeverReplaysAfterAnyServerError() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        for code in ["temporarily_unavailable", "invalid_target"] {
+            try await groupedResponse(f, selected)
+            try await f.http.refuseOnce("portal-refresh", code: code, status: 503)
+            let before = await f.http.count("/token")
+            do {
+                _ = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
+                XCTFail("Replayed a possibly spent credential")
+            } catch { XCTAssertEqual(error as? AccountLoginError, .unavailable) }
+            let after = await f.http.count("/token")
+            XCTAssertEqual(after, before + 2)
+        }
     }
 
     func testRemovedStationLeavesTheRefreshCredentialUsableOnlyForPortal() async throws {

@@ -85,8 +85,10 @@ consume their existing single-audience bearer tokens. [Issuer contract](https://
    and latest refresh credential. Access tokens are cached in memory by resource.
    Serialize subsequent rotations across both audiences. Persist a pending
    marker before sending the current refresh credential and replace it on success.
-   An explicit temporary refusal of the initial Station request can be retried
-   once with the same credential.
+   For the initial Station request, Auth checks the selected target before spending
+   the refresh token. Only HTTP 400 with `invalid_target` permits one retry.
+   A 5xx, timeout or lost connection ends the attempt. On a later Station
+   refresh, `invalid_target` preserves the current credential for the Portal.
    Restart or uncertain delivery requires sign-in if that marker is still present.
 5. **Cancel or fail.** An ordinary cancellation preserves a valid login.
    If Auth signed out the old identity during Switch Account, return the

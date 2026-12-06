@@ -300,16 +300,16 @@ public actor AccountOIDCClient {
         return url
     }
 
-    private func token(_ fields: [String: String], retryTemporaryRefusal: Bool = false) async throws -> [String: Any] {
+    private func token(_ fields: [String: String], retryUnspentTarget: Bool = false) async throws -> [String: Any] {
         let metadata = try await discovery()
         var request = URLRequest(url: try endpoint(metadata.token_endpoint)); request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var form = URLComponents(); form.queryItems = fields.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
         var (data, status) = try await http.send(request)
-        // An explicit temporary refusal left the request unfulfilled. A lost reply is ambiguous.
-        if retryTemporaryRefusal, [400, 503].contains(status),
-           (try? object(data)["error"] as? String) == "temporarily_unavailable" {
+        // Auth checks the target before spending a refresh token. A server error or lost reply is ambiguous.
+        if retryUnspentTarget, status == 400,
+           (try? object(data)["error"] as? String) == "invalid_target" {
             try Task.checkCancellation()
             (data, status) = try await http.send(request)
         }
@@ -346,7 +346,7 @@ public actor AccountOIDCClient {
                                       station: AccountOIDCConfiguration) async throws -> AccountSignInGrants {
         try configuration.validateStationGrant(station)
         let portal = try await exchange(code: code, attempt: attempt, redirectURI: redirectURI)
-        let relay = try await refresh(portal, for: station, retryTemporaryRefusal: true)
+        let relay = try await refresh(portal, for: station, retryUnspentTarget: true)
         return try AccountSignInGrants(portal: portal, station: relay)
     }
 
@@ -356,10 +356,10 @@ public actor AccountOIDCClient {
     }
 
     fileprivate func refresh(_ old: AccountLoginSession, for resource: AccountOIDCConfiguration,
-                             retryTemporaryRefusal: Bool = false) async throws -> AccountLoginSession {
+                             retryUnspentTarget: Bool = false) async throws -> AccountLoginSession {
         if resource != configuration { try configuration.validateStationGrant(resource) }
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
-            "refresh_token": old.refreshToken, "resource": resource.resource], retryTemporaryRefusal: retryTemporaryRefusal)
+            "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget)
         if let idToken = result["id_token"] as? String {
             let id = try await claims(idToken, type: "JWT", audience: configuration.clientID)
             guard id["sub"] as? String == old.subject else { throw AccountLoginError.changed }
