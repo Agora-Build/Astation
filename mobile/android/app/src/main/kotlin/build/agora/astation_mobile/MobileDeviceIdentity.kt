@@ -338,11 +338,27 @@ internal class MobileDeviceIdentity private constructor(
 
     // The identity file lock serializes processes. Bind the separate manager
     // checkpoint to this account, device key and selected Station.
+    private fun homeSlot(station: String): String {
+        val contextBytes = listOf("astation-phone-manager-v1", scope, deviceId, station).map { it.toByteArray(Charsets.UTF_8) }
+        return hashFields(contextBytes)
+    }
+
+    @Synchronized
+    fun discardJoinRequest(station: String, request: String) {
+        val state = requireNotNull(homeCheckpoint(station))
+        require(state.has("join_invitation") && state.get("join_request") == request)
+        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val slot = homeSlot(station)
+        if (!storage.edit().remove(slot).commit() || storage.contains(slot)) {
+            uncertain = true
+            throw MobileDeviceIdentityFailure("storage")
+        }
+    }
+
     @Synchronized
     fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
         checkStorage()
-        val contextBytes = listOf("astation-phone-manager-v1", scope, deviceId, station).map { it.toByteArray(Charsets.UTF_8) }
-        val slot = hashFields(contextBytes)
+        val slot = homeSlot(station)
         val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (next != null) {

@@ -9,7 +9,6 @@ import uniffi.atem_client_ffi.ClientIdentity
 import uniffi.atem_client_ffi.EnrollmentOutcome
 import uniffi.atem_client_ffi.HostAcceptPair
 import uniffi.atem_client_ffi.HostClock
-import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.RecoveryKitHandle
@@ -71,7 +70,11 @@ internal class MobileReplacementRecovery(private val identity: MobileDeviceIdent
             else RestoreSession.read(secret, kit.accountId(), kit.genesisHash(), kit.kitTag())
         } finally { secret.fill(0) }
         session.use {
-            val list = fetchList(kit)
+            val list = try { MobileMembershipPages.fetch(kit.accountId(), kit.genesisHash(), entries, now, check) }
+            catch (failure: MobileDeviceIdentityFailure) {
+                if (failure.reason == "unverified_list") throw MobileDeviceIdentityFailure("recovery_refused")
+                throw failure
+            }
             list.use {
                 val envelope = backup(kit.genesisHash(), requireNotNull(list.kBackup()).blobVersion)
                 check()
@@ -100,7 +103,8 @@ internal class MobileReplacementRecovery(private val identity: MobileDeviceIdent
             val conflict = append(kit.genesisHash(), request)
             check()
             if (conflict != null) {
-                val outcome = session.appendConflict(head(conflict), pageEntries(conflict), more(conflict), now())
+                val outcome = session.appendConflict(MobileMembershipPages.head(conflict), MobileMembershipPages.entries(conflict),
+                    MobileMembershipPages.more(conflict), now())
                 if (outcome is EnrollmentOutcome.Stopped) {
                     persist(state.put("restore_stopped", true))
                     throw MobileDeviceIdentityFailure("recovery_refused")
@@ -140,35 +144,4 @@ internal class MobileReplacementRecovery(private val identity: MobileDeviceIdent
         return null
     }
 
-    private suspend fun fetchList(kit: RecoveryKitHandle): MembershipLog {
-        val signed = mutableListOf<String>()
-        var bytes = 0
-        repeat(128) {
-            check()
-            val page = entries(kit.genesisHash(), signed.size.toULong())
-            check()
-            val batch = pageEntries(page)
-            bytes += batch.sumOf { it.toByteArray(Charsets.UTF_8).size }
-            require(batch.isNotEmpty() && bytes <= 8_388_608 && batch.size + signed.size <= 8192)
-            signed.addAll(batch)
-            if (!more(page)) {
-                val log = MembershipLog.verify(kit.accountId(), kit.genesisHash(), signed, now())
-                if (log.frozen() == null && log.head() == head(page)) return log
-                log.close()
-                throw MobileDeviceIdentityFailure("recovery_refused")
-            }
-        }
-        throw MobileDeviceIdentityFailure("recovery_refused")
-    }
-
-    private fun more(page: JSONObject) = if (page.has("more")) page.get("more") as Boolean else false
-
-    private fun head(page: JSONObject): LogHead = page.getJSONObject("head").let {
-        LogHead(MobileDeviceEnrollment.number(it, "seq").toULong(), it.getString("hash"))
-    }
-
-    private fun pageEntries(page: JSONObject): List<String> = page.getJSONArray("entries").let { records ->
-        require(records.length() <= 64)
-        (0 until records.length()).map { canonicalJson(records.getJSONObject(it).toString()) }
-    }
 }

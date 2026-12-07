@@ -101,16 +101,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             require(++pages <= 128)
             val page = auth.managerEntries(owner, genesis, log.head().seq)
             check()
-            val array = page.getJSONArray("entries")
-            require(array.length() <= 64)
-            val entries = (0 until array.length()).map { canonicalJson(array.getJSONObject(it).toString()) }
+            val entries = MobileMembershipPages.entries(page)
             val applied = log.extend(entries, now())
             persistHead()
             require(applied.stop == null && log.frozen() == null)
-            val more = if (page.has("more")) page.get("more") as Boolean else false
-            if (!more) {
-                val head = page.getJSONObject("head")
-                require(head.getString("hash") == log.head().hash && MobileDeviceEnrollment.number(head, "seq").toULong() == log.head().seq)
+            if (!MobileMembershipPages.more(page)) {
+                require(MobileMembershipPages.head(page) == log.head())
                 break
             }
             require(entries.isNotEmpty())
@@ -123,7 +119,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     private fun isActiveManager(log: MembershipLog): Boolean {
         val member = log.member(identity.deviceId) ?: return false
-        return log.frozen() == null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" && "manage" in member.roles &&
+        return isActiveDevice(log) && "manage" in member.roles
+    }
+
+    private fun isActiveDevice(log: MembershipLog): Boolean {
+        val member = log.member(identity.deviceId) ?: return false
+        return log.frozen() == null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
             member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true
     }
 
@@ -149,7 +150,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    private suspend fun <T> withList(current: () -> Boolean, use: suspend (JSONObject, MembershipLog) -> T): T {
+    private suspend fun <T> withList(current: () -> Boolean, managerRequired: Boolean = true,
+        use: suspend (JSONObject, MembershipLog) -> T): T {
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -157,11 +159,16 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         check()
         val state = requireNotNull(identity.homeCheckpoint(station))
-        require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
-        val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        val genesis = if (state.optBoolean("joined")) {
+            MobileDeviceApplicant.validateJoined(state, identity, auth.config.issuer, owner, station)
+            state.getString("genesis")
+        } else {
+            require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
+            requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        }
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
             refreshMembership(state, log, ::check)
-            requireManager(log)
+            if (managerRequired) requireManager(log) else require(isActiveDevice(log))
             check()
             use(state, log)
         }
@@ -169,20 +176,21 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
-        val canInvite: Boolean)
+        val canInvite: Boolean, val managesList: Boolean)
 
-    suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
+    suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
             val body = JSONObject(signedObjectInfo(entry).bodyJcs)
             val host = body.optJSONObject("host")?.getString("host_id")
             host?.let { log.host(it)?.hostId }
         }.distinct().sorted()
-        val matches = MobileAccountBackup.matchesKey(state, log)
+        val manages = isActiveManager(log)
+        val matches = manages && MobileAccountBackup.matchesKey(state, log)
         val policy = if (matches) identity.encryption(state, log).policy() else null
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
-            matches, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet(),
-            policy?.mode?.takeIf { policy.signed != null }, MobileRecoveryRequest.pending(log, now()),
-            log.kBackup() != null && (matches || state.optBoolean("recovery_active")))
+            matches, if (manages) hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
+            policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
+            manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages)
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -197,7 +205,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 check()
                 val state = requireNotNull(identity.homeCheckpoint(station))
                 val backup = requireNotNull(list.kBackup())
-                if (state.has("restore_kit")) {
+                if (state.optBoolean("joined")) {
+                    val rows = state.getJSONArray("keys")
+                    val kids = (0 until rows.length()).map { rows.getJSONObject(it).getString("kid") }
+                    require(kids.size in 1..32 && kids.distinct().size == kids.size && kids.sorted() == backup.kids.sorted())
+                    kids.mapIndexed { i, kid -> uniffi.atem_client_ffi.AccountKey(kid,
+                        MobileDeviceEnrollment.bytes(rows.getJSONObject(i).getString("k"), 32)) }
+                } else if (state.has("restore_kit")) {
                     require(state.optBoolean("recovery_active"))
                     MobileRecoveryKit.read(state.getString("restore_kit")).use { kit ->
                         require(kit.accountId() == list.accountId() && kit.genesisHash() == list.genesisHash() &&
@@ -368,8 +382,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /** The caller owns this verified snapshot after the identity file lock is released. */
-    suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current) { _, log ->
-        require(trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
+    suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current, managerRequired = false) { _, log ->
+        require("view" in requireNotNull(log.member(identity.deviceId)).roles && trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
         MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())
     }
 
@@ -467,5 +481,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         require(auth.subject == owner && state.getBoolean("committed") && state.getString("membership") == reviewedMembership)
         identity.homeCheckpoint(station, state.put("kit_saved", true))
         reviewedMembership = null
+    }
+
+    suspend fun applicant(current: () -> Boolean): MobileDeviceApplicant {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return MobileDeviceApplicant(identity, auth.config.issuer, owner, station, auth.enrollmentTransport(owner, current),
+            { genesis, after -> auth.managerEntries(owner, genesis, after) }, ::now, ::check)
     }
 }

@@ -267,6 +267,7 @@ class WorkspaceController extends ChangeNotifier {
         snapshot?.context == reviewed.context &&
         snapshot?.account?.id == owner &&
         snapshot?.enrolled == true &&
+        snapshot?.managesDeviceList == true &&
         snapshot?.enrollmentAvailable == true;
     if (owner == null || !current() || !foreground || busy) return null;
     StationOwnership? result;

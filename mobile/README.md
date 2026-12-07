@@ -37,8 +37,11 @@ key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
 Interrupted setup resumes with the same key. Account encryption starts off.
-Creating a new list gives it its own hosts. On iOS you can also join an existing
-list by scanning a manager's invitation.
+Creating a new list gives it its own hosts. To join an existing list on iOS
+or Android, sign in to its Agora.Build account, select the same Station, and
+open **Set up access**. Scan the QR on a trusted manager, request the displayed
+access, and compare the safety codes. If the app closes, reopen setup to check
+the saved request. After approval, open **Agents** to choose a paired host.
 
 On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
 or view and control, show the setup QR to the other device, compare the two

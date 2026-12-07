@@ -1460,7 +1460,7 @@ class _StationOwnershipReviewState extends State<_StationOwnershipReview> {
             onPressed: enabled ? review : null,
             child: const Text('Review incoming request'),
           ),
-          if (state.enrolled && state.enrollmentAvailable) ...[
+          if (state.enrolled && state.managesDeviceList) ...[
             if (view == null)
               OutlinedButton(
                 onPressed: enabled ? () => manage() : null,

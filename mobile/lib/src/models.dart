@@ -483,6 +483,7 @@ class WorkspaceSnapshot {
     this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
     this.deviceInvitationAvailable = false,
+    this.managesDeviceList = false,
     this.encryptionMode,
     this.hosts = const [],
     this.agents = const [],
@@ -507,6 +508,7 @@ class WorkspaceSnapshot {
   final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
   final bool deviceInvitationAvailable;
+  final bool managesDeviceList;
   final AccountEncryptionMode? encryptionMode;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
@@ -532,6 +534,7 @@ class WorkspaceSnapshot {
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
+      managesDeviceList: json['managesDeviceList'] == true,
       encryptionMode: json['encryptionMode'] == null
           ? null
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),

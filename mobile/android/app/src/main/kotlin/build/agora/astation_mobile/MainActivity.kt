@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
     private var credentialApproved = false
+    private var cameraPermission: CancellableContinuation<Boolean>? = null
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
@@ -53,6 +54,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentConfirming = false
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
+    private var managesList = false
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
@@ -90,6 +92,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
+        "managesDeviceList" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
@@ -117,6 +120,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             recoveryRequests = emptyList()
             hostPairingAvailable = false
             deviceInvitationAvailable = false
+            managesList = false
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -128,6 +132,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     val saved = identity.homeCheckpoint(active.config.station)
                     when {
                         saved == null -> "notEnrolled"
+                        saved.has("join_invitation") -> if (MobileDeviceApplicant.expired(saved, System.currentTimeMillis())) "notEnrolled" else "pending"
+                        saved.optBoolean("joined") -> {
+                            MobileDeviceApplicant.validateJoined(saved, identity, active.config.issuer, owner, active.config.station)
+                            "enrolled"
+                        }
                         saved.has("restore_kit") -> if (saved.optBoolean("recovery_active")) "enrolled" else "pending"
                         saved.getBoolean("kit_saved") -> "enrolled"
                         else -> "pending"
@@ -166,6 +175,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     hostPairingAvailable = directory.canPair
                     deviceInvitationAvailable = directory.canInvite
+                    managesList = directory.managesList
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -179,6 +189,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     recoveryRequests = emptyList()
                     hostPairingAvailable = false
                     deviceInvitationAvailable = false
+                    managesList = false
                     encryptionMode = null
                     notice = directoryUnavailable
                     publish()
@@ -644,10 +655,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 directoryJob?.cancelAndJoin()
                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
                     val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                    val saved = identity.homeCheckpoint(active.config.station)
-                    val restore = if (saved != null) saved.has("restore_kit") else chooseRecovery()
+                    var saved = identity.homeCheckpoint(active.config.station)
+                    if (saved != null && MobileDeviceApplicant.expired(saved, System.currentTimeMillis())) {
+                        identity.discardJoinRequest(active.config.station, saved.getString("join_request"))
+                        saved = null
+                    }
+                    val setup = when {
+                        saved == null -> chooseSetup()
+                        saved.has("join_invitation") -> Setup.JOIN
+                        saved.optBoolean("joined") -> { notice = "This phone is enrolled. Open Agents to choose a host."; return@use }
+                        saved.has("restore_kit") -> Setup.RESTORE
+                        else -> Setup.CREATE
+                    }
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-                    if (restore == true) {
+                    if (setup == Setup.JOIN) {
+                        val screen = MobileDeviceJoinScreen(this@MainActivity, ::current, ::requestScanPermission, ::confirmOwner)
+                        val message = screen.run(manager.applicant(::current))
+                        if (current() && message != null) notice = message
+                    } else if (setup == Setup.RESTORE) {
                         val kit = if (saved == null) {
                             val field = EditText(this@MainActivity).apply {
                                 hint = "Recovery Kit"
@@ -675,7 +700,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                         if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
                             dialog("Waiting for device approval", requireNotNull(notice), "Done")
-                    } else if (restore == false && dialog("Set up this phone as a manager?",
+                    } else if (setup == Setup.CREATE && dialog("Set up this phone as a manager?",
                         "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner) {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
@@ -687,18 +712,28 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 result.success(null)
-            } catch (failure: MobileDeviceIdentityFailure) {
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (failure: MobileDeviceIdentityFailure) {
                 val message = when (failure.reason) {
                     "invalid_kit" -> "Check the complete Recovery Kit and try again."
                     "recovery_refused" -> "The signed device list could not authorize this replacement. Check it with a trusted manager."
-                    "confirmation_required" -> "Device confirmation was cancelled. You can continue setup later."
+                    "confirmation_required", "owner_denied" -> "Device confirmation was cancelled. You can continue setup later."
+                    "camera_permission" -> "Allow camera access in Android settings to scan a setup code."
+                    "camera_unavailable" -> "The camera could not start. Close other camera apps and try again."
+                    "invalid_invitation" -> "Scan a current Astation setup code for this Agora.Build account and Station."
+                    "invitation_expired" -> "Setup code expired. Show a new code on your trusted device and scan again."
+                    "unverified_list" -> "Station could not confirm the signed device list. Reopen setup to check again."
                     else -> "Device setup was interrupted. Unlock this phone and retry."
                 }
                 result.error("setup_incomplete", message, null)
+            } catch (failure: MobileLoginFailure) {
+                result.error("setup_incomplete", failure.message, null)
             } catch (failure: MobileEnrollmentTransportFailure) {
-                val message = if (failure.reason == "security_record_not_found")
-                    "Sign in with the account that saved this device list and select its Station."
-                    else "Station could not confirm the device list. Check the connection and retry."
+                val message = when (failure.reason) {
+                    "security_record_not_found" -> "Sign in with the account that saved this device list and select its Station."
+                    "closed", "conflict", "not_found" -> "The setup code is no longer available. Show a new code on your trusted device."
+                    else -> "Station could not confirm the device list. Check the connection and retry."
+                }
                 result.error("setup_incomplete", message, null)
             } catch (_: Exception) {
                 result.error("setup_incomplete", "Manager setup is incomplete. Unlock this phone and continue setup to retry.", null)
@@ -710,11 +745,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    /** True restores an existing list, false creates one, and dismissal leaves setup untouched. */
-    private suspend fun chooseRecovery(): Boolean? = suspendCancellableCoroutine { waiter ->
+    private enum class Setup(val label: String) {
+        CREATE("Create a device list"), JOIN("Scan a trusted device’s setup code"), RESTORE("Restore from Recovery Kit")
+    }
+
+    private suspend fun chooseSetup(): Setup? = suspendCancellableCoroutine { waiter ->
         val dialog = AlertDialog.Builder(this).setTitle("Set up this phone")
-            .setItems(arrayOf("Create a device list", "Restore from Recovery Kit")) { _, index ->
-                if (waiter.isActive) waiter.resume(index == 1)
+            .setItems(Setup.entries.map { it.label }.toTypedArray()) { _, index ->
+                if (waiter.isActive) waiter.resume(Setup.entries[index])
             }
             .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(null) }
             .setOnCancelListener { if (waiter.isActive) waiter.resume(null) }.create()
@@ -722,6 +760,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         dialog.setOnDismissListener { if (managerDialog === dialog) managerDialog = null }
         dialog.show()
         waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+    }
+
+    private suspend fun requestScanPermission(): Boolean {
+        val permission = android.Manifest.permission.CAMERA
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
+        return suspendCancellableCoroutine { waiter ->
+            cameraPermission = waiter
+            waiter.invokeOnCancellation { runOnUiThread { if (cameraPermission === waiter) cameraPermission = null } }
+            requestPermissions(arrayOf(permission), 3181)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 3181) {
+            val waiter = cameraPermission
+            cameraPermission = null
+            if (waiter?.isActive == true) waiter.resume(checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
     }
 
     private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->

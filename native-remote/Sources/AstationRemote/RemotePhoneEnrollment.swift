@@ -150,6 +150,7 @@ public final class RemotePhoneEnrollment {
     public func canPairHost() throws -> Bool {
         guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
         if let backup = home.offBackup { return backup.matches(log) }
         return log.kBackup() == nil
     }
@@ -464,6 +465,11 @@ public final class RemotePhoneEnrollment {
         let log = try localMembership()
         guard (try? requireHomeManager(in: log)) != nil else { return false }
         return log.kBackup() != nil
+    }
+
+    public func managesDeviceList() throws -> Bool {
+        let log = try localMembership()
+        return (try? requireHomeManager(in: log)) != nil
     }
 
     private func invitationKeys(for log: MembershipLog) async throws -> [AccountKey] {

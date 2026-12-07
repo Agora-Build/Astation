@@ -76,6 +76,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var access = "notEnrolled"
     var canPair = false
     var canInvite = false
+    var managesList = false
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
@@ -92,6 +93,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           let device = try applicant ?? login.phoneEnrollment()
           canPair = try device.canPairHost()
           canInvite = try device.canInviteDevice()
+          managesList = try device.managesDeviceList()
           recoveries = try device.recoveryRequests().map {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
           }
@@ -130,7 +132,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
-     "deviceInvitationAvailable": canInvite,
+     "deviceInvitationAvailable": canInvite, "managesDeviceList": managesList,
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "conversations": live?.conversations ?? [], "rules": [],
