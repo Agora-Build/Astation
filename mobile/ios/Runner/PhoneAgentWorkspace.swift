@@ -400,6 +400,7 @@ final class PhoneAgentWorkspace {
   private func presentLaunch(_ record: RemoteLaunchRecord) -> [String: Any]? {
     var row: [String: Any] = ["requestId": record.requestID,
       "status": record.refusal == nil ? (record.status?.state.rawValue ?? "pending") : "refused"]
+    if let code = record.refusal { row["refusalCode"] = code }
     if let status = record.status {
       let target = AtemSessionTarget(account_id: host.account_id, atem_device_id: host.atem_device_id,
         host_trust_gen: host.host_trust_gen, session_id: status.session_id, process_gen: status.process_gen)

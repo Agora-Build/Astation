@@ -1016,6 +1016,17 @@ Future<void> showLaunchAgent(
               ModalRoute.of(context)?.isCurrent == true &&
               sameManager() &&
               controller.foreground;
+          Future<void> refreshOptions() async {
+            final generation = listGeneration;
+            await controller.refresh();
+            if (sheetActive() &&
+                scope != null &&
+                generation == listGeneration &&
+                controller.workspaceBrowseScope(host.id) == scope) {
+              await load(scope);
+            }
+          }
+
           Future<void> chooseWorkspace(
             BuildContext button,
             Widget picker,
@@ -1105,17 +1116,7 @@ Future<void> showLaunchAgent(
                       IconButton(
                         onPressed: controller.busy || loadingList
                             ? null
-                            : () async {
-                                final generation = listGeneration;
-                                await controller.refresh();
-                                if (context.mounted &&
-                                    scope != null &&
-                                    generation == listGeneration &&
-                                    controller.workspaceBrowseScope(host.id) ==
-                                        scope) {
-                                  await load(scope);
-                                }
-                              },
+                            : refreshOptions,
                         icon: const Icon(Icons.refresh),
                         tooltip: 'Refresh profiles and workspaces',
                       ),
@@ -1333,7 +1334,15 @@ Future<void> showLaunchAgent(
                         'started' =>
                           'Agent started. Waiting for its chat on this host.',
                         'failed' => 'The agent failed to start.',
-                        'refused' => 'The host refused this launch.',
+                        'refused' => switch (receipt?.refusalCode) {
+                          'busy' =>
+                            'Atem was busy when it received this launch.',
+                          'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
+                          'invalid_request' =>
+                            'Atem could not accept the launch request as sent.',
+                          'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
+                          _ => 'The host refused this launch.',
+                        },
                         'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
                         _ when receipt?.pending == true =>
                           'Checking the original launch…',
@@ -1346,6 +1355,29 @@ Future<void> showLaunchAgent(
                         color: AppColors.muted,
                       ),
                     ),
+                  ),
+                if (receipt?.status == 'refused' &&
+                    const {
+                      'busy',
+                      'forbidden',
+                      'invalid_request',
+                    }.contains(receipt?.refusalCode) &&
+                    scope != null)
+                  TextButton(
+                    onPressed: controller.busy || loadingList
+                        ? null
+                        : () async {
+                            if (!sheetActive() || controller.busy) return;
+                            setState(() {
+                              receipt = null;
+                              submitted = false;
+                              selected = null;
+                              workspace = null;
+                              automaticChecks = 0;
+                            });
+                            await refreshOptions();
+                          },
+                    child: const Text('Choose profile and workspace again'),
                   ),
                 if (connected &&
                     receipt?.pending == true &&

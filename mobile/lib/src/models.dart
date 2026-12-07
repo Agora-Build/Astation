@@ -466,10 +466,12 @@ class LaunchReceipt {
     required this.requestId,
     required this.status,
     this.target,
+    this.refusalCode,
   });
   final String requestId;
   final String status;
   final AgentTarget? target;
+  final String? refusalCode;
 
   bool get pending => status == 'pending' || status == 'starting';
 
@@ -504,6 +506,7 @@ class LaunchReceipt {
       requestId: _string(json, 'requestId'),
       status: status,
       target: target,
+      refusalCode: status == 'refused' ? json['refusalCode'] as String? : null,
     );
   }
 }

@@ -6,11 +6,12 @@ import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultAnswers
 
 internal data class MobileLaunchReceipt(val id: String, val status: String,
-    val session: String? = null, val process: String? = null) {
+    val session: String? = null, val process: String? = null, val refusalCode: String? = null) {
     val pending get() = status == "pending" || status == "starting"
 
     init {
         require(uuid.matches(id))
+        require(refusalCode == null || status == "refused")
         when (status) {
             "pending", "refused" -> require(session == null && process == null)
             "starting", "started", "failed", "outcome_unknown" ->
@@ -20,9 +21,11 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
     }
 
     fun json() = JSONObject().put("id", id).put("status", status).put("session", session).put("process", process)
+        .put("refusalCode", refusalCode)
 
     fun presentation(owner: String, host: String, trust: Long): Map<String, Any> {
         val row = mutableMapOf<String, Any>("requestId" to id, "status" to status)
+        if (status == "refused" && refusalCode != null) row["refusalCode"] = refusalCode
         if (session != null && process != null) row["target"] = MobileChatTarget(host, trust, session, process).presentation(owner)
         return row
     }
@@ -32,7 +35,8 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
         private val sessionId = Regex("ses-[a-z2-7]{12}")
         fun read(row: JSONObject) = MobileLaunchReceipt(row.get("id") as String, row.get("status") as String,
             if (row.has("session")) row.get("session") as String else null,
-            if (row.has("process")) row.get("process") as String else null)
+            if (row.has("process")) row.get("process") as String else null,
+            if (row.has("refusalCode")) row.getString("refusalCode") else null)
     }
 }
 
@@ -48,7 +52,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
     private val authorized get() = current() && welcome.clientKind == "native" &&
         "control" in welcome.permissions && "host.launch" in welcome.features
     val last get() = journal.lastLaunch?.takeIf { authorized }?.let { saved ->
-        if (waitingForWorkspace != null) saved.copy(status = "pending") else saved
+        if (waitingForWorkspace != null) saved.copy(status = "pending", refusalCode = null) else saved
     }
 
     fun launch(profile: String, revision: Long, workspace: Map<*, *>, now: Long): MobileLaunchReceipt {
@@ -137,7 +141,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         if (!authorized || pending.id != re) return false
         if (pending.isSubmit) {
             val receipt = requireNotNull(last)
-            journal.saveLaunch(MobileLaunchReceipt(receipt.id, "refused"))
+            journal.saveLaunch(MobileLaunchReceipt(receipt.id, "refused", refusalCode = code))
             exchange = null
             // The host reserved nothing. A new attachment sees the durable refusal.
             if (code == "busy" && detail == "reading the workspace's project" && pending.workspaceRetriesLeft > 0) {

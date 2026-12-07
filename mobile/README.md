@@ -277,8 +277,11 @@ retry keeps the selected profile, workspace, launch ID and original expiry.
 Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the
 same session and process. If the host reconnects or the signed device list changes before launch,
-choose the profile and workspace again. A pending launch is checked by its
-original request ID. Closing the sheet leaves the agent accessible from
+choose the profile and workspace again. If Atem refuses a launch because it is
+busy, the selection is forbidden, or the request is invalid, tap **Choose
+profile and workspace again** to refresh both lists. A new request starts
+when you tap **Create agent**. A pending launch is checked by its original
+request ID. Closing the sheet leaves the agent accessible from
 **Agents** once it starts. Both native clients correlate listings and folder
 replies with the original request on the authenticated host connection.
 The iPhone simulator and Android emulator exercised the Stage 1 candidate
