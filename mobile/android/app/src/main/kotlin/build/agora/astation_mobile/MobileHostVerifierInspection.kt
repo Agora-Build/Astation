@@ -69,6 +69,13 @@ internal object MobileHostVerifierInspection {
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
         }
+        fun requireServiceFeatures(review: MobileIntegrationApproval, log: MembershipLog) {
+            for (id in review.choice.hosts) {
+                val info = live[id]?.welcome?.info
+                if (inventory(id, log) == null || info == null || "control" !in info.permissions ||
+                    !info.features.containsAll(review.requiredFeatures)) throw MobileDeviceIdentityFailure("service_host_unsupported")
+            }
+        }
         suspend fun requireMessagingEnabled(hosts: List<String>, log: MembershipLog) {
             for (id in hosts) {
                 require(inventory(id, log) != null)

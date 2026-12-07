@@ -25,6 +25,15 @@ internal data class MobileServiceAccess(
             }
     }
 
+    fun checkpoint() = JSONObject().put("integration", integration).put("genesis", genesis).put("head", head)
+        .put("hosts", JSONArray(hosts)).put("sessions", JSONArray(sessions)).put("projects", JSONArray(projects)).put("markTasks", markTasks)
+
+    companion object {
+        fun read(row: JSONObject) = MobileServiceAccess(row.getString("integration"), row.getString("genesis"), row.getString("head"),
+            MobileDeviceEnrollment.strings(row.getJSONArray("hosts")), MobileDeviceEnrollment.strings(row.getJSONArray("sessions")),
+            MobileDeviceEnrollment.strings(row.getJSONArray("projects")), row.getBoolean("markTasks"))
+    }
+
     fun review(draft: JSONObject, record: Map<String, Any>, issuer: String, owner: String, station: String,
         log: MembershipLog, manager: String, stamp: ULong, now: Long): Map<String, Any> {
         require(record["id"] == integration && record["canReview"] == true &&
@@ -68,5 +77,80 @@ internal data class MobileServiceAccess(
         return mapOf("integration" to integration, "name" to record.getValue("name"), "head" to head, "service" to service,
             "hosts" to scope.hosts, "sessions" to sessions.sorted(), "projects" to projects.sorted(), "operations" to scope.ops,
             "expiresAtMs" to expires, "fingerprint" to fingerprint)
+    }
+}
+
+/** Only the native manager holds this proposal. The screen returns its opaque review ID. */
+internal class MobileIntegrationApproval private constructor(val choice: MobileServiceAccess, val issuer: String,
+    val owner: String, val station: String, val id: String, private val draft: JSONObject,
+    private val record: Map<String, Any>, val stamp: ULong) : MobileMemberReview {
+    override val genesis get() = choice.genesis
+    override val head get() = choice.head
+    override val purpose = SigningPurpose.ENROLL
+    val exact: String = canonicalJson(draft.get("bodyJSON") as String)
+    val service = "svc-" + choice.integration
+    val member: JSONObject get() = JSONObject(exact).getJSONObject("member")
+    val expiresAt = MobileDeviceEnrollment.number(member, "expires_at").toULong()
+    val fingerprint: String get() = draft.getString("fingerprint")
+    val name: String get() = record.getValue("name") as String
+    val requiredFeatures = MobileDeviceEnrollment.strings(member.getJSONObject("scope").getJSONArray("ops"))
+        .mapNotNull { when (it) { "launch" -> "host.launch"; "message" -> "host.messages"; "notify" -> "host.work"; else -> null } }.toSet()
+
+    fun presentation(log: MembershipLog, manager: String, now: Long) =
+        choice.review(draft, record, issuer, owner, station, log, manager, stamp, now) + ("approvalId" to id)
+
+    fun checkPolicy(latest: Map<String, Any>) {
+        if (latest != record) throw MobileLoginFailure("integration_changed")
+    }
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        require(allow && list.frozen() == null && list.member(manager)?.let {
+            it.kind == "native" && it.status == MemberStatusKind.ACTIVE && "manage" in it.roles } == true)
+        choice.request(list, manager, this.stamp)
+        presentation(list, manager, stamp.toLong())
+        return exact
+    }
+
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && canonicalJson(fields.toString()) == exact
+
+    fun checkCommitted(log: MembershipLog, manager: String, now: Long) {
+        val fields = JSONObject(exact)
+        val seq = MobileDeviceEnrollment.number(fields, "seq")
+        require(log.genesisHash() == genesis && log.frozen() == null && fields.get("signer") == manager &&
+            seq in 2..log.entries().size.toLong() && signedObjectInfo(log.entries()[seq.toInt() - 1]).bodyJcs == exact)
+        val live = requireNotNull(log.member(service))
+        require(live.kind == "service" && live.status == MemberStatusKind.ACTIVE && live.roles == listOf("service") &&
+            canonicalJson(member.toString()) == live.memberJson && live.encKey == null && (live.expiresAt ?: 0uL) > now.toULong() &&
+            serviceKeyFingerprint(live.authKey) == fingerprint)
+    }
+
+    suspend fun finish(record: Map<String, Any>, checkMembership: suspend () -> Unit, acknowledge: suspend () -> Unit) {
+        require(record["id"] == choice.integration)
+        checkMembership()
+        if (record["state"] == "awaiting_approval") {
+            checkPolicy(record)
+            acknowledge()
+        } else if (record["state"] !in listOf("provisioning", "waiting_for_host", "ready") ||
+            record["r9Svc"] != fingerprint || record["stationRemoved"] == true || record["pendingHostRevocation"] == true) {
+            throw MobileLoginFailure("integration_changed")
+        }
+    }
+
+    fun checkpoint() = JSONObject().put("choice", choice.checkpoint()).put("id", id).put("draft", draft)
+        .put("issuer", issuer).put("owner", owner).put("station", station).put("record", JSONObject(record)).put("stamp", stamp.toLong())
+
+    companion object {
+        fun create(choice: MobileServiceAccess, issuer: String, owner: String, station: String,
+            draft: JSONObject, record: Map<String, Any>, stamp: ULong) =
+            MobileIntegrationApproval(choice, issuer, owner, station, java.util.UUID.randomUUID().toString(), draft, record, stamp)
+
+        fun saved(state: JSONObject): MobileIntegrationApproval? = state.optJSONObject("integration_approval")?.let { row ->
+            val record = row.getJSONObject("record")
+            val values = record.keys().asSequence().associateWith { if (it == "scopes")
+                MobileDeviceEnrollment.strings(record.getJSONArray(it)) else record.get(it) }
+            MobileIntegrationApproval(MobileServiceAccess.read(row.getJSONObject("choice")), row.getString("issuer"),
+                row.getString("owner"), row.getString("station"), row.getString("id"), row.getJSONObject("draft"), values,
+                MobileDeviceEnrollment.number(row, "stamp").toULong())
+        }
     }
 }

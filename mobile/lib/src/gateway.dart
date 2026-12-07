@@ -187,6 +187,13 @@ abstract class AstationGateway {
     required bool markTasks,
   });
   Future<MessagingProjects> messagingProjects(String context, String account);
+  Future<void> approveIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration,
+    String approval,
+    int id, {
+    required bool resume,
+  });
   Future<void> changeMessagingProject(
     String context,
     String account,
@@ -319,6 +326,22 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<void> approveIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration,
+    String approval,
+    int id, {
+    required bool resume,
+  }) => _invoke<void>('approveIntegrationAccess', {
+    'context': state.context,
+    'account': state.account!.id,
+    'genesis': state.deviceListGenesis!,
+    'integration': integration,
+    'approvalId': approval,
+    'id': id,
+    'resume': resume,
+  });
   @override
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,

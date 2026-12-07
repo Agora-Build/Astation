@@ -725,6 +725,7 @@ class PhoneIntegration {
     this.scopes,
     this.expiresAt, {
     this.canReview = false,
+    this.pendingApproval,
   });
   final String id;
   final String name;
@@ -732,6 +733,7 @@ class PhoneIntegration {
   final List<String> scopes;
   final DateTime expiresAt;
   final bool canReview;
+  final String? pendingApproval;
 
   factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
       PhoneIntegration(
@@ -741,6 +743,7 @@ class PhoneIntegration {
         List<String>.unmodifiable(json['scopes'] as List),
         DateTime.parse(_string(json, 'expiresAt')),
         canReview: json['canReview'] == true,
+        pendingApproval: json['pendingApproval'] as String?,
       );
 }
 
@@ -758,7 +761,10 @@ class IntegrationAccessReview {
         _integer(json, 'expiresAtMs'),
         isUtc: true,
       ),
-      fingerprint = _string(json, 'fingerprint');
+      fingerprint = _string(json, 'fingerprint'),
+      approvalId = json['approvalId'] as String?;
+
+  final String? approvalId;
 
   final String integration, name, head, service, fingerprint;
   final List<String> hosts, sessions, projects, operations;

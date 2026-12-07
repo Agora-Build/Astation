@@ -19,7 +19,9 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
     private val log: MembershipLog, private val body: String,
     private val hosts: Set<String>, private val inventory: (String, MembershipLog) -> VerifierInventory?,
     private val clock: () -> HostClock, private val current: () -> Boolean,
-    private val enrollment: suspend () -> Unit, private val post: suspend (String, JSONObject?) -> JSONObject) {
+    private val enrollment: suspend () -> Unit, private val post: suspend (String, JSONObject?) -> JSONObject,
+    private val service: MobileIntegrationApproval? = null, private val selectedHosts: (MembershipLog) -> Unit = {},
+    private val custodyRecords: (suspend () -> List<Map<String, Any>>)? = null) {
     private val required = requireNotNull(membershipRequiredVersion(body))
     private val genesis = log.genesisHash()
     private val head = log.head()
@@ -35,8 +37,23 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
     private var stationEvidence: MobileStationEvidence? = null
     private var custody: Set<String>? = null
     private var complete = false
+    private var lapsedServices: Set<String>? = null
+    private var custodyDeadline = Long.MAX_VALUE
+    private var wallAtCheck = clock()
+
+    private fun expired(): Set<String> {
+        val time = clock()
+        require(time.bootId == wallAtCheck.bootId && time.monoMs >= wallAtCheck.monoMs)
+        val elapsed = time.monoMs - wallAtCheck.monoMs
+        require(ULong.MAX_VALUE - wallAtCheck.wallMs >= elapsed)
+        val wall = maxOf(time.wallMs, wallAtCheck.wallMs + elapsed)
+        wallAtCheck = time.copy(wallMs = wall)
+        if (service != null && wall >= service.expiresAt) throw MobileLoginFailure("integration_changed")
+        return members.filter { it.kind == "service" && (it.expiresAt ?: 0uL) <= wall }.map { it.deviceId }.toSet()
+    }
 
     init {
+        if (service != null) require(service.exact == body && service.station == station && log.member(service.service) == null)
         // This login holds a resource-bound token for one Station.
         if (origins != setOf(station)) throw MobileDeviceIdentityFailure("station_sign_in_required")
         var answersLocally = false
@@ -68,6 +85,7 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
         require(identity.verifierOrigins(genesis, station) == origins)
         val saved = requireNotNull(identity.homeCheckpoint(station))
         require(roster == MobileStationServers.saved(saved) && processRoster == rosterText(saved))
+        selectedHosts(latest)
         for (host in hosts) {
             val report = inventory(host, latest)
             if (report == null || report.version < required.minimumVersion || required.action !in report.actions)
@@ -100,7 +118,10 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
 
     private suspend fun readServices(): Set<String> {
         val held = mutableSetOf<String>()
-        for (page in services.chunked(64)) {
+        // Each enrollment page must attest the proposed key on the same replica generations.
+        val pages = if (service == null) services.chunked(64) else services.chunked(63)
+            .ifEmpty { listOf(emptyList()) }.map { (it + service.service).sorted() }
+        for (page in pages) {
             val expected = JSONObject().put("seq", head.seq.toLong()).put("hash", head.hash)
             val start = clock().monoMs.toLong()
             val reply = post("verifiers/services", JSONObject().put("member_ids", JSONArray(page)).put("expected", expected))
@@ -110,12 +131,19 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
             for ((index, id) in page.withIndex()) {
                 val row = rows.getJSONObject(index)
                 require(row.get("id") == id)
-                if (row.keys().asSequence().toSet() == setOf("id")) continue
+                if (row.keys().asSequence().toSet() == setOf("id")) {
+                    require(id != service?.service)
+                    continue
+                }
                 require(row.keys().asSequence().toSet() == setOf("id", "auth_key"))
                 val key = row.getJSONObject("auth_key")
-                val signed = requireNotNull(log.member(id)).authKey
-                require(key.keys().asSequence().toSet() == setOf("alg", "pub") && key.get("alg") == "p256" &&
-                    signed.alg == KeyAlg.P256 && MobileDeviceEnrollment.bytes(key.getString("pub"), 65).contentEquals(signed.raw))
+                require(key.keys().asSequence().toSet() == setOf("alg", "pub") && key.get("alg") == "p256")
+                if (service != null && id == service.service) {
+                    require(canonicalJson(key.toString()) == canonicalJson(service.member.getJSONObject("auth_key").toString()))
+                } else {
+                    val signed = requireNotNull(log.member(id)).authKey
+                    require(signed.alg == KeyAlg.P256 && MobileDeviceEnrollment.bytes(key.getString("pub"), 65).contentEquals(signed.raw))
+                }
                 held.add(id)
             }
         }
@@ -141,7 +169,21 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
         readProcesses(issue = false)
         val start = clock().monoMs.toLong()
         observe(post("verifiers", null), start)
+        val lapsed = expired()
+        require(lapsedServices == null || lapsedServices == lapsed)
+        if (lapsed.isNotEmpty()) {
+            val fetch = custodyRecords ?: throw MobileDeviceIdentityFailure("service_custody_expired")
+            custodyDeadline = minOf(custodyDeadline, clock().monoMs.toLong() + 30_000)
+            val records = fetch()
+            for (id in lapsed) {
+                val row = records.singleOrNull { "svc-" + it["id"] == id }
+                if (row == null || row["stationRemoved"] == true || row["state"] !in listOf("expired", "ready", "waiting_for_host", "provisioning") ||
+                    row["r9Svc"] != log.serviceKeyFingerprint(id)) throw MobileDeviceIdentityFailure("service_custody_expired")
+            }
+        }
         val held = readServices()
+        require(held.containsAll(lapsed))
+        lapsedServices = lapsed
         require(custody == null || custody == held)
         custody = held
         checkParticipants(latest)
@@ -153,11 +195,18 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
         checkParticipants(latest)
     }
 
+    fun participants(): String {
+        require(complete)
+        return listOf("Station: " + station + " (revision " + roster.revision + ")",
+            "Replicas: " + roster.replicas.joinToString(), "Hosts: " + hosts.sorted().joinToString(),
+            "Station-held services: " + requireNotNull(custody).sorted().joinToString(),
+            "Device and SDK processes: " + rounds.joinToString { it.member + " / " + it.slot + " / " + it.process }).joinToString("\n")
+    }
+
     private fun checkParticipants(latest: MembershipLog) {
         checkContext(latest)
         rounds.forEach { it.requireSupport(required) }
-        // A lapsed service needs independent Portal proof of custody.
-        if (requireNotNull(custody).any { (latest.member(it)?.expiresAt ?: 0uL) <= clock().wallMs })
+        if (expired() != lapsedServices || clock().monoMs.toLong() >= custodyDeadline)
             throw MobileDeviceIdentityFailure("service_custody_expired")
         require(clock().monoMs < requireNotNull(stationEvidence).deadline.toULong())
     }

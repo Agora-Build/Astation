@@ -5,6 +5,7 @@ plugins {
 }
 
 android {
+    buildFeatures { resValues = true }
     namespace = "build.agora.astation_mobile"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -29,9 +30,15 @@ android {
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "build.agora.astation.android"
+        resValue("string", "astation_enrollment_test_station", "")
     }
 
     buildTypes {
+        debug {
+            val station = providers.environmentVariable("ASTATION_ENROLLMENT_TEST_STATION").orNull.orEmpty()
+            require(station.isEmpty() || station.matches(Regex("https://[a-z0-9.-]+(:[0-9]{1,5})?")))
+            resValue("string", "astation_enrollment_test_station", station)
+        }
         release {
             // Distribution signing is configured separately; never ship a debug-signed release.
         }

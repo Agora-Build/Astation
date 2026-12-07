@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'controller.dart';
@@ -140,8 +142,9 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             title: const Text('Integration ID'),
                             subtitle: SelectableText(record.id),
                           ),
-                          if (record.canReview &&
-                              record.expiresAt.isAfter(DateTime.now()))
+                          if (record.pendingApproval != null ||
+                              (record.canReview &&
+                                  record.expiresAt.isAfter(DateTime.now())))
                             TextButton(
                               onPressed: () async {
                                 final state = widget.controller.snapshot;
@@ -159,7 +162,11 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                                 );
                                 if (mounted && current) await load();
                               },
-                              child: const Text('Review access'),
+                              child: Text(
+                                record.pendingApproval == null
+                                    ? 'Review access'
+                                    : 'Continue saved approval',
+                              ),
                             ),
                         ],
                       ),
@@ -194,6 +201,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
   bool marks = false, busy = false, retired = false;
   String? error;
   IntegrationAccessReview? review;
+  int? approvalOperation;
 
   bool get current {
     final state = widget.controller.snapshot;
@@ -217,7 +225,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
   }
 
   void onContextChange() {
-    if (!current && !retired) {
+    if (approvalOperation == null && !current && !retired) {
       setState(() {
         retired = true;
         review = null;
@@ -227,10 +235,65 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
 
   @override
   void dispose() {
+    final id = approvalOperation;
+    if (id != null) {
+      unawaited(
+        widget.controller.gateway.cancelHostSendingChange(
+          widget.reviewed.context,
+          id,
+        ),
+      );
+    }
     widget.controller.removeListener(onContextChange);
     sessions.dispose();
     projects.dispose();
     super.dispose();
+  }
+
+  Future<void> approve(String approval, {required bool resume}) async {
+    if (!current || busy || retired) return;
+    final id = nextHostSendingOperation();
+    setState(() {
+      busy = true;
+      error = null;
+      approvalOperation = id;
+    });
+    try {
+      await widget.controller.gateway.approveIntegrationAccess(
+        widget.reviewed,
+        widget.record.id,
+        approval,
+        id,
+        resume: resume,
+      );
+      if (!mounted) return;
+      final latest = widget.controller.snapshot;
+      if (latest?.context == widget.reviewed.context &&
+          latest?.account?.id == widget.reviewed.account?.id) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Portal confirmed the integration approval.'),
+          ),
+        );
+      }
+      Navigator.of(context).pop();
+    } catch (failure) {
+      if (mounted) {
+        setState(
+          () => error = failure is GatewayFailure
+              ? failure.message
+              : 'Reopen integrations to check the saved approval.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          approvalOperation = null;
+          busy = false;
+          retired = retired || !current;
+        });
+      }
+    }
   }
 
   List<String> restriction(String value) =>
@@ -305,7 +368,9 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            if (retired || !current)
+            if (approvalOperation != null)
+              const LinearProgressIndicator()
+            else if (retired || !current)
               const Text(
                 'Reopen integrations to review the current account and device list.',
               )
@@ -316,7 +381,16 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
               ),
               SelectableText(widget.reviewed.station),
               const SizedBox(height: 20),
-              if (result == null) ...[
+              if (widget.record.pendingApproval case final saved?) ...[
+                const Text(
+                  'Continue delivery of the grant already signed on this phone.',
+                ),
+                if (error != null) Text(error!),
+                FilledButton(
+                  onPressed: busy ? null : () => approve(saved, resume: true),
+                  child: const Text('Finish approval'),
+                ),
+              ] else if (result == null) ...[
                 Text(
                   'Allowed Atem hosts',
                   style: Theme.of(context).textTheme.titleMedium,
@@ -413,7 +487,14 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                     title: Text(label),
                     subtitle: SelectableText(value),
                   ),
-                const Text('Access is pending a manager signature.'),
+                if (result.approvalId case final id?) ...[
+                  if (error != null) Text(error!),
+                  FilledButton(
+                    onPressed: busy ? null : () => approve(id, resume: false),
+                    child: const Text('Approve on this phone'),
+                  ),
+                ] else
+                  const Text('Access is pending a manager signature.'),
                 TextButton(
                   onPressed: () => setState(() => review = null),
                   child: const Text('Edit access'),

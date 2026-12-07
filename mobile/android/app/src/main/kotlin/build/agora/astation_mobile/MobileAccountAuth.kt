@@ -604,6 +604,25 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             })
         }
 
+    suspend fun acknowledgeIntegration(approval: MobileIntegrationApproval, current: () -> Boolean) {
+        val epoch = generation
+        fun check() {
+            checked(epoch)
+            require(current() && subject == approval.owner && config.station == approval.station && config.issuer == approval.issuer)
+        }
+        check()
+        val token = accessToken(portal = true)
+        check()
+        val (code, value) = http(config.portal + "/api/v1/integrations/" + approval.choice.integration + "/approval",
+            token = token, jsonBody = JSONObject().put("r9Svc", approval.fingerprint), method = "POST")
+        check()
+        if (code != 200) throw MobileLoginFailure(if (code in listOf(403, 404, 409)) "integration_changed" else "unavailable")
+        val row = MobilePortalIntegrations.owned(JSONObject().put("stale", false)
+            .put("integrations", org.json.JSONArray().put(value)), config.station).single()
+        require(row["id"] == approval.choice.integration && row["r9Svc"] == approval.fingerprint &&
+            row["state"] == "provisioning" && MobilePortalIntegrations.expiryMillis(row.getValue("expiresAt") as String) > System.currentTimeMillis())
+    }
+
     private suspend fun token(fields: Map<String, String>, portal: Boolean = false): JSONObject {
         val (status, value) = http(endpoint(discovery().getString("token_endpoint")),
             fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station))

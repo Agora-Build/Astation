@@ -41,7 +41,16 @@ internal object MobilePortalIntegrations {
                 val canReview = state == "awaiting_approval" && row.isNull("r9Svc") &&
                     (row.isNull("stationRemoved") || row.get("stationRemoved") == false) &&
                     (row.isNull("pendingHostRevocation") || row.get("pendingHostRevocation") == false)
-                add(mapOf("id" to key, "name" to name, "state" to state, "scopes" to scopes, "expiresAt" to until, "canReview" to canReview))
+                val record = mutableMapOf<String, Any>("id" to key, "name" to name, "state" to state, "scopes" to scopes,
+                    "expiresAt" to until, "canReview" to canReview)
+                if (!row.isNull("r9Svc")) {
+                    val fingerprint = row.get("r9Svc") as String
+                    require(MobileDeviceEnrollment.hash(fingerprint))
+                    record["r9Svc"] = fingerprint
+                }
+                if (!row.isNull("stationRemoved")) record["stationRemoved"] = row.get("stationRemoved") as Boolean
+                if (!row.isNull("pendingHostRevocation")) record["pendingHostRevocation"] = row.get("pendingHostRevocation") as Boolean
+                add(record)
             }
         }
     }

@@ -169,6 +169,7 @@ internal object MobileDecisionJournal {
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         val action = fields.getString("action")
         var satisfied = included
+        if (action == "add" && !included) state.remove("integration_approval")
         if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key", "project_set", "project_remove")) {
             val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
             state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
@@ -198,6 +199,9 @@ internal object MobileDecisionJournal {
         require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
             body.get("signer") == manager)
         when (body.get("action")) {
+            "add" -> require(MobileIntegrationApproval.saved(state)?.let {
+                it.genesis == log.genesisHash() && it.matches(body, true)
+            } == true)
             "project_set", "project_remove" -> MobileMessagingProject.fromSigned(log.genesisHash(), body.getString("prev_hash"),
                 state.getString("project_decision_kind"), body)
             "host_enc_key" -> {

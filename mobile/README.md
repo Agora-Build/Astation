@@ -48,9 +48,21 @@ hosts, and optionally restrict it to session IDs or project hashes. View and
 prompt access can also include annotated mark tasks. **Review proposed access**
 shows the operations, hosts, restrictions, expiration and signing-key fingerprint
 from the Station's draft. Both phones check the proposed entry against the
-current signed device list and Portal policy. The signature, publication and
-Portal acknowledgment are still pending implementation on phones. Live grouped
-consent for the two phone client IDs also needs verification.
+current signed device list and Portal policy.
+
+On Android, tap **Approve on this phone** and confirm with the phone's device
+credential. The phone saves the signed grant, publishes it to the selected
+Station, verifies its inclusion in the device list, and sends the service key
+fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
+**Continue saved approval** to finish the same grant.
+
+For a delegated grant, build the Android debug app with
+`ASTATION_ENROLLMENT_TEST_STATION` set to the exact HTTPS Station origin. Review
+the listed hosts, servers, service keys and device processes before confirming.
+Android currently supports this check for a device list with one retained Station
+origin. Ordinary view and prompt grants use the standard device confirmation.
+The iPhone currently supports review through the unsigned proposal. Live grouped
+consent for the two phone client IDs still needs verification.
 
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned

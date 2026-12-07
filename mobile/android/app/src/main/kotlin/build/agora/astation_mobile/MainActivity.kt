@@ -63,6 +63,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
     private var stationServerReview: MobileStationServerReview? = null
+    private var integrationReview: MobileIntegrationApproval? = null
     private var processReview: MobileProcessReview? = null
     private var processInspectionId: Int? = null
     private var hostSendingChangeId: Int? = null
@@ -176,6 +177,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
+            integrationReview = null
             stationServerReview = null
             processReview = null
             retireVerifierCheck()
@@ -423,7 +425,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -765,7 +767,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject")
+        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess")
         val changeId = if (changingSender) call.argument<Int>("id") else null
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
@@ -800,7 +802,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("genesis")),
                               requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
                               requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("projects")),
-                              requireNotNull(call.argument<Boolean>("markTasks"))), ::current)
+                              requireNotNull(call.argument<Boolean>("markTasks"))), ::current).let { (approval, data) ->
+                              require(current() && foreground)
+                              integrationReview = approval
+                              data
+                          }
+                          "approveIntegrationAccess" -> {
+                              manager.approveIntegration(requireNotNull(call.argument<String>("integration")),
+                                  requireNotNull(call.argument<String>("approvalId")), requireNotNull(call.argument<String>("genesis")),
+                                  integrationReview.takeUnless { call.argument<Boolean>("resume") == true }, ::current, confirmConnections = {
+                                      current() && foreground && confirmOwner("Check host compatibility", "Connect to the paired Atem hosts to review this integration.")
+                                  }, reviewParticipants = {
+                                      current() && foreground && dialog("Confirm participating verifiers", it, "Continue")
+                                  }) { current() && foreground && confirmOwner("Approve integration access", it) }
+                              integrationReview = null
+                              null
+                          }
                           "hostSenders" -> manager.hostSenders(::current)
                           "messagingProjects" -> manager.messagingProjects(::current)
                           "changeMessagingProject" -> {
@@ -874,6 +891,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val reason = (error as? MobileDeviceIdentityFailure)?.reason
                 val message = when {
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
+                    reason == "integration_pending" -> "Finish the saved integration approval first."
+                    reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
+                    reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
                     reason == "process_conflict" ->
                         "A different process answered. Review this member's reported conflicts."
                     reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
@@ -885,6 +905,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
                     call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
                     call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
+                    call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
                     call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
                     changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."
@@ -1318,6 +1339,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
+        if (credential == null) integrationReview = null
         stationServerReview = null
         processReview = null
         retireVerifierCheck()
