@@ -483,7 +483,9 @@ class ApprovalPreview extends StatelessWidget {
           ],
           const SizedBox(height: 12),
           FilledButton.icon(
+            key: ValueKey(request.reviewId),
             onPressed: () {
+              unawaited(controller.markApprovalSeen(request));
               final navigator = Navigator.of(context);
               beforeOpen?.call();
               if (agent?.chatAvailable == true) {

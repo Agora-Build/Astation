@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -571,7 +573,7 @@ class ApprovalCard extends StatelessWidget {
     final pending = request.isPending(controller.now());
     final enabled =
         pending && request.canAnswer && controller.canReview(request.target);
-    return QuietCard(
+    final card = QuietCard(
       color: pending ? const Color(0xFFFBF8EF) : AppColors.sage,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -639,9 +641,17 @@ class ApprovalCard extends StatelessWidget {
         ],
       ),
     );
+    if (!pending) return card;
+    return GestureDetector(
+      key: ValueKey(request.reviewId),
+      excludeFromSemantics: true,
+      onTap: () => unawaited(controller.markApprovalSeen(request)),
+      child: card,
+    );
   }
 
   Future<void> _always(BuildContext context) async {
+    unawaited(controller.markApprovalSeen(request));
     final rule = await showDialog<ApprovalRule>(
       context: context,
       builder: (context) => AlertDialog(
@@ -683,6 +693,7 @@ class ApprovalCard extends StatelessWidget {
   }
 
   Future<void> _deny(BuildContext context) async {
+    unawaited(controller.markApprovalSeen(request));
     final message = TextEditingController();
     final deny = await showDialog<bool>(
       context: context,

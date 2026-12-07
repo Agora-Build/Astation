@@ -108,6 +108,18 @@ internal class MobileAgentApprovals(private val host: WelcomeInfo, private val p
         }
     }
 
+    private fun reviewedRequest(session: SessionInfo, args: Map<*, *>): Request {
+        val entry = requireNotNull(requests[args["approvalId"]])
+        val item = entry.value
+        require(entry.id == args["reviewId"] && item.session == session.sessionId && item.process == session.processGen)
+        return item
+    }
+
+    fun approvalForAttendance(session: SessionInfo, args: Map<*, *>): String? {
+        if ("control" !in host.permissions || "approval.seen" !in host.features) return null
+        return reviewedRequest(session, args).id
+    }
+
     suspend fun decide(session: SessionInfo, args: Map<*, *>, revoke: Boolean): Map<String, Any?> {
         if (revoke) {
             val entry = requireNotNull(grants[session.sessionId]?.get(args["ruleId"]))
@@ -116,9 +128,8 @@ internal class MobileAgentApprovals(private val host: WelcomeInfo, private val p
             return prompts.decide(session.sessionId, session.processGen, "approval_rule_revoke", grant.rule.id,
                 JSONObject().put("rule_id", grant.rule.id), null)
         }
-        val entry = requireNotNull(requests[args["approvalId"]])
-        val item = entry.value
-        require(entry.id == args["reviewId"] && item.session == session.sessionId && item.process == session.processGen && canAnswer(item))
+        val item = reviewedRequest(session, args)
+        require(canAnswer(item))
         val choice = when (args["decision"]) {
             "allowAlways" -> ApprovalChoice.ALLOW_ALWAYS
             "allowOnce" -> ApprovalChoice.ALLOW_ONCE

@@ -1036,6 +1036,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         reply(nil)
       } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
+    case "markApprovalSeen":
+      if args["context"] as? String == contextID, let agents, UIApplication.shared.isProtectedDataAvailable,
+         UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).contains(where: {
+           $0.activationState == .foregroundActive && $0.keyWindow?.rootViewController is FlutterViewController &&
+             $0.keyWindow?.rootViewController?.presentedViewController == nil
+         }) {
+        try? agents.markApprovalSeen(args)
+      }
+      reply(nil)
     case "sendPrompt", "interruptTurn", "lookupReceipt", "answerApproval", "revokeRule":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {

@@ -577,6 +577,21 @@ final class PhoneAgentWorkspace {
     }
   }
 
+  private func reviewedApproval(_ args: [String: Any], target: AtemSessionTarget) throws -> AtemApprovalRequest {
+    guard let id = args["approvalId"] as? String, let entry = requests[id],
+          entry.id == args["reviewId"] as? String, target.session_id == entry.value.session_id,
+          target.process_gen == entry.value.process_gen else { throw RemoteChannelError.staleLink }
+    return entry.value
+  }
+
+  func markApprovalSeen(_ args: [String: Any]) throws {
+    guard let input = args["target"] as? [String: Any], let client = sessionClient, client.canReviewApprovals,
+          matches(try membership()), let relay else { throw RemoteChannelError.staleLink }
+    let approval = try reviewedApproval(args, target: checkedTarget(input))
+    guard welcome?.features.contains("approval.seen") == true else { return }
+    try relay.perform(.approvalSeen(session: approval.session_id, approval: approval.approval_id))
+  }
+
   func decide(_ args: [String: Any], revoke: Bool) async throws -> [String: Any] {
     guard let input = args["target"] as? [String: Any], let client = sessionClient,
           let review = args["reviewId"] as? String, matches(try membership()) else { throw RemoteChannelError.staleLink }
@@ -588,10 +603,7 @@ final class PhoneAgentWorkspace {
       }
       requestID = client.revokeRule(entry.value, target: target)
     } else {
-      guard let id = args["approvalId"] as? String, let entry = requests[id], entry.id == review,
-            target.session_id == entry.value.session_id, target.process_gen == entry.value.process_gen else {
-        throw RemoteChannelError.staleLink
-      }
+      let approval = try reviewedApproval(args, target: target)
       let decision: AtemApprovalAnswer.Decision
       switch args["decision"] as? String {
       case "allowOnce": decision = .allowOnce
@@ -599,9 +611,9 @@ final class PhoneAgentWorkspace {
       case "deny": decision = .deny
       default: throw RemoteChannelError.invalidInput
       }
-      let answer = AtemApprovalAnswer(approvalID: id, decision: decision, ruleID: args["ruleId"] as? String, message: args["message"] as? String)
+      let answer = AtemApprovalAnswer(approvalID: approval.approval_id, decision: decision, ruleID: args["ruleId"] as? String, message: args["message"] as? String)
       try AtemApprovalAnswer.validate(answer.payload)
-      requestID = client.answerApproval(entry.value, decision: decision, ruleID: answer.ruleID, message: answer.message)
+      requestID = client.answerApproval(approval, decision: decision, ruleID: answer.ruleID, message: answer.message)
     }
     guard let requestID else { throw RemoteChannelError.notReady }
     return await firstAnswer(requestID)

@@ -304,6 +304,7 @@ abstract class AstationGateway {
     AgentTarget target,
     String review,
   );
+  Future<void> markApprovalSeen(String context, ApprovalRequest request);
   Future<CommandResult> answerApproval(
     String context,
     ApprovalRequest request,
@@ -947,6 +948,13 @@ class NativeGateway implements AstationGateway {
     ..._target(context, target),
     'review': review,
   });
+  @override
+  Future<void> markApprovalSeen(String context, ApprovalRequest request) =>
+      _invoke<void>('markApprovalSeen', {
+        ..._target(context, request.target),
+        'approvalId': request.id,
+        'reviewId': request.reviewId,
+      });
   @override
   Future<CommandResult> answerApproval(
     String context,

@@ -227,6 +227,9 @@ When an agent is working or waiting and this phone holds control, tap
 the host's receipt, including whether it observed the interruption.
 
 With a host connected, open **Chats → Needs your approval → Review request**.
+On hosts that advertise `approval.seen`, this tap tells Atem which request
+you saw. Tapping the request in chat or opening its rule or denial dialog
+also counts. The request stays pending until answered, closed or expired.
 Choose **Allow once**, **Deny**, or an exact **Always allow** rule offered by the
 agent. Open the agent's details to revoke a session rule. Decisions require
 control permission and leave the current chat controller in place. If the

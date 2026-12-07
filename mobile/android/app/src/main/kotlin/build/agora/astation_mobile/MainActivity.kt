@@ -488,6 +488,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else "Reconnect to this host to check the saved launch.", null)
                 }
             }
+            "markApprovalSeen" -> {
+                val workspace = agentWorkspace
+                if (workspace != null && foreground && hasWindowFocus() && call.argument<String>("context") == contextId &&
+                    managerAccess == "enrolled" && workspace.owner == account?.subject &&
+                    hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead) {
+                    try {
+                        workspace.markApprovalSeen(requireNotNull(call.argument<Map<*, *>>("target")), call.arguments as Map<*, *>)
+                    } catch (_: Exception) { /* Attendance is best effort. The approval stays pending. */ }
+                }
+                result.success(null)
+            }
             "sendPrompt", "interruptTurn", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {

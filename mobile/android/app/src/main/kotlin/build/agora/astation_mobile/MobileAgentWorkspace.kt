@@ -294,6 +294,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     }
     fun approvals() = if (online) reviews?.approvals { target(sessions.getValue(it)) }.orEmpty() else emptyList()
     fun rules() = if (online) reviews?.rules { target(sessions.getValue(it)) }.orEmpty() else emptyList()
+    fun markApprovalSeen(input: Map<*, *>, args: Map<*, *>) {
+        val session = checkTarget(input)
+        val id = reviews?.approvalForAttendance(session, args) ?: return
+        val relay = requireNotNull(socket)
+        val report = requireNotNull(core).approvalSeen(session.sessionId, id, now().toULong())
+        try { relay.frame(report.frame) } catch (failure: Exception) { relay.close(); throw failure }
+    }
+
     suspend fun decide(input: Map<*, *>, args: Map<*, *>, revoke: Boolean) =
         requireNotNull(reviews).decide(checkTarget(input), args, revoke)
     fun agents(): List<Map<String, Any>> = if (!online) emptyList() else sessions.values.map { row ->

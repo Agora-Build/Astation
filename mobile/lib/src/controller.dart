@@ -669,28 +669,44 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  ApprovalRequest? _pendingReview(ApprovalRequest request) {
+    final state = snapshot;
+    if (_disposed || state == null || !canReview(request.target)) return null;
+    final time = now();
+    if (!request.isPending(time)) return null;
+    for (final item in state.approvals) {
+      if (item.target == request.target &&
+          item.id == request.id &&
+          item.reviewId == request.reviewId &&
+          item.summary == request.summary &&
+          item.command == request.command &&
+          item.isPending(time)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  Future<void> markApprovalSeen(ApprovalRequest request) async {
+    final current = _pendingReview(request);
+    if (current == null) return;
+    try {
+      await gateway.markApprovalSeen(snapshot!.context, current);
+    } on GatewayFailure {
+      // A lost attendance report must leave the review and its actions usable.
+    }
+  }
+
   Future<CommandResult?> answer(
     ApprovalRequest request,
     String decision, {
     ApprovalRule? rule,
     String? message,
   }) async {
-    if (!canReview(request.target) ||
-        !request.canAnswer ||
-        !request.isPending(now()) ||
-        !(snapshot?.approvals.any(
-              (current) =>
-                  current.key == request.key &&
-                  current.reviewId == request.reviewId &&
-                  current.canAnswer &&
-                  current.isPending(now()),
-            ) ??
-            false)) {
+    final current = _pendingReview(request);
+    if (current == null || !current.canAnswer || !request.canAnswer) {
       return null;
     }
-    final current = snapshot!.approvals.firstWhere(
-      (item) => item.key == request.key,
-    );
     if (message != null &&
         (decision != 'deny' ||
             utf8.encode(message).length > 512 ||
@@ -701,9 +717,7 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
-    if (current.command != request.command ||
-        current.summary != request.summary ||
-        !['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
+    if (!['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
         (decision != 'allowAlways' && rule != null) ||
         (decision == 'allowAlways' &&
             (rule == null ||
