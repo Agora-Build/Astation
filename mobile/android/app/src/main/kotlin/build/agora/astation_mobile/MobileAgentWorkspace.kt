@@ -33,6 +33,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var finished = false
     private var chat: MobileAgentChat? = null
     private var prompts: MobileAgentPrompts? = null
+    private var launchProfiles: MobileLaunchProfiles? = null
+    val profiles get() = if (online) launchProfiles?.rows.orEmpty() else emptyList()
+    val profileNotice get() = if (online) launchProfiles?.notice else null
+    val profileReconnectRequired get() = launchProfiles?.needsReconnect == true
     val online get() = current() && ready && !finished && now() < authorizedUntil
     val connecting get() = !finished && !ready
     val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
@@ -64,6 +68,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 requestList()
+                launchProfiles = MobileLaunchProfiles(info).also { profiles ->
+                    profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }
+                }
                 changed()
                 coroutineScope {
                     launch {
@@ -71,6 +78,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
+                            if (launchProfiles?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
                         }
                     }
@@ -86,6 +94,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 ready = false
                 prompts?.disconnect()
                 prompts = null
+                launchProfiles = null
                 core = null
                 socket = null
                 client.disconnect()
@@ -95,6 +104,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     fun disconnected(description: String) {
         finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
+    }
+
+    fun refreshProfiles() {
+        if (!online) return
+        try {
+            launchProfiles?.load(now()) { json ->
+                requireNotNull(socket).frame(requireNotNull(core).sendJson(json, now().toULong()))
+            }
+        } catch (_: Exception) { socket?.close() }
     }
 
     private fun requestList() {
@@ -123,9 +141,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             is ClientEvent.Error -> {
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
+                if (launchProfiles?.refused(event.re, event.code) == true) update = true
             }
             is ClientEvent.Session -> if (prompts?.receive(event.op, event.re, event.json) == true) update = true
-            is ClientEvent.Family -> if (event.family == "agentChat" && chat?.receive(event.json) == true) update = true
+            is ClientEvent.Family -> when {
+                event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
+                event.family == "session" && event.op == "host_work_result" &&
+                    launchProfiles?.receive(event.json) == true -> update = true
+            }
             else -> Unit
         }
         return update

@@ -101,6 +101,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               row["connecting"] = live.connecting
               if live.online { row["online"] = true }
               row["connectionNotice"] = live.notice
+              row["profileNotice"] = live.profileNotice
+              row["profileReconnectRequired"] = live.profileReconnectRequired
             }
             return row
           }
@@ -119,7 +121,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
-     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": [],
+     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [],
      "conversations": live?.conversations ?? [], "rules": [],
      "notice": status as Any? ?? NSNull()]
   }
@@ -223,6 +225,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             _ = try await applicant.enrolledHosts(current: {
               self.contextID == epoch && self.accountLogin === login && login.subject == owner
             })
+            if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
+               let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshProfiles() }
           } catch RemoteRecoveryError.busy {
             // An active manager operation is already refreshing this same protected list.
           }
@@ -288,7 +292,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             || previous.host.host_trust_gen != trust { disconnectAgents() }
         let host = try applicant.savedHosts().first { $0.atem_device_id == id && $0.host_trust_gen == trust }
         guard let host else { throw RemoteDeviceEnrollmentError.wrongContext }
-        if let agents, agents.host == host && agents.owner == owner && (agents.online || agents.connecting) {
+        if let agents, agents.host == host && agents.owner == owner && !agents.profileReconnectRequired && (agents.online || agents.connecting) {
           reply(nil); return
         }
         disconnectAgents()

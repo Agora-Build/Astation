@@ -54,6 +54,11 @@ Agents after backgrounding the phone. The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
 status** to see recent receipts from this phone.
 
+Open **Agents → New agent** to see the profiles that Atem approves for this
+phone. Refresh the list after changing the host configuration. The mobile
+preview also lets you choose a recorded workspace. Launching in a workspace on
+a real host still needs the Stage 1 workspace SDK integration.
+
 An enrolled iPhone can also connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for
 the selected session and process. Workspace launch and the

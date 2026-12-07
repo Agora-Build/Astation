@@ -102,6 +102,9 @@ class HostSummary {
     this.trustGeneration,
     this.connecting = false,
     this.connectionNotice,
+    this.profileNotice,
+    this.profileReconnectRequired = false,
+    this.workspaceLaunchAvailable = false,
   });
   final String id;
   final String name;
@@ -111,6 +114,9 @@ class HostSummary {
   final int? trustGeneration;
   final bool connecting;
   final String? connectionNotice;
+  final String? profileNotice;
+  final bool profileReconnectRequired;
+  final bool workspaceLaunchAvailable;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
@@ -124,6 +130,9 @@ class HostSummary {
         ? null
         : _integer(json, 'trustGeneration'),
     connectionNotice: json['connectionNotice'] as String?,
+    profileNotice: json['profileNotice'] as String?,
+    profileReconnectRequired: json['profileReconnectRequired'] == true,
+    workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
     connecting: json['connecting'] == true,
   );
 }
@@ -329,20 +338,41 @@ class LaunchProfile {
     required this.id,
     required this.name,
     required this.provider,
-    required this.project,
+    required this.revision,
   });
   final String host;
   final String id;
   final String name;
   final String provider;
-  final String project;
+  final int revision;
   factory LaunchProfile.fromJson(Map<String, Object?> json) => LaunchProfile(
     host: _string(json, 'host'),
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     provider: _string(json, 'provider'),
-    project: _string(json, 'project', empty: true),
+    revision: _integer(json, 'revision'),
   );
+}
+
+@immutable
+class LaunchWorkspace {
+  const LaunchWorkspace({
+    required this.host,
+    required this.id,
+    required this.root,
+    required this.path,
+  });
+  final String host;
+  final String id;
+  final String root;
+  final String path;
+  factory LaunchWorkspace.fromJson(Map<String, Object?> json) =>
+      LaunchWorkspace(
+        host: _string(json, 'host'),
+        id: _string(json, 'id'),
+        root: _string(json, 'root'),
+        path: _string(json, 'path', empty: true),
+      );
 }
 
 @immutable
@@ -363,6 +393,7 @@ class WorkspaceSnapshot {
     this.agents = const [],
     this.approvals = const [],
     this.profiles = const [],
+    this.workspaces = const [],
     this.conversations = const [],
     this.rules = const [],
     this.notice,
@@ -383,6 +414,7 @@ class WorkspaceSnapshot {
   final List<AgentSummary> agents;
   final List<ApprovalRequest> approvals;
   final List<LaunchProfile> profiles;
+  final List<LaunchWorkspace> workspaces;
   final List<Conversation> conversations;
   final List<SessionRule> rules;
   final String? notice;
@@ -423,6 +455,11 @@ class WorkspaceSnapshot {
         maximum: 1024,
       ),
       profiles: _list(json['profiles'], LaunchProfile.fromJson, maximum: 1024),
+      workspaces: _list(
+        json['workspaces'] ?? [],
+        LaunchWorkspace.fromJson,
+        maximum: 1024,
+      ),
       conversations: _list(
         json['conversations'],
         Conversation.fromJson,
@@ -450,6 +487,13 @@ class WorkspaceSnapshot {
         ) ||
         result.rules.any((rule) => !targets.contains(rule.target)) ||
         result.profiles.any((profile) => !hosts.containsKey(profile.host)) ||
+        result.profiles.map((p) => (p.host, p.id)).toSet().length !=
+            result.profiles.length ||
+        result.workspaces.any(
+          (workspace) => !hosts.containsKey(workspace.host),
+        ) ||
+        result.workspaces.map((w) => (w.host, w.id)).toSet().length !=
+            result.workspaces.length ||
         (account == null &&
             (result.hosts.isNotEmpty ||
                 result.access != DeviceAccess.notEnrolled))) {

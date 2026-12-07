@@ -122,7 +122,12 @@ void main() {
       controller.saveDraft(PreviewGateway.codex, 'Must not send');
       expect(await controller.send(PreviewGateway.codex), isNull);
       expect(
-        await controller.launch(controller.snapshot!.profiles.first),
+        await controller.launch(
+          controller.snapshot!.profiles.first,
+          controller.snapshot!.workspaces.first,
+          context: controller.snapshot!.context,
+          trust: 1,
+        ),
         isNull,
       );
       expect(
@@ -204,12 +209,26 @@ void main() {
       id: 'arbitrary-command',
       name: 'Shell',
       provider: 'shell',
-      project: '/',
+      revision: 1,
     );
-    expect(await controller.launch(arbitrary), isNull);
+    final workspace = controller.snapshot!.workspaces.first;
+    expect(
+      await controller.launch(
+        arbitrary,
+        workspace,
+        context: controller.snapshot!.context,
+        trust: 1,
+      ),
+      isNull,
+    );
     expect(gateway.commandCount, 0);
     expect(
-      (await controller.launch(controller.snapshot!.profiles.first))?.status,
+      (await controller.launch(
+        controller.snapshot!.profiles.first,
+        workspace,
+        context: controller.snapshot!.context,
+        trust: 1,
+      ))?.status,
       'completed',
     );
     expect(gateway.commandCount, 1);

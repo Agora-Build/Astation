@@ -62,6 +62,8 @@ class PreviewGateway implements AstationGateway {
               name: 'Genie',
               platform: 'Linux',
               online: true,
+              trustGeneration: 1,
+              workspaceLaunchAvailable: true,
             ),
             HostSummary(
               id: 'studio-preview',
@@ -102,9 +104,25 @@ class PreviewGateway implements AstationGateway {
             LaunchProfile(
               host: 'genie-preview',
               id: 'codex',
-              name: 'Codex · Astation',
+              name: 'Codex',
               provider: 'Codex',
-              project: 'Agora.Build / Astation',
+              revision: 1,
+            ),
+          ],
+    workspaces: !signedIn
+        ? const []
+        : const [
+            LaunchWorkspace(
+              host: 'genie-preview',
+              id: 'ws-astation',
+              root: 'Dev',
+              path: 'Agora.Build/Astation',
+            ),
+            LaunchWorkspace(
+              host: 'genie-preview',
+              id: 'ws-atem',
+              root: 'Dev',
+              path: 'Agora.Build/Atem',
             ),
           ],
     approvals: !signedIn
@@ -341,7 +359,9 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<CommandResult> launchAgent(
     String context,
+    int trust,
     LaunchProfile profile,
+    LaunchWorkspace workspace,
   ) async {
     commandCount++;
     return const CommandResult(

@@ -270,9 +270,13 @@ public final class RemoteHostWork {
     private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
     public func refreshProfiles() {
-        guard available, !loadingProfiles, !storageFailed else { return }
+        guard available, !loadingProfiles, !storageFailed, !needsReconnect else { return }
         loadingProfiles = true
-        if !request("host_profiles") { loadingProfiles = false }
+        if !request("host_profiles") {
+            loadingProfiles = false
+            profiles = []
+            status = "Could not request the agent profiles. Refresh to try again."
+        }
         onChange?()
     }
 
@@ -454,9 +458,15 @@ public final class RemoteHostWork {
                     replyLookup = .init(taskID: taskID, state: .answered(reply))
                 }
             case "profiles" where exchange.op == "host_profiles":
-                profiles = try Self.decode([RemoteLaunchProfile].self, result["profiles"] as Any)
+                let choices = try Self.decode([RemoteLaunchProfile].self, result["profiles"] as Any)
                 loadingProfiles = false
-                status = profiles.isEmpty ? "No launch profiles are approved for this device on Atem." : "Choose a launch profile approved on this host."
+                if Set(choices.map(\.id)).count == choices.count {
+                    profiles = choices
+                    status = profiles.isEmpty ? "No launch profiles are approved for this device on Atem." : "Choose a launch profile approved on this host."
+                } else {
+                    profiles = []
+                    status = "Atem returned duplicate agent profiles. Refresh to try again."
+                }
             case "launch" where ["host_launch", "host_launch_query"].contains(exchange.op):
                 let launch = try Self.decode(RemoteLaunchStatus.self, result["launch"] as Any)
                 guard launch.request_id == exchange.identity,

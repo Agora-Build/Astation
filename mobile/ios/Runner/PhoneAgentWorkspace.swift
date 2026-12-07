@@ -33,6 +33,7 @@ final class PhoneAgentWorkspace {
   private(set) var notice: String? = "Connecting to host..."
   private var closed = false
   private var sessionClient: AtemSessionClient?
+  private var hostWork: RemoteHostWork?
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var earlierPage: String?
@@ -120,6 +121,7 @@ final class PhoneAgentWorkspace {
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
     sessionClient = nil
+    hostWork = nil
     earlierPage = nil
   }
 
@@ -150,6 +152,7 @@ final class PhoneAgentWorkspace {
       do { try startSessionClientIfReady() }
       catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
+    case .update(.error(_, _, _, let json)) where hostWork?.receive(json) == true: break
     case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
       guard let sessionClient, let route else { return }
       do { sessionClient.receive(try AtemSessionPacket.read(json), from: route) }
@@ -158,6 +161,8 @@ final class PhoneAgentWorkspace {
       guard let sessionClient, let route else { return }
       do { sessionClient.receiveChat(try AgentChatPacket.read(Data(json.utf8)), from: route) }
       catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
+    case .update(.family(let family, let op, let json)) where family == "session" && op == "host_work_result":
+      _ = hostWork?.receive(json)
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break
     case .update(.membershipHead), .update(.fenced):
       fail("Access changed. Reconnect to check the signed device list.")
@@ -212,14 +217,47 @@ final class PhoneAgentWorkspace {
     client.start()
     client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
     guard isCurrent else { return }
+    refreshProfiles()
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         guard let self, isCurrent else { return }
         sessionClient?.tick()
+        hostWork?.tick()
       }
     }
   }
+
+  func refreshProfiles() {
+    guard isCurrent, let welcome, relay != nil, hostWork?.loadingProfiles != true, !profileReconnectRequired else { return }
+    // This view only reads the profile list. Each refresh retires the previous choices.
+    let work = RemoteHostWork(load: { [] }, save: { _ in throw RemoteRecoveryError.notCommitted },
+      send: { [weak self] json in
+        guard let self, isCurrent, let relay else { return false }
+        return (try? relay.perform(.message(json))) != nil
+      })
+    hostWork = work
+    work.onChange = changed
+    work.connected(host: host, attachment: welcome.attachmentGen,
+      features: Set(welcome.features).intersection(["host.launch"]), control: welcome.permissions.contains("control"))
+  }
+
+  var profiles: [[String: Any]] {
+    guard online, let work = hostWork, work.available, !work.needsReconnect, !work.loadingProfiles else { return [] }
+    return work.profiles.map { ["host": host.atem_device_id, "id": $0.id, "revision": $0.revision,
+                                "name": $0.label, "provider": $0.provider] }
+  }
+
+  var profileNotice: String? {
+    guard online, let work = hostWork else { return nil }
+    if welcome?.permissions.contains("control") != true { return "Control access is required to launch an agent." }
+    if !work.available { return "Remote launch is disabled on this Atem." }
+    if work.needsReconnect { return "Atem did not return its profiles. Reconnect to try again." }
+    if work.loadingProfiles { return "Loading agent profiles..." }
+    if work.profiles.isEmpty { return work.status }
+    return nil
+  }
+  var profileReconnectRequired: Bool { hostWork?.needsReconnect == true }
 
   private func transmit(_ packet: some Encodable, from source: RemoteTerminalConnection) -> Bool {
     guard isCurrent, source == route, let relay, let bytes = try? JSONEncoder().encode(packet) else { return false }

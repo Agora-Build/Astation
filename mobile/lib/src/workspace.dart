@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 
@@ -663,7 +665,7 @@ class _AgentsHomeState extends State<AgentsHome> {
               AgentListTile(controller: controller, agent: agent),
             const SizedBox(height: 14),
             OutlinedButton.icon(
-              onPressed: selectedHost.online == true
+              onPressed: selectedHost.online != false && controller.foreground
                   ? () => showLaunchAgent(context, controller, selectedHost)
                   : null,
               icon: const Icon(Icons.add, size: 18),
@@ -791,7 +793,9 @@ class _AgentsHomeState extends State<AgentsHome> {
                                 child: const Text('View agents'),
                               ),
                               OutlinedButton(
-                                onPressed: host.online == true
+                                onPressed:
+                                    host.online != false &&
+                                        controller.foreground
                                     ? () => showLaunchAgent(
                                         context,
                                         controller,
@@ -829,6 +833,11 @@ Future<void> showLaunchAgent(
   HostSummary host,
 ) async {
   LaunchProfile? selected;
+  LaunchWorkspace? workspace;
+  final accountContext = controller.snapshot?.context;
+  if (host.online != true && !host.connecting) {
+    unawaited(controller.selectHost(host));
+  }
   String? status;
   await showModalBottomSheet<void>(
     context: context,
@@ -838,11 +847,32 @@ Future<void> showLaunchAgent(
       builder: (context, setState) => ListenableBuilder(
         listenable: controller,
         builder: (context, _) {
-          final profiles =
-              controller.snapshot?.profiles
-                  .where((profile) => profile.host == host.id)
-                  .toList() ??
-              [];
+          final state = controller.snapshot;
+          final machine = controller.host(host.id);
+          final connected =
+              state != null &&
+              state.context == accountContext &&
+              machine?.trustGeneration == host.trustGeneration &&
+              machine?.online == true;
+          final profiles = connected
+              ? state.profiles.where((p) => p.host == host.id).toList()
+              : <LaunchProfile>[];
+          final choices = connected
+              ? state.workspaces.where((w) => w.host == host.id).toList()
+              : <LaunchWorkspace>[];
+          final profile = profiles
+              .where(
+                (p) => p.id == selected?.id && p.revision == selected?.revision,
+              )
+              .firstOrNull;
+          final choice = choices
+              .where((w) => w.id == workspace?.id)
+              .firstOrNull;
+          final trust = host.trustGeneration;
+          final supportsWorkspaces =
+              connected &&
+              trust != null &&
+              machine?.workspaceLaunchAvailable == true;
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
               22,
@@ -854,9 +884,21 @@ Future<void> showLaunchAgent(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'New agent',
-                  style: TextStyle(fontFamily: 'PlexSerif', fontSize: 28),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'New agent',
+                        style: TextStyle(fontFamily: 'PlexSerif', fontSize: 28),
+                      ),
+                    ),
+                    if (connected && machine?.profileReconnectRequired != true)
+                      IconButton(
+                        onPressed: controller.busy ? null : controller.refresh,
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'Refresh profiles and workspaces',
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -865,21 +907,38 @@ Future<void> showLaunchAgent(
                 ),
                 const SizedBox(height: 20),
                 if (profiles.isEmpty)
-                  const Text(
-                    'No approved launch profiles. Configure profiles on this Atem, then refresh.',
-                    style: TextStyle(color: AppColors.muted, height: 1.6),
+                  Text(
+                    connected
+                        ? (machine?.profileNotice ??
+                              'No agent profiles are approved for this phone on Atem.')
+                        : (state?.context == accountContext
+                                  ? machine?.connectionNotice
+                                  : null) ??
+                              'Reconnect to this Atem to choose an agent.',
+                    style: const TextStyle(color: AppColors.muted, height: 1.6),
+                  ),
+                if (state?.context == accountContext &&
+                    machine != null &&
+                    machine.trustGeneration == host.trustGeneration &&
+                    !machine.connecting &&
+                    (!connected || machine.profileReconnectRequired))
+                  TextButton(
+                    onPressed: controller.busy || !controller.foreground
+                        ? null
+                        : () => controller.selectHost(machine),
+                    child: const Text('Reconnect to host'),
                   ),
                 for (final profile in profiles)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: ProviderSymbol(provider: profile.provider),
                     title: Text(profile.name),
-                    subtitle: Text(
-                      '${profile.provider} · ${profile.project}',
-                      style: const TextStyle(fontSize: 11),
-                    ),
+                    subtitle: profile.name == profile.provider
+                        ? null
+                        : Text(profile.provider),
                     trailing: Icon(
-                      selected?.id == profile.id
+                      selected?.id == profile.id &&
+                              selected?.revision == profile.revision
                           ? Icons.radio_button_checked
                           : Icons.radio_button_off,
                       color: AppColors.olive,
@@ -887,15 +946,56 @@ Future<void> showLaunchAgent(
                     onTap: () => setState(() => selected = profile),
                   ),
                 const SizedBox(height: 20),
+                if (profile != null) ...[
+                  const SectionLabel('Workspace'),
+                  if (choices.isEmpty)
+                    Text(
+                      supportsWorkspaces
+                          ? 'No recorded workspaces on this Atem.'
+                          : 'Workspace launch is unavailable on this connection.',
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                  for (final entry in choices)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.folder_outlined),
+                      title: Text(entry.path.isEmpty ? entry.root : entry.path),
+                      subtitle: entry.path.isEmpty ? null : Text(entry.root),
+                      trailing: Icon(
+                        entry.id == choice?.id
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_off,
+                        color: AppColors.olive,
+                      ),
+                      onTap: () => setState(() => workspace = entry),
+                    ),
+                  const SizedBox(height: 16),
+                ],
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
                     onPressed:
-                        selected == null || controller.busy || status != null
+                        profile == null ||
+                            choice == null ||
+                            !supportsWorkspaces ||
+                            !controller.foreground ||
+                            state.access != DeviceAccess.control ||
+                            controller.busy ||
+                            status != null
                         ? null
                         : () async {
-                            final result = await controller.launch(selected!);
-                            if (context.mounted && result != null) {
+                            final result = await controller.launch(
+                              profile,
+                              choice,
+                              context: state.context,
+                              trust: trust,
+                            );
+                            if (context.mounted &&
+                                result != null &&
+                                controller.snapshot?.context ==
+                                    accountContext &&
+                                controller.host(host.id)?.trustGeneration ==
+                                    host.trustGeneration) {
                               setState(
                                 () => status =
                                     '${result.status}: ${result.detail ?? 'Checking the original launch. Do not resubmit.'}',
@@ -907,7 +1007,7 @@ Future<void> showLaunchAgent(
                     ),
                   ),
                 ),
-                if (status != null)
+                if (status != null && connected)
                   Padding(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(

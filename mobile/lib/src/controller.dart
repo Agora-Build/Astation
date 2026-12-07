@@ -356,18 +356,37 @@ class WorkspaceController extends ChangeNotifier {
     return _result(() => gateway.revokeRule(snapshot!.context, target, id));
   }
 
-  Future<CommandResult?> launch(LaunchProfile profile) async {
+  Future<CommandResult?> launch(
+    LaunchProfile profile,
+    LaunchWorkspace workspace, {
+    required String context,
+    required int trust,
+  }) async {
+    final machine = host(profile.host);
     if (!foreground ||
         busy ||
         snapshot?.access != DeviceAccess.control ||
-        host(profile.host)?.online != true ||
+        machine?.online != true ||
+        machine?.workspaceLaunchAvailable != true ||
+        snapshot?.context != context ||
+        machine?.trustGeneration != trust ||
+        workspace.host != profile.host ||
+        !(snapshot?.workspaces.any(
+              (item) => item.host == workspace.host && item.id == workspace.id,
+            ) ??
+            false) ||
         !(snapshot?.profiles.any(
-              (item) => item.host == profile.host && item.id == profile.id,
+              (item) =>
+                  item.host == profile.host &&
+                  item.id == profile.id &&
+                  item.revision == profile.revision,
             ) ??
             false)) {
       return null;
     }
-    return _result(() => gateway.launchAgent(snapshot!.context, profile));
+    return _result(
+      () => gateway.launchAgent(context, trust, profile, workspace),
+    );
   }
 
   Future<CommandResult?> lookup(AgentTarget target, String requestId) =>

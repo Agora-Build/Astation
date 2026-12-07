@@ -90,9 +90,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
-                "connectionNotice" to workspace?.notice)
+                "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
+                "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },
-        "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to emptyList<Any>(),
+        "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
         "approvals" to emptyList<Any>(), "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to emptyList<Any>(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
@@ -129,7 +130,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (changed) refreshHosts()
     }
 
-    private fun refreshHosts() {
+    private fun refreshHosts(refreshProfiles: Boolean = false) {
         val active = account ?: return
         val owner = active.subject ?: return
         if (!foreground || managerAccess != "enrolled" || managerJob?.isActive == true) return
@@ -147,6 +148,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostDirectory = directory.hosts
                     agentWorkspace?.let {
                         if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
+                        else if (refreshProfiles) it.refreshProfiles()
                     }
                     hostPairingAvailable = directory.canPair
                     if (notice == directoryUnavailable) notice = null
@@ -207,7 +209,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "readState" -> result.success(snapshot())
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
-                else accountOperation(result) { it.refresh(); refreshHosts(); null }
+                else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
             "signIn" -> {
                 if (loginResult != null) { result.error("busy", "Finish the current sign-in first.", null); return }
@@ -315,7 +317,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
             result.error("host_changed", "Refresh Agents and choose the host again.", null); return
         }
-        if (agentWorkspace?.let { it.host == host && it.trust == trust && (it.online || it.connecting) } == true) {
+        if (agentWorkspace?.let { it.host == host && it.trust == trust && !it.profileReconnectRequired && (it.online || it.connecting) } == true) {
             result.success(null); return
         }
         val previous = agentJob

@@ -92,7 +92,12 @@ abstract class AstationGateway {
     AgentTarget target,
     String ruleId,
   );
-  Future<CommandResult> launchAgent(String context, LaunchProfile profile);
+  Future<CommandResult> launchAgent(
+    String context,
+    int trust,
+    LaunchProfile profile,
+    LaunchWorkspace workspace,
+  );
   Future<CommandResult> lookupReceipt(
     String context,
     AgentTarget target,
@@ -212,12 +217,19 @@ class NativeGateway implements AstationGateway {
     String ruleId,
   ) => _command('revokeRule', {..._target(context, target), 'ruleId': ruleId});
   @override
-  Future<CommandResult> launchAgent(String context, LaunchProfile profile) =>
-      _command('launchAgent', {
-        'context': context,
-        'host': profile.host,
-        'profileId': profile.id,
-      });
+  Future<CommandResult> launchAgent(
+    String context,
+    int trust,
+    LaunchProfile profile,
+    LaunchWorkspace workspace,
+  ) => _command('launchAgent', {
+    'context': context,
+    'host': profile.host,
+    'trustGeneration': trust,
+    'profileId': profile.id,
+    'profileRevision': profile.revision,
+    'workspace': {'id': workspace.id},
+  });
   @override
   Future<CommandResult> lookupReceipt(
     String context,
