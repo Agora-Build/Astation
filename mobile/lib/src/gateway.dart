@@ -70,6 +70,22 @@ class DeviceVerifierCheck {
   final int version;
 }
 
+class StationServerReview {
+  const StationServerReview(
+    this.id,
+    this.station,
+    this.revision,
+    this.servers,
+    this.previous,
+    this.accepted,
+  );
+  final String id, station;
+  final int revision;
+  final List<String> servers;
+  final List<String>? previous;
+  final bool accepted;
+}
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -96,6 +112,11 @@ abstract class AstationGateway {
   );
   Future<int> pollVerifierCheck(String context, String account, String id);
   Future<void> endVerifierCheck(String id);
+  Future<StationServerReview> reviewStationServers(
+    String context,
+    String account,
+  );
+  Future<void> acceptStationServers(String context, String account, String id);
   Future<void> inviteDevice(String context, String account);
   Future<void> changeManagerAccess(
     String context,
@@ -276,6 +297,41 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> endVerifierCheck(String id) =>
       _invoke<void>('endVerifierCheck', {'id': id});
+  @override
+  Future<StationServerReview> reviewStationServers(
+    String context,
+    String account,
+  ) async {
+    final row = await _invoke<Map>('reviewStationServers', {
+      'context': context,
+      'account': account,
+    });
+    if (row == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the Station server review.',
+      );
+    }
+    return StationServerReview(
+      row['id'] as String,
+      row['station'] as String,
+      row['revision'] as int,
+      List<String>.from(row['servers'] as List),
+      (row['previous'] as List?)?.cast<String>(),
+      row['accepted'] as bool,
+    );
+  }
+
+  @override
+  Future<void> acceptStationServers(
+    String context,
+    String account,
+    String id,
+  ) => _invoke<void>('acceptStationServers', {
+    'context': context,
+    'account': account,
+    'id': id,
+  });
   @override
   Future<void> inviteDevice(String context, String account) =>
       _invoke<void>('inviteDevice', {'context': context, 'account': account});

@@ -383,6 +383,27 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    suspend fun reviewStationServers(current: () -> Boolean): MobileStationServerReview = withList(current) { state, log ->
+        val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
+        MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
+            MobileStationServers.snapshot(snapshot, station, log))
+    }
+
+    suspend fun acceptStationServers(review: MobileStationServerReview, current: () -> Boolean,
+        confirm: suspend () -> Boolean) {
+        withList(current) { state, log -> review.check(station, identity.deviceId, log, state) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmedAt = android.os.SystemClock.elapsedRealtime()
+        withList(current) { state, log ->
+            review.check(station, identity.deviceId, log, state)
+            val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
+            review.check(station, identity.deviceId, log, state)
+            require(review.candidate == MobileStationServers.snapshot(snapshot, station, log) && current() &&
+                android.os.SystemClock.elapsedRealtime() - confirmedAt in 0 until 30_000)
+            identity.homeCheckpoint(station, state.put("station_servers", review.candidate.toJson()))
+        }
+    }
+
     suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {
         withList(current, managerRequired = false, refresh = false) { _, log -> run.requireHead(log) }
     }

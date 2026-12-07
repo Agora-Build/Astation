@@ -437,6 +437,52 @@ public final class RemotePhoneEnrollment {
         return try binding(log: log).status(log: log, subject: owner)
     }
 
+    private func stationServerStore(genesis: String) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "station-servers"].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-station-servers")
+    }
+
+    private func acceptedServers(_ store: RemoteRecoveryStore) throws -> RemoteStationVerifierRoster? {
+        try store.read().map { try JSONDecoder().decode(RemoteStationVerifierRoster.self, from: $0) }
+    }
+
+    public func reviewStationServers(current: () -> Bool) async throws -> RemotePhoneStationServers {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let snapshot = try await transport.stationVerifiers(genesisHash: log.genesisHash())
+        guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        return try RemotePhoneStationServers(snapshot: snapshot, log: log, member: deviceID, origin: station,
+            previous: acceptedServers(stationServerStore(genesis: log.genesisHash())),
+            now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+    }
+
+    public func acceptStationServers(_ review: RemotePhoneStationServers, current: () -> Bool,
+        confirm: () async -> Bool) async throws {
+        guard !busy, current(), review.candidate.origin == station else { throw RemoteRecoveryError.requiresReview }
+        busy = true
+        defer { busy = false }
+        let store = try stationServerStore(genesis: review.genesis)
+        func check(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            try requireHomeManager(in: log)
+            try review.check(log: log, member: deviceID, previous: acceptedServers(store),
+                now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+        }
+        try check(try await refreshMembership(current: current))
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmedAt = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        let log = try await refreshMembership(current: current)
+        try check(log)
+        let snapshot = try await transport.stationVerifiers(genesisHash: review.genesis)
+        try check(localMembership())
+        let end = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard end >= confirmedAt, end - confirmedAt < 30_000, snapshot.roster == review.candidate,
+              snapshot.head == review.head, snapshot.accountID == review.account, snapshot.genesisHash == review.genesis
+        else { throw RemoteRecoveryError.requiresReview }
+        try store.write(JSONEncoder().encode(review.candidate))
+    }
+
     func changeStationOwnership(action: String, revision: String, reference: String?, session: AccountLoginSession,
         current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
         guard !busy else { throw RemoteRecoveryError.busy }

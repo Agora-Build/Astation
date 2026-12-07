@@ -8,6 +8,7 @@ import 'chat.dart';
 import 'controller.dart';
 import 'device_access.dart';
 import 'device_verifier_check.dart';
+import 'station_servers.dart';
 import 'models.dart';
 import 'theme.dart';
 
@@ -1292,6 +1293,8 @@ class AccountHome extends StatelessWidget {
             ),
             if (state.loginAvailable && !state.preview)
               _StationOwnershipReview(controller: controller, reviewed: state),
+            if (state.enrolled && state.managesDeviceList && !state.preview)
+              StationServersTile(controller: controller, reviewed: state),
           ]),
         ),
         if (kDebugMode) ...[

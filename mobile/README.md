@@ -64,6 +64,11 @@ when the phone verifies Station's receipt for its signed report. Closing the
 screen or backgrounding the app ends the check. Reopen it after the device list
 changes.
 
+On a managing phone, open **Account → Station → Review Station servers**.
+Check the server names and any removals, then approve the list with your
+device credential. The phone checks the selected Station and the signed
+device list again before saving. An offline server stays in the review.
+
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed

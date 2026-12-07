@@ -33,6 +33,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeApplicant: RemotePhoneEnrollment?
   private var verifierCheck: RemotePhoneVerifierCheck?
   private var verifierGeneration = UUID()
+  private var stationServerReview: RemotePhoneStationServers?
+  private var stationReviewGeneration = UUID()
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -160,6 +162,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    stationServerReview = nil
+    stationReviewGeneration = UUID()
     verifierGeneration = UUID()
     verifierCheck = nil
     if agents != nil {
@@ -334,6 +338,42 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
+      }
+    case "reviewStationServers", "acceptStationServers":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the Station server review.", details: nil)); return
+      }
+      let starting = call.method == "reviewStationServers"
+      let reviewed = stationServerReview
+      guard starting || (reviewed != nil && args["id"] as? String == reviewed?.id) else {
+        reply(FlutterError(code: "context_changed", message: "Review the current Station servers again.", details: nil)); return
+      }
+      stationServerReview = nil
+      let generation = UUID()
+      stationReviewGeneration = generation
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.stationReviewGeneration == generation && self.accountLogin === login && selected === login &&
+            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        if starting {
+          let review = try await device.reviewStationServers(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          self.stationServerReview = review
+          return ["id": review.id, "station": review.candidate.origin, "revision": Int(review.candidate.generation),
+                  "servers": review.candidate.replicas, "previous": review.previous?.replicas as Any? ?? NSNull(),
+                  "accepted": review.previous == review.candidate] as [String: Any]
+        }
+        guard let reviewed else { throw RemoteRecoveryError.requiresReview }
+        try await device.acceptStationServers(reviewed, current: current) {
+          await self.confirmManagerAction("Approve the reviewed servers for " + reviewed.candidate.origin + "?", current: current)
+        }
+        return nil
       }
     case "endVerifierCheck":
       if let run = verifierCheck, args["id"] as? String == run.id {

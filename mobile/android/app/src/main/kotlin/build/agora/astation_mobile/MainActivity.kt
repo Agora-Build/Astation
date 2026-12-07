@@ -56,6 +56,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var deviceInvitationAvailable = false
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
+    private var stationServerReview: MobileStationServerReview? = null
     private var managesList = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
@@ -116,6 +117,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
+            stationServerReview = null
             retireVerifierCheck()
             disconnectAgents()
             directoryJob?.cancel()
@@ -310,6 +312,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
+            "reviewStationServers", "acceptStationServers" -> stationServers(call, result)
             "endVerifierCheck" -> {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
@@ -549,6 +552,51 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun stationServers(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val epoch = call.argument<String>("context")
+        val starting = call.method == "reviewStationServers"
+        val reviewed = stationServerReview
+        if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            managerJob?.isActive == true || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
+            (!starting && (reviewed == null || reviewed.id != call.argument<String>("id")))) {
+            result.error("context_changed", "Reopen the Station server review.", null); return
+        }
+        stationServerReview = null
+        fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
+            !isDestroyed && !isFinishing && managerAccess == "enrolled"
+        managerJob = accountScope.launch {
+            try {
+                directoryJob?.cancelAndJoin()
+                val answer = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        if (starting) {
+                            val review = manager.reviewStationServers(::current)
+                            if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
+                            stationServerReview = review
+                            review.presentation()
+                        } else {
+                            manager.acceptStationServers(requireNotNull(reviewed), ::current) {
+                                current() && foreground && confirmOwner("Approve Station servers", reviewed.station)
+                            }
+                            null
+                        }
+                    }
+                }
+                result.success(answer)
+            } catch (error: Exception) {
+                val cancelled = (error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required"
+                result.error("server_review", if (cancelled) "Approval cancelled." else "Reopen the review to check the current Station servers.", null)
+            } finally {
+                managerJob = null
+                refreshHosts()
+            }
+        }
+    }
+
     private fun retireVerifierCheck() {
         verifierCheck = null
         verifierGeneration = UUID.randomUUID()
@@ -602,7 +650,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             }
                         }
                         val total = run.answer(log, ::checkHead, { System.currentTimeMillis().toULong() },
-                            post = { path, body -> active.verifierPost(owner, log.genesisHash(), path, body, ::current) },
+                            post = { path, body -> active.verifierRequest(owner, log.genesisHash(), path, body, ::current) },
                             sign = { challenge ->
                                 identityLock.withLock {
                                     checkCurrent()
@@ -940,6 +988,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
+        stationServerReview = null
         retireVerifierCheck()
         foreground = false
         if (!agentConfirming || credential == null) { disconnectAgents(); publish() }
