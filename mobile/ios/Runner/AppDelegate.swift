@@ -35,6 +35,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var verifierGeneration = UUID()
   private var stationServerReview: RemotePhoneStationServers?
   private var stationReviewGeneration = UUID()
+  private var processReview: RemotePhoneProcessReview?
+  private var processReviewGeneration = UUID()
   private var hostInspection: Task<Void, Never>?
   private var homeOwner: String?
   private var pairingVisible = false
@@ -172,6 +174,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     hostInspection = nil
     stationServerReview = nil
     stationReviewGeneration = UUID()
+    processReview = nil
+    processReviewGeneration = UUID()
     verifierGeneration = UUID()
     verifierCheck = nil
     if agents != nil {
@@ -374,6 +378,55 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           })
         } catch {
           reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
+        }
+      }
+    case "processMembers", "reviewMemberProcesses", "acceptMemberProcesses":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the device process review.", details: nil)); return
+      }
+      let reviewed = processReview
+      processReview = nil
+      let generation = UUID()
+      processReviewGeneration = generation
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
+            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        switch call.method {
+        case "processMembers":
+          let rows = try await device.processMembers(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          return rows.map { ["member": $0.member, "status": $0.status] }
+        case "reviewMemberProcesses":
+          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
+          let review = try await device.reviewMemberProcesses(member, current: current)
+          guard current() else { throw AccountLoginError.changed }
+          self.processReview = review
+          let incidents = review.incidents.sorted { $0.key < $1.key }.map { slot, incident in
+            var details = [slot]
+            if incident.legacy { details.append("An earlier report recorded a conflict without process IDs.") }
+            for challenge in incident.challenges {
+              details.append("Challenge " + challenge.nonce + "\nExpected " + challenge.expectedProcess +
+                "\nReported " + challenge.observedProcesses.joined(separator: ", "))
+            }
+            return details.joined(separator: "\n")
+          }
+          return ["id": review.id, "member": review.member, "station": review.station, "revision": Int(review.head.seq),
+                  "previous": review.previous?.lines ?? [], "localProcess": review.localProcess as Any? ?? NSNull(),
+                  "incidents": incidents] as [String: Any]
+        default:
+          guard let reviewed, args["id"] as? String == reviewed.id, let lines = args["lines"] as? [String]
+          else { throw RemoteRecoveryError.requiresReview }
+          try await device.acceptMemberProcesses(reviewed, lines: lines, current: current) {
+            await self.confirmManagerAction("Approve the reviewed processes for " + reviewed.member + "?", current: current)
+          }
+          return nil
         }
       }
     case "reviewStationServers", "acceptStationServers":

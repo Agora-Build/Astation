@@ -288,6 +288,33 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> endVerifierCheck(String id) async {}
   @override
+  Future<List<ProcessMember>> processMembers(
+    String context,
+    String account,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open Station settings on an enrolled manager.',
+  );
+  @override
+  Future<MemberProcessReview> reviewMemberProcesses(
+    String context,
+    String account,
+    String member,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open Station settings on an enrolled manager.',
+  );
+  @override
+  Future<void> acceptMemberProcesses(
+    String context,
+    String account,
+    String id,
+    List<String> lines,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open Station settings on an enrolled manager.',
+  );
+  @override
   Future<List<HostVerifierReport>> inspectHostVerifiers(
     String context,
     String account,

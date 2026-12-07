@@ -58,6 +58,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
     private var stationServerReview: MobileStationServerReview? = null
+    private var processReview: MobileProcessReview? = null
     private var managesList = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
@@ -121,6 +122,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val changed = reset || managerContext != (active to owner)
         if (changed) {
             stationServerReview = null
+            processReview = null
             retireVerifierCheck()
             disconnectAgents()
             directoryJob?.cancel()
@@ -318,7 +320,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers" -> stationCompatibility(call, result)
+            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers",
+            "processMembers", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "endVerifierCheck" -> {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
@@ -565,11 +568,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val inspectingHosts = call.method == "inspectHostVerifiers"
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
+        val processes = processReview
+        val processOperation = call.method in setOf("processMembers", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob?.isActive == true || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
-            (accepting && (reviewed == null || reviewed.id != call.argument<String>("id")))) {
-            result.error("context_changed", "Reopen the Station server review.", null); return
+            (accepting && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
+            (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
+            result.error("context_changed", "Reopen the compatibility review.", null); return
         }
+        if (processOperation) processReview = null
         if (!inspectingHosts) stationServerReview = null
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
@@ -580,20 +587,37 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        if (inspectingHosts) {
+                        when (call.method) {
+                          "processMembers" -> manager.processMembers(::current)
+                          "reviewMemberProcesses" -> {
+                            val review = manager.reviewMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
+                            check(current() && foreground)
+                            processReview = review
+                            review.presentation()
+                          }
+                          "acceptMemberProcesses" -> {
+                            val review = requireNotNull(processes)
+                            manager.acceptMemberProcesses(review, requireNotNull(call.argument<List<String>>("lines")), ::current) {
+                                current() && foreground && confirmOwner("Approve device processes", review.member)
+                            }
+                            null
+                          }
+                          "inspectHostVerifiers" ->
                             manager.inspectHostVerifiers(::current) {
                                 current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
                             }
-                        } else if (!accepting) {
+                          "reviewStationServers" -> {
                             val review = manager.reviewStationServers(::current)
                             if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
                             stationServerReview = review
                             review.presentation()
-                        } else {
+                          }
+                          else -> {
                             manager.acceptStationServers(requireNotNull(reviewed), ::current) {
                                 current() && foreground && confirmOwner("Approve Station servers", reviewed.station)
                             }
                             null
+                          }
                         }
                     }
                 }
@@ -602,6 +626,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val cancelled = (error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required"
                 val message = when {
                     cancelled -> "Confirmation cancelled."
+                    processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
                     else -> "Reopen the review to check the current Station servers."
                 }
@@ -1005,6 +1030,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStop() {
         stationServerReview = null
+        processReview = null
         retireVerifierCheck()
         foreground = false
         if (!agentConfirming || credential == null) { disconnectAgents(); publish() }

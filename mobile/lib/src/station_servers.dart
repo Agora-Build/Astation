@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'controller.dart';
 import 'gateway.dart';
+import 'member_processes.dart';
 import 'models.dart';
 
 class StationServersTile extends StatefulWidget {
@@ -230,6 +231,21 @@ class _StationServersTileState extends State<StationServersTile> {
         subtitle: hostMessage == null ? null : Text(hostMessage!),
         trailing: const Icon(Icons.chevron_right),
         onTap: busy ? null : checkHosts,
+      ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Review device processes'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: busy || !current
+            ? null
+            : () {
+                final page = MemberProcessesPage(
+                  controller: widget.controller,
+                  reviewed: widget.reviewed,
+                );
+                Navigator.of(context)
+                    .push(MaterialPageRoute<void>(builder: (_) => page));
+              },
       ),
     ],
   );

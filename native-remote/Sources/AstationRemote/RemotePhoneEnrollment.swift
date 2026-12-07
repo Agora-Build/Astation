@@ -500,6 +500,82 @@ public final class RemotePhoneEnrollment {
         return try binding(log: log).status(log: log, subject: owner)
     }
 
+    private func processRosterStore(_ log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID, "member-processes"].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-member-processes")
+    }
+
+    private func processRosters(_ store: RemoteRecoveryStore) throws -> [String: RemoteMemberProcessRoster] {
+        guard let bytes = try store.read() else { return [:] }
+        let rows = try JSONDecoder().decode([String: RemoteMemberProcessRoster].self, from: bytes)
+        guard !rows.isEmpty, rows.allSatisfy({ $0.key == $0.value.member }) else { throw RemoteRecoveryError.invalidCheckpoint }
+        return rows
+    }
+
+    public func processMembers(current: () -> Bool) async throws -> [(member: String, status: String)] {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let rosters = try processRosters(processRosterStore(log))
+        return try log.members().filter { $0.status == .active }.map { member in
+            let status: String
+            if member.kind == "service", (member.expiresAt ?? 0) <= now().wallMs { status = "expired" }
+            else if let row = rosters[member.deviceId] {
+                try row.requireAncestor(in: log, member: member.deviceId, station: station)
+                if row.sequence != log.head().seq { status = "listChanged" }
+                else if member.deviceId == deviceID,
+                        !row.lines.contains(RemotePhoneVerifierCheck.slot + " " + verifierReportProcess()) { status = "processChanged" }
+                else { status = "reviewed" }
+            } else { status = "needsReview" }
+            return (member.deviceId, status)
+        }.sorted { $0.0 < $1.0 }
+    }
+
+    public func reviewMemberProcesses(_ member: String, current: () -> Bool) async throws -> RemotePhoneProcessReview {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let rosters = try processRosters(processRosterStore(log))
+        try RemotePhoneProcessReview.requireTarget(member, in: log, wall: now().wallMs)
+        let journal = try RemoteMemberVerifierJournal(log: log, origin: station, creating: rosters.isEmpty)
+        let incidents = try journal.reviewIncidents(member: member, log: log, origin: station)
+        return try RemotePhoneProcessReview(member: member, manager: deviceID, station: station, log: log,
+            previous: rosters[member], incidents: incidents, wall: now().wallMs)
+    }
+
+    public func acceptMemberProcesses(_ review: RemotePhoneProcessReview, lines: [String], current: () -> Bool,
+        confirm: () async -> Bool) async throws {
+        guard !busy, current(), review.station == station, review.manager == deviceID else { throw RemoteRecoveryError.requiresReview }
+        busy = true
+        defer { busy = false }
+        let candidate = try review.candidate(lines: lines)
+        let initial = try await refreshMembership(current: current)
+        try review.requireCurrent(initial, wall: now().wallMs)
+        try requireHomeManager(in: initial)
+        let store = try processRosterStore(initial)
+        var rosters = try processRosters(store)
+        let journal = try RemoteMemberVerifierJournal(log: initial, origin: station)
+        func check(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: log)
+            try review.requireCurrent(log, wall: now().wallMs)
+            guard current(),
+                  try processRosters(store)[review.member] == review.previous,
+                  try journal.reviewIncidents(member: review.member, log: log, origin: station) == review.incidents
+            else { throw RemoteRecoveryError.requiresReview }
+        }
+        try check(initial)
+        rosters[review.member] = candidate
+        guard rosters.values.reduce(0, { $0 + $1.lines.count }) <= 4096,
+              rosters.values.reduce(0, { $0 + ($1.earlier?.count ?? 0) }) <= 4096 else { throw RemoteVerifierGateError.invalidRoster }
+        let start = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmed = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        try check(try await refreshMembership(current: current))
+        let end = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard start <= confirmed, confirmed <= end, end - start < 300_000, end - confirmed < 30_000
+        else { throw RemoteRecoveryError.requiresReview }
+        try store.write(JSONEncoder().encode(rosters))
+    }
+
     private func stationServerStore(genesis: String) throws -> RemoteRecoveryStore {
         let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "station-servers"].map { Data($0.utf8) })
         return try RemoteRecoveryStore(accountID: scope, operation: "phone-station-servers")

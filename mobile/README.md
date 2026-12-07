@@ -72,6 +72,13 @@ Check the server names and any removals, then approve the list with your
 device credential. The phone checks the selected Station and the signed
 device list again before saving. An offline server stays in the review.
 
+Open **Account → Station → Review device processes** to record which
+processes use a device or service key. Choose the member and enter the slot
+and process ID for each copy, including offline copies. The manager fills
+in its own phone process. Review any removed rows, then tap **Approve list**
+and confirm with your device credential. Each process still needs to answer
+a live compatibility check before a change that requires its support.
+
 In the same Station settings, **Check paired hosts** opens a temporary
 authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions

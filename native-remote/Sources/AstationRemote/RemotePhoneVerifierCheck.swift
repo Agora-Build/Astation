@@ -9,7 +9,7 @@ public struct RemotePhoneHostVerifier {
 /// A phone answers for its own SDK process. The manager separately reviews the full verifier roster.
 @MainActor
 public final class RemotePhoneVerifierCheck {
-    public static let slot = "phone"
+    public nonisolated static let slot = "phone"
     public let id = UUID().uuidString
     public let member: String
     public let process = verifierReportProcess()

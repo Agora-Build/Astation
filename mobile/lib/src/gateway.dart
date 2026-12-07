@@ -86,6 +86,27 @@ class StationServerReview {
   final bool accepted;
 }
 
+class ProcessMember {
+  const ProcessMember(this.id, this.status);
+  final String id, status;
+}
+
+class MemberProcessReview {
+  const MemberProcessReview(
+    this.id,
+    this.member,
+    this.station,
+    this.revision,
+    this.previous,
+    this.localProcess,
+    this.incidents,
+  );
+  final String id, member, station;
+  final int revision;
+  final List<String> previous, incidents;
+  final String? localProcess;
+}
+
 class HostVerifierReport {
   const HostVerifierReport(this.host, this.version, this.actions);
   final String host;
@@ -119,6 +140,18 @@ abstract class AstationGateway {
   );
   Future<int> pollVerifierCheck(String context, String account, String id);
   Future<void> endVerifierCheck(String id);
+  Future<List<ProcessMember>> processMembers(String context, String account);
+  Future<MemberProcessReview> reviewMemberProcesses(
+    String context,
+    String account,
+    String member,
+  );
+  Future<void> acceptMemberProcesses(
+    String context,
+    String account,
+    String id,
+    List<String> lines,
+  );
   Future<List<HostVerifierReport>> inspectHostVerifiers(
     String context,
     String account,
@@ -308,6 +341,71 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> endVerifierCheck(String id) =>
       _invoke<void>('endVerifierCheck', {'id': id});
+  @override
+  Future<List<ProcessMember>> processMembers(
+    String context,
+    String account,
+  ) async {
+    final rows = await _invoke<List>('processMembers', {
+      'context': context,
+      'account': account,
+    });
+    if (rows == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the device process review.',
+      );
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) =>
+              ProcessMember(row['member'] as String, row['status'] as String),
+        )
+        .toList();
+  }
+
+  @override
+  Future<MemberProcessReview> reviewMemberProcesses(
+    String context,
+    String account,
+    String member,
+  ) async {
+    final row = await _invoke<Map>('reviewMemberProcesses', {
+      'context': context,
+      'account': account,
+      'member': member,
+    });
+    if (row == null || row['member'] != member) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the device process review.',
+      );
+    }
+    return MemberProcessReview(
+      row['id'] as String,
+      member,
+      row['station'] as String,
+      row['revision'] as int,
+      List<String>.from(row['previous'] as List),
+      row['localProcess'] as String?,
+      List<String>.from(row['incidents'] as List),
+    );
+  }
+
+  @override
+  Future<void> acceptMemberProcesses(
+    String context,
+    String account,
+    String id,
+    List<String> lines,
+  ) => _invoke<void>('acceptMemberProcesses', {
+    'context': context,
+    'account': account,
+    'id': id,
+    'lines': lines,
+  });
+
   @override
   Future<List<HostVerifierReport>> inspectHostVerifiers(
     String context,

@@ -386,6 +386,30 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    suspend fun processMembers(current: () -> Boolean) = withList(current) { state, log ->
+        MobileProcessReview.members(station, identity.deviceId, log, state, now().wallMs)
+    }
+
+    suspend fun reviewMemberProcesses(member: String, current: () -> Boolean) = withList(current) { state, log ->
+        MobileProcessReview(member, identity.deviceId, station, log, state, now().wallMs)
+    }
+
+    suspend fun acceptMemberProcesses(review: MobileProcessReview, lines: List<String>, current: () -> Boolean,
+        confirm: suspend () -> Boolean) {
+        val candidate = review.candidate(lines)
+        val started = SystemClock.elapsedRealtime()
+        withList(current) { state, log -> review.check(identity.deviceId, station, log, state, now().wallMs) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmed = SystemClock.elapsedRealtime()
+        withList(current) { state, log ->
+            review.check(identity.deviceId, station, log, state, now().wallMs)
+            val end = SystemClock.elapsedRealtime()
+            require(end - started in 0 until 300_000 && end - confirmed in 0 until 30_000)
+            MobileProcessReview.store(state, candidate)
+            identity.homeCheckpoint(station, state)
+        }
+    }
+
     suspend fun reviewStationServers(current: () -> Boolean): MobileStationServerReview = withList(current) { state, log ->
         val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
         MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
