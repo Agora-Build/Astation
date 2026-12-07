@@ -99,6 +99,10 @@ choose to create a device list on the phone. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
+Choose **Save to Files** on iPhone or **Save to file** on Android to export
+the complete kit as a text file. Keep a copy you can reach if the phone is
+lost, then tap **I saved the kit** to finish setup. Canceling the file picker
+returns to the kit.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. Account encryption starts off.

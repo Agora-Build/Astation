@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var notice: String? = null
     private var managerJob: Job? = null
     private var managerDialog: AlertDialog? = null
+    private val recoveryKitExport = MobileRecoveryKitExport(this)
     private var credential: CancellableContinuation<Boolean>? = null
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
@@ -1362,7 +1363,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
                         }
                         if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-                        if (dialog("Save your Recovery Kit", "Keep a private copy of the complete kit.\n\n$kit", "I saved the kit") && current()) {
+                        if (recoveryKitExport.review(kit, ::current) && current()) {
                             manager.markKitSaved()
                         }
                     }
@@ -1479,6 +1480,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onPostResume() {
         super.onPostResume()
+        recoveryKitExport.onPostResume()
         if (credentialApproved) {
             credentialApproved = false
             val waiter = credential
@@ -1496,7 +1498,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         foreground = false
         if (!agentConfirming || credential == null) { tasksJob?.cancel(); disconnectAgents(); publish() }
         directoryJob?.cancel()
-        if (credential == null) { homeJob?.cancel(); managerJob?.cancel() }
+        if (credential == null) {
+            homeJob?.cancel()
+            if (!recoveryKitExport.choosingFile) managerJob?.cancel()
+        }
         super.onStop()
     }
 
@@ -1541,6 +1546,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (recoveryKitExport.onResult(requestCode, resultCode, data)) return
         if (requestCode == credentialRequest) {
             if (resultCode == RESULT_OK) credentialApproved = true
             else {

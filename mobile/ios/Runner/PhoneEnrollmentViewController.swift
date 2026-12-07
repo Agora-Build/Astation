@@ -1,6 +1,7 @@
 import AVFoundation
 import AstationRemote
 import LocalAuthentication
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -110,7 +111,9 @@ final class PhoneEnrollmentViewController: UIViewController {
     backgrounded = true
     invalidate()
     view.isHidden = true
-    if presentedViewController is UIAlertController { dismiss(animated: false) }
+    if presentedViewController is UIAlertController || presentedViewController is UIHostingController<PhoneRecoveryKitReview> {
+      dismiss(animated: false)
+    }
   }
   @objc private func foreground() {
     guard backgrounded else { return }
@@ -227,19 +230,28 @@ final class PhoneEnrollmentViewController: UIViewController {
           }
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")
-          let export = UIAlertController(title: "Save your Recovery Kit",
-            message: "Keep a private copy of the complete kit so you can recover your device list.\n\n" + kit.text(),
-            preferredStyle: .alert)
-          export.addAction(UIAlertAction(title: "Later", style: .cancel) { [weak self] _ in self?.resume() })
-          export.addAction(UIAlertAction(title: "I saved the kit", style: .default) { [weak self] _ in
+          let review = PhoneRecoveryKitReview(text: kit.text(), current: { [weak self] in
+            guard let self else { return false }
+            return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
+          }, finish: { [weak self] saved in
             guard let self, valid(id) else { return }
-            do {
-              try applicant.confirmHomeKitSaved(kit)
-              enrollmentChanged?()
-              resume()
-            } catch { showHomeError(error) }
+            // Retire this review before dismissing Files or presenting another kit.
+            let finished = UUID()
+            generation = finished
+            dismiss(animated: true) { [weak self] in
+              guard let self, valid(finished) else { return }
+              do {
+                if saved {
+                  try applicant.confirmHomeKitSaved(kit)
+                  enrollmentChanged?()
+                }
+                resume()
+              } catch { showHomeError(error) }
+            }
           })
-          present(export, animated: true)
+          let screen = UIHostingController(rootView: review)
+          screen.isModalInPresentation = true
+          present(screen, animated: true)
         } catch { if valid(id) { showHomeError(error) } }
       }
     })
