@@ -59,6 +59,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var verifierGeneration = UUID.randomUUID()
     private var stationServerReview: MobileStationServerReview? = null
     private var processReview: MobileProcessReview? = null
+    private var processInspectionId: Int? = null
     private var managesList = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
@@ -328,7 +329,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
             "reviewStationServers", "acceptStationServers", "inspectHostVerifiers",
-            "processMembers", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
+            "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
+            "cancelMemberProcessCheck" -> {
+                val id = call.argument<Int>("id")
+                if (id != null && processInspectionId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
+                result.success(null)
+            }
             "endVerifierCheck" -> {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
@@ -576,14 +582,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
         val processes = processReview
-        val processOperation = call.method in setOf("processMembers", "reviewMemberProcesses", "acceptMemberProcesses")
+        val inspection = if (call.method == "checkMemberProcesses") call.argument<Int>("id") else null
+        val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
-            managerJob?.isActive == true || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
+            managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
+            (call.method == "checkMemberProcesses" && inspection == null) ||
             (accepting && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
             (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
             result.error("context_changed", "Reopen the compatibility review.", null); return
         }
         if (processOperation) processReview = null
+        processInspectionId = inspection
         if (!inspectingHosts) stationServerReview = null
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
@@ -596,6 +605,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
                           "processMembers" -> manager.processMembers(::current)
+                          "checkMemberProcesses" -> manager.checkMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
                           "reviewMemberProcesses" -> {
                             val review = manager.reviewMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
                             check(current() && foreground)
@@ -633,12 +643,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val cancelled = (error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required"
                 val message = when {
                     cancelled -> "Confirmation cancelled."
+                    (error as? MobileDeviceIdentityFailure)?.reason == "process_conflict" ->
+                        "A different process answered. Review this member's reported conflicts."
                     processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
                     else -> "Reopen the review to check the current Station servers."
                 }
                 result.error("server_review", message, null)
             } finally {
+                processInspectionId = null
                 managerJob = null
                 refreshHosts()
             }

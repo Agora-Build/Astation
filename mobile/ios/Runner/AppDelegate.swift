@@ -37,6 +37,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var stationReviewGeneration = UUID()
   private var processReview: RemotePhoneProcessReview?
   private var processReviewGeneration = UUID()
+  private var processInspection: (id: Int, task: Task<Void, Never>)?
   private var hostInspection: Task<Void, Never>?
   private var homeOwner: String?
   private var pairingVisible = false
@@ -170,6 +171,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    processInspection?.task.cancel()
+    processInspection = nil
     hostInspection?.cancel()
     hostInspection = nil
     stationServerReview = nil
@@ -385,8 +388,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
         }
       }
-    case "processMembers", "reviewMemberProcesses", "acceptMemberProcesses":
+    case "cancelMemberProcessCheck":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
+        processInspection?.task.cancel()
+      }
+      reply(nil)
+    case "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses":
+      let checkID = args["id"] as? Int
+      let checking = call.method == "checkMemberProcesses"
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            !checking || (checkID != nil && processInspection == nil),
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reopen the device process review.", details: nil)); return
@@ -395,9 +406,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       processReview = nil
       let generation = UUID()
       processReviewGeneration = generation
-      accountOperation(reply: reply) { selected in
+      let task = accountOperation(reply: reply) { selected in
+        defer { if checking, self.processInspection?.id == checkID { self.processInspection = nil } }
         let current = {
-          self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
+          !Task.isCancelled && self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
             login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
             UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
         }
@@ -408,6 +420,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           let rows = try await device.processMembers(current: current)
           guard current() else { throw AccountLoginError.changed }
           return rows.map { ["member": $0.member, "status": $0.status] }
+        case "checkMemberProcesses":
+          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
+          let rows = try await device.checkMemberProcesses(member, current: current)
+          guard current() else { throw AccountLoginError.changed }
+          return rows.map { ["slot": $0.slot, "process": $0.process, "answered": $0.answered] as [String: Any] }
         case "reviewMemberProcesses":
           guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
           let review = try await device.reviewMemberProcesses(member, current: current)
@@ -434,6 +451,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           return nil
         }
       }
+      if checking, let checkID, let task { processInspection = (checkID, task) }
     case "reviewStationServers", "acceptStationServers":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
@@ -768,12 +786,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  @discardableResult
   private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false,
-                                operation: @escaping (MobileAccountLogin) async throws -> Any?) {
+                                operation: @escaping (MobileAccountLogin) async throws -> Any?) -> Task<Void, Never>? {
     guard let login = accountLogin else {
-      reply(FlutterError(code: "account_unavailable", message: "Account sign-in is unavailable.", details: nil)); return
+      reply(FlutterError(code: "account_unavailable", message: "Account sign-in is unavailable.", details: nil)); return nil
     }
-    Task {
+    return Task {
       do {
         let result = try await operation(login)
         guard accountLogin === login else { throw AccountLoginError.changed }

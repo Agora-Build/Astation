@@ -17,6 +17,7 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
     private val previous = saved(state, member, station, log)?.let { canonicalJson(it.toString()) }
     private val previousLines = previous?.let { lines(JSONObject(it)) }.orEmpty()
     private val localProcess = verifierReportProcess().takeIf { manager == member }
+    private val incidents = MobileMemberReportHistory.incidents(state, member)
 
     init { requireTarget(log, wall) }
 
@@ -30,10 +31,11 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
         require(manager == device && station == origin && genesis == log.genesisHash() && head == log.head())
         requireTarget(log, wall)
         require(previous == saved(state, member, station, log)?.let { canonicalJson(it.toString()) })
+        require(incidents == MobileMemberReportHistory.incidents(state, member))
     }
 
     fun presentation() = mapOf("id" to id, "member" to member, "station" to station, "revision" to head.seq.toLong(),
-        "previous" to previousLines, "localProcess" to localProcess, "incidents" to emptyList<String>())
+        "previous" to previousLines, "localProcess" to localProcess, "incidents" to incidents.toSortedMap().values.map { it.details })
 
     fun candidate(rows: List<String>): JSONObject {
         validate(rows)
@@ -41,6 +43,9 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
         val candidate = JSONObject().put("origin", station).put("member", member).put("genesis", genesis)
             .put("sequence", head.seq.toLong()).put("headHash", head.hash).put("lines", JSONArray(rows))
         if (localProcess != null) candidate.put("localReporterSlot", "phone")
+        val selected = rows.map { it.substringBefore(' ') }.toSet()
+        val reviewed = incidents.filterKeys { it in selected }.mapValues { it.value.marker }
+        if (reviewed.isNotEmpty()) candidate.put("reviewedIncidents", JSONObject(reviewed))
         previous?.let { json ->
             val old = JSONObject(json)
             val earlier = old.optJSONArray("earlier") ?: JSONArray()
@@ -54,7 +59,7 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
     }
 
     companion object {
-        private fun lines(row: JSONObject) = MobileDeviceEnrollment.strings(row.getJSONArray("lines"))
+        fun lines(row: JSONObject) = MobileDeviceEnrollment.strings(row.getJSONArray("lines"))
 
         private fun validate(rows: List<String>) {
             require(rows.size in 1..4096)
@@ -67,7 +72,7 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
             require(names == names.distinct().sorted())
         }
 
-        private fun saved(state: JSONObject, member: String, station: String, log: MembershipLog): JSONObject? {
+        fun saved(state: JSONObject, member: String, station: String, log: MembershipLog): JSONObject? {
             if (!state.has("process_rosters")) return null
             val rosters = state.getJSONObject("process_rosters")
             if (!rosters.has(member)) return null

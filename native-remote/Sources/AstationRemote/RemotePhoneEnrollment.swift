@@ -552,6 +552,55 @@ public final class RemotePhoneEnrollment {
         }.sorted { $0.0 < $1.0 }
     }
 
+    /// Check each owner-reviewed process with the same signed report reader and protected history used on Mac.
+    public func checkMemberProcesses(_ member: String, current: @escaping () -> Bool) async throws
+        -> [(slot: String, process: String, answered: Bool)] {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        let rows = try processRosterStore(log)
+        let servers = try stationServerStore(genesis: log.genesisHash())
+        guard let row = try processRosters(rows)[member], let roster = try acceptedServers(servers),
+              roster.origin == station, row.sequence == log.head().seq else { throw RemoteRecoveryError.requiresReview }
+        try row.requireAncestor(in: log, member: member, station: station)
+        try RemotePhoneProcessReview.requireTarget(member, in: log, wall: now().wallMs)
+        let slots = try row.slots()
+        func check(_ latest: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: latest)
+            guard current(), latest.accountId() == log.accountId(), latest.genesisHash() == log.genesisHash(),
+                  latest.head() == log.head(), try processRosters(rows)[member] == row,
+                  try acceptedServers(servers) == roster else { throw RemoteVerifierGateError.staleMembership }
+        }
+        let gate = try RemoteVerifierSigningGate(log: log, station: roster)
+        let journal = try RemoteMemberVerifierJournal(log: log, origin: station)
+        let evidence = try RemoteMemberVerifierEvidence(gate: gate, log: log, origin: station, slots: slots,
+            journal: journal, current: current)
+        let poller = RemoteMemberVerifierPoller(evidence: evidence, transport: transport, membership: { [self] in
+            let latest = try localMembership()
+            try check(latest)
+            return latest
+        }, wall: { self.now().wallMs })
+        defer { poller.retire() }
+        let local = member == deviceID && row.localReporterSlot == RemotePhoneVerifierCheck.slot
+            ? try RemotePhoneVerifierCheck(log: log, origin: station, identity: identity.publicIdentity) : nil
+        var results: [(String, String, Bool)] = []
+        for start in stride(from: 0, to: slots.count, by: 8) {
+            let batch = Array(slots[start..<min(start + 8, slots.count)])
+            try await poller.pollSlots(batch, issue: true)
+            if let local, batch.contains(where: { $0.slot == RemotePhoneVerifierCheck.slot }) {
+                _ = try await answerLocalVerifierCheck(local, log: log, current: current)
+            }
+            try await Task.sleep(for: .seconds(5))
+            let answered = try await poller.pollSlots(batch, issue: false)
+            results.append(contentsOf: batch.map { ($0.slot, $0.process, answered.contains($0)) })
+        }
+        try check(try await refreshMembership(current: current))
+        return results
+    }
+
     public func reviewMemberProcesses(_ member: String, current: () -> Bool) async throws -> RemotePhoneProcessReview {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
@@ -753,6 +802,10 @@ public final class RemotePhoneEnrollment {
 
     public func answerVerifierCheck(_ run: RemotePhoneVerifierCheck, current: () -> Bool) async throws -> Int {
         let log = try await currentMembership(current: current)
+        return try await answerLocalVerifierCheck(run, log: log, current: current)
+    }
+
+    private func answerLocalVerifierCheck(_ run: RemotePhoneVerifierCheck, log: MembershipLog, current: () -> Bool) async throws -> Int {
         func check() throws {
             try Task.checkCancellation()
             guard current(), run.member == deviceID, run.origin == station else { throw AccountLoginError.changed }

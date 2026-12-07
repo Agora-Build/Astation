@@ -82,6 +82,13 @@ in its own phone process. Review any removed rows, then tap **Approve list**
 and confirm with your device credential. Each process still needs to answer
 a live compatibility check before a change that requires its support.
 
+After approving the Station servers and the member's processes, tap **Check
+live** beside that member. Each reviewed slot shows **Answered** or **No
+reply** for this check. The managing phone can answer for its own process.
+If a different process answers for a slot, open the member to review the
+reported IDs, confirm the correct roster, and run a fresh check. Closing
+the page cancels a pending check.
+
 In the same Station settings, **Check paired hosts** opens a temporary
 authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions

@@ -107,6 +107,8 @@ class MemberProcessReview {
   final String? localProcess;
 }
 
+typedef MemberProcessReport = ({String slot, String process, bool answered});
+
 class HostVerifierReport {
   const HostVerifierReport(this.host, this.version, this.actions);
   final String host;
@@ -141,6 +143,13 @@ abstract class AstationGateway {
   Future<int> pollVerifierCheck(String context, String account, String id);
   Future<void> endVerifierCheck(String id);
   Future<List<ProcessMember>> processMembers(String context, String account);
+  Future<List<MemberProcessReport>> checkMemberProcesses(
+    String context,
+    String account,
+    String member,
+    int id,
+  );
+  Future<void> cancelMemberProcessCheck(String context, int id);
   Future<MemberProcessReview> reviewMemberProcesses(
     String context,
     String account,
@@ -369,6 +378,41 @@ class NativeGateway implements AstationGateway {
         )
         .toList();
   }
+
+  @override
+  Future<List<MemberProcessReport>> checkMemberProcesses(
+    String context,
+    String account,
+    String member,
+    int id,
+  ) async {
+    final rows = await _invoke<List>('checkMemberProcesses', {
+      'context': context,
+      'account': account,
+      'member': member,
+      'id': id,
+    });
+    if (rows == null || rows.isEmpty) {
+      throw const GatewayFailure(
+        'check_unavailable',
+        'Reopen the device process review.',
+      );
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) => (
+            slot: row['slot'] as String,
+            process: row['process'] as String,
+            answered: row['answered'] as bool,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<void> cancelMemberProcessCheck(String context, int id) =>
+      _invoke<void>('cancelMemberProcessCheck', {'context': context, 'id': id});
 
   @override
   Future<MemberProcessReview> reviewMemberProcesses(

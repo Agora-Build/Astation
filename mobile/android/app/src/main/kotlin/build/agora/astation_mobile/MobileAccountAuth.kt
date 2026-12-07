@@ -407,8 +407,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     suspend fun verifierRequest(owner: String, genesis: String, endpoint: String, body: JSONObject?, current: () -> Boolean): JSONObject {
         val epoch = generation
         require(MobileDeviceEnrollment.hash(genesis))
-        if (body == null) require(endpoint == "verifiers")
-        else require(endpoint == "verifier-requests" || Regex("verifier-reports/[A-Za-z0-9_-]{43}").matches(endpoint))
+        val report = Regex("verifier-reports/[A-Za-z0-9_-]{43}").matches(endpoint)
+        if (body == null) require(endpoint == "verifiers" || report)
+        else require(endpoint == "verifier-requests" || endpoint == "verifier-reports" || report)
         fun checkContext() {
             checked(epoch)
             if (!current() || subject != owner) throw MobileDeviceIdentityFailure("context_changed")

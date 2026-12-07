@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'controller.dart';
@@ -23,6 +25,10 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
   MemberProcessReview? review;
   final editor = TextEditingController();
   String? message;
+  String? checkedMember;
+  List<MemberProcessReport> reports = [];
+  static int nextCheck = 0;
+  int? liveCheck;
   bool busy = false;
   final slot = RegExp(r'^[A-Za-z0-9._:-]{1,128}$');
   final process = RegExp(r'^[A-Za-z0-9_-]{21}[AQgw]$');
@@ -47,6 +53,14 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
 
   @override
   void dispose() {
+    final id = liveCheck;
+    if (id != null) {
+      unawaited(
+        widget.controller.gateway
+            .cancelMemberProcessCheck(widget.reviewed.context, id)
+            .catchError((Object _) {}),
+      );
+    }
     editor.dispose();
     super.dispose();
   }
@@ -58,6 +72,8 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
     setState(() {
       busy = true;
       message = null;
+      checkedMember = null;
+      reports = [];
     });
     try {
       await action(
@@ -100,6 +116,26 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
     }
     editor.text = (initial..sort()).join('\n');
   });
+
+  Future<void> check(ProcessMember row) =>
+      operation((gateway, context, owner) async {
+        final id = ++nextCheck;
+        liveCheck = id;
+        try {
+          final result = await gateway.checkMemberProcesses(
+            context,
+            owner,
+            row.id,
+            id,
+          );
+          if (current && widget.controller.foreground) {
+            checkedMember = row.id;
+            reports = result;
+          }
+        } finally {
+          liveCheck = null;
+        }
+      });
 
   List<String>? rows(MemberProcessReview review) {
     final names = <String>{};
@@ -176,7 +212,7 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
                           onPressed: load,
                           child: const Text('Refresh devices'),
                         ),
-                      for (final member in members)
+                      for (final member in members) ...[
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(member.id),
@@ -188,13 +224,29 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
                             'expired' => 'Service expired',
                             _ => 'Needs review',
                           }),
-                          trailing: member.status == 'expired'
-                              ? null
-                              : const Icon(Icons.chevron_right),
+                          trailing: switch (member.status) {
+                            'reviewed' || 'processChanged' => TextButton(
+                              onPressed: enabled ? () => check(member) : null,
+                              child: const Text('Check live'),
+                            ),
+                            'expired' => null,
+                            _ => const Icon(Icons.chevron_right),
+                          },
                           onTap: enabled && member.status != 'expired'
                               ? () => open(member)
                               : null,
                         ),
+                        if (checkedMember == member.id)
+                          for (final report in reports)
+                            ListTile(
+                              dense: true,
+                              title: Text(report.slot),
+                              subtitle: SelectableText(report.process),
+                              trailing: Text(
+                                report.answered ? 'Answered' : 'No reply',
+                              ),
+                            ),
+                      ],
                     ] else ...[
                       SelectableText(
                         row.member,

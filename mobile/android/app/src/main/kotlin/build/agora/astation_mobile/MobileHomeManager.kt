@@ -9,7 +9,11 @@ import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import uniffi.atem_client_ffi.HostClock
@@ -399,6 +403,67 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     suspend fun processMembers(current: () -> Boolean) = withList(current) { state, log ->
         MobileProcessReview.members(station, identity.deviceId, log, state, now().wallMs)
+    }
+
+    suspend fun checkMemberProcesses(member: String, current: () -> Boolean) = withList(current) { state, log ->
+        val servers = requireNotNull(MobileStationServers.saved(state))
+        val row = requireNotNull(MobileProcessReview.saved(state, member, station, log))
+        require(row.getLong("sequence").toULong() == log.head().seq)
+        val target = requireNotNull(log.member(member))
+        require(target.status == MemberStatusKind.ACTIVE && (target.kind == "native" ||
+            (target.kind == "service" && (target.expiresAt ?: 0uL) > now().wallMs)))
+        val reviewed = canonicalJson(row.toString())
+        val head = log.head()
+        suspend fun refresh() = withList(current) { latestState, latest ->
+            require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == head &&
+                MobileStationServers.saved(latestState) == servers &&
+                MobileProcessReview.saved(latestState, member, station, latest)?.let { canonicalJson(it.toString()) } == reviewed)
+        }
+        val incidents = MobileMemberReportHistory.incidents(state, member)
+        val history = MobileMemberReportHistory(member, state) { previous, ledger ->
+            synchronized(identity) {
+                check(current() && auth.subject == owner)
+                val latest = requireNotNull(identity.homeCheckpoint(station))
+                require(MobileMemberReportHistory.snapshot(latest) == previous)
+                identity.homeCheckpoint(station, latest.put("process_report_history", ledger))
+            }
+        }
+        val lines = MobileProcessReview.lines(row)
+        val reporter = if (member == identity.deviceId && row.optString("localReporterSlot") == "phone")
+            MobileVerifierCheck(member, station, log) else null
+        val results = mutableListOf<Map<String, Any>>()
+        for (batch in lines.chunked(8)) {
+            refresh()
+            val rounds = batch.map { line ->
+                val slot = line.substringBefore(' ')
+                val marker = row.optJSONObject("reviewedIncidents")?.opt(slot)
+                if (marker != incidents[slot]?.marker) throw MobileDeviceIdentityFailure("process_conflict")
+                MobileMemberReportRound(member, slot, line.substringAfter(' '), station, log, ::now)
+            }
+            suspend fun poll(issue: Boolean): List<Boolean> = coroutineScope {
+                rounds.map { round -> async {
+                    val path = if (issue) "verifier-reports" else "verifier-reports/" + round.nonce
+                    val receipt = auth.verifierRequest(owner, log.genesisHash(), path, if (issue) round.request() else null, current)
+                    ensureActive()
+                    round.read(receipt, history)
+                } }.awaitAll()
+            }
+            poll(issue = true)
+            if (reporter != null && rounds.any { it.slot == reporter.slot }) {
+                reporter.answer(log, ::refresh, { now().wallMs },
+                    post = { path, body -> auth.verifierRequest(owner, log.genesisHash(), path, body, current) },
+                    sign = { challenge ->
+                        refresh()
+                        identity.verifierReport(log, reporter.anchor, challenge, reporter.slot, station, now().wallMs, current)
+                    })
+            }
+            delay(5_000)
+            for ((round, answered) in rounds.zip(poll(issue = false))) {
+                results.add(mapOf("slot" to round.slot, "process" to round.process, "answered" to answered))
+            }
+        }
+        refresh()
+        results
     }
 
     suspend fun reviewMemberProcesses(member: String, current: () -> Boolean) = withList(current) { state, log ->

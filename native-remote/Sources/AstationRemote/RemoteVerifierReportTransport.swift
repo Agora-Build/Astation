@@ -84,18 +84,23 @@ public final class RemoteMemberVerifierPoller {
 
     /// Bound concurrent Station requests while giving every slot its challenge
     /// before waiting for replies. A post-confirmation read uses the original nonces.
-    public func pollSlots(_ slots: [RemoteMemberVerifierSlot], issue: Bool) async throws {
+    @discardableResult
+    public func pollSlots(_ slots: [RemoteMemberVerifierSlot], issue: Bool) async throws -> Set<RemoteMemberVerifierSlot> {
+        var answered = Set<RemoteMemberVerifierSlot>()
         for start in stride(from: 0, to: slots.count, by: 8) {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: RemoteMemberVerifierSlot?.self) { group in
                 for slot in slots[start..<min(start + 8, slots.count)] {
                     group.addTask {
-                        if issue { _ = try await self.poll(slot) }
-                        else { _ = try await self.readIssuedChallenge(slot) }
+                        let received = try await self.poll(slot, readExisting: !issue)
+                        return received ? slot : nil
                     }
                 }
-                try await group.waitForAll()
+                for try await slot in group {
+                    if let slot { answered.insert(slot) }
+                }
             }
         }
+        return answered
     }
 
     private func poll(_ slot: RemoteMemberVerifierSlot, readExisting: Bool) async throws -> Bool {
