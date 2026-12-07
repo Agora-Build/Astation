@@ -231,15 +231,8 @@ final class AstationR9Connection {
             hostPolicyBinding = AtemHostPolicyBinding(genesis: membershipLog.genesisHash(), manager: AstationIdentity.shared.id,
                 trust: info.hostTrustGen, channel: info.channelId, attachment: info.attachmentGen,
                 supported: info.features.contains("host.policy"))
-            var welcome = AtemSessionMessage(op: "welcome")
-            welcome.revision = info.revision; welcome.features = info.features
-            welcome.account_id = info.accountId; welcome.atem_device_id = info.atemDeviceId
-            welcome.host_trust_gen = info.hostTrustGen; welcome.runtime_gen = info.runtimeGen
-            welcome.controller_session = info.controllerSession; welcome.attachment_gen = info.attachmentGen
-            welcome.client_kind = info.clientKind; welcome.permissions = info.permissions
-            welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
             welcomeReceivedAt = Date()
-            welcomed(welcome)
+            welcomed(.authenticatedWelcome(info))
             policyWelcomed()
             NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             if !closed, current() {

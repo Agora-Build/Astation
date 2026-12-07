@@ -278,7 +278,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
             let login = accountLogin, let owner = login.subject, let id = args["host"] as? String,
-            let trust = args["trustGeneration"] as? UInt64 else {
+            let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
         reply(FlutterError(code: "context_changed", message: "Return to Agents and choose the host again.", details: nil))
         return
       }
@@ -295,7 +295,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let generation = agentGeneration
         let epoch = contextID
         let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
-          membership: applicant.localMembership, openLink: { current, confirm, observe in
+          membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal, openLink: { current, confirm, observe in
             try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
@@ -310,6 +310,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
+    case "leaveConversation":
+      if args["context"] as? String == contextID, let target = args["target"] as? [String: Any] {
+        agents?.leave(target)
+      }
+      reply(nil)
     case "watchConversation", "loadEarlier":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
@@ -319,6 +324,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try agents.watch(target, earlier: call.method == "loadEarlier")
         reply(nil)
       } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
+    case "sendPrompt", "lookupReceipt":
+      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
+      }
+      Task {
+        do {
+          if call.method == "sendPrompt", let text = args["text"] as? String {
+            guard args["expectedController"] == nil || args["expectedController"] is [String: Any] else {
+              throw RemoteChannelError.invalidInput
+            }
+            reply(try await agents.send(target, text: text, expected: args["expectedController"] as? [String: Any]))
+          } else if call.method == "lookupReceipt", let id = args["requestId"] as? String {
+            reply(try await agents.lookup(target, requestID: id))
+          } else { throw RemoteChannelError.invalidInput }
+        } catch {
+          let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
+            : "Could not submit this prompt. Check the connection and the agent's activity."
+          reply(FlutterError(code: "request_unavailable", message: message, details: nil))
+        }
+      }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }

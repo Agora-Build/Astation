@@ -6,7 +6,6 @@ import UIKit
 
 @MainActor
 protocol PhoneAgentLink: AnyObject {
-  var sessions: [SessionInfo] { get }
   @discardableResult func perform(_ operation: RemoteAgentOperation) throws -> String
   func disconnect()
 }
@@ -33,29 +32,35 @@ final class PhoneAgentWorkspace {
   private(set) var welcome: WelcomeInfo?
   private(set) var notice: String? = "Connecting to host..."
   private var closed = false
-  private var listRequest: String?
-  private var registryApplied = false
-  private var sessions: [String: AtemSessionDescriptor] = [:]
+  private var sessionClient: AtemSessionClient?
+  private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var earlierPage: String?
-  private var chatTimer: Task<Void, Never>?
+  private var timer: Task<Void, Never>?
   private let dates = ISO8601DateFormatter()
+  private let openJournal: (MembershipLog, String) throws -> AtemSessionJournal
 
-  private lazy var chat = AtemSessionChat(now: { ProcessInfo.processInfo.systemUptime },
-    features: { [weak self] in Set(self?.welcome?.features ?? []) },
-    send: { [weak self] event in
-      guard let self, isCurrent, let relay, let binding = event.binding,
-            binding.attachment_gen == welcome?.attachmentGen,
-            binding.target == target(for: binding.target.session_id) else { return false }
-      // The shared Mac timeline owns opens and resyncs. Use the SDK's encrypted
-      // message carrier so only one subscription reopens on a sequence gap.
-      guard let bytes = try? JSONEncoder().encode(AgentChatPacket(data: event)) else { return false }
-      return (try? relay.perform(.message(String(decoding: bytes, as: UTF8.self)))) != nil
-    })
+  private struct ReceiptWaiter {
+    let requestID: String
+    let continuation: CheckedContinuation<[String: Any], Never>
+    let timeout: Task<Void, Never>
+  }
+  private var waiters: [UUID: ReceiptWaiter] = [:]
+
+  static func protectedJournal(_ log: MembershipLog, _ deviceID: String) throws -> AtemSessionJournal {
+    let store = try RemoteRecoveryStore(chatReceiptsAccount: log.accountId(), genesisHash: log.genesisHash(), deviceID: deviceID)
+    return AtemSessionJournal(load: {
+      guard let data = try store.read() else { return .init() }
+      guard data.count <= 4_194_304 else { throw AtemSessionJSON.Invalid.limit }
+      return try JSONDecoder().decode(AtemSessionJournal.Snapshot.self, from: data)
+    }, save: { try store.write(JSONEncoder().encode($0)) })
+  }
 
   init(owner: String, host: RemoteWorkHost, deviceID: String, membership: @escaping () throws -> MembershipLog,
+       openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLink: @escaping OpenLink,
        current: @escaping () -> Bool, changed: @escaping () -> Void) {
+    self.openJournal = openJournal
     self.deviceID = deviceID
     self.membership = membership
     self.openLink = openLink
@@ -66,7 +71,14 @@ final class PhoneAgentWorkspace {
   }
 
   private var isCurrent: Bool { !closed && current() && UIApplication.shared.isProtectedDataAvailable }
-  var online: Bool { isCurrent && relay != nil && welcome != nil && listRequest == nil && notice == nil }
+
+  static func counter(_ value: Any?) -> UInt64? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          ["c", "C", "s", "S", "i", "I", "l", "L", "q", "Q"].contains(String(cString: number.objCType)),
+          number.int64Value >= 0, number.uint64Value <= AtemSessionWire.maximumCounter else { return nil }
+    return number.uint64Value
+  }
+  var online: Bool { isCurrent && sessionClient?.hasRegistrySnapshot == true }
   var connecting: Bool { isCurrent && !online }
 
   func connect() {
@@ -80,11 +92,11 @@ final class PhoneAgentWorkspace {
             authentication = auth
             defer { authentication = nil }
             return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-              localizedReason: "View agents on " + host.atem_device_id + ".")) == true && isCurrent
+              localizedReason: "Connect to agents on " + host.atem_device_id + ".")) == true && isCurrent
           }, { [weak self] event in self?.receive(event) })
         guard isCurrent else { link.disconnect(); return }
         relay = link
-        if welcome != nil { try requestList() }
+        try startSessionClientIfReady()
       } catch {
         if isCurrent { fail(error.localizedDescription) }
       }
@@ -99,16 +111,16 @@ final class PhoneAgentWorkspace {
     operation = nil
     deadline?.cancel()
     deadline = nil
-    chatTimer?.cancel()
-    chatTimer = nil
+    timer?.cancel()
+    timer = nil
     relay?.disconnect()
     relay = nil
     welcome = nil
     selected = nil
-    listRequest = nil
-    sessions.removeAll()
+    for key in Array(waiters.keys) { finishWaiting(key) }
+    route = nil
+    sessionClient = nil
     earlierPage = nil
-    chat.reset(sendClose: false)
   }
 
   private func fail(_ description: String) {
@@ -135,75 +147,91 @@ final class PhoneAgentWorkspace {
       }
       welcome = info
       notice = "Loading agents..."
-      do { if relay != nil { try requestList() } }
-      catch { fail("Could not request the host's agents."); return }
+      do { try startSessionClientIfReady() }
+      catch { fail("Could not open the saved session journal. Reconnect to try again."); return }
       changed()
-    // A list is a subscription. Its first sessions snapshot need not carry re.
-    // The SDK emits its registry outcome before the corresponding session event.
-    case .update(.session(let op, _, _, _)) where op == "sessions" && listRequest != nil && registryApplied:
-      listRequest = nil
-      deadline?.cancel()
-      deadline = nil
-      notice = nil
-      syncSelection()
-      changed()
-    case .update(.registry(let outcome)):
-      registryApplied = outcome == "applied"
-      if registryApplied {
-        do {
-          let descriptors = try (relay?.sessions ?? []).filter { $0.state == "running" }.map {
-            try JSONDecoder().decode(AtemSessionDescriptor.self, from: Data($0.json.utf8))
-          }
-          sessions = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.session_id, $0) })
-        } catch { fail("The host returned an unreadable agent list."); return }
-      }
-      if outcome == "buffered", listRequest == nil {
-        notice = "Refreshing agents..."
-        do { try requestList() } catch { fail("Could not refresh the host's agents."); return }
-      }
-      syncSelection()
-      changed()
+    case .update(.session(_, _, _, let json)), .update(.error(_, _, _, let json)):
+      guard let sessionClient, let route else { return }
+      do { sessionClient.receive(try AtemSessionPacket.read(json), from: route) }
+      catch { fail("The host returned an unreadable session message.") }
     case .update(.family(let family, _, let json)) where family == "agentChat":
-      guard let selected, selected == target(for: selected.session_id) else { return }
-      do {
-        let message = try AgentChatPacket.read(Data(json.utf8))
-        guard message.agentId == selected.session_id else { return }
-        if chat.receive(message) { changed() }
-      } catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
+      guard let sessionClient, let route else { return }
+      do { sessionClient.receiveChat(try AgentChatPacket.read(Data(json.utf8)), from: route) }
+      catch { fail("The host returned an unreadable chat. Reconnect to reload it.") }
     case .update(.membershipHead(_, let head, _)) where head == welcome?.head: break
     case .update(.membershipHead), .update(.fenced):
       fail("Access changed. Reconnect to check the signed device list.")
-    case .update(.error(_, let re, _, _)) where listRequest != nil && re == listRequest:
-      fail("The host declined the request to list agents.")
     case .closed(let error):
       fail((error as? RemoteRelayHandshakeError)?.localizedDescription ?? "The host disconnected.")
     default: break
     }
   }
 
-  private func requestList() throws {
-    guard let relay else { throw RemoteChannelError.notReady }
-    registryApplied = false
-    listRequest = try relay.perform(.list)
-    deadline = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(15)) } catch { return }
-      if let self, isCurrent, listRequest != nil { fail("The host did not return its agent list.") }
+  private func startSessionClientIfReady() throws {
+    guard isCurrent, let welcome, relay != nil, sessionClient == nil else { return }
+    let log = try membership()
+    guard matches(log) else { throw RemoteChannelError.staleLink }
+    let journal = try openJournal(log, deviceID)
+    guard !journal.loadFailed else { throw RemoteRecoveryError.invalidCheckpoint }
+    let route = RemoteTerminalConnection(clientId: welcome.channelId, connectionId: welcome.attachmentGen)
+    let context = AtemSessionContext(route: route, account: host.account_id, device: host.atem_device_id, pairingSession: deviceID)
+    self.route = route
+    let client = AtemSessionClient(context: { [weak self] in self?.isCurrent == true ? context : nil },
+      send: { [weak self] message, source in
+        guard let packet = try? AtemSessionPacket(message) else { return false }
+        return self?.transmit(packet, from: source) == true
+      }, journal: journal, observeAllChats: false, sendChat: { [weak self] message, source in
+        self?.transmit(AgentChatPacket(data: message), from: source) == true
+      }, openChannel: { _ in })
+    sessionClient = client
+    client.onChange = { [weak self, weak client] in
+      guard let self, isCurrent, let client, sessionClient === client else { return }
+      if client.phase == .failed { fail(client.status); return }
+      if let selected, client.target(sessionId: selected.session_id, process: selected.process_gen) != selected {
+        self.selected = nil
+        earlierPage = nil
+      }
+      if client.hasRegistrySnapshot {
+        deadline?.cancel()
+        deadline = nil
+        notice = nil
+      } else if client.phase == .ready && deadline == nil {
+        notice = "Loading agents..."
+        deadline = Task { [weak self] in
+          do { try await Task.sleep(for: .seconds(15)) } catch { return }
+          if let self, isCurrent, !online { fail("The host did not return its agent list.") }
+        }
+      }
+      for key in Array(waiters.keys) {
+        if let waiter = waiters[key], let record = record(waiter.requestID), record.receipt != nil || record.refusal != nil {
+          finishWaiting(key)
+        }
+      }
+      changed()
+    }
+    client.start()
+    client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
+    guard isCurrent else { return }
+    timer = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        guard let self, isCurrent else { return }
+        sessionClient?.tick()
+      }
     }
   }
 
-  private func target(for sessionID: String) -> AtemSessionTarget? {
-    guard isCurrent, welcome != nil, let session = sessions[sessionID] else { return nil }
-    return AtemSessionTarget(account_id: host.account_id, atem_device_id: host.atem_device_id,
-      host_trust_gen: host.host_trust_gen, session_id: sessionID, process_gen: session.process_gen)
+  private func transmit(_ packet: some Encodable, from source: RemoteTerminalConnection) -> Bool {
+    guard isCurrent, source == route, let relay, let bytes = try? JSONEncoder().encode(packet) else { return false }
+    return (try? relay.perform(.message(String(decoding: bytes, as: UTF8.self)))) != nil
   }
 
-  private func syncSelection() {
-    guard let selected, selected != target(for: selected.session_id) else { return }
-    chat.reset(sendClose: false)
-    self.selected = nil
-    earlierPage = nil
-    chatTimer?.cancel()
-    chatTimer = nil
+  private func checkedTarget(_ input: [String: Any]) throws -> AtemSessionTarget {
+    guard online, let id = input["session"] as? String, let process = input["processGeneration"] as? String,
+          let target = sessionClient?.target(sessionId: id, process: process),
+          input["account"] as? String == owner, input["host"] as? String == host.atem_device_id,
+          Self.counter(input["trustGeneration"]) == host.host_trust_gen else { throw RemoteChannelError.staleLink }
+    return target
   }
 
   private func presentationTarget(_ target: AtemSessionTarget) -> [String: Any] {
@@ -212,55 +240,130 @@ final class PhoneAgentWorkspace {
   }
 
   func watch(_ input: [String: Any], earlier: Bool) throws {
-    guard online, let welcome, let id = input["session"] as? String, let target = target(for: id),
-          input["account"] as? String == owner, input["host"] as? String == target.atem_device_id,
-          input["trustGeneration"] as? UInt64 == target.host_trust_gen, input["processGeneration"] as? String == target.process_gen,
-          welcome.features.contains("chat.history_end"),
-          sessions[id]?.capabilities.contains("chat-v1") == true
-    else { throw RemoteChannelError.staleLink }
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, client.registry[target.session_id]?.state == "running" else { throw RemoteChannelError.staleLink }
     if earlier {
-      guard selected == target, let before = chat.snapshot(target, maximumMessages: 500,
-        maximumBytes: 8_388_608)?.messages.first?.messageId,
-        let page = chat.history(target, before: before, features: Set(welcome.features)) else { throw RemoteChannelError.notReady }
+      guard selected == target, let snapshot = client.activitySnapshot(target),
+            let first = snapshot.messages.first?.messageId, !snapshot.locally_truncated, snapshot.messages.count < 500 else {
+        throw RemoteChannelError.notReady
+      }
+      let previous = earlierPage.flatMap { client.chatPage(target, pageID: $0) }
+      guard previous?.pending != true else { return }
+      let next = previous?.page?.next
+      guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next) else { throw RemoteChannelError.notReady }
       earlierPage = page
     } else {
-      if selected != target {
-        chat.reset()
-        earlierPage = nil
-      }
+      if let selected, selected != target { client.leaveChat(selected) }
+      guard client.readChat(target, reopenClosed: true) != nil else { throw RemoteChannelError.notReady }
+      if selected != target { earlierPage = nil }
       selected = target
-      chat.open(AtemSessionBinding(target: target, attachment_gen: welcome.attachmentGen))
     }
-    scheduleChatTimeout()
     changed()
   }
 
-  private func scheduleChatTimeout() {
-    chatTimer?.cancel()
-    chatTimer = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(10)) } catch { return }
-      guard let self, isCurrent else { return }
-      chat.tick()
-      changed()
+  func leave(_ input: [String: Any]) {
+    guard let selected, let target = try? checkedTarget(input), target == selected else { return }
+    self.selected = nil
+    earlierPage = nil
+    sessionClient?.leaveChat(target)
+    changed()
+  }
+
+  private func record(_ requestID: String) -> AtemSessionRequestRecord? {
+    sessionClient?.journal.snapshot.requests.last { $0.requestId == requestID }
+  }
+
+  private func result(_ requestID: String) -> [String: Any] {
+    if let item = record(requestID) {
+      if let receipt = item.receipt {
+        var result = ["requestId": requestID, "status": receipt.state.rawValue]
+        result["detail"] = receipt.detail
+        return result
+      }
+      if let refusal = item.refusal {
+        if refusal.code == "lease_held", let holder = refusal.controller {
+          return ["requestId":requestID, "status":"takeoverRequired",
+            "controller":["controllerSession":holder.controller_session, "leaseEpoch":holder.lease_epoch,
+                          "label":"Another controller"], "detail":"Another controller holds this session."]
+        }
+        return ["requestId":requestID, "status":"rejected", "detail":refusal.code]
+      }
+    }
+    return ["requestId":requestID, "status":"pending", "detail":"Waiting for the host's receipt."]
+  }
+
+  private func finishWaiting(_ key: UUID) {
+    guard let waiter = waiters.removeValue(forKey: key) else { return }
+    waiter.timeout.cancel()
+    waiter.continuation.resume(returning: result(waiter.requestID))
+  }
+
+  private func firstAnswer(_ id: String) async -> [String: Any] {
+    guard isCurrent, let item = record(id), item.receipt == nil, item.refusal == nil else { return result(id) }
+    return await withCheckedContinuation { continuation in
+      let key = UUID()
+      let timeout = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(8)) } catch { return }
+        self?.finishWaiting(key)
+      }
+      waiters[key] = ReceiptWaiter(requestID: id, continuation: continuation, timeout: timeout)
     }
   }
 
+  func send(_ input: [String: Any], text: String, expected: [String: Any]?) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true,
+          client.registry[target.session_id]?.state == "running", !text.isEmpty, text.utf8.count <= 32_768,
+          matches(try membership()) else { throw RemoteChannelError.staleLink }
+    let digest = try AtemSessionJSON.object(["text": .string(text)]).digest()
+    var requestID = UUID().uuidString.lowercased()
+    var takeover: AtemSessionController?
+    if let expected {
+      guard let id = expected["requestId"] as? String, let item = record(id), item.kind == "prompt",
+            item.target == target, item.digest == digest, item.receipt == nil, item.refusal?.code == "lease_held",
+            let holder = item.refusal?.controller, expected["controllerSession"] as? String == holder.controller_session,
+            Self.counter(expected["leaseEpoch"]) == holder.lease_epoch else { throw RemoteChannelError.staleLink }
+      requestID = id
+      takeover = holder
+    } else if let unresolved = client.journal.snapshot.requests.last(where: {
+      $0.target == target && $0.kind == "prompt" && $0.digest == digest && $0.receipt == nil && $0.refusal == nil
+    }) {
+      client.refreshReceipt(unresolved.requestId, target: target)
+      return await firstAnswer(unresolved.requestId)
+    }
+    guard client.submit(target, kind: "prompt", text: text, requestID: requestID, takeover: takeover) != nil else {
+      throw RemoteChannelError.notReady
+    }
+    changed()
+    return await firstAnswer(requestID)
+  }
+
+  func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard AtemSessionWire.uuid(requestID), let item = record(requestID), item.target == target else {
+      throw RemoteChannelError.invalidInput
+    }
+    sessionClient?.refreshReceipt(requestID, target: target)
+    return await firstAnswer(requestID)
+  }
+
   var agents: [[String: Any]] {
-    guard online else { return [] }
-    return sessions.values.compactMap { session in
-      guard let target = target(for: session.session_id) else { return nil }
+    guard online, let client = sessionClient else { return [] }
+    return client.registry.values.compactMap { session in
+      guard session.state == "running", let target = client.target(sessionId: session.session_id, process: session.process_gen) else { return nil }
       let date = Date(timeIntervalSince1970: Double(session.activity_since) / 1000)
       let since = dates.string(from: date)
       return ["target": presentationTarget(target),
         "name": session.cwd_label.isEmpty ? session.session_id : session.cwd_label,
         "provider": session.provider, "activity": session.activity, "lifecycle": "running",
-        "updatedAt": since, "preview": "", "connected": true, "canControl": false,
+        "updatedAt": since, "preview": "", "connected": true, "canControl": client.canReviewApprovals && session.capabilities.contains("chat-v1")
+          && (client.controls(target) || client.features.contains("chat.send_acquire")),
         "chatAvailable": session.capabilities.contains("chat-v1") && welcome?.features.contains("chat.history_end") == true]
     }
   }
 
   var conversations: [[String: Any]] {
-    guard online, let selected, let snapshot = chat.snapshot(selected, maximumMessages: 500, maximumBytes: 8_388_608) else { return [] }
+    guard online, let selected, let client = sessionClient, let snapshot = client.activitySnapshot(selected) else { return [] }
     let messages: [[String: Any]] = snapshot.messages.compactMap { message in
       guard let id = message.messageId, let role = message.role, let date = message.createdAt?.date else { return nil }
       let parts = message.parts ?? []
@@ -271,12 +374,13 @@ final class PhoneAgentWorkspace {
       return ["id": id, "role": role, "createdAt": dates.string(from: date),
         "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools]
     }
-    let reply = earlierPage.flatMap { chat.reply(selected, pageID: $0) }
+    let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
     var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
       "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !snapshot.closed
         && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
         && reply?.pending != true && !messages.isEmpty]
+    result["requests"] = client.activityRequests(selected).prefix(16).map { self.result($0.requestId) }
     if snapshot.error != nil || reply?.error != nil { result["notice"] = "Could not load chat history. Reopen the chat to retry." }
     return [result]
   }

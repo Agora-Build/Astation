@@ -198,7 +198,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         enabled: agent.connected && controller.foreground,
                         minLines: 1,
                         maxLines: 5,
-                        maxLength: 65536,
+                        maxLength: 32768,
                         decoration: const InputDecoration(
                           hintText: 'Message your agent…',
                           border: InputBorder.none,
@@ -242,34 +242,62 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _send(WorkspaceController controller, AgentTarget target) async {
-    final result = await controller.send(target);
-    if (!mounted ||
-        result?.controller == null ||
-        result?.status != 'takeoverRequired') {
-      return;
-    }
-    final holder = result!.controller!;
-    final approved = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Take over and send?'),
-        content: Text(
-          '${holder.label} currently controls this agent. Take over to send your message?',
+    final original = _draft.text;
+    var result = await controller.send(target);
+    if (!mounted || result == null || controller.selected != target) return;
+    final holder = result.controller;
+    if (holder != null && result.status == 'takeoverRequired') {
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Take over and send?'),
+          content: Text(
+            '${holder.label} currently controls this agent. Take over to send your message?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Take over and send'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+      );
+      if (approved != true ||
+          !mounted ||
+          controller.selected != target ||
+          _draft.text != original) {
+        return;
+      }
+      result = await controller.send(target, takeover: holder);
+      if (!mounted || result == null || controller.selected != target) return;
+    }
+    if (_draft.text == original && controller.draft(target).isEmpty) {
+      _draft.clear();
+    }
+    if ([
+      'pending',
+      'outcome_unknown',
+      'rejected',
+      'takeoverRequired',
+    ].contains(result.status)) {
+      final label = ChatRequestStatus(
+        result.requestId,
+        result.status,
+        result.detail,
+      ).label;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.status == 'rejected' && result.detail != null
+                ? '$label · ${result.detail}'
+                : label,
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Take over and send'),
-          ),
-        ],
-      ),
-    );
-    if (approved == true && mounted) {
-      await controller.send(target, takeover: holder);
+        ),
+      );
     }
   }
 }
@@ -794,77 +822,122 @@ Future<void> _activity(
 ) async {
   final request = TextEditingController();
   CommandResult? result;
+  final contextID = controller.snapshot?.context;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     builder: (context) => StatefulBuilder(
-      builder: (context, setState) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          22,
-          6,
-          22,
-          24 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Activity & request status',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+      builder: (context, setState) => ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          final current = controller.agent(agent.target);
+          if (current == null || controller.snapshot?.context != contextID) {
+            return const Padding(
+              padding: EdgeInsets.all(22),
+              child: Text('Reconnect to view this activity.'),
+            );
+          }
+          final conversation = controller.conversation(current.target);
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              22,
+              6,
+              22,
+              24 + MediaQuery.viewInsetsOf(context).bottom,
             ),
-            const SizedBox(height: 18),
-            AgentStatus(agent: agent),
-            const SizedBox(height: 20),
-            for (final message
-                in controller.conversation(agent.target)?.messages ??
-                    <ChatMessage>[])
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  message.markdown,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, height: 1.6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Activity & request status',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
                 ),
-              ),
-            const SectionLabel('Receipt lookup'),
-            const Text(
-              'Check the outcome of an existing request. A lookup never sends it again.',
-              style: TextStyle(
-                color: AppColors.muted,
-                fontSize: 12,
-                height: 1.7,
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: request,
-              decoration: const InputDecoration(labelText: 'Request ID'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () async {
-                if (request.text.trim().isEmpty) return;
-                final value = await controller.lookup(
-                  agent.target,
-                  request.text,
-                );
-                if (context.mounted) setState(() => result = value);
-              },
-              child: const Text('Check receipt'),
-            ),
-            if (result != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  '${result!.status}\n${result!.detail ?? ''}',
-                  style: const TextStyle(fontSize: 12, height: 1.7),
+                const SizedBox(height: 18),
+                AgentStatus(agent: current),
+                const SizedBox(height: 20),
+                for (final message in conversation?.messages ?? <ChatMessage>[])
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      message.markdown,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, height: 1.6),
+                    ),
+                  ),
+                if (conversation?.requests.isNotEmpty == true) ...[
+                  const SectionLabel('Recent requests'),
+                  for (final item in conversation!.requests)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(item.label),
+                      subtitle: Text(
+                        item.id,
+                        style: const TextStyle(
+                          fontFamily: 'PlexMono',
+                          fontSize: 10,
+                        ),
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: controller.busy
+                          ? null
+                          : () async {
+                              final value = await controller.lookup(
+                                current.target,
+                                item.id,
+                              );
+                              if (context.mounted &&
+                                  controller.snapshot?.context == contextID) {
+                                setState(() => result = value);
+                              }
+                            },
+                    ),
+                ],
+                const SectionLabel('Receipt lookup'),
+                const Text(
+                  'Check the outcome of an existing request. A lookup never sends it again.',
+                  style: TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 12,
+                    height: 1.7,
+                  ),
                 ),
-              ),
-          ],
-        ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: request,
+                  decoration: const InputDecoration(labelText: 'Request ID'),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: controller.busy
+                      ? null
+                      : () async {
+                          if (request.text.trim().isEmpty) return;
+                          final value = await controller.lookup(
+                            agent.target,
+                            request.text,
+                          );
+                          if (context.mounted &&
+                              controller.snapshot?.context == contextID) {
+                            setState(() => result = value);
+                          }
+                        },
+                  child: const Text('Check receipt'),
+                ),
+                if (result != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(
+                      '${result!.status}\n${result!.detail ?? ''}',
+                      style: const TextStyle(fontSize: 12, height: 1.7),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     ),
   );

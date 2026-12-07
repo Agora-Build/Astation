@@ -267,22 +267,55 @@ class ChatMessage {
 }
 
 @immutable
+class ChatRequestStatus {
+  const ChatRequestStatus(this.id, this.status, this.detail);
+  final String id;
+  final String status;
+  final String? detail;
+
+  String get label => switch (status) {
+    'pending' => 'Waiting for receipt',
+    'takeoverRequired' => 'Another controller holds the session',
+    'outcome_unknown' => 'Outcome unknown',
+    'accepted' => 'Accepted',
+    'executing' => 'Running',
+    'completed' => 'Completed',
+    'rejected' => 'Declined',
+    _ => status,
+  };
+
+  factory ChatRequestStatus.fromJson(Map<String, Object?> json) =>
+      ChatRequestStatus(
+        _string(json, 'requestId'),
+        _string(json, 'status'),
+        json['detail'] as String?,
+      );
+}
+
+@immutable
 class Conversation {
   const Conversation({
     required this.target,
     this.messages = const [],
+    this.requests = const [],
     this.loading = false,
     this.canLoadEarlier = false,
     this.notice,
   });
   final AgentTarget target;
   final List<ChatMessage> messages;
+  final List<ChatRequestStatus> requests;
   final bool loading;
   final bool canLoadEarlier;
   final String? notice;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
+    requests: _list(
+      json['requests'] ?? [],
+      ChatRequestStatus.fromJson,
+      maximum: 16,
+    ),
     loading: _bool(json, 'loading'),
     canLoadEarlier: _bool(json, 'canLoadEarlier'),
     notice: json['notice'] as String?,

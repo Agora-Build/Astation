@@ -1,5 +1,10 @@
 import Foundation
 
+struct RemoteTerminalConnection: Hashable {
+    let clientId: String
+    let connectionId: String
+}
+
 struct AtemSessionContext: Equatable {
     let route: RemoteTerminalConnection
     let account: String
@@ -72,6 +77,7 @@ final class AtemSessionClient {
     private var regrantedAfterRevoke: Set<String> = []
     var approvalActivities: [AtemApprovalActivity] { canReviewApprovals ? chat.activities : [] }
     var onChange: (() -> Void)?
+    var onDiagnostic: ((String) -> Void)?
 
     private struct Pending {
         let message: AtemSessionMessage
@@ -113,6 +119,8 @@ final class AtemSessionClient {
     private var runtimeGeneration: String?
     private(set) var sequence: UInt64?
     private var resyncing = true
+    private let observeAllChats: Bool
+    private var selectedChat: AtemSessionTarget?
     private var tombstones: [String: Set<String>] = [:]
     private var started = false
     private var lastReceiptQuery: TimeInterval = 0
@@ -132,6 +140,7 @@ final class AtemSessionClient {
          journal: AtemSessionJournal = AtemSessionJournal(),
          makeID: @escaping () -> String = { UUID().uuidString.lowercased() },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         observeAllChats: Bool = true,
          reconnect: @escaping (AtemSessionContext) -> Bool = { _ in false },
          sendChat: @escaping (AgentChatWire, RemoteTerminalConnection) -> Bool = { _, _ in false },
          openChannel: @escaping (AtemSessionContext) -> Void,
@@ -141,6 +150,7 @@ final class AtemSessionClient {
         reconnectTransport = reconnect
         self.journal = journal
         self.now = now
+        self.observeAllChats = observeAllChats
         self.makeID = makeID
         self.sendChat = sendChat
         self.openChannel = openChannel
@@ -240,6 +250,7 @@ final class AtemSessionClient {
     }
 
     private func clearAttachment() {
+        selectedChat = nil
         awaitingChannelAuthorization = false
         retriedAfterVerification = false
         chat.reset(sendClose: false)
@@ -512,11 +523,16 @@ final class AtemSessionClient {
         return journal.snapshot.requests.filter { $0.target == target }.reversed()
     }
 
-    func readChat(_ target: AtemSessionTarget) -> AtemSessionChat.Snapshot? {
+    func readChat(_ target: AtemSessionTarget, reopenClosed: Bool = false) -> AtemSessionChat.Snapshot? {
         guard features.contains("chat.history_end"), registry[target.session_id]?.state == "running",
               registry[target.session_id]?.capabilities.contains("chat-v1") == true,
               let binding = binding(for: target, mutation: false) else { return nil }
-        chat.requestView(binding)
+        if !observeAllChats && selectedChat != target {
+            chat.reset()
+            selectedChat = target
+        }
+        if reopenClosed && chat.snapshot(target)?.closed == true { chat.open(binding) }
+        else { chat.requestView(binding) }
         return chat.snapshot(target)
     }
 
@@ -524,6 +540,13 @@ final class AtemSessionClient {
                      turn: String? = nil, request: String? = nil) -> String? {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen) else { return nil }
         return chat.history(target, before: before, next: next, turn: turn, request: request, features: features)
+    }
+
+    func leaveChat(_ target: AtemSessionTarget) {
+        guard !observeAllChats, selectedChat == target else { return }
+        selectedChat = nil
+        chat.reset()
+        release(target)
     }
 
     func chatPage(_ target: AtemSessionTarget, pageID: String) -> AtemSessionChat.HistoryReply? {
@@ -681,10 +704,10 @@ final class AtemSessionClient {
             }
         } catch let failure as WelcomeFailure {
             // Only fixed check names and bounded counters belong in diagnostics.
-            Log.warn("[Sessions] Rejected \(failure.diagnostic)")
+            onDiagnostic?("[Sessions] Rejected \(failure.diagnostic)")
             fail(failure.message)
         } catch {
-            Log.warn("[Sessions] Rejected session message: validation_or_consistency")
+            onDiagnostic?("[Sessions] Rejected session message: validation_or_consistency")
             fail("Atem sent an invalid or inconsistent session message. Reconnect to continue.")
         }
         changed()
@@ -701,7 +724,7 @@ final class AtemSessionClient {
             return
         }
         let time = now()
-        chat.tick()
+        if chat.tick() { changed() }
         if time >= authorizationDeadline { fail("Session authorization expired. Reconnect the verified Atem."); changed(); return }
         for (session, lease) in leases {
             if time >= lease.deadline {
@@ -842,7 +865,8 @@ final class AtemSessionClient {
         }
         chat.sync(features.contains("chat.history_end") ? registry.values.compactMap { descriptor in
             guard descriptor.state == "running", descriptor.capabilities.contains("chat-v1"),
-                  let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen) else { return nil }
+                  let target = target(sessionId: descriptor.session_id, process: descriptor.process_gen),
+                  observeAllChats || selectedChat == target else { return nil }
             return binding(for: target, mutation: false)
         } : [])
         try AtemSessionWire.check(tombstones.values.reduce(0) { $0 + $1.count } <= 4096)
@@ -970,6 +994,16 @@ final class AtemSessionClient {
                 _ = request(message)
             }
         }
+    }
+
+    func refreshReceipt(_ id: String, target: AtemSessionTarget) {
+        guard let binding = binding(for: target, mutation: false),
+              journal.snapshot.requests.contains(where: { $0.requestId == id && $0.target == target && !$0.canEvict }),
+              !pending.values.contains(where: { $0.message.op == "receipt_query" && $0.message.request_ids?.contains(id) == true }) else { return }
+        var message = AtemSessionMessage(op: "receipt_query")
+        message.binding = binding
+        message.request_ids = [id]
+        _ = request(message)
     }
 
     @discardableResult

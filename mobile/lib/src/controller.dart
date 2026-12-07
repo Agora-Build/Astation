@@ -188,7 +188,7 @@ class WorkspaceController extends ChangeNotifier {
   void selectTab(WorkspaceTab value) {
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;
-    selected = null;
+    _leaveSelected();
     notifyListeners();
   }
 
@@ -204,7 +204,7 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     selectedHost = id;
-    selected = null;
+    _leaveSelected();
     notifyListeners();
     final trust = machine.trustGeneration;
     if (trust == null || !state.enrolled) return;
@@ -237,8 +237,28 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void closeConversation() {
-    selected = null;
+    _leaveSelected();
     notifyListeners();
+  }
+
+  void _leaveSelected() {
+    final target = selected;
+    final state = snapshot;
+    selected = null;
+    if (target != null && state != null) {
+      unawaited(
+        gateway.leaveConversation(state.context, target).catchError((
+          Object failure,
+        ) {
+          if (!_disposed &&
+              snapshot?.context == state.context &&
+              selected == null) {
+            error = _message(failure);
+            notifyListeners();
+          }
+        }),
+      );
+    }
   }
 
   Future<void> loadEarlier(AgentTarget target) =>
@@ -250,7 +270,7 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (!canOperate(target)) return null;
     final text = draft(target).trim();
-    if (text.isEmpty || utf8.encode(text).length > 65536) {
+    if (text.isEmpty || utf8.encode(text).length > 32768) {
       error = text.isEmpty
           ? 'Write a message first.'
           : 'This message is too large. Shorten it and try again.';
@@ -268,8 +288,13 @@ class WorkspaceController extends ChangeNotifier {
     );
     if (_generation != generation) return null;
     if (result != null &&
-        result.status != 'takeoverRequired' &&
-        ['accepted', 'executing', 'completed'].contains(result.status) &&
+        [
+          'pending',
+          'accepted',
+          'executing',
+          'completed',
+          'outcome_unknown',
+        ].contains(result.status) &&
         draft(target).trim() == text) {
       _drafts.remove(target);
       notifyListeners();

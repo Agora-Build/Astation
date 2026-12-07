@@ -1,3 +1,4 @@
+import AtemClient
 import Foundation
 
 enum AtemSessionWire {
@@ -14,6 +15,10 @@ enum AtemSessionWire {
             "session_closed", "busy", "paused", "invalid_request"]
         return value.flatMap { codes.contains($0) ? $0 : nil } ?? "unknown_error"
     }
+    static func validHostID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 255 && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+
     static func uuid(_ value: String) -> Bool {
         value.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil
     }
@@ -293,5 +298,38 @@ struct AtemSessionMessage: Codable, Equatable {
         guard let approval_id, let session_id, let process_gen, let tool, let summary, let created_at, let always_rules else { return nil }
         return AtemApprovalRequest(approval_id: approval_id, session_id: session_id, process_gen: process_gen,
             tool: tool, summary: summary, created_at: created_at, always_rules: always_rules)
+    }
+}
+
+extension AtemSessionMessage {
+    static func authenticatedWelcome(_ info: WelcomeInfo) -> Self {
+        var welcome = AtemSessionMessage(op: "welcome")
+        welcome.revision = info.revision; welcome.features = info.features
+        welcome.account_id = info.accountId; welcome.atem_device_id = info.atemDeviceId
+        welcome.host_trust_gen = info.hostTrustGen; welcome.runtime_gen = info.runtimeGen
+        welcome.controller_session = info.controllerSession; welcome.attachment_gen = info.attachmentGen
+        welcome.client_kind = info.clientKind; welcome.permissions = info.permissions
+        welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
+        return welcome
+    }
+}
+
+struct AtemSessionPacket: Codable {
+    let type: String
+    let data: AtemSessionMessage
+
+    init(_ message: AtemSessionMessage) throws {
+        try message.validate()
+        type = "session"
+        data = message
+    }
+
+    static func read(_ json: String) throws -> AtemSessionMessage {
+        let bytes = Data(json.utf8)
+        let root = try AtemSessionJSON.validatePacket(bytes)
+        guard root["type"]?.string == "session" else { throw AtemSessionJSON.Invalid.json }
+        let decoder = JSONDecoder()
+        decoder.userInfo[AtemSessionJSON.rawRootKey] = root
+        return try decoder.decode(Self.self, from: bytes).data
     }
 }

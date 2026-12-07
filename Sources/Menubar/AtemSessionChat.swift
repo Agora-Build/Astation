@@ -172,16 +172,21 @@ final class AtemSessionChat {
         return views[target.session_id]?.replies[pageID]
     }
 
-    func tick() {
+    @discardableResult
+    func tick() -> Bool {
+        var changed = false
         for (id, var view) in views {
             if !view.snapshot.loaded, !view.snapshot.closed, now() - view.openedAt >= 10 {
                 view.snapshot.closed = true; view.snapshot.error = "history_unconfirmed"
+                changed = true
             }
             for (pageID, time) in view.pageTimes where now() - time >= 10 && view.replies[pageID]?.pending == true {
                 view.replies[pageID]?.pending = false; view.replies[pageID]?.error = "history_unconfirmed"
+                changed = true
             }
             views[id] = view
         }
+        return changed
     }
 
     @discardableResult

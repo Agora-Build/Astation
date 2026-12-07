@@ -11,13 +11,20 @@ class GatewayFailure implements Exception {
 }
 
 class ControllerReference {
-  const ControllerReference(this.session, this.epoch, this.label);
+  const ControllerReference(
+    this.session,
+    this.epoch,
+    this.label, [
+    this.requestId,
+  ]);
   final String session;
   final int epoch;
   final String label;
+  final String? requestId;
   Map<String, Object?> toJson() => {
     'controllerSession': session,
     'leaseEpoch': epoch,
+    if (requestId != null) 'requestId': requestId,
   };
 }
 
@@ -44,6 +51,7 @@ class CommandResult {
               holder['controllerSession'] as String,
               holder['leaseEpoch'] as int,
               holder['label'] as String,
+              json['requestId'] as String,
             )
           : null,
     );
@@ -64,6 +72,7 @@ abstract class AstationGateway {
   Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
+  Future<void> leaveConversation(String context, AgentTarget target);
   Future<void> loadEarlier(String context, AgentTarget target);
   Future<CommandResult> sendPrompt(
     String context,
@@ -159,6 +168,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> watchConversation(String context, AgentTarget target) =>
       _invoke<void>('watchConversation', _target(context, target));
+  @override
+  Future<void> leaveConversation(String context, AgentTarget target) =>
+      _invoke<void>('leaveConversation', _target(context, target));
   @override
   Future<void> loadEarlier(String context, AgentTarget target) =>
       _invoke<void>('loadEarlier', _target(context, target));

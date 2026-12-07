@@ -324,23 +324,32 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
           ),
         ),
         if (pending.length > 1)
-          Row(
+          OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.end,
             children: [
-              IconButton(
-                tooltip: 'Previous approval',
-                onPressed: () => _move(-1),
-                icon: const Icon(Icons.chevron_left, size: 19),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Previous approval',
+                    onPressed: () => _move(-1),
+                    icon: const Icon(Icons.chevron_left, size: 19),
+                  ),
+                  Text(
+                    '${_index + 1} of ${pending.length}',
+                    style: const TextStyle(
+                      fontFamily: 'PlexMono',
+                      fontSize: 10,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Next approval',
+                    onPressed: () => _move(1),
+                    icon: const Icon(Icons.chevron_right, size: 19),
+                  ),
+                ],
               ),
-              Text(
-                '${_index + 1} of ${pending.length}',
-                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 10),
-              ),
-              IconButton(
-                tooltip: 'Next approval',
-                onPressed: () => _move(1),
-                icon: const Icon(Icons.chevron_right, size: 19),
-              ),
-              const Spacer(),
               TextButton(
                 onPressed: () => _showAll(context),
                 child: const Text('Show all'),

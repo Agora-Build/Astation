@@ -102,6 +102,10 @@ public final class RemoteRecoveryStore {
         try self.init(notificationAccountID: controlReminderAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "control-reminders")
     }
 
+    public convenience init(chatReceiptsAccount account: String, genesisHash: String, deviceID: String) throws {
+        try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-chat-receipts")
+    }
+
     public convenience init(taskHistoryFor device: RemoteEnrolledDevice) throws {
         try self.init(taskHistoryAccount: device.accountID, genesisHash: device.genesisHash, deviceID: device.deviceID)
     }

@@ -254,6 +254,8 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {}
   @override
+  Future<void> leaveConversation(String context, AgentTarget target) async {}
+  @override
   Future<void> loadEarlier(String context, AgentTarget target) async {}
   @override
   Future<CommandResult> sendPrompt(

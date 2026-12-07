@@ -2363,6 +2363,7 @@ class AstationHubManager: ObservableObject {
             }, closeChannel: { [weak self] context in
                 MainActor.assumeIsolated { self?.closeR9Channel(context) }
             })
+        client.onDiagnostic = { Log.warn($0) }
         nativeSessionClients[id] = client
         client.onChange = { [weak self, weak client] in
             guard let self, let client else { return }
