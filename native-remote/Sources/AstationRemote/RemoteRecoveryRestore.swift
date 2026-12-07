@@ -97,6 +97,33 @@ public final class RemoteRecoveryRestore {
         }
     }
 
+    /// Prove the kit's anchored head on the caller's authenticated Station transport.
+    public func confirmCurrentHead(on transport: RemoteRecoveryTransport, replacementDeviceID: String,
+        now: () -> HostClock, check: () throws -> Void) async throws {
+        try check()
+        invalidateFreshness()
+        let log = try await RemoteMembershipCheckpoint.fetch(accountID: kit.accountID, genesisHash: kit.genesisHash,
+            from: transport, now: now, check: check)
+        let envelope = try await transport.backup(log: log)
+        try check()
+        try self.fetched(entries: log.entries(), envelopeJSON: envelope, now: now())
+        guard case .waitingForHost(let hosts) = phase else { throw RemoteRecoveryError.requiresReview }
+        for host in hosts {
+            let probe = try beginHostProbe(hostID: host, replacementDeviceID: replacementDeviceID, now: now())
+            do {
+                let accept = try await transport.hostAccept(genesisHash: kit.genesisHash, hostID: host, initFrame: probe.frame)
+                try check()
+                try receivedHostAccept(accept, probeID: probe.id, now: now())
+            } catch {
+                probes.removeValue(forKey: probe.id)?.connection.disconnect()
+                try check()
+                continue
+            }
+            _ = try attempt(now: now())
+            return
+        }
+    }
+
     /// Only an independently anchored, fully verified chain may supply probe host keys.
     public func fetched(entries: [String], envelopeJSON: String, now: HostClock) throws {
         try available()

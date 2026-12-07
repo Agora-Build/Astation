@@ -13,6 +13,9 @@ final class PhoneEnrollmentViewController: UIViewController {
   private let label = UILabel()
   private let action = UIButton(type: .system)
   private let homeSetup = UIButton(type: .system)
+  private let restore = UIButton(type: .system)
+  private let kitEntry = UITextView()
+  private var retryKit: RemoteRecoveryKit?
   private var invitation: RemoteDeviceEnrollmentInvitation?
   private var task: Task<Void, Never>?
   private var auth: LAContext?
@@ -37,10 +40,24 @@ final class PhoneEnrollmentViewController: UIViewController {
     action.addTarget(self, action: #selector(performAction), for: .touchUpInside)
     homeSetup.setTitle("Create a device list on this phone", for: .normal)
     homeSetup.addTarget(self, action: #selector(reviewHomeSetup), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [label, action, homeSetup])
+    restore.addTarget(self, action: #selector(restoreManager), for: .touchUpInside)
+    kitEntry.font = .preferredFont(forTextStyle: .body)
+    kitEntry.backgroundColor = .secondarySystemBackground
+    kitEntry.accessibilityLabel = "Recovery Kit"
+    kitEntry.autocorrectionType = .no
+    kitEntry.autocapitalizationType = .none
+    kitEntry.spellCheckingType = .no
+    kitEntry.smartDashesType = .no
+    kitEntry.smartQuotesType = .no
+    kitEntry.isSecureTextEntry = true
+    let stack = UIStackView(arrangedSubviews: [label, kitEntry, action, homeSetup, restore])
     stack.axis = .vertical
     stack.spacing = 20
-    stack.alignment = .leading
+    stack.alignment = .fill
+    for button in [action, homeSetup, restore] { button.contentHorizontalAlignment = .leading }
+    let entryHeight = kitEntry.heightAnchor.constraint(equalToConstant: 94)
+    entryHeight.priority = .defaultHigh
+    entryHeight.isActive = true
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
     NSLayoutConstraint.activate([
@@ -58,6 +75,8 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   private func show(_ message: String, button: String? = nil) {
     homeSetup.isHidden = true
+    restore.isHidden = true
+    kitEntry.isHidden = true
     label.text = message
     action.setTitle(button, for: .normal)
     action.isHidden = button == nil
@@ -74,6 +93,8 @@ final class PhoneEnrollmentViewController: UIViewController {
     auth?.invalidate()
     auth = nil
     invitation = nil
+    retryKit = nil
+    kitEntry.text = ""
   }
 
   @objc private func close() {
@@ -104,6 +125,9 @@ final class PhoneEnrollmentViewController: UIViewController {
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         show("Device enrollment is saved on this phone.", button: "Open tasks")
+      } else if try applicant.hasReplacementRequest() {
+        show("Continue recovery of your existing device list on this phone.")
+        showRestore("Continue recovery")
       } else if try applicant.hasHomeSetup() {
         show("Finish saving the Recovery Kit for this phone's device list.")
         homeSetup.setTitle("Continue setup", for: .normal)
@@ -116,8 +140,67 @@ final class PhoneEnrollmentViewController: UIViewController {
           button: "Scan invitation")
         homeSetup.setTitle("Create a device list on this phone", for: .normal)
         homeSetup.isHidden = false
+        showRestore("Restore from Recovery Kit")
       }
     } catch { show(error.localizedDescription) }
+  }
+
+  private func showRestore(_ title: String) {
+    restore.setTitle(title, for: .normal)
+    restore.isHidden = false
+  }
+
+  @objc private func restoreManager() {
+    guard task == nil, valid(generation) else { return }
+    let id = generation
+    do {
+      if !(try applicant.hasReplacementRequest()), retryKit == nil {
+        if kitEntry.isHidden {
+          show("Enter your complete Astation Recovery Kit to restore access to its device list.")
+          kitEntry.isHidden = false
+          showRestore("Continue")
+          kitEntry.becomeFirstResponder()
+          return
+        }
+        retryKit = try RemoteRecoveryKit(text: kitEntry.text)
+      }
+    } catch { label.text = error.localizedDescription; return }
+    kitEntry.resignFirstResponder()
+    kitEntry.text = ""
+    show("Checking the signed device list and contacting your Atem host...")
+    task = Task { [weak self] in
+      guard let self else { return }
+      defer { if generation == id { task = nil; auth = nil } }
+      do {
+        let result = try await applicant.restoreManager(kit: retryKit, current: { self.valid(id) }) { account in
+          let context = LAContext()
+          self.auth = context
+          return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Add this iPhone or iPad to \(account) with control, manage, and view access.")) == true
+        }
+        guard valid(id) else { return }
+        if try applicant.hasReplacementRequest() { retryKit = nil }
+        enrollmentChanged?()
+        switch result {
+        case .active: resume()
+        case .awaitingApproval:
+          show("Recovery requested. A trusted manager can approve this phone now. Otherwise, each host waits 24 hours before granting access.")
+          showRestore("Check approval")
+        case .waitingForHost:
+          show("Turn on one of the Atem hosts in this device list, then retry.")
+          showRestore("Retry")
+        case .retryChangedList:
+          show("The device list changed during recovery. Check its current version to continue.")
+          showRestore("Continue recovery")
+        }
+      } catch {
+        guard valid(id) else { return }
+        // Before a verified checkpoint exists, the owner can correct the kit or switch accounts.
+        retryKit = nil
+        resume()
+        label.text = error.localizedDescription
+      }
+    }
   }
 
   @objc private func reviewHomeSetup() {

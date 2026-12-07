@@ -406,6 +406,16 @@ public final class RemoteAppleDeviceIdentity {
         })
     }
 
+    func recoveryMember() throws -> String {
+        try checkStorage()
+        let device = publicIdentity
+        let member: [String: Any] = ["device_id": device.deviceID, "kind": "native",
+            "roles": ["control", "manage", "view"],
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(device.authKey.raw)],
+            "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(device.encryptionKey.raw)]]
+        return try canonicalJson(json: String(decoding: JSONSerialization.data(withJSONObject: member), as: UTF8.self))
+    }
+
     private func checkStorage() throws {
         guard !storageUncertain else { throw RemoteDeviceIdentityError.storageUncertain }
         do {

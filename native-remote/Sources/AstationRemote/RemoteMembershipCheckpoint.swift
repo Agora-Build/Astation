@@ -25,6 +25,28 @@ public enum RemoteMembershipCheckpoint {
         return log
     }
 
+    @MainActor static func fetch(accountID: String, genesisHash: String, from transport: RemoteRecoveryTransport,
+        now: () -> HostClock, check: () throws -> Void) async throws -> MembershipLog {
+        var entries: [String] = []
+        var bytes = 0
+        for _ in 0..<128 {
+            try check()
+            let page = try await transport.entries(genesisHash: genesisHash, after: UInt64(entries.count))
+            try check()
+            bytes += page.entries.reduce(0) { $0 + $1.utf8.count }
+            guard !page.entries.isEmpty, bytes <= 8_388_608, entries.count + page.entries.count <= 8_192 else {
+                throw RemoteRecoveryTransportError.invalidResponse
+            }
+            entries.append(contentsOf: page.entries)
+            if !page.more {
+                let log = try MembershipLog.verify(accountId: accountID, genesisHash: genesisHash, entries: entries, now: now())
+                guard log.head() == page.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+                return log
+            }
+        }
+        throw RemoteRecoveryTransportError.invalidResponse
+    }
+
     /// Persist recovery decisions and verified entries, including a freeze, before using the new head.
     @MainActor public static func refresh(_ log: MembershipLog, from transport: RemoteRecoveryTransport,
         now: () -> HostClock, check: () throws -> Void, commit: (MembershipLog) throws -> Void) async throws {

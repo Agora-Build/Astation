@@ -1684,33 +1684,8 @@ final class AstationRecoveryCoordinator {
                 persist: { [unowned self] bytes in try self.persist { $0.restore = bytes } })
         }
         let operation = restoreOperation!
-        var entries: [String] = []
-        var head = LogHead(seq: 0, hash: String(repeating: "0", count: 64))
-        var finished = false
-        for _ in 0..<128 {
-            let page = try await http.entries(genesisHash: kit.genesisHash, after: UInt64(entries.count))
-            guard !page.more || !page.entries.isEmpty else { throw RemoteRecoveryTransportError.invalidResponse }
-            entries += page.entries
-            head = page.head
-            if !page.more { finished = true; break }
-        }
-        guard finished else { throw RemoteRecoveryTransportError.invalidResponse }
-        let log = try MembershipLog.verify(accountId: kit.accountID, genesisHash: kit.genesisHash, entries: entries, now: now())
-        guard log.head() == head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
-        let envelope = try await http.backup(log: log)
-        try operation.fetched(entries: entries, envelopeJSON: envelope, now: now())
-        guard case .waitingForHost(let hosts) = operation.phase else { throw RemoteRecoveryError.requiresReview }
-        for host in hosts {
-            do {
-                let probe = try operation.beginHostProbe(hostID: host, replacementDeviceID: managerID, now: now())
-                let accept = try await http.hostAccept(genesisHash: kit.genesisHash, hostID: host, initFrame: probe.frame)
-                try operation.receivedHostAccept(accept, probeID: probe.id, now: now())
-                _ = try operation.attempt(now: now())
-                break
-            } catch {
-                if operation.phase == .storageUncertain { throw error }
-            }
-        }
+        try await operation.confirmCurrentHead(on: http, replacementDeviceID: managerID, now: now,
+            check: { try Task.checkCancellation() })
         guard operation.phase == .readyToEnroll || operation.phase == .enrollmentPending || operation.phase == .published else {
             return operation.statusText
         }
