@@ -39,14 +39,39 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
 /** A fresh attachment may query the saved request. A query refusal leaves the original outcome open. */
 internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private val journal: MobilePromptJournal,
     private val current: () -> Boolean, private val send: (String) -> Unit) {
-    private var query: String? = null
-    private var exchangeId: String? = null
+    private data class Exchange(val id: String, val wire: String, val isSubmit: Boolean)
+    private var exchange: Exchange? = null
     private var nextAt = 0L
     var notice: String? = null
         private set
     private val authorized get() = current() && welcome.clientKind == "native" &&
         "control" in welcome.permissions && "host.launch" in welcome.features
     val last get() = journal.lastLaunch?.takeIf { authorized }
+
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, now: Long): MobileLaunchReceipt {
+        require(authorized && "host.workspaces" in welcome.features && notice == null && last?.pending != true)
+        require(workspace.keys == setOf("id") || workspace.keys == setOf("root", "path"))
+        val selection = JSONObject()
+        for ((key, value) in workspace) {
+            require(key is String && value is String)
+            selection.put(key, value)
+        }
+        val id = UUID.randomUUID().toString()
+        val exchangeId = UUID.randomUUID().toString()
+        val fields = JSONObject().put("profile_id", profile).put("profile_revision", revision)
+            .put("workspace", selection).put("expires_at", System.currentTimeMillis() + 300_000)
+        val wire = welcome.launchRequest("host_launch", exchangeId, id, fields)
+        val receipt = MobileLaunchReceipt(id, "pending")
+        journal.saveLaunch(receipt)
+        exchange = Exchange(exchangeId, wire, isSubmit = true)
+        nextAt = now + 15_000
+        try { send(wire) } catch (_: Exception) {
+            // Delivery is uncertain. Only a lookup of the saved request can follow.
+            exchange = null
+            nextAt = now
+        }
+        return receipt
+    }
 
     fun check(id: String, now: Long): MobileLaunchReceipt {
         val receipt = requireNotNull(last)
@@ -58,48 +83,52 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
     fun tick(now: Long): Boolean {
         val receipt = last ?: return false
         if (!receipt.pending || notice != null || now < nextAt) return false
-        if (query != null) {
+        if (exchange?.isSubmit == false) {
             stop("Atem did not confirm the saved launch. Reconnect to check it again.")
             return true
         }
         val id = UUID.randomUUID().toString()
-        val request = welcome.launchRequest("host_launch_query", id, receipt.id)
-        exchangeId = id
-        query = request
+        val wire = welcome.launchRequest("host_launch_query", id, receipt.id)
+        exchange = Exchange(id, wire, isSubmit = false)
         nextAt = now + 15_000
-        send(request)
+        send(wire)
         return false
     }
 
     fun receive(json: String, now: Long): Boolean {
-        val request = query ?: return false
+        val pending = exchange ?: return false
         val before = last ?: return false
         val data = JSONObject(json).getJSONObject("data")
-        if (data.opt("re") != exchangeId) return false
+        if (data.opt("re") != pending.id) return false
         // The SDK authenticates the Family event. Check this particular query and attachment too.
         if (data.opt("attachment_gen") != welcome.attachmentGen || data.opt("channel_id") != welcome.channelId ||
-            !hostWorkResultAnswers(request, data.toString())) return false
+            !hostWorkResultAnswers(pending.wire, data.toString())) return false
         val result = data.getJSONObject("result").getJSONObject("launch")
         val receipt = MobileLaunchReceipt(result.getString("request_id"), result.getString("state"),
             result.getString("session_id"), result.getString("process_gen"))
         if (before.id != receipt.id || !before.pending ||
             (before.session != null && (before.session != receipt.session || before.process != receipt.process))) return false
         journal.saveLaunch(receipt)
-        query = null
-        exchangeId = null
+        exchange = null
         nextAt = now + 5_000
         return true
     }
 
     fun refused(re: String?): Boolean {
-        if (!authorized || exchangeId == null || exchangeId != re) return false
+        val pending = exchange ?: return false
+        if (!authorized || pending.id != re) return false
+        if (pending.isSubmit) {
+            val receipt = requireNotNull(last)
+            journal.saveLaunch(MobileLaunchReceipt(receipt.id, "refused"))
+            exchange = null
+            return true
+        }
         stop("Atem refused the launch lookup. Reconnect to check the original request.")
         return true
     }
 
     private fun stop(message: String) {
-        query = null
-        exchangeId = null
+        exchange = null
         notice = message
     }
 }

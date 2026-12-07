@@ -811,19 +811,14 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
-    LaunchWorkspace workspace, {
-    required String context,
-    required int trust,
-  }) async {
+    LaunchWorkspace workspace,
+    WorkspaceBrowseScope scope,
+  ) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
-    if (!foreground ||
-        busy ||
-        snapshot?.access != DeviceAccess.control ||
-        machine?.online != true ||
-        machine?.workspaceLaunchAvailable != true ||
-        snapshot?.context != context ||
-        machine?.trustGeneration != trust ||
+    if (busy ||
+        workspaceBrowseScope(profile.host) != scope ||
+        machine?.lastLaunch?.pending == true ||
         workspace.host != profile.host ||
         choice == null ||
         !(snapshot?.profiles.any(
@@ -836,13 +831,8 @@ class WorkspaceController extends ChangeNotifier {
       return null;
     }
     return _result(() async {
-      final receipt = await gateway.launchAgent(
-        context,
-        trust,
-        profile,
-        choice,
-      );
-      _checkLaunchTarget(receipt, profile.host, trust);
+      final receipt = await gateway.launchAgent(scope, profile, choice);
+      _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
     });
   }

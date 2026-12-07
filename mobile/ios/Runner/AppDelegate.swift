@@ -778,14 +778,28 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
-    case "queryLaunch":
+    case "launchAgent", "queryLaunch":
       guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
             args["host"] as? String == agents.host.atem_device_id,
             PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
-            let id = args["requestId"] as? String, let applicant = agentApplicant,
+            let applicant = agentApplicant,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
-            let log = try? applicant.localMembership(), agents.matches(log),
-            let receipt = try? agents.checkLaunch(requestID: id) else {
+            let log = try? applicant.localMembership(), agents.matches(log) else {
+        reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host.", details: nil)); return
+      }
+      if call.method == "launchAgent" {
+        guard let welcome = agents.welcome,
+              args["attachment"] as? String == welcome.attachmentGen,
+              args["deviceListHead"] as? String == log.head().hash,
+              let profile = args["profileId"] as? String,
+              let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
+              let workspace = args["workspace"] as? [String: String],
+              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace) else {
+          reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
+        }
+        reply(receipt); return
+      }
+      guard let id = args["requestId"] as? String, let receipt = try? agents.checkLaunch(requestID: id) else {
         reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host to check the saved launch.", details: nil)); return
       }
       reply(receipt)

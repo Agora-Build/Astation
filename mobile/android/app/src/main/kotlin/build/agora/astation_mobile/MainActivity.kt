@@ -371,7 +371,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
-            "queryLaunch" -> {
+            "launchAgent", "queryLaunch" -> {
                 val workspace = agentWorkspace
                 val trust = call.argument<Any>("trustGeneration")
                 try {
@@ -379,9 +379,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         call.argument<String>("context") == contextId && call.argument<String>("host") == workspace.host &&
                         (trust == workspace.trust || (trust as? Int)?.toLong() == workspace.trust) &&
                         hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead)
-                    result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
+                    if (call.method == "launchAgent") {
+                        require(workspace.attachment != null && call.argument<String>("attachment") == workspace.attachment &&
+                            call.argument<String>("deviceListHead") == workspace.head)
+                        val revision = call.argument<Any>("profileRevision")
+                        require(revision is Int || revision is Long)
+                        result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
+                            requireNotNull(call.argument<Map<*, *>>("workspace"))))
+                    } else {
+                        result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
+                    }
                 } catch (_: Exception) {
-                    result.error("launch_unavailable", "Reconnect to this host to check the saved launch.", null)
+                    result.error("launch_unavailable", if (call.method == "launchAgent")
+                        "Refresh the host and choose an agent and workspace again."
+                        else "Reconnect to this host to check the saved launch.", null)
                 }
             }
             "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {

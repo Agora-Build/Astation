@@ -174,8 +174,10 @@ preview, choose a profile and a recorded workspace, or tap **Browse folders**
 to choose an existing directory on the host. Open a root, navigate to the
 directory and tap **Use this folder**, then **Create agent**. The sheet opens
 chat when the launch receipt and the current agent list identify the same running
-process. A pending launch is checked by its original request ID. Closing the
-sheet leaves the agent accessible from **Agents** once it starts. Live workspace
+process. If the host reconnects or the signed device list changes before launch,
+choose the profile and workspace again. A pending launch is checked by its
+original request ID. Closing the sheet leaves the agent accessible from
+**Agents** once it starts. Live workspace
 launch requires the Stage 1 Atem SDK on the phone and a compatible host.
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check

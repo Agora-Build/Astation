@@ -131,6 +131,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     fun checkLaunch(id: String): Map<String, Any> =
         requireNotNull(launches).check(id, now()).presentation(owner, host, trust)
 
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>): Map<String, Any> {
+        require(online && !profileReconnectRequired &&
+            profiles.any { it["id"] == profile && it["revision"] == revision })
+        val receipt = requireNotNull(launches).launch(profile, revision, workspace, now())
+        changed()
+        return receipt.presentation(owner, host, trust)
+    }
+
     private fun requestList() {
         prompts?.select(null, null)
         ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."

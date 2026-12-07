@@ -866,6 +866,7 @@ Future<void> showLaunchAgent(
 ) async {
   LaunchProfile? selected;
   LaunchWorkspace? workspace;
+  WorkspaceBrowseScope? selectionScope;
   final reviewed = controller.snapshot;
   if (reviewed == null) return;
   bool sameManager() {
@@ -922,6 +923,12 @@ Future<void> showLaunchAgent(
           final choices = connected
               ? state.workspaces.where((w) => w.host == host.id).toList()
               : <LaunchWorkspace>[];
+          final scope = controller.workspaceBrowseScope(host.id);
+          if (scope != selectionScope) {
+            selected = null;
+            workspace = null;
+            selectionScope = scope;
+          }
           final profile = profiles
               .where(
                 (p) => p.id == selected?.id && p.revision == selected?.revision,
@@ -930,7 +937,6 @@ Future<void> showLaunchAgent(
           final choice = connected
               ? controller.currentWorkspace(workspace)
               : null;
-          final scope = controller.workspaceBrowseScope(host.id);
           final trust = host.trustGeneration;
           final supportsWorkspaces =
               connected &&
@@ -1164,6 +1170,7 @@ Future<void> showLaunchAgent(
                       onPressed:
                           profile == null ||
                               choice == null ||
+                              scope == null ||
                               previousLaunch?.pending == true ||
                               !supportsWorkspaces ||
                               !controller.foreground ||
@@ -1176,8 +1183,7 @@ Future<void> showLaunchAgent(
                               final result = await controller.launch(
                                 profile,
                                 choice,
-                                context: state.context,
-                                trust: trust,
+                                scope,
                               );
                               if (sheetActive()) {
                                 setState(() => receipt = result);

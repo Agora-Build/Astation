@@ -281,8 +281,7 @@ abstract class AstationGateway {
     String path,
   );
   Future<LaunchReceipt> launchAgent(
-    String context,
-    int trust,
+    WorkspaceBrowseScope scope,
     LaunchProfile profile,
     LaunchWorkspace workspace,
   );
@@ -859,18 +858,17 @@ class NativeGateway implements AstationGateway {
 
   @override
   Future<LaunchReceipt> launchAgent(
-    String context,
-    int trust,
+    WorkspaceBrowseScope scope,
     LaunchProfile profile,
     LaunchWorkspace workspace,
   ) => _launchReceipt('launchAgent', {
-    'context': context,
-    'host': profile.host,
-    'trustGeneration': trust,
+    'context': scope.context,
+    'host': scope.host,
+    'trustGeneration': scope.trust,
     'profileId': profile.id,
     'profileRevision': profile.revision,
-    'attachment': ?workspace.browseScope?.attachment,
-    'deviceListHead': ?workspace.browseScope?.head,
+    'attachment': scope.attachment,
+    'deviceListHead': scope.head,
     'workspace': workspace.selection,
   });
   @override

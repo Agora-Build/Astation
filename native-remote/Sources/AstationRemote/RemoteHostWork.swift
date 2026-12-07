@@ -148,15 +148,12 @@ public final class RemoteHostWork {
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
     public var onTaskRefused: ((String, String) -> Void)?
 
-    private struct RouteQuery {
-        let request: String
-        let complete: (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void
-    }
     private struct Pending {
         let op: String
         let identity: String?
         let sent: UInt64
-        let route: RouteQuery?
+        let checkedRequest: String?
+        let onRoutes: ((Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void)?
     }
     private var host: RemoteWorkHost?
     private var attachment: String?
@@ -216,7 +213,7 @@ public final class RemoteHostWork {
         self.host = host; self.attachment = attachment; self.features = features
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
-        let retiredRoutes = pending.values.compactMap(\.route)
+        let retiredRoutes = pending.values.compactMap(\.onRoutes)
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
         trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
@@ -225,7 +222,7 @@ public final class RemoteHostWork {
         else if available { status = "Choose a launch profile approved on this host." }
         else if host != nil { status = "Remote launch is unavailable. Enable hosting and approve a profile on Atem." }
         else { status = "Reconnect to check saved launches. Unconfirmed launches are never replayed." }
-        for route in retiredRoutes { route.complete(.failure(.disconnected)) }
+        for complete in retiredRoutes { complete(.failure(.disconnected)) }
         onChange?()
         if available { refreshProfiles() }
         if host != nil { refresh() }
@@ -282,15 +279,23 @@ public final class RemoteHostWork {
     }
 
     @discardableResult
-    public func launch(_ profile: RemoteLaunchProfile) -> String? {
+    public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String]? = nil) -> String? {
         guard available, !storageFailed, let host, profiles.contains(profile), launches.count < 4096,
               !needsReconnect, !currentLaunches.contains(where: \.awaitingResult) else { return nil }
+        guard (workspace != nil) == features.contains("host.workspaces") else { return nil }
         let record = RemoteLaunchRecord(host: host, requestID: makeID(), profile: profile,
             expiresAt: clock() + 5 * 60_000, status: nil, refusal: nil)
-        guard Self.uuid(record.requestID), persist(launches + [record]) else { return nil }
-        // Persist before sending, even when a socket failure makes delivery uncertain.
-        _ = request("host_launch", identity: record.requestID, fields: ["request_id": record.requestID,
-            "profile_id": profile.id, "profile_revision": profile.revision, "expires_at": record.expiresAt])
+        guard Self.uuid(record.requestID) else { return nil }
+        var fields: [String: Any] = ["request_id": record.requestID, "profile_id": profile.id,
+            "profile_revision": profile.revision, "expires_at": record.expiresAt]
+        fields["workspace"] = workspace
+        // Validate before journaling. Once persisted, even a failed write to the socket needs a lookup.
+        var recorded = false
+        _ = request("host_launch", identity: record.requestID, fields: fields, beforeSend: {
+            recorded = self.persist(self.launches + [record])
+            return recorded
+        })
+        guard recorded else { return nil }
         status = "Checking launch. A started process may still be preparing its chat."
         onChange?()
         return record.requestID
@@ -389,7 +394,7 @@ public final class RemoteHostWork {
         }
         if !expired.isEmpty {
             needsReconnect = true
-            for exchange in expired.values { exchange.route?.complete(.failure(.timedOut)) }
+            for exchange in expired.values { exchange.onRoutes?(.failure(.timedOut)) }
             status = "Response delayed. Reconnect to check the original request. No launch is replayed."
             if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
                 trackingStatus = "Receipt response delayed. Reconnect to check again."
@@ -417,8 +422,8 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: re)
             if exchange.op == "host_profiles" { loadingProfiles = false }
             let code = data["code"] as? String ?? "unknown_error"
-            if let route = exchange.route {
-                route.complete(.failure(.refused(code)))
+            if let complete = exchange.onRoutes {
+                complete(.failure(.refused(code)))
                 return true
             }
             if exchange.op == "work_enqueue", let task = exchange.identity { onTaskRefused?(task, code) }
@@ -450,16 +455,16 @@ public final class RemoteHostWork {
               let hostJSON = data["host"], let result = data["result"] as? [String: Any],
               (try? Self.decode(RemoteWorkHost.self, hostJSON)) == host else { return false }
         do {
+            if let wire = exchange.checkedRequest,
+               !hostWorkResultAnswers(requestJson: wire, resultJson: String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self)) {
+                return false
+            }
             switch result["kind"] as? String {
             case "routes" where exchange.op == "host_routes":
-                guard let route = exchange.route,
-                      let rows = result["routes"],
-                      hostWorkResultAnswers(requestJson: route.request,
-                          resultJson: String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self))
-                else { return false }
+                guard let complete = exchange.onRoutes, let rows = result["routes"] else { return false }
                 let choices = try Self.decode([RemoteHostRoute].self, rows)
                 pending.removeValue(forKey: re)
-                route.complete(.success(choices))
+                complete(.success(choices))
                 return true
             case "reply" where exchange.op == "reply_query":
                 guard let taskID = exchange.identity, let value = result["reply"] else { return false }
@@ -620,10 +625,11 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        if ["reply_query", "work_enqueue", "host_routes"].contains(op), !hostWorkRequestValid(messageJson: json) { return false }
+        let checkResult = ["host_launch", "host_launch_query", "host_routes"].contains(op)
+        if (checkResult || op == "reply_query" || op == "work_enqueue"), !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
-            route: onRoutes.map { RouteQuery(request: json, complete: $0) })
+            checkedRequest: checkResult ? json : nil, onRoutes: onRoutes)
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
     }

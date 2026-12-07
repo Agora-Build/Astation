@@ -278,7 +278,7 @@ final class PhoneAgentWorkspace {
     hostWork = work
     work.onChange = changed
     work.connected(host: host, attachment: welcome.attachmentGen,
-      features: Set(welcome.features).intersection(["host.launch"]), control: welcome.permissions.contains("control"))
+      features: Set(welcome.features).intersection(["host.launch", "host.workspaces"]), control: welcome.permissions.contains("control"))
   }
 
   static func launchTracker(for host: RemoteWorkHost, store: Result<RemoteRecoveryStore, Error>,
@@ -336,6 +336,16 @@ final class PhoneAgentWorkspace {
 
   func checkLaunch(requestID: String) throws -> [String: Any] {
     guard online, let record = hostWork?.checkLaunch(requestID: requestID),
+          let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
+    return receipt
+  }
+
+  func launch(profile id: String, revision: UInt64, workspace: [String: String]) throws -> [String: Any] {
+    guard online, welcome?.features.contains("host.workspaces") == true, let work = hostWork,
+          !work.loadingProfiles, let profile = work.profiles.first(where: { $0.id == id && $0.revision == revision }),
+          Set(workspace.keys) == ["id"] || Set(workspace.keys) == ["root", "path"],
+          let request = work.launch(profile, workspace: workspace),
+          let record = work.currentLaunches.first(where: { $0.requestID == request }),
           let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
     return receipt
   }

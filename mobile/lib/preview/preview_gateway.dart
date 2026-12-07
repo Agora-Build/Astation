@@ -624,8 +624,7 @@ class PreviewGateway implements AstationGateway {
 
   @override
   Future<LaunchReceipt> launchAgent(
-    String context,
-    int trust,
+    WorkspaceBrowseScope scope,
     LaunchProfile profile,
     LaunchWorkspace workspace,
   ) async {
@@ -633,7 +632,7 @@ class PreviewGateway implements AstationGateway {
     final target = AgentTarget(
       account: codex.account,
       host: profile.host,
-      trustGeneration: trust,
+      trustGeneration: scope.trust,
       session: 'preview-session-$commandCount',
       processGeneration: 'preview-process-$commandCount',
     );

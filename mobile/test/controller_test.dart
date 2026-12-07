@@ -111,6 +111,7 @@ void main() {
   });
 
   test('login alone cannot operate, view permission cannot mutate', () async {
+    final review = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
     for (final access in [
       DeviceAccess.notEnrolled,
       DeviceAccess.view,
@@ -125,8 +126,7 @@ void main() {
         await controller.launch(
           controller.snapshot!.profiles.first,
           controller.snapshot!.workspaces.first,
-          context: controller.snapshot!.context,
-          trust: 1,
+          review,
         ),
         isNull,
       );
@@ -214,21 +214,13 @@ void main() {
       revision: 1,
     );
     final workspace = controller.snapshot!.workspaces.first;
-    expect(
-      await controller.launch(
-        arbitrary,
-        workspace,
-        context: controller.snapshot!.context,
-        trust: 1,
-      ),
-      isNull,
-    );
+    final review = controller.workspaceBrowseScope(workspace.host)!;
+    expect(await controller.launch(arbitrary, workspace, review), isNull);
     expect(gateway.commandCount, 0);
     final receipt = await controller.launch(
       controller.snapshot!.profiles.first,
       workspace,
-      context: controller.snapshot!.context,
-      trust: 1,
+      review,
     );
     expect(receipt?.status, 'started');
     await Future<void>.delayed(Duration.zero);

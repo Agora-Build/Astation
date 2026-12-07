@@ -6,10 +6,11 @@ import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkRequestValid
 import uniffi.atem_client_ffi.hostWorkResultAnswers
 
-internal fun WelcomeInfo.launchRequest(op: String, exchangeId: String, requestId: String? = null): String {
+internal fun WelcomeInfo.launchRequest(op: String, exchangeId: String, requestId: String? = null,
+    fields: JSONObject = JSONObject()): String {
     val host = JSONObject().put("account_id", accountId).put("atem_device_id", atemDeviceId)
         .put("host_trust_gen", hostTrustGen.toLong())
-    val data = JSONObject().put("v", 1).put("op", op).put("id", exchangeId).put("host", host).put("request_id", requestId)
+    val data = fields.put("v", 1).put("op", op).put("id", exchangeId).put("host", host).put("request_id", requestId)
     val json = JSONObject().put("type", "session").put("data", data).toString()
     require(hostWorkRequestValid(json))
     return json
