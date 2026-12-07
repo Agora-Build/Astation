@@ -236,7 +236,7 @@ class _EnrollmentCard extends StatelessWidget {
           controller.snapshot?.access == DeviceAccess.pending
               ? 'Continue the saved request to finish setup on this phone.'
               : controller.snapshot?.enrollmentAvailable == true
-              ? 'Approve this phone from a trusted Astation device before accessing your agents.'
+              ? 'Set up this phone as your first manager, or restore your existing device list with a Recovery Kit.'
               : '$deviceSetupUnavailable You are signed in; agent access still requires device verification.',
           style: const TextStyle(
             fontSize: 12,
@@ -1073,7 +1073,7 @@ class AccountHome extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             const Text(
-              'To add this device, approve it on an existing trusted manager and compare the safety code. Account sign-in is a separate step.',
+              'Create a device list on this phone to pair your first Atem. If you already have a device list, use its Recovery Kit to restore access.',
               style: TextStyle(height: 1.7, color: AppColors.muted),
             ),
             if (state.access == DeviceAccess.notEnrolled ||

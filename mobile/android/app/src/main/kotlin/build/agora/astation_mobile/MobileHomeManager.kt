@@ -37,6 +37,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         check()
         val previous = identity.homeCheckpoint(station)
+        require(previous?.has("restore_kit") != true)
         val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
         val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
         check()
@@ -68,17 +69,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 identity.homeCheckpoint(station, state.put("committed", true))
             }
             refreshMembership(state, log, ::check)
+            requireManager(log)
             val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
             try {
                 RecoveryKitHandle.make(secret, account, genesis).use { kit ->
                     require(kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
                     MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, confirmBackup)
                     refreshMembership(state, log, ::check)
+                    requireManager(log)
                     require(MobileAccountBackup.matchesKey(state, log))
                     reviewedMembership = state.getString("membership")
-                    listOf("Astation Recovery Kit v2", "Account ID: $account", "Relay: $station",
-                        "Recovery Secret: " + MobileDeviceEnrollment.text(secret), "Genesis Fingerprint: $genesis",
-                        "Recovery Kit Integrity Check: " + MobileDeviceEnrollment.text(kit.kitTag())).joinToString("\n")
+                    MobileRecoveryKit.text(kit, station)
                 }
             } finally { secret.fill(0) }
         }
@@ -88,7 +89,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val genesis = log.genesisHash()
         fun persistHead() {
             val stored = log.storedJson()
-            if (state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
+            val lostAccess = state.optBoolean("recovery_active") && !isActiveManager(log)
+            if (lostAccess) state.put("recovery_active", false)
+            if (lostAccess || state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
         }
         log.advance(now())
         persistHead()
@@ -111,9 +114,38 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             }
             require(entries.isNotEmpty())
         } while (true)
-        val member = requireNotNull(log.member(identity.deviceId))
-        require(member.status == MemberStatusKind.ACTIVE && member.kind == "native" && "manage" in member.roles &&
-            member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true)
+    }
+
+    private fun requireManager(log: MembershipLog) {
+        require(isActiveManager(log))
+    }
+
+    private fun isActiveManager(log: MembershipLog): Boolean {
+        val member = log.member(identity.deviceId) ?: return false
+        return log.frozen() == null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" && "manage" in member.roles &&
+            member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true
+    }
+
+    suspend fun restore(kitText: String?, current: () -> Boolean, confirm: suspend (String) -> Boolean): MobileReplacementRecovery.Status {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val recovery = MobileReplacementRecovery(identity, station, ::now, ::check,
+            entries = { genesis, after -> auth.managerEntries(owner, genesis, after) },
+            backup = { genesis, version -> canonicalJson(auth.accountBackup(owner, genesis, version).second.toString()) },
+            probe = { genesis, host, frame -> auth.recoveryHostAccept(owner, genesis, host, frame) },
+            append = { genesis, request -> auth.appendManagerEntry(owner, genesis, request) })
+        return recovery.restore(kitText, confirm) { state, log ->
+            refreshMembership(state, log, ::check)
+            when (log.member(identity.deviceId)?.status) {
+                MemberStatusKind.ACTIVE -> { requireManager(log); true }
+                MemberStatusKind.PENDING -> false
+                else -> throw MobileDeviceIdentityFailure("recovery_refused")
+            }
+        }
     }
 
     private suspend fun <T> withList(current: () -> Boolean, use: suspend (JSONObject, MembershipLog) -> T): T {
@@ -128,6 +160,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
             refreshMembership(state, log, ::check)
+            requireManager(log)
             check()
             use(state, log)
         }

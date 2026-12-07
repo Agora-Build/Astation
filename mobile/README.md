@@ -37,8 +37,17 @@ key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
 Interrupted setup resumes with the same key. Account encryption starts off.
-Creating a new list gives it its own hosts. To join an existing list on iOS,
-scan a manager's invitation instead.
+Creating a new list gives it its own hosts. On iOS you can also join an existing
+list by scanning a manager's invitation.
+
+On a replacement iPhone or Android, sign in to the account that saved the list.
+Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
+Keep an Atem host from that list online so it can confirm the current signed
+head. Approve adding the phone to the original list with your device credentials.
+Use **Continue setup** to check for a trusted manager's approval or the SDK's
+24-hour recovery decision. After activation, open **Agents** to reach hosts on
+that list. Pairing additional hosts from a recovered phone still requires
+reconciliation with the account's signed encryption policy.
 
 On a new phone-managed list with account encryption off, open **Agents → Pair
 an Atem** and enter the code from `atem pair`. Compare the safety code on both

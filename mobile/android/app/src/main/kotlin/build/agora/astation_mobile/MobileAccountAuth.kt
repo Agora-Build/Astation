@@ -271,7 +271,14 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         else http(path, token = token, method = "POST", jsonBody = JSONObject().put("entry", JSONObject(entry))
             .put("expected", JSONObject().put("seq", 0).put("hash", "0".repeat(64))))
         checked(epoch)
-        if (status !in 200..299) throw MobileEnrollmentTransportFailure(if (status == 409) "conflict" else "unavailable")
+        if (status !in 200..299) {
+            val reason = when {
+                status == 409 -> "conflict"
+                status == 404 && reply.optJSONObject("error")?.optString("code") == "recovery_record_not_found" -> "security_record_not_found"
+                else -> "unavailable"
+            }
+            throw MobileEnrollmentTransportFailure(reason)
+        }
         return reply
     }
 
@@ -290,6 +297,21 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         if (status !in 200..299 || canonicalJson(reply.getJSONObject("entry").toString()) != request.entryJson)
             throw MobileEnrollmentTransportFailure("unavailable")
         return null
+    }
+
+    suspend fun recoveryHostAccept(owner: String, genesis: String, host: String, init: String): String? {
+        val epoch = generation
+        require(subject == owner && MobileDeviceEnrollment.hash(genesis) && MobileDeviceEnrollment.id(host) &&
+            host != "." && host != ".." && init.toByteArray(Charsets.UTF_8).size <= 65_536)
+        val token = accessToken()
+        checked(epoch)
+        require(subject == owner)
+        val (status, body) = http(config.station + "/api/remote/v1/logs/$genesis/probes/" + android.net.Uri.encode(host),
+            token = token, method = "POST", jsonBody = JSONObject(init), maximumBytes = 65_536)
+        checked(epoch)
+        if (status == 200) return canonicalJson(body.toString())
+        if (status == 503 || status == 429) return null
+        throw MobileEnrollmentTransportFailure("recovery_probe_refused")
     }
 
     suspend fun accountBackup(owner: String, genesis: String, version: ULong, upload: String? = null,

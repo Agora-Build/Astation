@@ -120,7 +120,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerAccess = try {
                 MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { identity ->
                     val saved = identity.homeCheckpoint(active.config.station)
-                    if (saved == null) "notEnrolled" else if (saved.getBoolean("kit_saved")) "enrolled" else "pending"
+                    when {
+                        saved == null -> "notEnrolled"
+                        saved.has("restore_kit") -> if (saved.optBoolean("recovery_active")) "enrolled" else "pending"
+                        saved.getBoolean("kit_saved") -> "enrolled"
+                        else -> "pending"
+                    }
                 }
             } catch (error: MobileDeviceIdentityFailure) {
                 if (error.reason == "missing_identity") "notEnrolled" else "unavailable"
@@ -487,16 +492,45 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             return
         }
         disconnectAgents()
-        fun current() = foreground && account === active && active.subject == owner && !isFinishing && !isDestroyed
+        val context = contextId
+        fun current() = foreground && contextId == context && account === active && active.subject == owner && !isFinishing && !isDestroyed
         managerJob = accountScope.launch {
             try {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
-                val create = dialog("Set up this phone as a manager?",
-                    "Account: $owner\n\nCreate or resume a separate device list on this phone. Existing lists keep their own hosts.", "Continue")
-                if (create && current()) {
-                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
-                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
+                    val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                    val saved = identity.homeCheckpoint(active.config.station)
+                    val restore = if (saved != null) saved.has("restore_kit") else chooseRecovery()
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    if (restore == true) {
+                        val kit = if (saved == null) {
+                            val field = EditText(this@MainActivity).apply {
+                                hint = "Recovery Kit"
+                                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                                    importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                                filters = arrayOf(android.text.InputFilter.LengthFilter(16_384))
+                            }
+                            if (!dialog("Restore from Recovery Kit", "Enter the complete kit for your existing device list.", "Continue", field)) return@use
+                            field.text.toString().also { field.text.clear() }
+                        } else null
+                        var status: MobileReplacementRecovery.Status
+                        do {
+                            status = manager.restore(kit, ::current) { dataAccount ->
+                                confirmOwner("Add this phone to the device list", "Approve control, manage, and view access to $dataAccount.")
+                            }
+                        } while (status == MobileReplacementRecovery.Status.WAITING_FOR_HOST && current() &&
+                            dialog("Waiting for an Atem host", "Turn on a host in this device list to confirm its signed history.", "Retry"))
+                        notice = when (status) {
+                            MobileReplacementRecovery.Status.ACTIVE -> "Account restored. Open Agents to choose an Atem host."
+                            MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested. A trusted manager can approve now. Otherwise each host waits 24 hours. Open device setup to check approval."
+                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of the Atem hosts in this device list, then retry recovery."
+                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "The device list changed. Continue recovery to check its latest version."
+                        }
+                    } else if (restore == false && dialog("Set up this phone as a manager?",
+                        "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner) {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
                         }
@@ -507,6 +541,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 result.success(null)
+            } catch (failure: MobileDeviceIdentityFailure) {
+                val message = when (failure.reason) {
+                    "invalid_kit" -> "Check the complete Recovery Kit and try again."
+                    "recovery_refused" -> "The signed device list could not authorize this replacement. Check it with a trusted manager."
+                    "confirmation_required" -> "Device confirmation was cancelled. You can continue setup later."
+                    else -> "Device setup was interrupted. Unlock this phone and retry."
+                }
+                result.error("setup_incomplete", message, null)
+            } catch (failure: MobileEnrollmentTransportFailure) {
+                val message = if (failure.reason == "security_record_not_found")
+                    "Sign in with the account that saved this device list and select its Station."
+                    else "Station could not confirm the device list. Check the connection and retry."
+                result.error("setup_incomplete", message, null)
             } catch (_: Exception) {
                 result.error("setup_incomplete", "Manager setup is incomplete. Unlock this phone and continue setup to retry.", null)
             } finally {
@@ -515,6 +562,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 publish()
             }
         }
+    }
+
+    /** True restores an existing list, false creates one, and dismissal leaves setup untouched. */
+    private suspend fun chooseRecovery(): Boolean? = suspendCancellableCoroutine { waiter ->
+        val dialog = AlertDialog.Builder(this).setTitle("Set up this phone")
+            .setItems(arrayOf("Create a device list", "Restore from Recovery Kit")) { _, index ->
+                if (waiter.isActive) waiter.resume(index == 1)
+            }
+            .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(null) }
+            .setOnCancelListener { if (waiter.isActive) waiter.resume(null) }.create()
+        managerDialog = dialog
+        dialog.setOnDismissListener { if (managerDialog === dialog) managerDialog = null }
+        dialog.show()
+        waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
     }
 
     private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->

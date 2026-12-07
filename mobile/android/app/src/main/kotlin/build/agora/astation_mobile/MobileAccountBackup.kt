@@ -20,6 +20,7 @@ internal object MobileAccountBackup {
         .take(4).joinToString("") { "%02x".format(it) }
 
     fun matchesKey(state: JSONObject, log: MembershipLog): Boolean {
+        if (state.has("restore_kit")) return false // Recovery keys alone do not establish the signed encryption policy.
         val backup = log.kBackup()
         // Earlier phone-created lists had no backup or locally retained data key.
         if (!state.has("off_backup")) return backup == null
