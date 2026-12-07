@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010061 /* AtemSessionChat.swift */; };
+		F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010051 /* AtemApprovalActivity.swift */; };
+		F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010041 /* AgentChatWire.swift */; };
+		F12A006D91873445AB010032 /* AtemApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010031 /* AtemApproval.swift */; };
+		F12A006D91873445AB010022 /* AtemSessionMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010021 /* AtemSessionMessage.swift */; };
+		F12A006D91873445AB010012 /* AtemSessionJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010011 /* AtemSessionJSON.swift */; };
+		F12A006D91873445AB010002 /* PhoneAgentWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A006D91873445AB010001 /* PhoneAgentWorkspace.swift */; };
 		ABC000000000000000000001 /* AstationRemote in Frameworks */ = {isa = PBXBuildFile; productRef = ABC000000000000000000000002 /* AstationRemote */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
@@ -46,6 +53,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F12A006D91873445AB010061 /* AtemSessionChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionChat.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010051 /* AtemApprovalActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemApprovalActivity.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010041 /* AgentChatWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AgentChatWire.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010031 /* AtemApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemApproval.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010021 /* AtemSessionMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionMessage.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010011 /* AtemSessionJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../Sources/Menubar/AtemSessionJSON.swift"; sourceTree = "<group>"; };
+		F12A006D91873445AB010001 /* PhoneAgentWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PhoneAgentWorkspace.swift"; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
@@ -130,6 +144,13 @@
 				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
+				F12A006D91873445AB010061 /* AtemSessionChat.swift */,
+				F12A006D91873445AB010051 /* AtemApprovalActivity.swift */,
+				F12A006D91873445AB010041 /* AgentChatWire.swift */,
+				F12A006D91873445AB010031 /* AtemApproval.swift */,
+				F12A006D91873445AB010021 /* AtemSessionMessage.swift */,
+				F12A006D91873445AB010011 /* AtemSessionJSON.swift */,
+				F12A006D91873445AB010001 /* PhoneAgentWorkspace.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				FA7B630C4B8D431C8D45E701 /* PhoneEnrollmentViewController.swift */,
 				B7C9AAE174444F10AD278101 /* PhoneTaskReplyViewController.swift */,
@@ -295,6 +316,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
+				F12A006D91873445AB010062 /* AtemSessionChat.swift in Sources */,
+				F12A006D91873445AB010052 /* AtemApprovalActivity.swift in Sources */,
+				F12A006D91873445AB010042 /* AgentChatWire.swift in Sources */,
+				F12A006D91873445AB010032 /* AtemApproval.swift in Sources */,
+				F12A006D91873445AB010022 /* AtemSessionMessage.swift in Sources */,
+				F12A006D91873445AB010012 /* AtemSessionJSON.swift in Sources */,
+				F12A006D91873445AB010002 /* PhoneAgentWorkspace.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				FA7B630C4B8D431C8D45E702 /* PhoneEnrollmentViewController.swift in Sources */,

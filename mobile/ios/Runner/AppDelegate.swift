@@ -36,6 +36,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeTask: Task<Void, Never>?
   private var homeGeneration = UUID()
   private var unlockPrompt: LAContext?
+  private var agents: PhoneAgentWorkspace?
+  private var agentApplicant: RemotePhoneEnrollment?
+  private var agentGeneration = UUID()
+  private var agentUpdate: Task<Void, Never>?
 
   private var enrollmentAvailable: Bool {
     developmentBuild && environment == "development" && accountLogin?.subject != nil
@@ -71,23 +75,39 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
     var canPair = false
-    var hosts: [[String: String]] = []
+    var hosts: [[String: Any]] = []
+    var live: PhoneAgentWorkspace?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
       do {
         // The presented applicant already holds the protected store lock.
-        let applicant = enrollment.flatMap { $0.isCurrent ? $0.applicant : nil } ?? (homeOwner == owner ? homeApplicant : nil)
+        let applicant = activeApplicant(owner)
         let state = try applicant?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
         access = state.rawValue
         if state == .enrolled {
           let device = try applicant ?? login.phoneEnrollment()
           canPair = try device.canPairHost()
-          hosts = try device.savedHosts().map {
-            ["id": $0.atem_device_id, "name": $0.atem_device_id, "platform": "Atem host"]
+          if let agents, agents.owner == owner {
+            if agents.matches(try device.localMembership()) {
+              live = agents
+              if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
+            } else { disconnectAgents() }
           }
-        }
+          hosts = try device.savedHosts().map { host in
+            var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
+              "platform": "Atem host", "trustGeneration": host.host_trust_gen]
+            if let live, live.host == host {
+              row["connecting"] = live.connecting
+              if live.online { row["online"] = true }
+              row["connectionNotice"] = live.notice
+            }
+            return row
+          }
+        } else if agents != nil { disconnectAgents() }
       } catch {
+        disconnectAgents()
+        live = nil
         access = "unavailable"
         status = error.localizedDescription
       }
@@ -99,7 +119,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
-     "hosts": hosts, "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
+     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": [],
+     "conversations": live?.conversations ?? [], "rules": [],
      "notice": status as Any? ?? NSNull()]
   }
 
@@ -116,6 +137,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    if agents != nil {
+      disconnectAgents()
+      revision += 1
+      sink?(snapshot())
+    }
     homeGeneration = UUID()
     homeTask?.cancel()
     homeTask = nil
@@ -131,7 +157,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let applicant: RemotePhoneEnrollment
       if homeOwner == owner, let homeApplicant { applicant = homeApplicant }
       else {
-        if let enrollment, enrollment.isCurrent { applicant = enrollment.applicant }
+        if let existing = activeApplicant(owner) { applicant = existing }
         else {
           guard try RemotePhoneEnrollment.setupState(issuer: login.configuration.issuer, owner: owner,
             station: login.configuration.resource) == .enrolled else { return }
@@ -188,11 +214,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try await login.refresh()
         guard self.enrollmentAvailable, let owner = login.subject else { return nil }
         let epoch = self.contextID
-        let existing = self.enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
-          ?? (self.homeOwner == owner ? self.homeApplicant : nil)
+        let existing = self.activeApplicant(owner)
         let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
-        if state == .enrolled {
+        if state == .enrolled && self.agents?.connecting != true {
           let applicant = try existing ?? login.phoneEnrollment()
           do {
             _ = try await applicant.enrolledHosts(current: {
@@ -249,12 +274,83 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       presentEnrollment(reply, destination: .pairHost)
+    case "connectHost":
+      guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+            let login = accountLogin, let owner = login.subject, let id = args["host"] as? String,
+            let trust = args["trustGeneration"] as? UInt64 else {
+        reply(FlutterError(code: "context_changed", message: "Return to Agents and choose the host again.", details: nil))
+        return
+      }
+      do {
+        let applicant = try activeApplicant(owner) ?? login.phoneEnrollment()
+        if let previous = agents, previous.owner != owner || previous.host.atem_device_id != id
+            || previous.host.host_trust_gen != trust { disconnectAgents() }
+        let host = try applicant.savedHosts().first { $0.atem_device_id == id && $0.host_trust_gen == trust }
+        guard let host else { throw RemoteDeviceEnrollmentError.wrongContext }
+        if let agents, agents.host == host && agents.owner == owner && (agents.online || agents.connecting) {
+          reply(nil); return
+        }
+        disconnectAgents()
+        let generation = agentGeneration
+        let epoch = contextID
+        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
+          membership: applicant.localMembership, openLink: { current, confirm, observe in
+            try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
+          }, current: { [weak self, weak login] in
+          guard let self, let login else { return false }
+          return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
+        }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
+        agents = workspace
+        agentApplicant = applicant
+        publish()
+        workspace.connect()
+        reply(nil)
+      } catch {
+        publish()
+        reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
+      }
+    case "watchConversation", "loadEarlier":
+      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reconnect to the host to open this chat.", details: nil)); return
+      }
+      do {
+        try agents.watch(target, earlier: call.method == "loadEarlier")
+        reply(nil)
+      } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
   }
 
   private enum Destination { case setup, tasks, pairHost }
+
+  private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
+    enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+      ?? (homeOwner == owner ? homeApplicant : nil)
+      ?? (agents?.owner == owner ? agentApplicant : nil)
+  }
+
+  private func disconnectAgents() {
+    agentGeneration = UUID()
+    agentUpdate?.cancel()
+    agentUpdate = nil
+    agents?.close()
+    agents = nil
+    agentApplicant = nil
+  }
+
+  private func scheduleAgentUpdate(_ generation: UUID) {
+    guard agentGeneration == generation, agentUpdate == nil else { return }
+    agentUpdate = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+      guard let self, agentGeneration == generation else { return }
+      agentUpdate = nil
+      revision += 1
+      sink?(snapshot())
+    }
+  }
 
   private func presentEnrollment(_ reply: @escaping FlutterResult, destination: Destination) {
     guard enrollmentAvailable, let login = accountLogin, let owner = login.subject else {
@@ -270,7 +366,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     do {
       let context = contextID
-      let applicant = try (homeOwner == owner ? homeApplicant : nil) ?? login.phoneEnrollment()
+      let applicant = try activeApplicant(owner) ?? login.phoneEnrollment()
+      disconnectAgents()
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
         return self.contextID == context && self.accountLogin === login && login.subject == owner

@@ -61,6 +61,7 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+  Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> loadEarlier(String context, AgentTarget target);
@@ -141,6 +142,13 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
+  @override
+  Future<void> connectHost(String context, String host, int trustGeneration) =>
+      _invoke<void>('connectHost', {
+        'context': context,
+        'host': host,
+        'trustGeneration': trustGeneration,
+      });
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});

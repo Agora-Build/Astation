@@ -45,9 +45,14 @@ device list. Keep the managing phone's app open to receive the host's storage
 key. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.
 
-An enrolled iPhone can connect to a verified host and send a task or read a
+On an enrolled iPhone, open **Agents → View agents**, confirm the connection,
+and choose a running agent to read its chat. You can load older messages
+when the host retains more history. Reading leaves the current controller
+in place. Reconnect from Agents after backgrounding the phone.
+
+An enrolled iPhone can also connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for
-the selected session and process. Workspace launch, chat and the remaining
+the selected session and process. Workspace launch, sending chat prompts and the remaining
 manager actions are under development. The separate preview uses sample agents.
 
 ## Toolchain and dependencies

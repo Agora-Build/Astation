@@ -192,7 +192,7 @@ final class AtemSessionChat {
         }
         guard event.v == 1, var view = views[event.agentId], !view.snapshot.closed,
               event.conversationId == view.snapshot.chat_id,
-              let encoded = try? JSONEncoder().encode(AstationMessage.agentChat(event)),
+              let encoded = try? JSONEncoder().encode(AgentChatPacket(data: event)),
               max(encoded.count, event.wireBytes) <= 1_048_576 else { return false }
         let wireBytes = max(encoded.count, event.wireBytes)
         if event.op == "close" {

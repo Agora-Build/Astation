@@ -99,12 +99,18 @@ class HostSummary {
     required this.platform,
     required this.online,
     this.lastSeen,
+    this.trustGeneration,
+    this.connecting = false,
+    this.connectionNotice,
   });
   final String id;
   final String name;
   final String platform;
   final bool? online;
   final DateTime? lastSeen;
+  final int? trustGeneration;
+  final bool connecting;
+  final String? connectionNotice;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
@@ -114,6 +120,11 @@ class HostSummary {
     platform: _string(json, 'platform'),
     online: json['online'] == null ? null : _bool(json, 'online'),
     lastSeen: _optionalDate(json['lastSeen']),
+    trustGeneration: json['trustGeneration'] == null
+        ? null
+        : _integer(json, 'trustGeneration'),
+    connectionNotice: json['connectionNotice'] as String?,
+    connecting: json['connecting'] == true,
   );
 }
 
@@ -128,6 +139,7 @@ class AgentSummary {
     required this.updatedAt,
     this.preview = '',
     this.connected = false,
+    this.chatAvailable = true,
     this.canControl = false,
   });
   final AgentTarget target;
@@ -138,6 +150,7 @@ class AgentSummary {
   final DateTime updatedAt;
   final String preview;
   final bool connected;
+  final bool chatAvailable;
   final bool canControl;
   factory AgentSummary.fromJson(Map<String, Object?> json) => AgentSummary(
     target: AgentTarget.fromJson(_object(json['target'])),
@@ -148,6 +161,9 @@ class AgentSummary {
     updatedAt: _date(json['updatedAt']),
     preview: _string(json, 'preview', empty: true),
     connected: _bool(json, 'connected'),
+    chatAvailable: json.containsKey('chatAvailable')
+        ? _bool(json, 'chatAvailable')
+        : true,
     canControl: _bool(json, 'canControl'),
   );
 }
@@ -339,6 +355,11 @@ class WorkspaceSnapshot {
   final String? notice;
   final bool preview;
 
+  bool get enrolled =>
+      access == DeviceAccess.enrolled ||
+      access == DeviceAccess.view ||
+      access == DeviceAccess.control;
+
   factory WorkspaceSnapshot.fromJson(Map<String, Object?> json) {
     if (json['bridgeVersion'] != 1) {
       throw const FormatException('Update Astation to use this native bridge.');
@@ -378,21 +399,24 @@ class WorkspaceSnapshot {
       notice: json['notice'] as String?,
     );
     final account = result.account?.id;
-    final hosts = result.hosts.map((host) => host.id).toSet();
+    final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
     if (hosts.length != result.hosts.length ||
         targets.length != result.agents.length ||
         result.agents.any(
           (agent) =>
               agent.target.account != account ||
-              !hosts.contains(agent.target.host),
+              !hosts.containsKey(agent.target.host) ||
+              (hosts[agent.target.host]?.trustGeneration != null &&
+                  hosts[agent.target.host]!.trustGeneration !=
+                      agent.target.trustGeneration),
         ) ||
         result.conversations.any((chat) => !targets.contains(chat.target)) ||
         result.approvals.any(
           (approval) => !targets.contains(approval.target),
         ) ||
         result.rules.any((rule) => !targets.contains(rule.target)) ||
-        result.profiles.any((profile) => !hosts.contains(profile.host)) ||
+        result.profiles.any((profile) => !hosts.containsKey(profile.host)) ||
         (account == null &&
             (result.hosts.isNotEmpty ||
                 result.access != DeviceAccess.notEnrolled))) {

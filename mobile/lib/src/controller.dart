@@ -118,6 +118,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    if (host(selectedHost) == null) selectedHost = null;
     final targets = next.agents.map((item) => item.target).toSet();
     _drafts.removeWhere((target, _) => !targets.contains(target));
     if (!targets.contains(selected)) selected = null;
@@ -165,7 +166,7 @@ class WorkspaceController extends ChangeNotifier {
         snapshot?.account == null ||
         snapshot?.enrollmentAvailable != true ||
         snapshot?.deviceTasksAvailable != true ||
-        snapshot?.access != DeviceAccess.enrolled) {
+        snapshot?.enrolled != true) {
       return;
     }
     await _perform(gateway.openDeviceTasks);
@@ -177,7 +178,7 @@ class WorkspaceController extends ChangeNotifier {
         busy ||
         state == null ||
         state.account == null ||
-        state.access != DeviceAccess.enrolled ||
+        !state.enrolled ||
         !state.hostPairingAvailable) {
       return;
     }
@@ -191,14 +192,36 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void selectHost(String id) {
+  Future<void> selectHost(HostSummary machine) async {
+    final id = machine.id;
+    final state = snapshot;
+    final current = host(id);
+    if (!foreground ||
+        current == null ||
+        state == null ||
+        state.account == null ||
+        current.trustGeneration != machine.trustGeneration) {
+      return;
+    }
     selectedHost = id;
     selected = null;
     notifyListeners();
+    final trust = machine.trustGeneration;
+    if (trust == null || !state.enrolled) return;
+    try {
+      await gateway.connectHost(state.context, id, trust);
+    } catch (failure) {
+      if (!_disposed &&
+          snapshot?.context == state.context &&
+          selectedHost == id) {
+        error = _message(failure);
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> selectConversation(AgentTarget target) async {
-    if (agent(target) == null) return;
+    if (!foreground || agent(target)?.chatAvailable != true) return;
     selected = target;
     notifyListeners();
     final context = snapshot!.context;
@@ -206,6 +229,7 @@ class WorkspaceController extends ChangeNotifier {
       await gateway.watchConversation(context, target);
     } catch (failure) {
       if (!_disposed && snapshot?.context == context && selected == target) {
+        selected = null;
         error = _message(failure);
         notifyListeners();
       }

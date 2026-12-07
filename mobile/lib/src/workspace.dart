@@ -129,7 +129,8 @@ class ChatsHome extends StatelessWidget {
           'Pick up where you left off.',
           style: TextStyle(color: AppColors.muted, fontSize: 12),
         ),
-        if (controller.snapshot?.access == DeviceAccess.enrolled &&
+        if (controller.snapshot?.enrolled == true &&
+            controller.snapshot?.enrollmentAvailable == true &&
             controller.snapshot?.deviceTasksAvailable == true) ...[
           const SizedBox(height: 20),
           OutlinedButton(
@@ -576,7 +577,9 @@ class AgentListTile extends StatelessWidget {
               ),
             )
           : const Icon(Icons.chevron_right, size: 17),
-      onTap: () => controller.selectConversation(agent.target),
+      onTap: agent.chatAvailable
+          ? () => controller.selectConversation(agent.target)
+          : null,
       onLongPress: () => showConversationSwitcher(context, controller),
     ),
   );
@@ -628,6 +631,23 @@ class _AgentsHomeState extends State<AgentsHome> {
               ),
             ),
             const SectionLabel('Agents'),
+            if (selectedHost.connectionNotice case final String notice)
+              Text(notice, style: const TextStyle(color: AppColors.muted)),
+            if (selectedHost.trustGeneration != null &&
+                selectedHost.online != true &&
+                !selectedHost.connecting)
+              TextButton(
+                onPressed: () => controller.selectHost(selectedHost),
+                child: const Text('Connect to host'),
+              ),
+            if (selectedHost.online == true &&
+                !controller.recentAgents.any(
+                  (agent) => agent.target.host == selectedHost.id,
+                ))
+              const Text(
+                'No running agents.',
+                style: TextStyle(color: AppColors.muted),
+              ),
             for (final agent in controller.recentAgents.where(
               (agent) => agent.target.host == selectedHost.id,
             ))
@@ -758,7 +778,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                             runSpacing: 8,
                             children: [
                               OutlinedButton(
-                                onPressed: () => controller.selectHost(host.id),
+                                onPressed: () => controller.selectHost(host),
                                 child: const Text('View agents'),
                               ),
                               OutlinedButton(

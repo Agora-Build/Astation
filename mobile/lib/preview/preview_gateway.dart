@@ -246,6 +246,12 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
+  Future<void> connectHost(
+    String context,
+    String host,
+    int trustGeneration,
+  ) async {}
+  @override
   Future<void> watchConversation(String context, AgentTarget target) async {}
   @override
   Future<void> loadEarlier(String context, AgentTarget target) async {}
