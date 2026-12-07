@@ -595,7 +595,10 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> markApprovalSeen(String context, ApprovalRequest request) async {}
+  Future<void> markApprovalSeen(
+    String context,
+    ApprovalRequest request,
+  ) async {}
 
   @override
   Future<CommandResult> answerApproval(
