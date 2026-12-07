@@ -597,7 +597,13 @@ final class AtemSessionClient {
         approvalRules = [:]
         chat.reset()
         resyncing = true
-        if !pending.values.contains(where: { $0.message.op == "list" }) { _ = request(AtemSessionMessage(op: "list")) }
+        requestSessionList()
+    }
+
+    func requestSessionList() {
+        guard phase == .ready, now() < authorizationDeadline,
+              !pending.values.contains(where: { $0.message.op == "list" }) else { return }
+        _ = request(AtemSessionMessage(op: "list"))
     }
 
     func receive(_ message: AtemSessionMessage, from source: RemoteTerminalConnection) {

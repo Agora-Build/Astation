@@ -179,6 +179,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         prompts?.select(null, null)
         ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."
         reviews?.sync(sessions)
+        sendList()
+    }
+
+    private fun sendList() {
         val request = requireNotNull(core).list(now().toULong())
         listRequest = request.id; listDeadline = now() + 15_000
         requireNotNull(socket).frame(request.frame)
@@ -213,8 +217,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             }
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
-                event.family == "session" && event.op == "host_work_result" &&
-                    (receiveWorkspace(event.json) || launchProfiles?.receive(event.json) == true || launches?.receive(event.json, now()) == true) -> update = true
+                event.family == "session" && event.op == "host_work_result" -> {
+                    if (receiveWorkspace(event.json) || launchProfiles?.receive(event.json) == true) update = true
+                    else if (launches?.receive(event.json, now()) == true) {
+                        val receipt = launches?.last
+                        if (receipt?.status == "started" && listRequest == null &&
+                            sessions[receipt.session]?.processGen != receipt.process) sendList()
+                        update = true
+                    }
+                }
             }
             else -> Unit
         }

@@ -428,6 +428,17 @@ class LaunchReceipt {
 
   bool get pending => status == 'pending' || status == 'starting';
 
+  LaunchReceipt updatedBy(LaunchReceipt? next) {
+    if (!pending ||
+        next == null ||
+        next.requestId != requestId ||
+        (target != null && next.target != target) ||
+        next.status == 'pending') {
+      return this;
+    }
+    return next;
+  }
+
   factory LaunchReceipt.fromJson(Map<String, Object?> json) {
     final status = _string(json, 'status');
     final target = json['target'] == null

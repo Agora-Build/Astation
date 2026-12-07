@@ -279,6 +279,13 @@ final class PhoneAgentWorkspace {
     }
     hostWork = work
     work.onChange = changed
+    work.onStarted = { [weak self] launch in
+      guard let self, isCurrent, let client = sessionClient else { return }
+      let row = client.registry[launch.session_id]
+      if row?.process_gen != launch.process_gen || row?.state != "running" {
+        client.requestSessionList()
+      }
+    }
     work.connected(host: host, attachment: welcome.attachmentGen,
       features: Set(welcome.features).intersection(["host.launch", "host.workspaces"]), control: welcome.permissions.contains("control"))
   }

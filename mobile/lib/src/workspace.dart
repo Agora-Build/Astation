@@ -902,6 +902,7 @@ Future<void> showLaunchAgent(
     unawaited(controller.selectHost(host));
   }
   LaunchReceipt? receipt;
+  String? launchBeforeSubmit;
   bool submitted = false;
   bool opening = false;
   Timer? poll;
@@ -922,6 +923,9 @@ Future<void> showLaunchAgent(
               connected && state.access == DeviceAccess.control
               ? machine?.lastLaunch
               : null;
+          // The native journal can receive the host reply before a lookup
+          // returns, or after the sheet's automatic lookups have ended.
+          receipt = receipt?.updatedBy(previousLaunch);
           final profiles = connected
               ? state.profiles.where((p) => p.host == host.id).toList()
               : <LaunchProfile>[];
@@ -1013,6 +1017,7 @@ Future<void> showLaunchAgent(
             final saved = receipt;
             if (trust == null ||
                 saved == null ||
+                !saved.pending ||
                 !sheetActive() ||
                 controller.busy) {
               return;
@@ -1023,7 +1028,9 @@ Future<void> showLaunchAgent(
               trust,
               saved,
             );
-            if (sheetActive() && next != null) setState(() => receipt = next);
+            if (context.mounted && sameManager() && next != null) {
+              setState(() => receipt = receipt?.updatedBy(next));
+            }
           }
 
           if (receipt?.pending == true &&
@@ -1037,6 +1044,9 @@ Future<void> showLaunchAgent(
               automaticChecks++;
               unawaited(check());
             });
+          } else {
+            poll?.cancel();
+            poll = null;
           }
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
@@ -1082,7 +1092,11 @@ Future<void> showLaunchAgent(
                   'Run on ${host.displayName}',
                   style: const TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
-                if (!submitted && previousLaunch != null)
+                if (receipt == null &&
+                    previousLaunch != null &&
+                    (!submitted ||
+                        (!controller.busy &&
+                            previousLaunch.requestId != launchBeforeSubmit)))
                   TextButton.icon(
                     icon: const Icon(Icons.history),
                     label: Text(
@@ -1242,13 +1256,14 @@ Future<void> showLaunchAgent(
                           ? null
                           : () async {
                               if (submitted) return;
+                              launchBeforeSubmit = previousLaunch?.requestId;
                               setState(() => submitted = true);
                               final result = await controller.launch(
                                 profile,
                                 choice,
                                 scope,
                               );
-                              if (sheetActive()) {
+                              if (context.mounted && sameManager()) {
                                 setState(() => receipt = result);
                               }
                             },

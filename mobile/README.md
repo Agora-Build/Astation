@@ -179,9 +179,10 @@ Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. On a host and
 phone SDK that support `host.workspaces`, choose a profile and a ready recorded workspace, or tap **Browse folders**
 to choose an existing directory on the host. Open a root, navigate to the
-directory and tap **Use this folder**, then **Create agent**. The sheet opens
-chat when the launch receipt and the current agent list identify the same running
-process. If the host reconnects or the signed device list changes before launch,
+directory and tap **Use this folder**, then **Create agent**. Keep the sheet open
+to enter chat when Atem confirms the launch. If the receipt arrives before the
+agent appears, the phone refreshes the host's agent list and waits for the
+same session and process. If the host reconnects or the signed device list changes before launch,
 choose the profile and workspace again. A pending launch is checked by its
 original request ID. Closing the sheet leaves the agent accessible from
 **Agents** once it starts. Both native clients correlate listings and folder
