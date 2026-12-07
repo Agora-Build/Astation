@@ -56,6 +56,14 @@ it to the selected Station, verifies its inclusion in the device list, and sends
 the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
 **Continue saved approval** to finish the same grant.
 
+After Portal marks an integration as revoking or revoked, open it under
+**Account → Integrations**. Tap **Remove revoked access** and confirm on the
+phone. Astation matches the service key to the signed device list before
+removal. If the reply is lost, refresh Integrations. When the signed list
+confirms removal, the integration shows **Access removed from this device
+list**. If the removal is still pending, tap **Remove revoked access** to
+retry the saved signature.
+
 For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
 HTTPS Station origin when launching the iPhone dev app or building the Android
 debug app. Review the listed hosts, servers, service keys and device processes

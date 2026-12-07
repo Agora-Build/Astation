@@ -731,6 +731,8 @@ class PhoneIntegration {
     this.expiresAt, {
     this.canReview = false,
     this.pendingApproval,
+    this.removal,
+    this.removalComplete = false,
   });
   final String id;
   final String name;
@@ -739,6 +741,8 @@ class PhoneIntegration {
   final DateTime expiresAt;
   final bool canReview;
   final String? pendingApproval;
+  final IntegrationRemoval? removal;
+  final bool removalComplete;
 
   factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
       PhoneIntegration(
@@ -749,7 +753,21 @@ class PhoneIntegration {
         DateTime.parse(_string(json, 'expiresAt')),
         canReview: json['canReview'] == true,
         pendingApproval: json['pendingApproval'] as String?,
+        removalComplete: json['removalComplete'] == true,
+        removal: json['removal'] == null
+            ? null
+            : IntegrationRemoval.fromJson(_object(json['removal'])),
       );
+}
+
+class IntegrationRemoval {
+  IntegrationRemoval.fromJson(Map<String, Object?> json)
+    : service = _string(json, 'service'),
+      fingerprint = _string(json, 'fingerprint'),
+      head = _string(json, 'head');
+  final String service;
+  final String fingerprint;
+  final String head;
 }
 
 class IntegrationAccessReview {

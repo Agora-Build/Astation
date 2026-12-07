@@ -169,6 +169,14 @@ internal object MobileDecisionJournal {
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         val action = fields.getString("action")
         var satisfied = included
+        val removal = MobileServiceRemoval.saved(state)
+        if (removal != null && !included) {
+            val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
+            state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
+            val member = log.member(removal.device)
+            satisfied = member?.kind == "service" && member.status == MemberStatusKind.REMOVED &&
+                uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == removal.fingerprint
+        }
         if (action == "add" && !included) state.remove("integration_approval")
         if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key", "project_set", "project_remove")) {
             val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
@@ -187,6 +195,7 @@ internal object MobileDecisionJournal {
             }
         }
         state.remove("project_decision_kind")
+        state.remove("integration_removal")
         state.remove("recovery_decision")
         return satisfied
     }
@@ -198,6 +207,7 @@ internal object MobileDecisionJournal {
         val body = JSONObject(info.bodyJcs)
         require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
             body.get("signer") == manager)
+        MobileServiceRemoval.saved(state)?.let { require(it.matches(body, true)) }
         when (body.get("action")) {
             "add" -> require(MobileIntegrationApproval.saved(state)?.let {
                 it.genesis == log.genesisHash() && it.matches(body, true)

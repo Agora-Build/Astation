@@ -6,6 +6,17 @@ import 'package:astation_mobile/src/models.dart';
 /// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
   @override
+  Future<void> removeRevokedIntegration(
+    WorkspaceSnapshot state,
+    String integration,
+    IntegrationRemoval removal,
+    int id,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open integrations on an enrolled manager.',
+  );
+
+  @override
   Future<void> approveIntegrationAccess(
     WorkspaceSnapshot state,
     String integration,

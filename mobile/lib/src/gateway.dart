@@ -187,6 +187,12 @@ abstract class AstationGateway {
     required bool markTasks,
   });
   Future<MessagingProjects> messagingProjects(String context, String account);
+  Future<void> removeRevokedIntegration(
+    WorkspaceSnapshot state,
+    String integration,
+    IntegrationRemoval removal,
+    int id,
+  );
   Future<void> approveIntegrationAccess(
     WorkspaceSnapshot state,
     String integration,
@@ -331,6 +337,23 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<void> removeRevokedIntegration(
+    WorkspaceSnapshot state,
+    String integration,
+    IntegrationRemoval removal,
+    int id,
+  ) => _invoke<void>('removeRevokedIntegration', {
+    'context': state.context,
+    'account': state.account!.id,
+    'genesis': state.deviceListGenesis!,
+    'integration': integration,
+    'head': removal.head,
+    'service': removal.service,
+    'fingerprint': removal.fingerprint,
+    'id': id,
+  });
+
   @override
   Future<void> approveIntegrationAccess(
     WorkspaceSnapshot state,

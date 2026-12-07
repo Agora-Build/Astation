@@ -394,8 +394,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
-    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess":
-      let signing = call.method == "approveIntegrationAccess"
+    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration":
+      let removing = call.method == "removeRevokedIntegration"
+      let signing = removing || call.method == "approveIntegrationAccess"
       let reviewingAccess = call.method == "reviewIntegrationAccess"
       let actionID = args["id"] as? Int
       guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && hostSendingAction == nil),
@@ -427,6 +428,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         if call.method == "authorizeIntegrations" { return nil }
+        if removing {
+          guard let id = args["integration"] as? String, let head = args["head"] as? String,
+                let member = args["service"] as? String, let key = args["fingerprint"] as? String else { throw AccountLoginError.changed }
+          try await device.removeRevokedIntegration(id, genesis: genesis, head: head, device: member, fingerprint: key,
+            current: current) { await self.confirmManagerAction($0, current: current) }
+          return nil
+        }
         if signing {
           guard let id = args["integration"] as? String, let operation = args["approvalId"] as? String,
                 let resume = args["resume"] as? Bool else { throw AccountLoginError.changed }
@@ -460,12 +468,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                   "fingerprint": approval.fingerprint] as [String: Any]
         }
         let records = try await device.ownedIntegrations(current: current)
-        guard current(), try device.localMembership().genesisHash() == genesis else { throw AccountLoginError.changed }
+        let log = try device.localMembership()
+        guard current(), log.genesisHash() == genesis else { throw AccountLoginError.changed }
         let pending = try device.pendingIntegration(in: records)
+        let removals = try RemoteServiceRemoval.reviews(records, in: log)
+        let completed = try RemoteServiceRemoval.completed(records, in: log)
         return ["records": records.map { record in
           var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
             "expiresAt": record.expiresAt, "canReview": record.canReviewAccess]
           if let pending, pending.id == record.id { row["pendingApproval"] = pending.operation }
+          if let removal = removals[record.id] {
+            row["removal"] = ["service": removal.device, "fingerprint": removal.fingerprint, "head": log.head().hash]
+          }
+          if completed.contains(record.id) { row["removalComplete"] = true }
           return row
         }]
       }

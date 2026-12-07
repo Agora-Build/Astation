@@ -1195,6 +1195,16 @@ public final class RemotePhoneEnrollment {
             current: current) { _ in await confirm() }
     }
 
+    public func removeRevokedIntegration(_ id: String, genesis: String, head: String, device: String, fingerprint: String,
+        current: () -> Bool, confirm: (String) async -> Bool) async throws {
+        let records = try await ownedIntegrations(current: current)
+        let removal = RemoteServiceRemoval(integration: id, device: device, fingerprint: fingerprint)
+        guard current(), let record = records.first(where: removal.matches) else { throw AccountLoginError.changed }
+        try await publishDecision(.removeService(removal), genesis: genesis, head: head, current: current) { _ in
+            await confirm("Remove revoked access for \(record.name) on \(self.station)?\nService: \(device)\nKey: \(fingerprint)")
+        }
+    }
+
     public func removeTrustedDevice(genesis: String, head: String, device: String,
         current: () -> Bool, confirm: () async -> Bool) async throws {
         try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
@@ -1253,6 +1263,19 @@ public final class RemotePhoneEnrollment {
             let final = try await verified()
             try PortalIntegrationHTTP.checkCommitted(approval, in: final, now: date())
             try decision.finishReceipt(grant)
+        } else if case .removeService(let removal) = change {
+            guard let portal = custodyPortal, portal.ownerAccount == owner, portal.configuration.issuer == issuer
+            else { throw AccountLoginError.signInRequired }
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, validatePolicy: {
+                let records = try await portal.owned(stationOrigin: self.station)
+                try check()
+                guard records.contains(where: removal.matches) else { throw AccountLoginError.changed }
+            }, confirm: confirm)
+            let latest = try await verified()
+            guard let member = latest.member(deviceId: removal.device), member.kind == "service", member.status == .removed,
+                  try RemoteServiceKeyFingerprint.compute(member.authKey) == removal.fingerprint else {
+                throw RemoteRecoveryError.notCommitted
+            }
         } else {
             try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect, confirm: confirm)
         }

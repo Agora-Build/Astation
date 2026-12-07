@@ -24,6 +24,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   String? error;
   bool busy = false;
   bool needsConsent = false;
+  int? removalOperation;
 
   bool get current {
     final state = widget.controller.snapshot;
@@ -45,6 +46,75 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     load();
   }
 
+  @override
+  void dispose() {
+    final id = removalOperation;
+    if (id != null) {
+      unawaited(
+        widget.controller.gateway.cancelHostSendingChange(
+          widget.reviewed.context,
+          id,
+        ),
+      );
+    }
+    super.dispose();
+  }
+
+  Future<void> remove(
+    PhoneIntegration record,
+    IntegrationRemoval removal,
+  ) async {
+    if (!current || !widget.controller.foreground || busy) return;
+    final latest = widget.controller.snapshot!;
+    if (latest.deviceListHead != removal.head) {
+      await load();
+      if (mounted && current && error == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The device list changed. Review the updated access.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    final id = nextHostSendingOperation();
+    setState(() {
+      busy = true;
+      error = null;
+      removalOperation = id;
+    });
+    try {
+      await widget.controller.gateway.removeRevokedIntegration(
+        latest,
+        record.id,
+        removal,
+        id,
+      );
+      if (!mounted || !current) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Removed ${record.name} from this device list.'),
+        ),
+      );
+    } catch (failure) {
+      if (mounted && current) {
+        error = failure is GatewayFailure
+            ? failure.message
+            : 'Refresh integrations to check the removal.';
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          removalOperation = null;
+        });
+      }
+    }
+    if (mounted && current && error == null) await load();
+  }
+
   Future<void> load({bool authorize = false}) async {
     if (busy || !current || !widget.controller.foreground) return;
     setState(() {
@@ -60,6 +130,23 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         original.deviceListGenesis!,
         authorize: authorize,
       );
+      bool headChanged() =>
+          result?.any(
+            (record) =>
+                record.removal != null &&
+                record.removal!.head !=
+                    widget.controller.snapshot?.deviceListHead,
+          ) ??
+          false;
+      if (mounted && current && headChanged()) {
+        await widget.controller.refresh();
+        if (headChanged()) {
+          throw const GatewayFailure(
+            'context_changed',
+            'The device list changed. Refresh integrations to review the latest access.',
+          );
+        }
+      }
       if (mounted && current) {
         records = result;
         needsConsent = result == null;
@@ -142,6 +229,25 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             title: const Text('Integration ID'),
                             subtitle: SelectableText(record.id),
                           ),
+                          if (record.removal case final removal?) ...[
+                            ListTile(
+                              title: const Text('Service on this device list'),
+                              subtitle: SelectableText(
+                                '${removal.service}\n${removal.fingerprint}',
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => remove(record, removal),
+                              child: const Text('Remove revoked access'),
+                            ),
+                          ],
+                          if (record.removalComplete)
+                            const ListTile(
+                              leading: Icon(Icons.check),
+                              title: Text(
+                                'Access removed from this device list',
+                              ),
+                            ),
                           if (record.pendingApproval != null ||
                               (record.canReview &&
                                   record.expiresAt.isAfter(DateTime.now())))

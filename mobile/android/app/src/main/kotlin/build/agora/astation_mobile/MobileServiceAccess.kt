@@ -4,6 +4,63 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.*
 
+internal data class MobileServiceRemoval(override val genesis: String, override val head: String,
+    val integration: String, val device: String, val fingerprint: String) : MobileMemberReview {
+    override val purpose = SigningPurpose.REMOVE
+    init {
+        require(MobileDeviceEnrollment.hash(genesis) && MobileDeviceEnrollment.hash(head) &&
+            Regex("i-[0-9a-hjkmnp-tv-z]{26}").matches(integration) && MobileDeviceEnrollment.id(device) &&
+            MobileDeviceEnrollment.hash(fingerprint))
+    }
+    fun matchesRecord(row: Map<String, Any>) = row["id"] == integration && row["r9Svc"] == fingerprint &&
+        row["state"] in listOf("revoking", "revoked")
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "remove" &&
+        fields.opt("device_id") == device && fields.opt("prev_hash") == head && fields.opt("genesis_hash") == genesis
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        val signer = requireNotNull(list.member(manager))
+        require(allow && list.genesisHash() == genesis && list.head().hash == head && list.frozen() == null &&
+            signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
+            activeServices(list)[fingerprint]?.singleOrNull()?.deviceId == device)
+        val action = JSONObject().put("action", "remove").put("device_id", device)
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
+    }
+    fun checkpoint() = JSONObject().put("genesis", genesis).put("head", head).put("integration", integration)
+        .put("service", device).put("fingerprint", fingerprint)
+    companion object {
+        private fun activeServices(log: MembershipLog) = log.members().filter { it.kind == "service" && it.status == MemberStatusKind.ACTIVE }
+            .groupBy { serviceKeyFingerprint(it.authKey) }
+        fun reviews(records: List<Map<String, Any>>, log: MembershipLog): Map<String, MobileServiceRemoval> {
+            val revoked = records.filter { it["state"] in listOf("revoking", "revoked") && it["r9Svc"] is String }
+            if (revoked.isEmpty() || log.frozen() != null) return emptyMap()
+            val services = activeServices(log)
+            return buildMap {
+                for (record in revoked) {
+                    val key = record.getValue("r9Svc") as String
+                    val device = services[key]?.singleOrNull()?.deviceId ?: continue
+                    val id = record.getValue("id") as String
+                    put(id, MobileServiceRemoval(log.genesisHash(), log.head().hash, id, device, key))
+                }
+            }
+        }
+        fun completed(records: List<Map<String, Any>>, log: MembershipLog): Set<String> {
+            val revoked = records.filter { it["state"] in listOf("revoking", "revoked") && it["r9Svc"] is String }
+            if (revoked.isEmpty() || log.frozen() != null) return emptySet()
+            val byKey = log.entries().mapNotNull { entry ->
+                val body = JSONObject(signedObjectInfo(entry).bodyJcs)
+                val member = body.optJSONObject("member")
+                if (body.opt("action") == "add" && member?.opt("kind") == "service") member.getString("device_id") else null
+            }.distinct().mapNotNull(log::member).filter { it.kind == "service" }.groupBy { serviceKeyFingerprint(it.authKey) }
+            return revoked.mapNotNull { row ->
+                if (byKey[row["r9Svc"]]?.singleOrNull()?.status == MemberStatusKind.REMOVED) row["id"] as String else null
+            }.toSet()
+        }
+        fun saved(state: JSONObject) = state.optJSONObject("integration_removal")?.let {
+            MobileServiceRemoval(it.getString("genesis"), it.getString("head"), it.getString("integration"), it.getString("service"), it.getString("fingerprint"))
+        }
+    }
+}
+
 internal data class MobileServiceAccess(
     val integration: String, val genesis: String, val head: String, val hosts: List<String>,
     val sessions: List<String>, val projects: List<String>, val markTasks: Boolean

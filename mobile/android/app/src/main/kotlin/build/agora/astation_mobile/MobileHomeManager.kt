@@ -215,32 +215,62 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
         val records = auth.ownedIntegrations(owner, current)
-        val pending = withList(current) { state, log ->
+        return withList(current) { state, log ->
             require(log.genesisHash() == genesis && log.head() == head)
-            val approval = MobileIntegrationApproval.saved(state) ?: return@withList null
-            require(approval.genesis == genesis && approval.owner == owner && approval.station == station && approval.issuer == auth.config.issuer)
-            if (log.head().hash != approval.head) {
-                val signed = MobileDecisionJournal.saved(state, log, identity.deviceId)
-                if (signed != null && signedObjectInfo(signed.entryJson).bodyJcs == approval.exact) {
-                    val included = MobileDecisionJournal.reconcile(state, log, signed)
+            val removals = MobileServiceRemoval.reviews(records, log)
+            val completed = MobileServiceRemoval.completed(records, log)
+            if (MobileServiceRemoval.saved(state) != null) {
+                val signed = requireNotNull(MobileDecisionJournal.saved(state, log, identity.deviceId))
+                if (signed.expected != log.head()) {
+                    MobileDecisionJournal.reconcile(state, log, signed)
                     identity.homeCheckpoint(station, state)
-                    if (!included) return@withList null
-                }
-                val record = records.singleOrNull { it["id"] == approval.choice.integration }
-                val live = log.member(approval.service)
-                if (record == null || record["state"] in listOf("revoked", "expired") || record["stationRemoved"] == true ||
-                    live?.status != MemberStatusKind.ACTIVE || live.memberJson != canonicalJson(approval.member.toString()) ||
-                    (live.expiresAt ?: 0uL) <= now().wallMs) {
-                    state.remove("integration_approval")
-                    identity.homeCheckpoint(station, state)
-                    return@withList null
                 }
             }
-            approval
+            val pending = pendingIntegration(state, log, records)
+            mapOf("records" to records.map { row ->
+                row.toMutableMap().apply {
+                    if (pending != null && pending.choice.integration == row["id"]) put("pendingApproval", pending.id)
+                    if (row["id"] in completed) put("removalComplete", true)
+                    removals[row["id"]]?.let { put("removal", mapOf("service" to it.device, "fingerprint" to it.fingerprint, "head" to it.head)) }
+                }
+            })
         }
-        return mapOf("records" to records.map { row ->
-            if (pending != null && pending.choice.integration == row["id"]) row + ("pendingApproval" to pending.id) else row
-        })
+    }
+
+    private fun pendingIntegration(state: JSONObject, log: MembershipLog, records: List<Map<String, Any>>): MobileIntegrationApproval? {
+        val approval = MobileIntegrationApproval.saved(state) ?: return null
+        require(approval.genesis == log.genesisHash() && approval.owner == owner && approval.station == station && approval.issuer == auth.config.issuer)
+        if (log.head().hash != approval.head) {
+            val signed = MobileDecisionJournal.saved(state, log, identity.deviceId)
+            if (signed != null && signedObjectInfo(signed.entryJson).bodyJcs == approval.exact) {
+                val included = MobileDecisionJournal.reconcile(state, log, signed)
+                identity.homeCheckpoint(station, state)
+                if (!included) return null
+            }
+            val record = records.singleOrNull { it["id"] == approval.choice.integration }
+            val live = log.member(approval.service)
+            if (record == null || record["state"] in listOf("revoked", "expired") || record["stationRemoved"] == true ||
+                live?.status != MemberStatusKind.ACTIVE || live.memberJson != canonicalJson(approval.member.toString()) ||
+                (live.expiresAt ?: 0uL) <= now().wallMs) {
+                state.remove("integration_approval")
+                identity.homeCheckpoint(station, state)
+                return null
+            }
+        }
+        return approval
+    }
+
+    suspend fun removeRevokedIntegration(review: MobileServiceRemoval, current: () -> Boolean, confirm: suspend (String) -> Boolean) {
+        suspend fun record() = auth.ownedIntegrations(owner, current).single(review::matchesRecord)
+        val name = record().getValue("name")
+        decideMembership(review, true, current, validateService = { record() }) {
+            confirm("Remove revoked access for $name on $station?\nService: ${review.device}\nKey: ${review.fingerprint}")
+        }
+        withList(current) { _, log ->
+            val member = requireNotNull(log.member(review.device))
+            require(log.genesisHash() == review.genesis && member.kind == "service" && member.status == MemberStatusKind.REMOVED &&
+                uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == review.fingerprint)
+        }
     }
 
     suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Pair<MobileIntegrationApproval, Map<String, Any>> {
@@ -475,12 +505,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         validateService: (suspend () -> Unit)? = null, reviewParticipants: (suspend (String) -> Boolean)? = null,
         confirm: suspend () -> Boolean) {
         val operation = currentCoroutineContext()
+        if (review is MobileIntegrationApproval || review is MobileServiceRemoval) requireNotNull(validateService)
         val signed = withList(current) { state, log ->
             require(log.genesisHash() == review.genesis)
             val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
             if (saved != null) {
                 val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
-                val same = saved.expected.hash == review.head && (review !is MobileMessagingProject ||
+                val sameRemoval = MobileServiceRemoval.saved(state) == (review as? MobileServiceRemoval)
+                val same = sameRemoval && saved.expected.hash == review.head && (review !is MobileMessagingProject ||
                     state.optString("project_decision_kind") == review.kind) && review.matches(fields, allow)
                 if (saved.expected == log.head()) {
                     if (!same) throw MobileDeviceIdentityFailure("decision_pending")
@@ -495,7 +527,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val exact = review.body(log, identity.deviceId, allow, stamp)
             val required = membershipRequiredVersion(exact)
             suspend fun sign(evidence: MobileHostGrantEvidence?, links: MobileHostVerifierInspection.Links? = null): AppendRequest {
-                if (review is MobileIntegrationApproval) requireNotNull(validateService).invoke()
+                validateService?.invoke()
                 if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
                 val confirmed = now()
                 if (evidence != null) withList(current) { _, latest ->
@@ -503,7 +535,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     evidence.refresh(latest)
                     if (review is MobileMessagingProject && review.kind == "create") requireNotNull(links).requireMessagingEnabled(review.hosts, latest)
                 }
-                if (review is MobileIntegrationApproval) requireNotNull(validateService).invoke()
+                validateService?.invoke()
                 return withList(current) { freshState, latest ->
                     require(!freshState.has("recovery_decision") && latest.head() == log.head())
                     MobileDeviceInvitations.requireFreeSlot(freshState, latest, identity.deviceId, "recovery_decision")
@@ -518,6 +550,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                                 time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
                         }
                         publisher.sign(signer, identity.deviceId, null).also {
+                            if (review is MobileServiceRemoval) freshState.put("integration_removal", review.checkpoint())
                             if (review is MobileMessagingProject) freshState.put("project_decision_kind", review.kind)
                             if (review is MobileIntegrationApproval) {
                                 require(!freshState.has("integration_approval"))
@@ -557,10 +590,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         } ?: return
         operation.ensureActive()
         require(current() && auth.subject == owner)
-        if (review is MobileIntegrationApproval) {
-            requireNotNull(validateService).invoke()
-            require(now().wallMs < review.expiresAt)
-        }
+        validateService?.invoke()
+        if (review is MobileIntegrationApproval) require(now().wallMs < review.expiresAt)
         auth.appendManagerEntry(owner, review.genesis, signed)
         withList(current) { state, log ->
             require(MobileDecisionJournal.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)

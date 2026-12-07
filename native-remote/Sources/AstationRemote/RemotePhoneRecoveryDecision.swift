@@ -59,6 +59,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case recovery(target: String, allow: Bool)
     case setRoles(device: String, roles: [String])
     case removeDevice(String)
+    case removeService(RemoteServiceRemoval)
     case removeHost(String)
     case hostSending(String, RemoteHostSenderReview.Operation)
     case hostKey(RemotePairingHostKey)
@@ -147,6 +148,11 @@ enum RemotePhoneMemberDecision: Equatable {
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
+        case .removeService(let removal):
+            guard try RemoteServiceRemoval.activeServices(in: log)[removal.fingerprint] == [removal.device] else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            return try deviceBody(["action": "remove"], for: removal.device, kind: "service", manager: manager, log: log, signedAt: signedAt)
         case .removeHost(let host):
             guard log.frozen() == nil, signedAt <= now.wallMs, log.host(hostId: host) != nil,
                   let signer = log.member(deviceId: manager), signer.kind == "native", signer.status == .active,
@@ -173,10 +179,10 @@ enum RemotePhoneMemberDecision: Equatable {
         }
     }
 
-    private func deviceBody(_ fields: [String: Any], for device: String, manager: String, log: MembershipLog, signedAt: UInt64) throws -> String {
+    private func deviceBody(_ fields: [String: Any], for device: String, kind: String = "native", manager: String, log: MembershipLog, signedAt: UInt64) throws -> String {
         guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
               signer.roles.contains("manage"), let member = log.member(deviceId: device), member.status == .active,
-              member.kind == "native", device != manager, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+              member.kind == kind, device != manager, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
         var action = fields
         action["device_id"] = device
         let json = String(decoding: try JSONSerialization.data(withJSONObject: action), as: UTF8.self)
@@ -208,6 +214,7 @@ struct RemotePhoneIntegrationGrant: Codable, Equatable {
 private struct RemoteSignedDecision: Codable {
     var kind: RemoteMessagingProjectChange.Kind?
     var service: RemotePhoneIntegrationGrant?
+    var removal: RemoteServiceRemoval?
     let entry: String
 }
 
@@ -225,7 +232,12 @@ private struct RemoteSignedMemberDecision {
               log.genesisHash() == body["genesis_hash"] as? String, log.accountId() == body["account_id"] as? String,
               body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous) else { throw RemoteRecoveryError.invalidCheckpoint }
         request = AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence - 1, hash: previous))
-        if let grant = details?.service {
+        if let removal = details?.removal {
+            guard details?.kind == nil, details?.service == nil, body["action"] as? String == "remove",
+                  body["device_id"] as? String == removal.device, PortalIntegrationRecord.validID(removal.integration),
+                  RemoteRecoveryKit.validHash(removal.fingerprint) else { throw RemoteRecoveryError.invalidCheckpoint }
+            decision = .removeService(removal)
+        } else if let grant = details?.service {
             guard details?.kind == nil, grant.approval.bodyJSON == info.bodyJcs, grant.approval.genesisHash == log.genesisHash(),
                   grant.record.id == grant.approval.integrationID else { throw RemoteRecoveryError.invalidCheckpoint }
             decision = .service(grant)
@@ -255,7 +267,9 @@ struct RemotePhoneDecisionPublisher {
     func pendingService(in log: MembershipLog) throws -> RemotePhoneIntegrationGrant? {
         if let data = try read(), !data.isEmpty {
             let signed = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
-            if case .service(let grant) = signed.decision {
+            if case .removeService = signed.decision, signed.request.expected != log.head() {
+                _ = try reconcile(signed.request, decision: signed.decision, in: log)
+            } else if case .service(let grant) = signed.decision {
                 if signed.request.expected == log.head() { return grant }
                 _ = try reconcile(signed.request, decision: signed.decision, in: log)
             }
@@ -345,7 +359,8 @@ struct RemotePhoneDecisionPublisher {
             log = try await verified()
             let authorize = try await before?.refresh(log)
             try await validatePolicy()
-            if case .service = decision { log = try await verified() }
+            if case .removeService = decision { log = try await verified() }
+            else if case .service = decision { log = try await verified() }
             else if authorize != nil { log = try await verified() }
             try check()
             let publisher = EntryPublisher()
@@ -357,6 +372,8 @@ struct RemotePhoneDecisionPublisher {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(kind: change.kind, entry: append.entryJson)))
             } else if case .service(let grant) = decision {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(service: grant, entry: append.entryJson)))
+            } else if case .removeService(let removal) = decision {
+                try write(PropertyListEncoder().encode(RemoteSignedDecision(removal: removal, entry: append.entryJson)))
             } else { try write(Data(append.entryJson.utf8)) }
         }
         try check()
@@ -378,6 +395,12 @@ struct RemotePhoneDecisionPublisher {
             } else { try writeServiceReceipt(data) }
         }
         var satisfied = committed
+        if !committed, case .removeService(let removal) = decision {
+            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
+            if let member = log.member(deviceId: removal.device), member.kind == "service", member.status == .removed {
+                satisfied = try RemoteServiceKeyFingerprint.compute(member.authKey) == removal.fingerprint
+            }
+        }
         if !committed, case .project = decision {
             try archiveSupersededHostEntry(Data(request.entryJson.utf8))
         }

@@ -425,7 +425,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -769,7 +769,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess")
+        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
         val changeId = if (changingSender) call.argument<Int>("id") else null
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
@@ -800,6 +800,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
                           "reviewIntegrations" -> manager.reviewIntegrations(requireNotNull(call.argument<String>("genesis")), ::current)
+                          "removeRevokedIntegration" -> {
+                              val removal = MobileServiceRemoval(requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                  requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("service")),
+                                  requireNotNull(call.argument<String>("fingerprint")))
+                              manager.removeRevokedIntegration(removal, ::current) { current() && foreground && confirmOwner("Remove revoked access", it) }
+                              null
+                          }
                           "reviewIntegrationAccess" -> manager.reviewIntegrationAccess(MobileServiceAccess(
                               requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("genesis")),
                               requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
@@ -908,6 +915,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
                     call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
                     call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
+                    call.method == "removeRevokedIntegration" -> "Refresh integrations to check the current access on this device list."
                     call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
                     changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."

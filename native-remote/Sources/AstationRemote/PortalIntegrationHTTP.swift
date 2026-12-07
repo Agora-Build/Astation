@@ -64,6 +64,57 @@ public struct PortalIntegrationRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Portal names the revoked key. Only the signed list supplies its service device ID.
+public struct RemoteServiceRemoval: Codable, Equatable, Sendable {
+    public let integration: String
+    public let device: String
+    public let fingerprint: String
+
+    func matches(_ record: PortalIntegrationRecord) -> Bool {
+        record.id == integration && ["revoking", "revoked"].contains(record.state) && record.r9Svc == fingerprint
+    }
+
+    static func activeServices(in log: MembershipLog) throws -> [String: [String]] {
+        guard log.frozen() == nil else { return [:] }
+        var byKey: [String: [String]] = [:]
+        for member in log.members() where member.kind == "service" && member.status == .active {
+            byKey[try RemoteServiceKeyFingerprint.compute(member.authKey), default: []].append(member.deviceId)
+        }
+        return byKey
+    }
+
+    public static func reviews(_ records: [PortalIntegrationRecord], in log: MembershipLog) throws -> [String: Self] {
+        let revoked = records.filter { ["revoking", "revoked"].contains($0.state) && $0.r9Svc != nil }
+        guard !revoked.isEmpty else { return [:] }
+        let services = try activeServices(in: log)
+        var reviews: [String: Self] = [:]
+        for record in revoked {
+            guard let key = record.r9Svc, let ids = services[key], ids.count == 1 else { continue }
+            reviews[record.id] = Self(integration: record.id, device: ids[0], fingerprint: key)
+        }
+        return reviews
+    }
+
+    public static func completed(_ records: [PortalIntegrationRecord], in log: MembershipLog) throws -> Set<String> {
+        let revoked = records.filter { ["revoking", "revoked"].contains($0.state) && $0.r9Svc != nil }
+        guard !revoked.isEmpty, log.frozen() == nil else { return [] }
+        // Removed members are available by ID, but are omitted from members().
+        let services = try log.entries().compactMap { entry -> String? in
+            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
+            guard body?["action"] as? String == "add", let member = body?["member"] as? [String: Any],
+                  member["kind"] as? String == "service" else { return nil }
+            return member["device_id"] as? String
+        }
+        let members = Set(services).compactMap { log.member(deviceId: $0) }.filter { $0.kind == "service" }
+        let byKey = try Dictionary(grouping: members) { try RemoteServiceKeyFingerprint.compute($0.authKey) }
+        return Set(revoked.compactMap { record in
+            guard let key = record.r9Svc, let matches = byKey[key], matches.count == 1,
+                  matches[0].status == .removed else { return nil }
+            return record.id
+        })
+    }
+}
+
 public enum PortalIntegrationRevokeResult: Equatable, Sendable {
     case confirmed(PortalIntegrationRecord)
     case finalRefusal(RemoteControlPortalRefusal)
