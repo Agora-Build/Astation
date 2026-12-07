@@ -99,7 +99,9 @@ choose to create a device list on the phone. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
 Station and opens it with the Recovery Kit before showing the kit to save.
-Interrupted setup resumes with the same key. Account encryption starts off.
+If setup is interrupted at the first device confirmation, **Continue setup**
+reopens the same proposed device list and asks for confirmation again. Once
+signed, a retry submits the saved entry. Account encryption starts off.
 Creating a new list gives it its own hosts. To join an existing list on iOS
 or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed

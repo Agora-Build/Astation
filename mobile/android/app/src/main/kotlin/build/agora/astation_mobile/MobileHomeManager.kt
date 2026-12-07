@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import java.security.SecureRandom
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -46,29 +45,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         check()
         var previous = identity.homeCheckpoint(station)
-        require(previous?.has("restore_kit") != true)
+        require(previous?.has("restore_kit") != true && previous?.has("join_invitation") != true && previous?.optBoolean("joined") != true)
         if (previous?.optBoolean("kit_saved") == true) {
             previous = withList(current) { state, _ -> state }
         }
         val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
         val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
         check()
-        val state: JSONObject
-        if (previous == null) {
-            val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            try {
-                val entry = identity.firstManagerEntry(account, secret, ::now, current, confirm)
-                check()
-                state = JSONObject().put("account", account).put("entry", entry)
-                    .put("secret", MobileDeviceEnrollment.text(secret)).put("committed", false).put("kit_saved", false)
-                identity.homeCheckpoint(station, state)
-            } finally { secret.fill(0) }
-        } else {
-            require(previous.getString("account") == account)
-            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-            check()
-            state = previous
-        }
+        val state = identity.firstManagerGenesis(station, account, ::now, current, confirm)
+        check()
         val entry = state.getString("entry")
         val genesis = requireNotNull(signedObjectInfo(entry).entryHash)
         val log = if (state.has("membership")) MembershipLog.fromStored(account, genesis, state.getString("membership"), now())

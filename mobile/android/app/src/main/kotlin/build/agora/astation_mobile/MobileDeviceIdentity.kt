@@ -19,6 +19,7 @@ import java.nio.channels.FileLock
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -448,35 +449,77 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     /** Construct the single owner-reviewed manager entry here; callers cannot supply arbitrary signing bytes. */
-    suspend fun firstManagerEntry(dataAccount: String, recoverySecret: ByteArray, now: () -> HostClock,
-        current: () -> Boolean, confirm: suspend () -> Boolean): String {
-        val job = currentCoroutineContext()
-        fun check() {
-            job.ensureActive()
-            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
-            synchronized(this) { checkStorage() }
-        }
-        check()
-        require(MobileDeviceEnrollment.id(dataAccount) && recoverySecret.size == 32)
-        val emptyHead = "0".repeat(64)
-        val recoveryKey = RecoveryKitHandle.make(recoverySecret, dataAccount, emptyHead).use { it.recoveryKey() }
+    private fun firstManagerBody(dataAccount: String, signedAt: Long, recoveryKey: ByteArray): String {
         fun key(alg: String, bytes: ByteArray) = JSONObject().put("alg", alg).put("pub", b64(bytes))
         val member = JSONObject().put("device_id", deviceId).put("kind", "native")
             .put("roles", JSONArray(listOf("control", "manage", "view")))
             .put("auth_key", key("p256", authPublicKey)).put("enc_key", key("x25519", encryptionPublicKey))
         val body = JSONObject().put("type", "atem-membership-entry").put("v", 1).put("account_id", dataAccount)
-            .put("seq", 1).put("prev_hash", emptyHead).put("action", "genesis").put("signer", deviceId)
-            .put("signed_at", now().wallMs.toLong()).put("member", member).put("recovery_key", key("ed25519", recoveryKey.raw))
-        val envelope = JSONObject().put("body", body).put("sig", b64(ByteArray(64)))
-        val review = signedObjectInfo(envelope.toString())
-        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-        check()
-        val signature = synchronized(this) { checkStorage(); sign(review.signingInput) }
-        val entry = canonicalJson(envelope.put("sig", b64(signature)).toString())
-        MembershipLog.verify(dataAccount, requireNotNull(review.entryHash), listOf(entry), now()).use { log ->
-            require(log.head().seq == 1uL && log.recoveryKey().raw.contentEquals(recoveryKey.raw))
+            .put("seq", 1).put("prev_hash", "0".repeat(64)).put("action", "genesis").put("signer", deviceId)
+            .put("signed_at", signedAt).put("member", member).put("recovery_key", key("ed25519", recoveryKey))
+        return canonicalJson(body.toString())
+    }
+
+    @Synchronized
+    private fun firstManagerCheckpoint(station: String, dataAccount: String, now: HostClock): JSONObject {
+        require(MobileDeviceEnrollment.id(dataAccount))
+        val savedDraft = homeCheckpoint(station)
+        if (savedDraft != null) {
+            require(savedDraft.getString("account") == dataAccount && !savedDraft.has("restore_kit") &&
+                !savedDraft.has("join_invitation") && !savedDraft.optBoolean("joined"))
+            if (savedDraft.has("entry")) {
+                require(!savedDraft.has("genesis_body"))
+                return savedDraft
+            }
+            require(savedDraft.keys().asSequence().toSet() == setOf("account", "genesis_body", "secret", "committed", "kit_saved") &&
+                !savedDraft.getBoolean("committed") && !savedDraft.getBoolean("kit_saved"))
         }
-        return entry
+        val secret = if (savedDraft == null) ByteArray(32).also { SecureRandom().nextBytes(it) }
+            else decode(savedDraft.getString("secret"), 32)
+        try {
+            val recoveryKey = RecoveryKitHandle.make(secret, dataAccount, "0".repeat(64)).use { it.recoveryKey() }
+            val savedBody = savedDraft?.getString("genesis_body")
+            val signedAt = savedBody?.let { MobileTokenValidator.integer(JSONObject(it), "signed_at") } ?: now.wallMs.toLong()
+            val body = firstManagerBody(dataAccount, signedAt, recoveryKey.raw)
+            if (savedDraft != null) {
+                require(savedBody == body)
+                return savedDraft
+            }
+            val draft = JSONObject().put("account", dataAccount).put("genesis_body", body).put("secret", b64(secret))
+                .put("committed", false).put("kit_saved", false)
+            homeCheckpoint(station, draft)
+            return draft
+        } finally { secret.fill(0) }
+    }
+
+    suspend fun firstManagerGenesis(station: String, dataAccount: String, now: () -> HostClock,
+        current: () -> Boolean, confirm: suspend () -> Boolean): JSONObject {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val state = firstManagerCheckpoint(station, dataAccount, now())
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return synchronized(this) {
+            check()
+            val saved = requireNotNull(homeCheckpoint(station))
+            if (canonicalJson(saved.toString()) != canonicalJson(state.toString()))
+                throw MobileDeviceIdentityFailure("context_changed")
+            if (saved.has("entry")) return@synchronized saved
+            val body = JSONObject(saved.getString("genesis_body"))
+            val envelope = JSONObject().put("body", body).put("sig", b64(ByteArray(64)))
+            val review = signedObjectInfo(envelope.toString())
+            val entry = canonicalJson(envelope.put("sig", b64(sign(review.signingInput, ::check))).toString())
+            MembershipLog.verify(dataAccount, requireNotNull(review.entryHash), listOf(entry), now()).use { log ->
+                require(log.head().seq == 1uL && b64(log.recoveryKey().raw) == body.getJSONObject("recovery_key").getString("pub"))
+            }
+            saved.remove("genesis_body")
+            saved.put("entry", entry)
+            homeCheckpoint(station, saved)
+            saved
+        }
     }
 
     suspend fun enrollmentRequest(invitation: MobileEnrollmentInvitation, station: String, name: String,
