@@ -245,6 +245,20 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
+    fun deviceEnrollmentSigner(invitation: MobileEnrollmentInvitation, request: String, expected: String,
+        list: MembershipLog, now: HostClock): AppKeyProvider {
+        checkStorage()
+        val inv = invitation.value()
+        invitation.validate(issuer, accountId, inv.getString("station"), now.wallMs.toLong())
+        val manager = requireNotNull(list.member(deviceId))
+        val stamp = MobileDeviceEnrollment.number(JSONObject(expected), "signed_at")
+        require(stamp <= now.wallMs.toLong() && inv.getString("manager") == deviceId &&
+            manager.authKey.raw.contentEquals(authPublicKey) && manager.encKey?.raw?.contentEquals(encryptionPublicKey) == true &&
+            MobileDeviceEnrollment.addBody(invitation, request, list, stamp) == expected)
+        return reviewedSigner(expected, SigningPurpose.ENROLL)
+    }
+
+    @Synchronized
     fun initialBackupSigner(body: String, log: MembershipLog, kid: String, kit: RecoveryKitHandle): AppKeyProvider {
         checkStorage()
         val fields = JSONObject(body)

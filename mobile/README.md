@@ -40,10 +40,10 @@ Interrupted setup resumes with the same key. Account encryption starts off.
 Creating a new list gives it its own hosts. On iOS you can also join an existing
 list by scanning a manager's invitation.
 
-On a managing iPhone, open **Account → Add a trusted device**. Choose view
+On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
-safety codes, then approve with Face ID or the device passcode. If the QR
-expires while an approval is pending, the iPhone can check the device list
+safety codes, then confirm with your device credential. If the QR
+expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 

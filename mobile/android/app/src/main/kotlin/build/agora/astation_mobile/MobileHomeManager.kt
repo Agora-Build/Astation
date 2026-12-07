@@ -168,7 +168,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
-        val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>)
+        val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
+        val canInvite: Boolean)
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
@@ -180,7 +181,40 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val policy = if (matches) identity.encryption(state, log).policy() else null
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
             matches, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet(),
-            policy?.mode?.takeIf { policy.signed != null }, MobileRecoveryRequest.pending(log, now()))
+            policy?.mode?.takeIf { policy.signed != null }, MobileRecoveryRequest.pending(log, now()),
+            log.kBackup() != null && (matches || state.optBoolean("recovery_active")))
+    }
+
+    suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return MobileDeviceInvitations(identity, auth.config.issuer, owner, station, auth.enrollmentTransport(owner, current),
+            verified = { withList(current) { _, log -> log.snapshot() } },
+            accountKeys = { list ->
+                check()
+                val state = requireNotNull(identity.homeCheckpoint(station))
+                val backup = requireNotNull(list.kBackup())
+                if (state.has("restore_kit")) {
+                    require(state.optBoolean("recovery_active"))
+                    MobileRecoveryKit.read(state.getString("restore_kit")).use { kit ->
+                        require(kit.accountId() == list.accountId() && kit.genesisHash() == list.genesisHash() &&
+                            kit.recoveryKey().raw.contentEquals(backup.recoveryKey.raw))
+                        val envelope = canonicalJson(auth.accountBackup(owner, list.genesisHash(), backup.blobVersion).second.toString())
+                        check()
+                        val info = uniffi.atem_client_ffi.parseKBackup(envelope)
+                        require(info.backupHash == backup.backupHash && info.blobVersion == backup.blobVersion &&
+                            info.kids == backup.kids && info.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
+                        uniffi.atem_client_ffi.openKBackup(envelope, kit)
+                    }
+                } else {
+                    require(MobileAccountBackup.matchesKey(state, list))
+                    val raw = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+                    listOf(uniffi.atem_client_ffi.AccountKey(backup.kids.single(), raw))
+                }
+            }, append = { genesis, entry -> auth.appendManagerEntry(owner, genesis, entry) }, now = ::now, check = ::check)
     }
 
     private fun ownership(state: JSONObject, log: MembershipLog) = MobileOwnershipView(state, log, station, owner, identity.deviceId)
@@ -274,6 +308,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 require(time.bootId == confirmed.bootId && time.monoMs >= confirmed.monoMs &&
                     time.monoMs - confirmed.monoMs < 30_000uL && !state.has("recovery_decision"))
                 val exact = requireNotNull(body)
+                MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
                 EntryPublisher().use { publisher ->
                     publisher.prepare(log, exact)
                     val signer = identity.recoverySigner(review, allow, stamp, log, exact)
@@ -406,6 +441,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 }
                 if (!resume) { publisher.prepare(log, body); persist() }
                 require(authorized())
+                MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "host_publication")
                 val entry = publisher.outstanding() ?: publisher.sign(identity.hostEntrySigner(review, body), identity.deviceId, null).also { persist() }
                 require(entry.expected == reviewedHead && signedObjectInfo(entry.entryJson).bodyJcs == body && authorized())
                 auth.appendManagerEntry(owner, log.genesisHash(), entry)

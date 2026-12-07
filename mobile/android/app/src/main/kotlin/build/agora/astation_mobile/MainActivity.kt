@@ -52,6 +52,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentJob: Job? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
+    private var deviceInvitationAvailable = false
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
@@ -88,6 +89,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
+        "deviceInvitationAvailable" to deviceInvitationAvailable,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
@@ -114,6 +116,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             hostDirectory = emptyMap()
             recoveryRequests = emptyList()
             hostPairingAvailable = false
+            deviceInvitationAvailable = false
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -162,6 +165,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else if (refreshProfiles) it.refreshProfiles()
                     }
                     hostPairingAvailable = directory.canPair
+                    deviceInvitationAvailable = directory.canInvite
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -174,6 +178,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostDirectory = emptyMap()
                     recoveryRequests = emptyList()
                     hostPairingAvailable = false
+                    deviceInvitationAvailable = false
                     encryptionMode = null
                     notice = directoryUnavailable
                     publish()
@@ -280,6 +285,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
+            "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "decideRecovery" -> decideRecovery(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
@@ -468,6 +474,49 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.error("ownership_review", message, null)
             } finally {
                 managerJob = null
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun inviteDevice(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || !deviceInvitationAvailable || managerJob != null) {
+            result.error("context_changed", "Refresh Account to add a trusted device.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        disconnectAgents()
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity).invitations(::current)
+                        val screen = MobileDeviceInvitationScreen(this@MainActivity,
+                            { title, message, button -> current() && foreground && dialog(title, message, button) },
+                            { title, message -> current() && foreground && confirmOwner(title, message) })
+                        val message = screen.run(manager)
+                        if (current() && message != null) notice = message
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (failure: Exception) {
+                val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
+                    "approval_pending" -> "Finish the pending signed device-list change, then reopen the invitation."
+                    "confirmation_required" -> "Device approval cancelled."
+                    else -> "Check the Station connection and reopen Add a trusted device to resume."
+                }
+                result.error("device_invitation", message, null)
+            } finally {
+                managerJob = null
+                publish()
                 refreshHosts()
             }
         }
