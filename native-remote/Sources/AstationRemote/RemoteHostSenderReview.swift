@@ -68,18 +68,22 @@ public struct RemoteHostSenderReview: Codable, Equatable, Sendable {
         guard PortalIntegrationRecord.validOrigin(stationOrigin), log.accountId() == accountID,
               log.genesisHash() == genesisHash, log.frozen() == nil,
               let manager = log.member(deviceId: managerID), manager.kind == "native",
-              manager.status == .active, manager.roles.contains("manage"),
-              let state = log.hostSenderState(hostId: hostID) else { throw RemoteRecoveryError.requiresReview }
+              manager.status == .active, manager.roles.contains("manage") else { throw RemoteRecoveryError.requiresReview }
+        let time = try signedTime()
+        guard time <= now.wallMs,
+              try log.draftEntry(signer: managerID, signedAt: time,
+                  actionJson: Self.action(hostID: hostID, operation: operation, signedAt: time, log: log)) == bodyJSON else {
+            throw RemoteRecoveryError.requiresReview
+        }
+    }
+
+    static func action(hostID: String, operation: Operation, signedAt: UInt64, log: MembershipLog) throws -> String {
+        guard let state = log.hostSenderState(hostId: hostID) else { throw RemoteRecoveryError.requiresReview }
         switch (operation, state) {
         case (.revoke, .authorized), (.readmit, .revoked): break
         default: throw RemoteRecoveryError.requiresReview
         }
-        let time = try signedTime()
-        guard time <= now.wallMs,
-              try log.draftEntry(signer: managerID, signedAt: time,
-                  actionJson: Self.action(hostID: hostID, operation: operation, signedAt: time)) == bodyJSON else {
-            throw RemoteRecoveryError.requiresReview
-        }
+        return try action(hostID: hostID, operation: operation, signedAt: signedAt)
     }
 
     private func signedTime() throws -> UInt64 {

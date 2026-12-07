@@ -39,6 +39,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var processReviewGeneration = UUID()
   private var processInspection: (id: Int, task: Task<Void, Never>)?
   private var hostInspection: Task<Void, Never>?
+  private var hostSendingAction: (id: Int, task: Task<Void, Never>)?
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -151,6 +152,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "hostSendingManagementAvailable": trustedDevices != nil,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
@@ -171,6 +173,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    hostSendingAction?.task.cancel()
+    hostSendingAction = nil
     processInspection?.task.cancel()
     processInspection = nil
     hostInspection?.cancel()
@@ -388,6 +392,50 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
         }
       }
+    case "cancelHostSendingChange":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, hostSendingAction?.id == id {
+        hostSendingAction?.task.cancel()
+      }
+      reply(nil)
+    case "hostSenders", "changeHostSending":
+      let changing = call.method == "changeHostSending"
+      let actionID = args["id"] as? Int
+      guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
+            !changing || actionID != nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
+      }
+      let generation = homeGeneration
+      let task = accountOperation(reply: reply) { selected in
+        defer { if changing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        let current = {
+          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
+            selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        if !changing {
+          let rows = try await device.hostSenders(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          return rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed,
+                             "genesis": $0.genesis, "head": $0.head] as [String: Any] }
+        }
+        guard let host = args["host"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+              let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
+              !allow || !interrupt else { throw RemoteRecoveryError.requiresReview }
+        let change: RemoteHostSenderReview.Operation = allow ? .readmit : .revoke(interruptRunning: interrupt)
+        try await device.changeHostSending(host, operation: change, genesis: genesis, head: head, current: current,
+          confirmConnections: { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) },
+          confirmChange: {
+            let reason = allow ? "Readmit " + host + " to send messages to agents?" :
+              "Revoke agent messaging from " + host + (interrupt ? " and interrupt running work?" : " and let running work finish?")
+            return await self.confirmManagerAction(reason, current: current)
+          })
+        return nil
+      }
+      if changing, let actionID, let task { hostSendingAction = (actionID, task) }
     case "cancelMemberProcessCheck":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
         processInspection?.task.cancel()

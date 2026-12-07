@@ -4,14 +4,18 @@ import Foundation
 /// The shared reader owns clock, recovery-decision and signature validation.
 /// Callers commit the returned state immediately, before using its effects.
 public enum RemoteMembershipCheckpoint {
-    static func hosts(in log: MembershipLog) throws -> [HostInfo] {
-        var hosts: [String: HostInfo] = [:]
+    /// Revocation can outlive a host's enrollment. Manager screens also need those historical IDs.
+    public static func historicalHostIDs(in log: MembershipLog) throws -> [String] {
+        var ids = Set<String>()
         for entry in log.entries() {
             let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String,
-               let current = log.host(hostId: id) { hosts[id] = current }
+            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String { ids.insert(id) }
         }
-        return hosts.values.sorted { $0.hostId < $1.hostId }
+        return ids.sorted()
+    }
+
+    static func hosts(in log: MembershipLog) throws -> [HostInfo] {
+        try historicalHostIDs(in: log).compactMap { log.host(hostId: $0) }
     }
 
     public static func load(accountID: String, genesisHash: String, entries: [String],

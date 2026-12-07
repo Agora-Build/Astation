@@ -108,6 +108,13 @@ class MemberProcessReview {
 }
 
 typedef MemberProcessReport = ({String slot, String process, bool answered});
+typedef HostSender = ({
+  String host,
+  bool revoked,
+  bool removed,
+  String genesis,
+  String head,
+});
 
 class HostVerifierReport {
   const HostVerifierReport(this.host, this.version, this.actions);
@@ -136,6 +143,15 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+  Future<List<HostSender>> hostSenders(String context, String account);
+  Future<void> changeHostSending(
+    String context,
+    String account,
+    HostSender row,
+    bool interrupt,
+    int id,
+  );
+  Future<void> cancelHostSendingChange(String context, int id);
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
     String account,
@@ -232,6 +248,52 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<List<HostSender>> hostSenders(String context, String account) async {
+    final rows = await _invoke<List>('hostSenders', {
+      'context': context,
+      'account': account,
+    });
+    if (rows == null || rows.length > 8192) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh host sending access.',
+      );
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) => (
+            host: row['host'] as String,
+            revoked: row['revoked'] as bool,
+            removed: row['removed'] as bool,
+            genesis: row['genesis'] as String,
+            head: row['head'] as String,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<void> changeHostSending(
+    String context,
+    String account,
+    HostSender row,
+    bool interrupt,
+    int id,
+  ) => _invoke<void>('changeHostSending', {
+    'context': context,
+    'account': account,
+    'host': row.host,
+    'genesis': row.genesis,
+    'head': row.head,
+    'allow': row.revoked,
+    'interrupt': interrupt,
+    'id': id,
+  });
+  @override
+  Future<void> cancelHostSendingChange(String context, int id) =>
+      _invoke<void>('cancelHostSendingChange', {'context': context, 'id': id});
   const NativeGateway();
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');

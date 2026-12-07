@@ -515,6 +515,7 @@ class WorkspaceSnapshot {
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
+    this.hostSendingManagementAvailable = false,
     this.deviceInvitationAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
@@ -543,6 +544,7 @@ class WorkspaceSnapshot {
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
+  final bool hostSendingManagementAvailable;
   final bool deviceInvitationAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
@@ -570,6 +572,8 @@ class WorkspaceSnapshot {
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
+      hostSendingManagementAvailable:
+          json['hostSendingManagementAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(

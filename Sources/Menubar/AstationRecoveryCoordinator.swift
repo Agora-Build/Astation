@@ -609,11 +609,8 @@ final class AstationRecoveryCoordinator {
         }
     }
 
-    typealias MembershipCheck = (SignRequest, MembershipLog) throws -> Void
-    struct HostMembershipEvidence {
-        let check: MembershipCheck
-        let refresh: (MembershipLog) async throws -> MembershipCheck
-    }
+    typealias MembershipCheck = RemoteHostMembershipEvidence.Check
+    typealias HostMembershipEvidence = RemoteHostMembershipEvidence
     typealias CollectMembershipCheck = (SignRequest, MembershipLog) async throws -> HostMembershipEvidence
 
     func commitHost(approval: AtemPairingMembershipApproval, confirmedAt: UInt64,
@@ -751,10 +748,7 @@ final class AstationRecoveryCoordinator {
         guard await stationOffersHostMessaging(), current() else { throw RemoteRecoveryError.requiresReview }
         try before.check(request, log)
         let after = try await before.refresh(log)
-        _ = try await publishHostMembership(request, log: log, confirmedAt: confirmedAt, authorize: { request, latest in
-            try before.check(request, latest)
-            try after(request, latest)
-        }, current: current)
+        _ = try await publishHostMembership(request, log: log, confirmedAt: confirmedAt, authorize: after, current: current)
     }
 
     private func reconcilePairingKey(_ pending: PendingPairingKey, log: MembershipLog) async throws {
@@ -2028,94 +2022,30 @@ extension AstationRecoveryCoordinator {
         transport: @escaping (String, @escaping @MainActor @Sendable () -> Bool) throws -> any EnrollmentTransport,
         waitForReport: @escaping () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }
     ) async throws -> HostMembershipEvidence {
-        guard let body = request.bodyJson, [.hostEncKey, .project, .hostSender].contains(request.purpose),
-              request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)),
-              let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
-              fields["account_id"] as? String == accountID, fields["genesis_hash"] as? String == log.genesisHash(),
-              fields["signer"] as? String == managerID, fields["prev_hash"] as? String == log.head().hash,
-              fields["seq"] as? UInt64 == log.head().seq + 1 else { throw RemoteVerifierGateError.staleMembership }
+        guard let body = request.bodyJson, log.accountId() == accountID else { throw RemoteVerifierGateError.staleMembership }
         try requireManager(log, createKeys: false)
         let hosts = try hostVerifier(body: body, genesis: log.genesisHash(), checkServiceExpiry: false,
             current: current, channels: channels)
-        try hosts(log)
         let processes = memberProcessVerifier(body: body, station: relayURL, genesis: log.genesisHash(),
             current: current, transport: { try transport($0, $1) }, waitForReport: waitForReport)
         var stationProcesses: [String: [UInt64]] = [:]
         let stationReports = stationVerifier(body: body, station: relayURL, genesis: log.genesisHash(),
             includeSelected: true, current: current, transport: { try transport($0, $1) },
             observed: { stationProcesses[$0] = $1 })
-        var reviewedCustody: [String: Set<String>]?
-        let refresh: (MembershipLog) async throws -> MembershipCheck = { latest in
-            try hosts(latest)
-            // A second read uses the original process challenges and replica generations.
-            let members = try await processes(latest)
-            let stations = try await stationReports(latest)
-            let services = try await self.managedHostMembershipEvidence(request: request, log: latest, portal: portal,
-                current: current, transport: transport, stationProcesses: stationProcesses) {
-                    try hosts(latest)
-                    try stations(latest)
-                }
-            guard reviewedCustody == nil || reviewedCustody == services.custody else { throw RemoteVerifierGateError.staleConnection }
-            reviewedCustody = services.custody
-            let check: MembershipCheck = { exact, verified in
-                guard current(), exact == request else { throw RemoteVerifierGateError.staleMembership }
-                try hosts(verified)
-                try members(verified)
-                try stations(verified)
-                for source in services.evidence { try source.requireEnrollment(log: verified) }
+        return try await HostMembershipEvidence.collect(request: request, manager: managerID, log: log,
+            current: current, hosts: hosts, members: processes, stations: stationReports) { latest, validate in
+            let origins = try self.verifierStationOrigins(latest)
+            let sdkMembers = Set(origins.flatMap { self.saved.processRosters?[$0]?.keys.map { $0 } ?? [] })
+            var rosters: [String: RemoteStationVerifierRoster] = [:]
+            for origin in origins {
+                guard current(), let accepted = self.saved.verifierRosters?[origin], accepted.genesis == latest.genesisHash(),
+                      accepted.roster.origin == origin else { throw RemoteVerifierGateError.invalidRoster }
+                rosters[origin] = accepted.roster
             }
-            try check(request, latest)
-            return check
+            return try await HostMembershipEvidence.serviceCustody(request: request, log: latest, rosters: rosters,
+                processMembers: sdkMembers, generations: stationProcesses, portal: portal, transport: { try transport($0, current) },
+                wall: { self.now().wallMs }, now: self.verifierTime, validate: validate)
         }
-        return HostMembershipEvidence(check: try await refresh(log), refresh: refresh)
-    }
-
-    private func managedHostMembershipEvidence(request: SignRequest, log: MembershipLog, portal: PortalIntegrationHTTP?,
-        current: @escaping @MainActor @Sendable () -> Bool,
-        transport: (String, @escaping @MainActor @Sendable () -> Bool) throws -> any EnrollmentTransport,
-        stationProcesses: [String: [UInt64]], validate: () throws -> Void
-    ) async throws -> (custody: [String: Set<String>], evidence: [RemoteManagedServiceVerifierEvidence]) {
-        // SDK service processes are checked with the native process reports above.
-        // A Station can hold the same key as a reviewed SDK process. Check both.
-        let origins = try verifierStationOrigins(log).sorted()
-        let sdkServices = Set(origins.flatMap { saved.processRosters?[$0]?.keys.map { $0 } ?? [] })
-        let services = log.members().filter { $0.status == .active && $0.kind == "service" }
-            .map(\.deviceId).sorted()
-        var uncovered = Set(services).subtracting(sdkServices)
-        var serviceCustody: [String: Set<String>] = [:]
-        var evidence: [RemoteManagedServiceVerifierEvidence] = []
-        for origin in origins where !services.isEmpty {
-            guard current(), let accepted = saved.verifierRosters?[origin],
-                  accepted.genesis == log.genesisHash() else { throw RemoteVerifierGateError.invalidRoster }
-            let carrier = try transport(origin, current)
-            let custody = portal.flatMap { $0.confirmsBuiltInStation(origin) ? $0 : nil }
-            for start in stride(from: 0, to: services.count, by: 64) {
-                let page = Array(services[start..<min(start + 64, services.count)])
-                let snapshot = try await carrier.managedServiceVerifiers(genesisHash: log.genesisHash(), memberIDs: page, expected: log.head())
-                guard current(), snapshot.memberIDs == page, snapshot.station.roster == accepted.roster,
-                      snapshot.station.accountID == accountID, snapshot.station.genesisHash == log.genesisHash(),
-                      snapshot.station.head == log.head() else { throw RemoteVerifierGateError.staleMembership }
-                let generations = snapshot.station.replicas.compactMap(\.connectionGeneration)
-                guard generations == stationProcesses[origin] else { throw RemoteVerifierGateError.staleConnection }
-                let held = try page.filter { id in
-                    guard let key = snapshot.services[id] else { return false }
-                    guard key == log.member(deviceId: id)?.authKey else { throw RemoteVerifierGateError.staleMembership }
-                    return true
-                }
-                guard !held.isEmpty else { continue }
-                let gate = try RemoteVerifierSigningGate(log: log, station: accepted.roster,
-                    wall: { self.now().wallMs }, now: verifierTime)
-                let source = try RemoteManagedServiceVerifierEvidence(gate: gate, roster: accepted.roster,
-                    log: log, memberIDs: held, hostMembershipRequest: request)
-                let live = try await source.refreshHostMembership(using: carrier, custodyPortal: custody, current: validate)
-                guard generations == live else { throw RemoteVerifierGateError.staleConnection }
-                evidence.append(source)
-                serviceCustody[origin, default: []].formUnion(held)
-                uncovered.subtract(held)
-            }
-        }
-        guard uncovered.isEmpty else { throw RemoteVerifierGateError.unconfirmedVerifiers }
-        return (serviceCustody, evidence)
     }
 
     /// The UI supplies authenticated carriers. Only the coordinator assembles signing authority.
@@ -2672,11 +2602,8 @@ extension AstationRecoveryCoordinator {
                 guard delegatedControlsAvailable, authorizeNewMembership != nil else { throw AstationDelegatedControlError.notVerified }
                 evidence = nil
             }
-            let check: MembershipCheck = { [authorizeNewMembership] exact, latest in
-                try evidence?.check(exact, latest)
-                try authorizeNewMembership?(exact, latest)
-            }
-            try check(request, log)
+            try evidence?.check(request, log)
+            try authorizeNewMembership?(request, log)
             guard current(), !Task.isCancelled, reviewChange(), current(), !Task.isCancelled,
                   await confirmOwner(request), current(), !Task.isCancelled else { throw RemoteRecoveryError.confirmationRequired }
             let stamp = Self.clock().monoMs
@@ -2687,8 +2614,8 @@ extension AstationRecoveryCoordinator {
             guard log.head() == publisher.head else { throw RemoteRecoveryError.requiresReview }
             let refreshed = try await evidence?.refresh(log)
             guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            let authorize: MembershipCheck = { exact, latest in
-                try check(exact, latest)
+            let authorize: MembershipCheck = { [authorizeNewMembership] exact, latest in
+                try authorizeNewMembership?(exact, latest)
                 try refreshed?(exact, latest)
             }
             try authorize(request, log)

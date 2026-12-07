@@ -94,6 +94,21 @@ authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions
 each host reported. Hosts without a current report remain in the list.
 
+On a managing iPhone, open **Account → Station → Host sending access**. Choose
+**Revoke** on a host to cancel queued work from it. You can also request an
+interruption of its running work. **Readmit** allows future messages under
+the host's project grants. The list includes removed hosts with a retained
+sending status. Review the change and confirm with Face ID or your passcode.
+If the connection drops, retry the same choice. The phone checks whether
+Station saved the signed entry before sending it again.
+
+This action requires fresh compatibility reports from the paired hosts,
+reviewed device processes, Station replicas, and any services whose keys a
+Station holds. Each previously reviewed Station needs its own authorized
+connection. A service whose grant has expired can also require proof of
+custody from the Portal. Android signing and physical verification of the
+iPhone flow are pending.
+
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed

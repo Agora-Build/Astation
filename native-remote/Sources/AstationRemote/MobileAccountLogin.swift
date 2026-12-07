@@ -119,8 +119,34 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
+        let portalOrigin = configuration.issuer == "https://auth.dev.agora.build" ? "https://dev.agora.build" : "https://agora.build"
+        let portalConfig = try AccountOIDCConfiguration(issuer: configuration.issuer, clientID: configuration.clientID,
+            resource: portalOrigin, requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        let portal = try PortalIntegrationRecord.validAccountID(owner) ? PortalIntegrationHTTP(
+            configuration: portalConfig, portalOrigin: portalOrigin, ownerAccount: owner) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
+        } : nil
         return try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
-            station: configuration.resource, transport: http, existingOnly: existingOnly)
+            station: configuration.resource, transport: http, existingOnly: existingOnly, stationTransport: { [weak self] origin in
+                guard let self, self.generation == epoch, self.subject == owner else { throw AccountLoginError.changed }
+                let target = try AccountOIDCConfiguration(issuer: self.configuration.issuer, clientID: self.configuration.clientID,
+                    resource: origin, requiredScope: "astation.remote")
+                return try RemoteRecoveryHTTP(relayURL: origin) { [weak self] in
+                    guard let self else { throw AccountLoginError.changed }
+                    return try await self.authorizedResourceToken(target, owner: owner, epoch: epoch)
+                }
+            }, custodyPortal: portal)
+    }
+
+    private func authorizedResourceToken(_ target: AccountOIDCConfiguration, owner: String, epoch: UUID) async throws -> String {
+        guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
+        guard try await provider.current(for: target)?.session.subject == owner else { throw AccountLoginError.signInRequired }
+        let token = try await provider.validToken(for: target)
+        guard generation == epoch, subject == owner,
+              let session = try await provider.current(for: target)?.session, session.subject == owner,
+              session.configuration == target, session.accessToken == token else { throw AccountLoginError.changed }
+        return token
     }
 
     private func enrollmentToken(owner: String, epoch: UUID) async throws -> String {

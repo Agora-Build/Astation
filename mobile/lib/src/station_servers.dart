@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'controller.dart';
 import 'gateway.dart';
+import 'host_sending.dart';
 import 'member_processes.dart';
 import 'models.dart';
 
@@ -218,6 +219,22 @@ class _StationServersTileState extends State<StationServersTile> {
   @override
   Widget build(BuildContext context) => Column(
     children: [
+      if (widget.reviewed.hostSendingManagementAvailable)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Host sending access'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: busy || !current
+              ? null
+              : () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => HostSendingPage(
+                      controller: widget.controller,
+                      reviewed: widget.reviewed,
+                    ),
+                  ),
+                ),
+        ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Review Station servers'),

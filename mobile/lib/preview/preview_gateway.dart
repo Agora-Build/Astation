@@ -5,6 +5,25 @@ import '../src/models.dart';
 
 /// Deliberately imported only by main_preview.dart and tests, never main.dart.
 class PreviewGateway implements AstationGateway {
+  @override
+  Future<List<HostSender>> hostSenders(String context, String account) async =>
+      throw const GatewayFailure(
+        'preview',
+        'Open host sending access on an enrolled manager.',
+      );
+  @override
+  Future<void> changeHostSending(
+    String context,
+    String account,
+    HostSender row,
+    bool interrupt,
+    int id,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open host sending access on an enrolled manager.',
+  );
+  @override
+  Future<void> cancelHostSendingChange(String context, int id) async {}
   PreviewGateway({this.signedIn = false, DateTime? clock})
     : clock = clock ?? DateTime.now();
 

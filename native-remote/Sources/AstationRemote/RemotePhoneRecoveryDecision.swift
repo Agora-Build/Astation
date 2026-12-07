@@ -59,6 +59,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case recovery(target: String, allow: Bool)
     case setRoles(device: String, roles: [String])
     case removeDevice(String)
+    case hostSending(String, RemoteHostSenderReview.Operation)
 
     init(fields: [String: Any]) throws {
         switch fields["action"] as? String {
@@ -79,6 +80,15 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.invalidCheckpoint
             }
             self = .removeDevice(device)
+        case "host_sender_revoke", "host_sender_readmit":
+            guard let host = fields["host_id"] as? String, RemoteRecoveryKit.validID(host) else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            if fields["action"] as? String == "host_sender_revoke" {
+                guard let interrupt = fields["interrupt_running"] as? NSNumber, CFGetTypeID(interrupt) == CFBooleanGetTypeID()
+                else { throw RemoteRecoveryError.invalidCheckpoint }
+                self = .hostSending(host, .revoke(interruptRunning: interrupt.boolValue))
+            } else { self = .hostSending(host, .readmit) }
         default: throw RemoteRecoveryError.invalidCheckpoint
         }
     }
@@ -96,6 +106,13 @@ enum RemotePhoneMemberDecision: Equatable {
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
+        case .hostSending(let host, let operation):
+            guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
+                  signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            let action = try RemoteHostSenderReview.action(hostID: host, operation: operation, signedAt: signedAt, log: log)
+            return try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
         }
     }
 
@@ -141,6 +158,7 @@ struct RemotePhoneDecisionPublisher {
     let now: () -> HostClock
     let read: () throws -> Data?
     let write: (Data) throws -> Void
+    let archiveSupersededHostEntry: (Data) throws -> Void
 
     func hasOutstanding(in log: MembershipLog) throws -> Bool {
         guard let data = try read(), !data.isEmpty else { return false }
@@ -152,6 +170,7 @@ struct RemotePhoneDecisionPublisher {
 
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
+        collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
@@ -164,9 +183,8 @@ struct RemotePhoneDecisionPublisher {
                 guard same, log.head().hash == head else { throw RemotePhoneDecisionError.previousDecisionPending }
                 request = pending
             } else {
-                let committed = try Self.contains(pending, in: log)
-                try write(Data())
-                if committed && same { return }
+                let satisfied = try reconcile(pending, decision: saved.decision, in: log)
+                if satisfied && same { return }
             }
         }
         guard log.head().hash == head else {
@@ -177,15 +195,24 @@ struct RemotePhoneDecisionPublisher {
         else {
             let stamp = now().wallMs
             let body = try decision.body(in: log, manager: deviceID, signedAt: stamp, now: now())
+            let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: deviceID)
+            let before: RemoteHostMembershipEvidence?
+            if try membershipRequiredVersion(bodyJson: body) != nil {
+                guard let collect else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                before = try await collect(request, log)
+                try before?.check(request, log)
+            } else { before = nil }
+            try check()
             guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
             let confirmed = now()
             log = try await verified()
-            let time = now()
-            guard time.bootId == confirmed.bootId, time.monoMs >= confirmed.monoMs,
-                  time.monoMs - confirmed.monoMs < 30_000 else { throw RemoteRecoveryError.confirmationRequired }
+            let authorize = try await before?.refresh(log)
+            if authorize != nil { log = try await verified() }
+            try check()
             let publisher = EntryPublisher()
             try publisher.prepare(log: log, bodyJson: body)
-            let signer = try identity.signMemberDecision(decision, signedAt: stamp, now: time, log: log, expected: body)
+            let signer = try identity.signMemberDecision(decision, signedAt: stamp, confirmed: confirmed, now: now,
+                log: log, expected: body, authorize: authorize, check: check)
             append = try publisher.sign(provider: signer, keyId: deviceID, cosignKit: nil)
             try write(Data(append.entryJson.utf8))
         }
@@ -193,9 +220,21 @@ struct RemotePhoneDecisionPublisher {
         _ = try await appendEntry(log.genesisHash(), append)
         log = try await verified()
         guard log.head().seq > append.expected.seq else { throw RemoteRecoveryError.notCommitted }
-        let committed = try Self.contains(append, in: log)
+        guard try reconcile(append, decision: decision, in: log) else { throw RemoteRecoveryError.requiresReview }
+    }
+
+    private func reconcile(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog) throws -> Bool {
+        let committed = try Self.contains(request, in: log)
+        var satisfied = committed
+        if !committed, case .hostSending(let host, let operation) = decision {
+            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
+            switch (operation, log.hostSenderState(hostId: host)) {
+            case (.revoke(interruptRunning: false), .revoked), (.readmit, .authorized): satisfied = true
+            default: break
+            }
+        }
         try write(Data())
-        guard committed else { throw RemoteRecoveryError.requiresReview }
+        return satisfied
     }
 
     private static func contains(_ request: AppendRequest, in log: MembershipLog) throws -> Bool {

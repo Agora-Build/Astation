@@ -196,17 +196,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     static func senderRows(log: MembershipLog) throws -> [Row] {
-        var ids = Set<String>()
-        for entry in log.entries() {
-            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String { ids.insert(id) }
-        }
+        let ids = try RemoteMembershipCheckpoint.historicalHostIDs(in: log)
         let candidatePeers = Set(log.projects().flatMap(\.members)).filter { id in
             guard case .authorized = log.hostSenderState(hostId: id) else { return false }
             return log.hostEncKey(hostId: id) != nil
         }
         let required = Set(AstationRecoveryCoordinator.HostMessagingChange.projectOperations)
-        return try ids.sorted().compactMap { id in
+        return try ids.compactMap { id in
             guard let state = log.hostSenderState(hostId: id) else { return nil }
             let revoked: Bool
             switch state { case .authorized: revoked = false; case .revoked: revoked = true }
