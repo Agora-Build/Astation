@@ -73,6 +73,23 @@ internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileDe
     }
 }
 
+internal data class MobileHostRemoval(override val genesis: String, override val head: String,
+    override val device: String, val trust: Long) : MobileDeviceReview {
+    override val purpose = SigningPurpose.HOST
+
+    override fun matches(fields: JSONObject, allow: Boolean) =
+        allow && fields.opt("action") == "remove_host" && fields.opt("host_id") == device
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        val signer = requireNotNull(list.member(manager))
+        require(allow && list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
+            list.host(device)?.hostTrustGen?.toLong() == trust && signer.kind == "native" &&
+            signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles)
+        val action = JSONObject().put("action", "remove_host").put("host_id", device)
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
+    }
+}
+
 internal data class MobileRecoveryRequest(override val genesis: String, override val head: String, val target: String,
     override val device: String, val roles: List<String>) : MobileDeviceReview {
     override val purpose = SigningPurpose.RECOVERY
@@ -190,6 +207,7 @@ internal object MobileDecisionJournal {
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
+            "remove_host" -> require(MobileDeviceEnrollment.id(body.getString("host_id")))
             "host_sender_readmit", "host_sender_revoke" -> require(MobileDeviceEnrollment.id(body.getString("host_id")) &&
                 (body.getString("action") != "host_sender_revoke" || body.get("interrupt_running") is Boolean))
             "set_roles" -> {

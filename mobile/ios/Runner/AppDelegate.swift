@@ -97,6 +97,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var canInvite = false
     var localDeviceID = ""
     var deviceListGenesis: String?
+    var deviceListHead: String?
     var trustedDevices: [[String: Any]]?
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
@@ -125,6 +126,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
           deviceListGenesis = membership.genesisHash()
+          deviceListHead = membership.head().hash
           if let agents, agents.owner == owner {
             if agents.matches(membership) {
               live = agents
@@ -161,6 +163,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         recoveries = []
         localDeviceID = ""
         deviceListGenesis = nil
+        deviceListHead = nil
         trustedDevices = nil
         status = error.localizedDescription
       }
@@ -172,6 +175,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
+     "deviceListHead": deviceListHead as Any? ?? NSNull(),
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "hostSendingManagementAvailable": trustedDevices != nil,
@@ -640,8 +644,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
         }
       }
-    case "decideRecovery", "changeManagerAccess", "removeTrustedDevice":
-      let removing = call.method == "removeTrustedDevice"
+    case "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost":
+      let removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, let head = args["head"] as? String,
@@ -658,7 +662,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        if removing {
+        if call.method == "removeHost" {
+          guard let id = args["host"] as? String, let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
+            throw RemoteRecoveryError.requiresReview
+          }
+          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current) {
+            await self.confirmManagerAction("Remove " + id + " from this device list and all its messaging projects?", current: current)
+          }
+        } else if removing {
           guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) == true else { throw RemoteRecoveryError.requiresReview }

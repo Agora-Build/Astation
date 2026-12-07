@@ -569,6 +569,7 @@ class WorkspaceSnapshot {
     this.deviceName = 'This device',
     this.deviceId = '',
     this.deviceListGenesis,
+    this.deviceListHead,
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
@@ -599,6 +600,7 @@ class WorkspaceSnapshot {
   final String deviceName;
   final String deviceId;
   final String? deviceListGenesis;
+  final String? deviceListHead;
   final bool loginAvailable;
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
@@ -654,6 +656,7 @@ class WorkspaceSnapshot {
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,
+      deviceListHead: json['deviceListHead'] as String?,
       loginAvailable: _bool(json, 'loginAvailable'),
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
@@ -706,6 +709,9 @@ class WorkspaceSnapshot {
     }
     if ((result.deviceListGenesis != null &&
             !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListGenesis!)) ||
+        (result.deviceListHead != null &&
+            (result.deviceListGenesis == null ||
+                !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListHead!))) ||
         (!result.enrolled && result.recoveryRequests.isNotEmpty) ||
         result.recoveryRequests.map((row) => row.target).toSet().length !=
             result.recoveryRequests.length ||

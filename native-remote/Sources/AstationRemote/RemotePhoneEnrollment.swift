@@ -1070,6 +1070,14 @@ public final class RemotePhoneEnrollment {
             current: current) { _ in await confirm() }
     }
 
+    public func removeHost(genesis: String, head: String, host: String, generation: UInt64,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        try await publishDecision(.removeHost(host), genesis: genesis, head: head, current: current) { log in
+            guard log.host(hostId: host)?.hostTrustGen == generation else { throw RemoteRecoveryError.requiresReview }
+            return await confirm()
+        }
+    }
+
     private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
         current: () -> Bool, collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {

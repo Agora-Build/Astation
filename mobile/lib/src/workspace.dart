@@ -1327,6 +1327,30 @@ class AccountHome extends StatelessWidget {
               ],
             ],
           ),
+        if (state.enrolled &&
+            state.managesDeviceList &&
+            state.deviceListHead != null &&
+            state.hosts.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            leading: const Icon(Icons.dns_outlined),
+            title: const Text('Paired hosts'),
+            children: [
+              for (final host in state.hosts)
+                ListTile(
+                  title: Text(host.displayName),
+                  trailing: TextButton(
+                    onPressed:
+                        controller.busy ||
+                            !controller.foreground ||
+                            host.trustGeneration == null
+                        ? null
+                        : () => controller.removeHost(state, host),
+                    child: const Text('Remove'),
+                  ),
+                ),
+            ],
+          ),
         _setting(
           'Agora.Build account',
           Icons.open_in_new,

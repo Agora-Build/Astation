@@ -59,6 +59,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case recovery(target: String, allow: Bool)
     case setRoles(device: String, roles: [String])
     case removeDevice(String)
+    case removeHost(String)
     case hostSending(String, RemoteHostSenderReview.Operation)
     case hostKey(RemotePairingHostKey)
     case project(RemoteMessagingProjectChange)
@@ -90,6 +91,11 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.invalidCheckpoint
             }
             self = .removeDevice(device)
+        case "remove_host":
+            guard let host = fields["host_id"] as? String, RemoteRecoveryKit.validID(host) else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            self = .removeHost(host)
         case "host_enc_key":
             guard fields["retire_previous"] == nil else { throw RemoteRecoveryError.invalidCheckpoint }
             self = try .hostKey(RemotePairingHostKey(fields: fields.filter { ["host_id", "host_trust_gen", "enc_key", "enc_sig"].contains($0.key) }))
@@ -128,6 +134,14 @@ enum RemotePhoneMemberDecision: Equatable {
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
+        case .removeHost(let host):
+            guard log.frozen() == nil, signedAt <= now.wallMs, log.host(hostId: host) != nil,
+                  let signer = log.member(deviceId: manager), signer.kind == "native", signer.status == .active,
+                  signer.roles.contains("manage") else { throw RemoteRecoveryError.requiresReview }
+            let action = String(decoding: try JSONSerialization.data(withJSONObject: ["action": "remove_host", "host_id": host]), as: UTF8.self)
+            let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
+            guard try membershipRequiredVersion(bodyJson: body) == nil else { throw RemoteVerifierGateError.unsupportedEntry }
+            return body
         case .hostKey(let key):
             guard log.frozen() == nil, signedAt <= now.wallMs, let signer = log.member(deviceId: manager),
                   signer.kind == "native", signer.status == .active, signer.roles.contains("manage") else {

@@ -50,6 +50,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
     private var deviceListGenesis: String? = null
+    private var deviceListHead: String? = null
     private var agentWorkspace: MobileAgentWorkspace? = null
     private var lastChat: MobileLastChat? = null
     private var lastChatChange = 0L
@@ -101,6 +102,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
+        "deviceListHead" to deviceListHead,
         "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
@@ -139,6 +141,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeHosts = emptySet()
             hostDirectory = emptyMap()
             deviceListGenesis = null
+            deviceListHead = null
             recoveryRequests = emptyList()
             trustedDevices = emptyList()
             localDeviceID = ""
@@ -207,6 +210,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (chatChange == lastChatChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
                         lastChat = directory.lastChat
                     deviceListGenesis = directory.genesis
+                    deviceListHead = directory.head
                     localDeviceID = directory.localDevice
                     trustedDevices = directory.trustedDevices
                     recoveryRequests = directory.recoveryRequests
@@ -230,6 +234,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     lastChat = null
                     hostDirectory = emptyMap()
                     deviceListGenesis = null
+                    deviceListHead = null
                     recoveryRequests = emptyList()
                     trustedDevices = emptyList()
                     localDeviceID = ""
@@ -361,7 +366,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
             }
-            "decideRecovery", "changeManagerAccess", "removeTrustedDevice" -> decideMembership(call, result)
+            "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
@@ -855,6 +860,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun membershipQuestion(row: MobileDeviceReview, allow: Boolean) = when (row) {
         is MobileHostKeyReview -> "Confirm messaging key ${uniffi.atem_client_ffi.encKid(row.key.publicKey)} for ${row.device}?"
         is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
+        is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
             else "Decline recovery for ${row.device}?"
         is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?"
@@ -868,9 +874,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
-        val removing = call.method == "removeTrustedDevice"
+        val removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
         val allow = if (removing) true else call.argument<Boolean>("allow")
-        val row: MobileDeviceReview? = if (call.method == "decideRecovery") {
+        val row: MobileDeviceReview? = if (call.method == "removeHost") {
+            val host = call.argument<String>("host")
+            val head = deviceListHead
+            val genesis = deviceListGenesis
+            val trust = hostDirectory[host]
+            val supplied = call.argument<Any>("trustGeneration")
+            if (managesList && host != null && trust != null && (supplied == trust || (supplied as? Int)?.toLong() == trust) &&
+                head != null && head == call.argument<String>("head") && genesis != null && genesis == call.argument<String>("genesis"))
+                MobileHostRemoval(genesis, head, host, trust) else null
+        } else if (call.method == "decideRecovery") {
             recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
                 it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
         } else {
@@ -898,6 +913,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }
                     if (row is MobileTrustedDevice || row is MobileDeviceRemoval) trustedDevices = trustedDevices.filterNot { it.device == row.device }
+                    if (row is MobileHostRemoval) {
+                        if (agentWorkspace?.host == row.device) disconnectAgents()
+                        hostDirectory = hostDirectory - row.device
+                        homeHosts = homeHosts - row.device
+                        deviceListHead = null
+                    }
                 }
                 result.success(null)
             } catch (failure: Exception) {

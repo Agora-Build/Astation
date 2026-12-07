@@ -276,6 +276,45 @@ class WorkspaceController extends ChangeNotifier {
     (context, account) => gateway.removeTrustedDevice(context, account, device),
   );
 
+  Future<void> removeHost(
+    WorkspaceSnapshot reviewed,
+    HostSummary machine,
+  ) async {
+    final state = snapshot;
+    final account = reviewed.account?.id;
+    final genesis = reviewed.deviceListGenesis;
+    final head = reviewed.deviceListHead;
+    final trust = machine.trustGeneration;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        account == null ||
+        state.account?.id != account ||
+        state.context != reviewed.context ||
+        state.deviceId != reviewed.deviceId ||
+        genesis == null ||
+        state.deviceListGenesis != genesis ||
+        head == null ||
+        state.deviceListHead != head ||
+        trust == null ||
+        host(machine.id)?.trustGeneration != trust) {
+      return;
+    }
+    await _perform(() async {
+      await gateway.removeHost(
+        state.context,
+        account,
+        genesis,
+        head,
+        machine.id,
+        trust,
+      );
+      _accept(await gateway.readState());
+    });
+  }
+
   Future<void> _changeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
