@@ -45,7 +45,7 @@ internal data class MobileHostMessagingKey(val host: String, val generation: ULo
     }
 }
 
-internal class MobileHostKeyReview(override val genesis: String, override val head: String, val key: MobileHostMessagingKey) : MobileMemberReview {
+internal class MobileHostKeyReview(override val genesis: String, override val head: String, val key: MobileHostMessagingKey) : MobileDeviceReview {
     override val device = key.host
     override val purpose = SigningPurpose.HOST_ENC_KEY
     override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.opt("action") == "host_enc_key" &&

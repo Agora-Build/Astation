@@ -40,7 +40,7 @@ internal object MobileHostVerifierInspection {
             finally { reply = null; closed = null }
         }
 
-        suspend fun messagingKey(): MobileHostMessagingKey {
+        suspend fun requireMessagingEnabled() {
             fun now() = SystemClock.elapsedRealtime().toULong()
             if (!welcome.info.features.containsAll(listOf("host.senders", "host.senders.status")))
                 throw MobileDeviceIdentityFailure("messaging_unavailable")
@@ -48,10 +48,14 @@ internal object MobileHostVerifierInspection {
                 (event as? ClientEvent.HostSendersStatus)?.takeIf { it.re == id }?.let { it.state == "enabled" }
             }
             if (!enabled) throw MobileDeviceIdentityFailure("messaging_unavailable")
+        }
+
+        suspend fun messagingKey(): MobileHostMessagingKey {
+            requireMessagingEnabled()
             return query(send = {
                 val id = UUID.randomUUID().toString()
                 val data = JSONObject().put("v", 1).put("op","host_enc_key_get").put("id", id)
-                relay.frame(client.sendJson(JSONObject().put("type","session").put("data", data).toString(), now()))
+                relay.frame(client.sendJson(JSONObject().put("type","session").put("data", data).toString(), SystemClock.elapsedRealtime().toULong()))
                 id
             }) { id, event ->
                 if (event is ClientEvent.Family && event.family == "session" && event.op == "host_enc_key")
@@ -64,6 +68,13 @@ internal object MobileHostVerifierInspection {
         private val current: () -> Boolean) {
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
+        }
+        suspend fun requireMessagingEnabled(hosts: List<String>, log: MembershipLog) {
+            for (id in hosts) {
+                require(inventory(id, log) != null)
+                requireNotNull(live[id]).requireMessagingEnabled()
+                require(inventory(id, log) != null)
+            }
         }
         suspend fun messagingKey(host: String, log: MembershipLog): MobileHostMessagingKey {
             require(inventory(host, log) != null)

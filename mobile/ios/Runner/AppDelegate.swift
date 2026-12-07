@@ -397,8 +397,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         hostSendingAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "changeHostSending", "confirmHostMessagingKey":
-      let changing = call.method != "hostSenders"
+    case "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
+      let changing = call.method != "hostSenders" && call.method != "messagingProjects"
       let actionID = args["id"] as? Int
       guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
             !changing || actionID != nil, let login = accountLogin, let owner = login.subject,
@@ -416,16 +416,37 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        if call.method == "messagingProjects" {
+          let snapshot = try await device.messagingProjects(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          let pending = snapshot.pending.map { row in
+            ["kind": row.change.kind.rawValue, "name": row.change.name, "hosts": row.change.hosts,
+             "ops": row.change.operations, "head": row.head] as [String: Any]
+          }
+          return ["genesis": snapshot.genesis, "head": snapshot.head, "station": snapshot.station, "hosts": snapshot.hosts,
+                  "projects": snapshot.projects.map { ["name": $0.name, "hosts": $0.members, "ops": $0.ops] as [String: Any] },
+                  "pending": pending as Any? ?? NSNull()] as [String: Any]
+        }
         if !changing {
           let rows = try await device.hostSenders(current: current)
           guard current() else { throw AccountLoginError.changed }
           return rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed,
                              "keyId": $0.keyID as Any? ?? NSNull(), "genesis": $0.genesis, "head": $0.head] as [String: Any] }
         }
-        guard let host = args["host"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
+        guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
           throw RemoteRecoveryError.requiresReview
         }
         let confirmConnections = { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) }
+        if call.method == "changeMessagingProject" {
+          guard let kind = (args["kind"] as? String).flatMap(RemoteMessagingProjectChange.Kind.init(rawValue:)),
+                let name = args["name"] as? String, let hosts = args["hosts"] as? [String], let ops = args["ops"] as? [String]
+          else { throw RemoteRecoveryError.requiresReview }
+          let change = try RemoteMessagingProjectChange(kind: kind, name: name, hosts: hosts, operations: ops)
+          try await device.changeMessagingProject(change, genesis: genesis, head: head, current: current,
+            confirmConnections: confirmConnections, confirmChange: { await self.confirmManagerAction($0, current: current) })
+          return nil
+        }
+        guard let host = args["host"] as? String else { throw RemoteRecoveryError.requiresReview }
         if call.method == "confirmHostMessagingKey" {
           try await device.confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
             confirmConnections: confirmConnections, confirmKey: { kid in

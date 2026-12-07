@@ -117,6 +117,30 @@ typedef HostSender = ({
   String head,
 });
 
+enum ProjectChangeKind { create, restrict, remove }
+
+typedef MessagingProject = ({
+  String name,
+  List<String> hosts,
+  List<String> ops,
+});
+typedef ProjectChange = ({
+  ProjectChangeKind kind,
+  MessagingProject project,
+  String head,
+});
+typedef MessagingProjects = ({
+  String genesis,
+  String head,
+  String station,
+  List<String> hosts,
+  List<MessagingProject> projects,
+  ProjectChange? pending,
+});
+
+int _hostSendingOperation = 0;
+int nextHostSendingOperation() => ++_hostSendingOperation;
+
 class HostVerifierReport {
   const HostVerifierReport(this.host, this.version, this.actions);
   final String host;
@@ -145,6 +169,14 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<List<HostSender>> hostSenders(String context, String account);
+  Future<MessagingProjects> messagingProjects(String context, String account);
+  Future<void> changeMessagingProject(
+    String context,
+    String account,
+    String genesis,
+    ProjectChange change,
+    int id,
+  );
   Future<void> confirmHostMessagingKey(
     String context,
     String account,
@@ -255,6 +287,62 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<MessagingProjects> messagingProjects(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('messagingProjects', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh messaging projects.',
+      );
+    }
+    MessagingProject project(Map row) => (
+      name: row['name'] as String,
+      hosts: (row['hosts'] as List).cast<String>(),
+      ops: (row['ops'] as List).cast<String>(),
+    );
+    final pending = data['pending'] as Map?;
+    return (
+      genesis: data['genesis'] as String,
+      head: data['head'] as String,
+      station: data['station'] as String,
+      hosts: (data['hosts'] as List).cast<String>(),
+      projects: (data['projects'] as List).cast<Map>().map(project).toList(),
+      pending: pending == null
+          ? null
+          : (
+              kind: ProjectChangeKind.values.byName(pending['kind'] as String),
+              project: project(pending),
+              head: pending['head'] as String,
+            ),
+    );
+  }
+
+  @override
+  Future<void> changeMessagingProject(
+    String context,
+    String account,
+    String genesis,
+    ProjectChange change,
+    int id,
+  ) => _invoke<void>('changeMessagingProject', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+    'head': change.head,
+    'id': id,
+    'kind': change.kind.name,
+    'name': change.project.name,
+    'hosts': change.project.hosts,
+    'ops': change.project.ops,
+  });
+
   @override
   Future<List<HostSender>> hostSenders(String context, String account) async {
     final rows = await _invoke<List>('hostSenders', {

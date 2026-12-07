@@ -214,6 +214,32 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    suspend fun messagingProjects(current: () -> Boolean) = withList(current) { state, log ->
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let { signed ->
+            state.optString("project_decision_kind").takeIf { it.isNotEmpty() }?.let { kind ->
+                MobileMessagingProject.fromSigned(log.genesisHash(), signed.expected.hash, kind,
+                    JSONObject(signedObjectInfo(signed.entryJson).bodyJcs)).presentation()
+            }
+        }
+        mapOf("station" to station, "genesis" to log.genesisHash(), "head" to log.head().hash, "pending" to pending,
+            "hosts" to hosts(log).keys.filter { MobileMessagingProject.eligible(it, log) }.sorted(),
+            "projects" to log.projects().sortedBy { it.name }.map { mapOf("name" to it.name, "hosts" to it.members, "ops" to it.ops) })
+    }
+
+    suspend fun changeProject(review: MobileMessagingProject, current: () -> Boolean, confirmConnections: suspend () -> Boolean,
+        confirm: suspend (String) -> Boolean) {
+        decideMembership(review, true, current, confirmConnections) {
+            val question = withList(current) { _, log ->
+                require(log.genesisHash() == review.genesis && log.head().hash == review.head)
+                val old = if (review.kind == "remove") log.projects().single { it.name == review.name } else null
+                val members = (old?.members ?: review.hosts).joinToString(", ")
+                val permissions = (old?.ops ?: review.ops).joinToString(", ")
+                "${review.kind.replaceFirstChar { it.uppercase() }} ${review.name} on $station? Hosts: $members. Permissions: $permissions."
+            }
+            confirm(question)
+        }
+    }
+
     suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
         val hosts = hosts(log)
         val manages = isActiveManager(log)
@@ -349,7 +375,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
             if (saved != null) {
                 val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
-                val same = saved.expected.hash == review.head && review.matches(fields, allow)
+                val same = saved.expected.hash == review.head && (review !is MobileMessagingProject ||
+                    state.optString("project_decision_kind") == review.kind) && review.matches(fields, allow)
                 if (saved.expected == log.head()) {
                     if (!same) throw MobileDeviceIdentityFailure("decision_pending")
                     return@withList saved
@@ -362,12 +389,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val stamp = now().wallMs
             val exact = review.body(log, identity.deviceId, allow, stamp)
             val required = membershipRequiredVersion(exact)
-            suspend fun sign(evidence: MobileHostGrantEvidence?): AppendRequest {
+            suspend fun sign(evidence: MobileHostGrantEvidence?, links: MobileHostVerifierInspection.Links? = null): AppendRequest {
                 if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
                 val confirmed = now()
                 if (evidence != null) withList(current) { _, latest ->
                     if (review is MobileHostKeyReview) require(requireNotNull(reviewedLinks).messagingKey(review.device, latest) == review.key)
                     evidence.refresh(latest)
+                    if (review is MobileMessagingProject && review.kind == "create") requireNotNull(links).requireMessagingEnabled(review.hosts, latest)
                 }
                 return withList(current) { freshState, latest ->
                     require(!freshState.has("recovery_decision") && latest.head() == log.head())
@@ -382,13 +410,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                                 time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
                         }
                         publisher.sign(signer, identity.deviceId, null).also {
+                            if (review is MobileMessagingProject) freshState.put("project_decision_kind", review.kind)
                             identity.homeCheckpoint(station, freshState.put("recovery_decision", it.entryJson))
                         }
                     }
                 }
             }
             if (required == null) {
-                require(review !is MobileHostSenderReview && review !is MobileHostKeyReview)
+                require(review !is MobileHostSenderReview && review !is MobileHostKeyReview && review !is MobileMessagingProject)
                 sign(null)
             } else {
                 auth.requireHostMessagingEnrollment(owner, current)
@@ -397,7 +426,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                         { current() && auth.subject == owner }, enrollment = { auth.requireHostMessagingEnrollment(owner, current) },
                         post = { path, payload -> auth.verifierRequest(owner, log.genesisHash(), path, payload, current) })
                     evidence.refresh(log)
-                    return sign(evidence)
+                    if (review is MobileMessagingProject && review.kind == "create") links.requireMessagingEnabled(review.hosts, log)
+                    return sign(evidence, links)
                 }
                 if (reviewedLinks != null) withEvidence(reviewedLinks)
                 else withHostVerifierLinks(log, current, requireNotNull(confirmConnections), ::withEvidence)

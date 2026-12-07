@@ -6,6 +6,25 @@ import '../src/models.dart';
 /// Deliberately imported only by main_preview.dart and tests, never main.dart.
 class PreviewGateway implements AstationGateway {
   @override
+  Future<MessagingProjects> messagingProjects(
+    String context,
+    String account,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open messaging projects on an enrolled manager.',
+  );
+  @override
+  Future<void> changeMessagingProject(
+    String context,
+    String account,
+    String genesis,
+    ProjectChange change,
+    int id,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open messaging projects on an enrolled manager.',
+  );
+  @override
   Future<List<HostSender>> hostSenders(String context, String account) async =>
       throw const GatewayFailure(
         'preview',

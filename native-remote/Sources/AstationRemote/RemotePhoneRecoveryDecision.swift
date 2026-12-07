@@ -61,9 +61,18 @@ enum RemotePhoneMemberDecision: Equatable {
     case removeDevice(String)
     case hostSending(String, RemoteHostSenderReview.Operation)
     case hostKey(RemotePairingHostKey)
+    case project(RemoteMessagingProjectChange)
 
-    init(fields: [String: Any]) throws {
+    init(fields: [String: Any], projectKind: RemoteMessagingProjectChange.Kind? = nil) throws {
         switch fields["action"] as? String {
+        case "project_set":
+            guard let projectKind, projectKind != .remove, let project = fields["project"] as? [String: Any],
+                  let name = project["name"] as? String, let hosts = project["hosts"] as? [String],
+                  let operations = project["ops"] as? [String] else { throw RemoteRecoveryError.invalidCheckpoint }
+            self = try .project(.init(kind: projectKind, name: name, hosts: hosts, operations: operations))
+        case "project_remove":
+            guard projectKind == .remove, let name = fields["name"] as? String else { throw RemoteRecoveryError.invalidCheckpoint }
+            self = try .project(.init(kind: .remove, name: name, hosts: [], operations: []))
         case "recovery_approve", "recovery_veto":
             guard let target = fields["target"] as? String, RemoteRecoveryKit.validHash(target) else {
                 throw RemoteRecoveryError.invalidCheckpoint
@@ -99,6 +108,15 @@ enum RemotePhoneMemberDecision: Equatable {
 
     func body(in log: MembershipLog, manager: String, signedAt: UInt64, now: HostClock) throws -> String {
         switch self {
+        case .project(let change):
+            guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
+                  signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else { throw RemoteRecoveryError.requiresReview }
+            let action = try change.action(in: log, signedAt: signedAt)
+            guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
+            let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
+            guard try membershipRequiredVersion(bodyJson: body)?.action == (change.kind == .remove ? "project_remove" : "project_set")
+            else { throw RemoteVerifierGateError.unsupportedEntry }
+            return body
         case .recovery(let target, let allow):
             guard let row = try RemotePhoneRecoveryRequest.pending(in: log, now: now).first(where: { $0.target == target }) else {
                 throw RemoteRecoveryError.requiresReview
@@ -141,12 +159,19 @@ enum RemotePhoneMemberDecision: Equatable {
     }
 }
 
+// Create and restrict sign the same wire action. Keep the reviewed intent alongside the original bytes.
+private struct RemoteSignedProjectDecision: Codable {
+    let kind: RemoteMessagingProjectChange.Kind
+    let entry: String
+}
+
 private struct RemoteSignedMemberDecision {
     let request: AppendRequest
     let decision: RemotePhoneMemberDecision
 
     init(_ data: Data, in log: MembershipLog, managerID: String) throws {
-        guard let entry = String(data: data, encoding: .utf8) else { throw RemoteRecoveryError.invalidCheckpoint }
+        let project = data.starts(with: Data("bplist00".utf8)) ? try PropertyListDecoder().decode(RemoteSignedProjectDecision.self, from: data) : nil
+        guard let entry = project?.entry ?? String(data: data, encoding: .utf8) else { throw RemoteRecoveryError.invalidCheckpoint }
         let info = try signedObjectInfo(json: entry)
         let body = try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any]
         guard let hash = info.entryHash, let body, let sequence = body["seq"] as? UInt64,
@@ -154,7 +179,7 @@ private struct RemoteSignedMemberDecision {
               log.genesisHash() == body["genesis_hash"] as? String, log.accountId() == body["account_id"] as? String,
               body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous) else { throw RemoteRecoveryError.invalidCheckpoint }
         request = AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence - 1, hash: previous))
-        decision = try RemotePhoneMemberDecision(fields: body)
+        decision = try RemotePhoneMemberDecision(fields: body, projectKind: project?.kind)
     }
 }
 
@@ -171,6 +196,13 @@ struct RemotePhoneDecisionPublisher {
     let read: () throws -> Data?
     let write: (Data) throws -> Void
     let archiveSupersededHostEntry: (Data) throws -> Void
+
+    func pendingProject(in log: MembershipLog) throws -> (change: RemoteMessagingProjectChange, head: String)? {
+        guard let data = try read(), !data.isEmpty else { return nil }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard case .project(let change) = saved.decision else { return nil }
+        return (change, saved.request.expected.hash)
+    }
 
     func savedHostKey(host: String, head: String, in log: MembershipLog) throws -> RemotePairingHostKey? {
         guard let data = try read(), !data.isEmpty else { return nil }
@@ -233,7 +265,9 @@ struct RemotePhoneDecisionPublisher {
             let signer = try identity.signMemberDecision(decision, signedAt: stamp, confirmed: confirmed, now: now,
                 log: log, expected: body, authorize: authorize, check: check)
             append = try publisher.sign(provider: signer, keyId: deviceID, cosignKit: nil)
-            try write(Data(append.entryJson.utf8))
+            if case .project(let change) = decision {
+                try write(PropertyListEncoder().encode(RemoteSignedProjectDecision(kind: change.kind, entry: append.entryJson)))
+            } else { try write(Data(append.entryJson.utf8)) }
         }
         try check()
         _ = try await appendEntry(log.genesisHash(), append)
@@ -245,6 +279,9 @@ struct RemotePhoneDecisionPublisher {
     private func reconcile(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog) throws -> Bool {
         let committed = try Self.contains(request, in: log)
         var satisfied = committed
+        if !committed, case .project = decision {
+            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
+        }
         if !committed, case .hostKey(let key) = decision {
             try archiveSupersededHostEntry(Data(request.entryJson.utf8))
             let current = log.hostEncKey(hostId: key.hostID)?.current

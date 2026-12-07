@@ -17,14 +17,17 @@ import uniffi.atem_client_ffi.signedObjectInfo
 internal sealed interface MobileMemberReview {
     val genesis: String
     val head: String
-    val device: String
     val purpose: SigningPurpose
     fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String
     fun matches(fields: JSONObject, allow: Boolean): Boolean
 }
 
+internal sealed interface MobileDeviceReview : MobileMemberReview {
+    val device: String
+}
+
 internal data class MobileTrustedDevice(override val genesis: String, override val head: String,
-    override val device: String, val roles: List<String>) : MobileMemberReview {
+    override val device: String, val roles: List<String>) : MobileDeviceReview {
     override val purpose = SigningPurpose.ROLES
 
     fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles)
@@ -56,7 +59,7 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
     }
 }
 
-internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileMemberReview by reviewed {
+internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileDeviceReview by reviewed {
     override val purpose = SigningPurpose.REMOVE
 
     override fun matches(fields: JSONObject, allow: Boolean) =
@@ -71,7 +74,7 @@ internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileMe
 }
 
 internal data class MobileRecoveryRequest(override val genesis: String, override val head: String, val target: String,
-    override val device: String, val roles: List<String>) : MobileMemberReview {
+    override val device: String, val roles: List<String>) : MobileDeviceReview {
     override val purpose = SigningPurpose.RECOVERY
     override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == action(allow) && fields.optString("target") == target
 
@@ -108,7 +111,7 @@ internal data class MobileRecoveryRequest(override val genesis: String, override
 }
 
 internal data class MobileHostSenderReview(override val genesis: String, override val head: String,
-    override val device: String, val interrupt: Boolean) : MobileMemberReview {
+    override val device: String, val interrupt: Boolean) : MobileDeviceReview {
     override val purpose = SigningPurpose.HOST_SENDER
 
     override fun matches(fields: JSONObject, allow: Boolean) = fields.opt("host_id") == device &&
@@ -149,11 +152,12 @@ internal object MobileDecisionJournal {
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         val action = fields.getString("action")
         var satisfied = included
-        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key")) {
+        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key", "project_set", "project_remove")) {
             val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
             state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
-            val sender = log.hostSenderState(fields.getString("host_id"))
+            val sender = (fields.opt("host_id") as? String)?.let(log::hostSenderState)
             satisfied = when (action) {
+                "project_set", "project_remove" -> false
                 "host_enc_key" -> {
                     val key = MobileHostMessagingKey.fields(fields)
                     val installed = log.hostEncKey(key.host)?.current
@@ -164,6 +168,7 @@ internal object MobileDecisionJournal {
                 else -> fields.get("interrupt_running") == false && sender is HostSenderStateInfo.Revoked
             }
         }
+        state.remove("project_decision_kind")
         state.remove("recovery_decision")
         return satisfied
     }
@@ -176,6 +181,8 @@ internal object MobileDecisionJournal {
         require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
             body.get("signer") == manager)
         when (body.get("action")) {
+            "project_set", "project_remove" -> MobileMessagingProject.fromSigned(log.genesisHash(), body.getString("prev_hash"),
+                state.getString("project_decision_kind"), body)
             "host_enc_key" -> {
                 require(!body.has("retire_previous"))
                 MobileHostMessagingKey.fields(body)

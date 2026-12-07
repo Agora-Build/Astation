@@ -330,7 +330,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey",
+            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -586,7 +586,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey")
+        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject")
         val changeId = if (changingSender) call.argument<Int>("id") else null
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
@@ -617,6 +617,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
                           "hostSenders" -> manager.hostSenders(::current)
+                          "messagingProjects" -> manager.messagingProjects(::current)
+                          "changeMessagingProject" -> {
+                            val review = MobileMessagingProject(requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<String>("kind")),
+                                requireNotNull(call.argument<String>("name")), requireNotNull(call.argument<List<String>>("hosts")),
+                                requireNotNull(call.argument<List<String>>("ops")))
+                            manager.changeProject(review, ::current, confirmConnections = {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }) { detail -> current() && foreground && confirmOwner("Messaging project", detail) }
+                            null
+                          }
                           "confirmHostMessagingKey" -> {
                             val host = requireNotNull(call.argument<String>("host"))
                             manager.confirmHostMessagingKey(host, requireNotNull(call.argument<String>("genesis")),
@@ -687,6 +698,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     reason == "station_sign_in_required" -> "This change needs verifier access to each reviewed Station."
                     reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
                     reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
                     changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
@@ -783,7 +795,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun membershipQuestion(row: MobileMemberReview, allow: Boolean) = when (row) {
+    private fun membershipQuestion(row: MobileDeviceReview, allow: Boolean) = when (row) {
         is MobileHostKeyReview -> "Confirm messaging key ${uniffi.atem_client_ffi.encKid(row.key.publicKey)} for ${row.device}?"
         is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
@@ -801,7 +813,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = call.argument<String>("context")
         val removing = call.method == "removeTrustedDevice"
         val allow = if (removing) true else call.argument<Boolean>("allow")
-        val row: MobileMemberReview? = if (call.method == "decideRecovery") {
+        val row: MobileDeviceReview? = if (call.method == "decideRecovery") {
             recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
                 it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
         } else {

@@ -23,7 +23,6 @@ class _HostSendingPageState extends State<HostSendingPage> {
   List<HostSender>? rows;
   String? message;
   bool busy = false;
-  static int nextChange = 0;
   int? activeChange;
 
   bool get current {
@@ -74,7 +73,7 @@ class _HostSendingPageState extends State<HostSendingPage> {
     });
     try {
       if (change != null) {
-        final id = ++nextChange;
+        final id = nextHostSendingOperation();
         activeChange = id;
         if (confirmKey) {
           await gateway.confirmHostMessagingKey(contextId, account, change, id);

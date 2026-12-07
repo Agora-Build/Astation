@@ -5,6 +5,7 @@ import 'gateway.dart';
 import 'host_sending.dart';
 import 'member_processes.dart';
 import 'models.dart';
+import 'messaging_projects.dart';
 
 class StationServersTile extends StatefulWidget {
   const StationServersTile({
@@ -229,6 +230,22 @@ class _StationServersTileState extends State<StationServersTile> {
               : () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => HostSendingPage(
+                      controller: widget.controller,
+                      reviewed: widget.reviewed,
+                    ),
+                  ),
+                ),
+        ),
+      if (widget.reviewed.hostSendingManagementAvailable)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Messaging projects'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: busy || !current
+              ? null
+              : () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MessagingProjectsPage(
                       controller: widget.controller,
                       reviewed: widget.reviewed,
                     ),

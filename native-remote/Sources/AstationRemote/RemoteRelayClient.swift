@@ -99,7 +99,7 @@ public final class RemoteRelayClient {
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log)
     }
 
-    func messagingKey() async throws -> RemotePairingHostKey {
+    func requireMessagingEnabled() async throws {
         guard channel?.advertises("host.senders") == true, channel?.advertises("host.senders.status") == true else {
             throw RemotePhoneMessagingError.unavailable
         }
@@ -108,6 +108,10 @@ public final class RemoteRelayClient {
             return state == "enabled"
         }
         guard enabled else { throw RemotePhoneMessagingError.unavailable }
+    }
+
+    func messagingKey() async throws -> RemotePairingHostKey {
+        try await requireMessagingEnabled()
         let id = UUID().uuidString.lowercased()
         return try await queryMessaging(send: {
             try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))

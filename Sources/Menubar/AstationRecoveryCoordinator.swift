@@ -671,7 +671,7 @@ final class AstationRecoveryCoordinator {
     }
 
     enum HostMessagingChange {
-        static let projectOperations = ["message", "notify", "prompt"]
+        static let projectOperations = RemoteMessagingProjectChange.defaultOperations
 
         case enrollKey(host: String, key: RemotePairingHostKey)
         case createProject(name: String, hosts: [String])
@@ -679,17 +679,7 @@ final class AstationRecoveryCoordinator {
         case removeProject(ProjectInfo)
 
         static func restrictionProblem(_ project: ProjectInfo, hosts: Set<String>, operations: Set<String>) -> String? {
-            let members = Set(project.members), existing = Set(project.ops)
-            guard hosts.isSubset(of: members), operations.isSubset(of: existing) else {
-                return "Choose only current project members and permissions."
-            }
-            guard hosts.count >= 2, !operations.isEmpty else {
-                return "Keep at least two hosts and one permission, or remove the project."
-            }
-            if operations.contains("notify") && !operations.isSuperset(of: ["message", "prompt"]) {
-                return "Keeping notify also requires message and prompt."
-            }
-            return hosts == members && operations == existing ? "Remove a host or permission to review a change." : nil
+            RemoteMessagingProjectChange.restrictionProblem(project, hosts: hosts, operations: operations)
         }
 
         func action(log: MembershipLog, signedAt: UInt64) throws -> String {
@@ -698,13 +688,8 @@ final class AstationRecoveryCoordinator {
                 guard key.hostID == id else { throw RemoteRecoveryError.requiresReview }
                 return try key.initialAction(in: log, signedAt: signedAt)
             case let .createProject(name, hosts):
-                guard hosts.count >= 2, Set(hosts).count == hosts.count,
-                      !log.projects().contains(where: { $0.name == name }),
-                      hosts.allSatisfy({ id in
-                          guard let host = log.host(hostId: id), case .authorized = log.hostSenderState(hostId: id) else { return false }
-                          return log.hostEncKey(hostId: id)?.current.hostTrustGen == host.hostTrustGen
-                      }) else { throw RemoteRecoveryError.requiresReview }
-                return try projectSetAction(name: name, hosts: hosts.sorted(), ops: Self.projectOperations, signedAt: signedAt)
+                return try RemoteMessagingProjectChange(kind: .create, name: name, hosts: hosts.sorted(),
+                    operations: Self.projectOperations).action(in: log, signedAt: signedAt)
             case let .restrictProject(project, hosts, operations):
                 guard log.projects().contains(project),
                       Self.restrictionProblem(project, hosts: hosts, operations: operations) == nil
