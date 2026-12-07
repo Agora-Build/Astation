@@ -81,7 +81,13 @@ internal data class MobileServiceRemoval(override val genesis: String, override 
     }
 }
 
-internal enum class MobileIntegrationChange { approve, renew, restrictSessions }
+internal enum class MobileIntegrationChange {
+    approve, enrollSDK, renew, restrictSessions;
+    val enrolls get() = this == approve || this == enrollSDK
+}
+
+internal fun acceptsSDKKey(record: Map<String, Any>) =
+    record["canReview"] == true && record["scopes"] == listOf("agent.view")
 
 private const val MAX_GRANT_MILLIS = 90L * 86_400_000
 
@@ -105,13 +111,14 @@ internal fun serviceChangesFor(row: Map<String, Any>, log: MembershipLog, stamp:
 internal data class MobileServiceAccess(
     val integration: String, val genesis: String, val head: String, val hosts: List<String>,
     val sessions: List<String>, val projects: List<String>, val markTasks: Boolean,
-    val change: MobileIntegrationChange = MobileIntegrationChange.approve
+    val change: MobileIntegrationChange = MobileIntegrationChange.approve, val sdkPublicKey: String? = null
 ) {
     val service get() = "svc-" + integration
     init {
-        require(Regex("i-[0-9a-hjkmnp-tv-z]{26}").matches(integration))
+        require(Regex("i-[0-9a-hjkmnp-tv-z]{26}").matches(integration) && (sdkPublicKey != null) == (change == MobileIntegrationChange.enrollSDK))
         when (change) {
             MobileIntegrationChange.approve -> require(hosts.isNotEmpty())
+            MobileIntegrationChange.enrollSDK -> require(hosts.isNotEmpty() && !markTasks && requireNotNull(sdkPublicKey).toByteArray().size <= 512)
             MobileIntegrationChange.renew -> require(hosts.isEmpty() && sessions.isEmpty() && projects.isEmpty() && !markTasks)
             MobileIntegrationChange.restrictSessions -> require(hosts.isEmpty() && sessions.isNotEmpty() && projects.isEmpty() && !markTasks)
         }
@@ -133,13 +140,45 @@ internal data class MobileServiceAccess(
 
     fun checkpoint() = JSONObject().put("integration", integration).put("genesis", genesis).put("head", head)
         .put("hosts", JSONArray(hosts)).put("sessions", JSONArray(sessions)).put("projects", JSONArray(projects)).put("markTasks", markTasks)
-        .put("change", change.name)
+        .put("change", change.name).put("sdkPublicKey", sdkPublicKey)
 
     companion object {
         fun read(row: JSONObject) = MobileServiceAccess(row.getString("integration"), row.getString("genesis"), row.getString("head"),
             MobileDeviceEnrollment.strings(row.getJSONArray("hosts")), MobileDeviceEnrollment.strings(row.getJSONArray("sessions")),
             MobileDeviceEnrollment.strings(row.getJSONArray("projects")), row.getBoolean("markTasks"),
-            MobileIntegrationChange.valueOf(row.optString("change", "approve")))
+            MobileIntegrationChange.valueOf(row.optString("change", "approve")), row.opt("sdkPublicKey") as? String)
+
+        private fun signingKey(key: JSONObject): PublicKeyData {
+            require(key.keys().asSequence().toSet() == setOf("alg", "pub"))
+            val alg = when (key.get("alg")) {
+                "p256" -> KeyAlg.P256
+                "ed25519" -> KeyAlg.ED25519
+                else -> throw IllegalArgumentException("Unsupported signing key algorithm")
+            }
+            return PublicKeyData(alg, MobileDeviceEnrollment.bytes(key.get("pub") as String, if (alg == KeyAlg.P256) 65 else 32))
+                .also(::checkPublicKey)
+        }
+    }
+
+    private fun holderKey(): PublicKeyData = try {
+        signingKey(MobileDeviceEnrollment.read(requireNotNull(sdkPublicKey), setOf("alg", "pub")))
+    } catch (_: Exception) {
+        throw MobileDeviceIdentityFailure("invalid_sdk_key")
+    }
+
+    fun sdkDraft(record: Map<String, Any>, issuer: String, owner: String, station: String,
+        log: MembershipLog, manager: String, stamp: ULong): JSONObject {
+        require(change == MobileIntegrationChange.enrollSDK && acceptsSDKKey(record) && record["id"] == integration &&
+            log.genesisHash() == genesis && log.head().hash == head && log.frozen() == null && log.member(service) == null &&
+            hosts.all { log.host(it) != null })
+        val key = holderKey()
+        val limit = minOf(record.policyExpiryMillis() / 1000 * 1000, stamp.toLong() + MAX_GRANT_MILLIS)
+        require(limit > stamp.toLong())
+        val scope = ServiceScopeInfo(hosts.sorted(), projects.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, listOf("view"))
+        val action = serviceAddAction(service, key, scope, limit.toULong(), stamp)
+        return JSONObject().put("bodyJSON", log.draftEntry(manager, stamp, action))
+            .put("issuer", issuer).put("ownerAccount", owner).put("stationOrigin", station)
+            .put("genesisHash", genesis).put("integrationId", integration).put("fingerprint", serviceKeyFingerprint(key))
     }
 
     fun review(draft: JSONObject, record: Map<String, Any>, issuer: String, owner: String, station: String,
@@ -165,7 +204,7 @@ internal data class MobileServiceAccess(
             ops.addAll(listOf("message", "notify"))
         }
         val body = canonicalJson(draft.get("bodyJSON") as String)
-        if (change != MobileIntegrationChange.approve) {
+        if (!change.enrolls) {
             val grant = requireNotNull(log.serviceGrant(service))
             require(change in serviceChangesFor(record, log, stamp))
             if (scopes.containsAll(listOf("agent.view", "agent.prompt"))) ops.addAll(listOf("message", "notify"))
@@ -191,18 +230,16 @@ internal data class MobileServiceAccess(
         }
         require(record["canReview"] == true)
         val member = JSONObject(body).getJSONObject("member")
-        val key = member.getJSONObject("auth_key")
-        val alg = when (key.get("alg")) {
-            "p256" -> KeyAlg.P256
-            "ed25519" -> KeyAlg.ED25519
-            else -> error("Invalid integration key")
-        }
-        val publicKey = PublicKeyData(alg, MobileDeviceEnrollment.bytes(key.get("pub") as String, if (alg == KeyAlg.P256) 65 else 32))
+        val publicKey = signingKey(member.getJSONObject("auth_key"))
         val fingerprint = serviceKeyFingerprint(publicKey)
+        if (change == MobileIntegrationChange.enrollSDK) {
+            val expected = sdkDraft(record, issuer, owner, station, log, manager, stamp)
+            require(body == expected.getString("bodyJSON") && fingerprint == expected.getString("fingerprint"))
+        }
         val expires = member.getLong("expires_at")
         require(fingerprint == draft.get("fingerprint") && expires > now && stamp.toLong() <= now &&
             expires <= MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) &&
-            log.members().none { it.authKey.alg == alg && it.authKey.raw.contentEquals(publicKey.raw) })
+            log.members().none { it.authKey.alg == publicKey.alg && it.authKey.raw.contentEquals(publicKey.raw) })
         val service = "svc-" + integration
         val scope = ServiceScopeInfo(hosts.sorted(), projects.sorted().ifEmpty { null }, sessions.sorted().ifEmpty { null }, ops.sorted())
         val action = serviceAddAction(service, publicKey, scope, expires.toULong(), stamp)
@@ -219,10 +256,10 @@ internal class MobileIntegrationApproval private constructor(val choice: MobileS
     private val record: Map<String, Any>, val stamp: ULong) : MobileMemberReview {
     override val genesis get() = choice.genesis
     override val head get() = choice.head
-    override val purpose = if (choice.change == MobileIntegrationChange.approve) SigningPurpose.ENROLL else SigningPurpose.ROLES
+    override val purpose = if (choice.change.enrolls) SigningPurpose.ENROLL else SigningPurpose.ROLES
     val exact: String = canonicalJson(draft.get("bodyJSON") as String)
     val service = "svc-" + choice.integration
-    val subject: JSONObject get() = if (choice.change == MobileIntegrationChange.approve) JSONObject(exact).getJSONObject("member") else JSONObject(exact)
+    val subject: JSONObject get() = if (choice.change.enrolls) JSONObject(exact).getJSONObject("member") else JSONObject(exact)
     val expiresAt = MobileDeviceEnrollment.number(subject, "expires_at").toULong()
     val hosts = MobileDeviceEnrollment.strings(subject.getJSONObject("scope").getJSONArray("hosts"))
     val fingerprint: String get() = draft.getString("fingerprint")
@@ -253,7 +290,7 @@ internal class MobileIntegrationApproval private constructor(val choice: MobileS
         require(log.genesisHash() == genesis && log.frozen() == null && fields.get("signer") == manager)
         val entries = log.entries()
         if (seq !in 2..entries.size.toLong() || signedObjectInfo(entries[seq.toInt() - 1]).bodyJcs != exact) return false
-        if (choice.change != MobileIntegrationChange.approve) return true
+        if (!choice.change.enrolls) return true
         val live = log.member(service) ?: return false
         return live.kind == "service" && live.status == MemberStatusKind.ACTIVE && live.roles == listOf("service") &&
             canonicalJson(subject.toString()) == live.memberJson && live.encKey == null && (live.expiresAt ?: 0uL) > now.toULong() &&
@@ -267,7 +304,7 @@ internal class MobileIntegrationApproval private constructor(val choice: MobileS
     suspend fun finish(record: Map<String, Any>, checkMembership: suspend () -> Unit, acknowledge: suspend () -> Unit) {
         require(record["id"] == choice.integration)
         checkMembership()
-        if (choice.change != MobileIntegrationChange.approve) return
+        if (!choice.change.enrolls) return
         if (record["state"] == "awaiting_approval") {
             checkPolicy(record)
             acknowledge()

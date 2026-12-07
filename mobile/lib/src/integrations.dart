@@ -312,7 +312,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                               child: Text(
                                 record.pendingApproval == null
                                     ? change.label
-                                    : change == IntegrationChange.approve
+                                    : change.enrolls
                                     ? 'Continue saved approval'
                                     : 'Finish signed change',
                               ),
@@ -337,6 +337,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     if (!record.expiresAt.isAfter(now)) return;
     if (record.canReview) yield IntegrationChange.approve;
     if (record.changeHead != widget.controller.snapshot?.deviceListHead) return;
+    if (record.canEnrollSDK) yield IntegrationChange.enrollSDK;
     if (record.canRenew) yield IntegrationChange.renew;
     final access = record.approvedAccess;
     if (access == null ||
@@ -404,6 +405,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
   final hosts = <String>{};
   final sessions = TextEditingController();
   final projects = TextEditingController();
+  final publicKey = TextEditingController();
   bool marks = false, busy = false, retired = false;
   String? error;
   IntegrationAccessReview? review;
@@ -456,6 +458,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     widget.controller.removeListener(onContextChange);
     sessions.dispose();
     projects.dispose();
+    publicKey.dispose();
     super.dispose();
   }
 
@@ -482,7 +485,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              widget.change == IntegrationChange.approve
+              widget.change.enrolls
                   ? 'Portal confirmed the integration approval.'
                   : 'The signed access change was recorded.',
             ),
@@ -540,6 +543,9 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
         widget.reviewed,
         widget.record.id,
         change: widget.change,
+        sdkPublicKey: widget.change == IntegrationChange.enrollSDK
+            ? publicKey.text.trim()
+            : null,
         hosts: picked,
         sessions: selectedSessions,
         projects: selectedProjects,
@@ -573,6 +579,8 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     switch (widget.change) {
       case IntegrationChange.approve:
         return hosts.isNotEmpty;
+      case IntegrationChange.enrollSDK:
+        return hosts.isNotEmpty && publicKey.text.trim().isNotEmpty;
       case IntegrationChange.renew:
         return true;
       case IntegrationChange.restrictSessions:
@@ -624,16 +632,29 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                 FilledButton(
                   onPressed: busy ? null : () => approve(saved, resume: true),
                   child: Text(
-                    widget.change == IntegrationChange.approve
-                        ? 'Finish approval'
-                        : 'Finish change',
+                    widget.change.enrolls ? 'Finish approval' : 'Finish change',
                   ),
                 ),
               ] else if (result == null) ...[
                 if (widget.record.approvedAccess case final grant?
                     when widget.change == IntegrationChange.renew)
                   _ApprovedAccessDetails(grant),
-                if (widget.change == IntegrationChange.approve) ...[
+                if (widget.change == IntegrationChange.enrollSDK)
+                  TextField(
+                    controller: publicKey,
+                    enabled: !busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    minLines: 2,
+                    maxLines: 4,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'SDK public signing key',
+                      helperText:
+                          'Paste the R9 public key JSON from the SDK holder.',
+                    ),
+                  ),
+                if (widget.change.enrolls) ...[
                   Text(
                     'Allowed Atem hosts',
                     style: Theme.of(context).textTheme.titleMedium,
@@ -674,7 +695,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                           : 'Leave empty for all sessions on the selected hosts.',
                     ),
                   ),
-                if (widget.change == IntegrationChange.approve) ...[
+                if (widget.change.enrolls) ...[
                   const SizedBox(height: 12),
                   TextField(
                     controller: projects,
@@ -710,8 +731,10 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                     child: const Text('Review proposed access'),
                   ),
               ] else ...[
-                const Text(
-                  'The Station operator can read and process agent content allowed by these permissions.',
+                Text(
+                  result.change == IntegrationChange.enrollSDK
+                      ? 'Compare the SHA-256 fingerprint with the SDK holder before approving view access.'
+                      : 'The Station operator can read and process agent content allowed by these permissions.',
                 ),
                 for (final (label, value) in [
                   ('Operations', result.operations.join(', ')),

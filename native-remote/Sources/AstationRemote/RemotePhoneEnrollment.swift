@@ -474,7 +474,8 @@ public final class RemotePhoneEnrollment {
     }
 
     public func reviewIntegration(_ id: String, genesis: String, head: String, hosts: [String], sessions: [String]?,
-        projects: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, on api: StationIntegrationHTTP, current: () -> Bool) async throws
+        projects: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, sdkPublicKey: String? = nil,
+        enrollmentStation: String? = nil, on api: StationIntegrationHTTP, current: () -> Bool) async throws
         -> (PortalIntegrationRecord, RemoteServiceApproval) {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
@@ -482,7 +483,7 @@ public final class RemotePhoneEnrollment {
         guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
         let log = try await refreshMembership(current: current)
         try requireHomeManager(in: log)
-        guard log.genesisHash() == genesis, log.head().hash == head,
+        guard log.genesisHash() == genesis, log.head().hash == head, (change == .enrollSDK) == (sdkPublicKey != nil),
               [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
         else { throw AccountLoginError.changed }
         let records = try await portal.owned(stationOrigin: station)
@@ -491,6 +492,11 @@ public final class RemotePhoneEnrollment {
         let stamp = now()
         let approval: RemoteServiceApproval
         switch change {
+        case .enrollSDK:
+            guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
+            guard let sdkPublicKey, !markTasks else { throw AccountLoginError.changed }
+            approval = try RemoteServiceApproval(sdkPublicKeyJSON: sdkPublicKey, record: record, issuer: issuer,
+                ownerAccount: owner, hosts: hosts, sessions: sessions, projects: projects, log: log, managerID: deviceID, now: stamp)
         case .approve:
             guard record.canReviewAccess, (1...64).contains(hosts.count), hosts.allSatisfy({ log.host(hostId: $0) != nil })
             else { throw AccountLoginError.changed }
@@ -566,6 +572,7 @@ public final class RemotePhoneEnrollment {
         guard approval.operationID == operation, approval.integrationID == id, approval.genesisHash == genesis,
               approval.ownerAccount == owner, approval.issuer == issuer, approval.stationOrigin == station,
               portal.ownerAccount == owner, portal.configuration.issuer == issuer else { throw AccountLoginError.changed }
+        if approval.change == .enrollSDK, enrollmentStation != station { throw StationIntegrationError.hostWorkNotEnabled }
         let review = try RemoteServiceReview(approval: approval)
         var retained: [String: RemoteRelayClient] = [:]
         defer { for link in retained.values { link.disconnect() } }
@@ -581,6 +588,7 @@ public final class RemotePhoneEnrollment {
                 let message: String
                 switch approval.change {
                 case .approve: message = "Approve the reviewed hosts and permissions"
+                case .enrollSDK: message = "Grant view access to the SDK key with fingerprint " + approval.fingerprint
                 case .renew: message = "Renew the reviewed grant until " + review.expiresAt.formatted()
                 case .restrictSessions: message = "Restrict access to these sessions: " + (review.sessions ?? []).joined(separator: ", ")
                 }
@@ -1286,7 +1294,8 @@ public final class RemotePhoneEnrollment {
                 validatePolicy: {
                     let record = try await currentRecord()
                     guard record == grant.record else { throw AccountLoginError.changed }
-                    if approval.previousExpiry != nil { try approval.checkExistingGrant(record: record, now: now().wallMs) }
+                    if approval.change == .enrollSDK { try approval.checkSDKEnrollment(record: record, now: now().wallMs) }
+                    else if approval.previousExpiry != nil { try approval.checkExistingGrant(record: record, now: now().wallMs) }
                     else {
                         guard try RemoteServiceReview(approval: approval).expiresAt > date()
                         else { throw AccountLoginError.changed }

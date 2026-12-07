@@ -8,13 +8,14 @@ public enum RemoteServiceKeyFingerprint {
 }
 
 public enum RemoteIntegrationChange: String {
-    case approve, renew, restrictSessions
+    case approve, enrollSDK, renew, restrictSessions
 }
 
 /// Application consent context; only the existing R9 body is signed.
 /// Persist it beside the publisher in the caller's protected checkpoint.
 public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     public var change: RemoteIntegrationChange {
+        if sdkPublicKeyJSON != nil { return .enrollSDK }
         if restrictedSessions != nil { return .restrictSessions }
         return previousExpiry == nil ? .approve : .renew
     }
@@ -88,11 +89,11 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
         try self.init(operationID: UUID().uuidString, integrationID: record.id, issuer: issuer, ownerAccount: ownerAccount,
             stationOrigin: record.stationOrigin, bodyJSON: body, log: log, managerID: managerID, now: now)
         self.sdkPublicKeyJSON = encoded
-        try validateContext()
         try checkSDKEnrollment(record: record, now: now.wallMs)
     }
 
     public func checkSDKEnrollment(record: PortalIntegrationRecord, now: UInt64) throws {
+        try validateContext()
         try record.validate()
         let review = try RemoteServiceReview(approval: self)
         guard sdkPublicKeyJSON != nil, record.acceptsSDKViewKey, record.id == integrationID,

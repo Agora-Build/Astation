@@ -119,10 +119,11 @@ enum RemotePhoneMemberDecision: Equatable {
         switch self {
         case .service(let grant):
             let approval = grant.approval
-            guard approval.sdkPublicKeyJSON == nil, log.genesisHash() == approval.genesisHash,
+            guard log.genesisHash() == approval.genesisHash,
                   grant.record.id == approval.integrationID,
                   grant.record.stationOrigin == approval.stationOrigin else { throw AccountLoginError.changed }
-            if approval.previousExpiry != nil { try approval.checkExistingGrant(record: grant.record, now: now.wallMs) }
+            if approval.change == .enrollSDK { try approval.checkSDKEnrollment(record: grant.record, now: now.wallMs) }
+            else if approval.previousExpiry != nil { try approval.checkExistingGrant(record: grant.record, now: now.wallMs) }
             else {
                 guard grant.record.canReviewAccess else { throw AccountLoginError.changed }
                 let review = try RemoteServiceReview(approval: approval)

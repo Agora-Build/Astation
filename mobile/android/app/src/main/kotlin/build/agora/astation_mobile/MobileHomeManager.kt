@@ -232,6 +232,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 row.toMutableMap().apply {
                     val changes = serviceChangesFor(row, log, now().wallMs)
                     put("changeHead", head.hash)
+                    put("canEnrollSDK", station == enrollmentTestStation && acceptsSDKKey(row))
                     put("canRenew", MobileIntegrationChange.renew in changes)
                     if (pending != null && pending.choice.integration == row["id"]) {
                         put("pendingApproval", pending.id)
@@ -291,13 +292,16 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val (stamp, draft) = withList(current) { state, log ->
             if (MobileIntegrationApproval.saved(state) != null) throw MobileDeviceIdentityFailure("integration_pending")
             val stamp = now().wallMs
-            if (choice.change == MobileIntegrationChange.approve) require(record["canReview"] == true)
+            if (choice.change.enrolls) require(record["canReview"] == true)
             else {
                 require(choice.change in serviceChangesFor(record, log, stamp))
                 if (choice.change == MobileIntegrationChange.restrictSessions)
                     require(choice.integration in approvedServiceGrants(listOf(record), log, now()))
             }
-            val draft = if (choice.change == MobileIntegrationChange.restrictSessions) {
+            val draft = if (choice.change == MobileIntegrationChange.enrollSDK) {
+                if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+                choice.sdkDraft(record, auth.config.issuer, owner, station, log, identity.deviceId, stamp)
+            } else if (choice.change == MobileIntegrationChange.restrictSessions) {
                 require(log.genesisHash() == choice.genesis && log.head().hash == choice.head)
                 val scope = requireNotNull(log.serviceGrant(choice.service)).scope.copy(sessions = choice.sessions.sorted())
                 val action = log.serviceNarrowingAction(choice.service, scope, null, stamp)
@@ -320,6 +324,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val (approval, needsAppend) = withList(current) { state, log ->
             val saved = MobileIntegrationApproval.saved(state)
             val approval = requireNotNull(saved ?: reviewed)
+            if (approval.choice.change == MobileIntegrationChange.enrollSDK && station != enrollmentTestStation)
+                throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
             require(approval.id == id && approval.genesis == genesis && genesis == log.genesisHash() &&
                 approval.choice.integration == integration && approval.station == station && approval.issuer == auth.config.issuer &&
                 approval.owner == owner && auth.hasIntegrationAccess)
@@ -348,6 +354,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 reviewParticipants = reviewParticipants) {
                 val action = when (approval.choice.change) {
                     MobileIntegrationChange.approve -> "Approve the reviewed hosts and permissions"
+                    MobileIntegrationChange.enrollSDK -> "Grant view access to the SDK key with fingerprint " + approval.fingerprint
                     MobileIntegrationChange.renew -> "Renew the reviewed grant until " + java.util.Date(approval.expiresAt.toLong())
                     MobileIntegrationChange.restrictSessions -> "Restrict access to these sessions: " + approval.choice.sessions.joinToString()
                 }

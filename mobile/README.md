@@ -60,6 +60,13 @@ it to the selected Station, verifies its inclusion in the device list, and sends
 the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
 **Continue saved approval** to finish the same grant.
 
+For an independent SDK holder on the configured test Station, create an
+integration that requests only `agent.view`. Tap **Review SDK key**, paste the
+holder's R9 public signing key, and choose the hosts and any session or project
+restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
+before approving. The holder keeps the private key and answers its own verifier
+challenges.
+
 When Portal extends an integration, tap **Renew access** to compare the old and
 new expiration. The hosts, sessions, projects and operations come from the
 existing signed grant. To narrow access, tap **Restrict sessions** and enter

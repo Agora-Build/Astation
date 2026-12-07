@@ -32,6 +32,7 @@ class PreviewGateway implements AstationGateway {
     WorkspaceSnapshot state,
     String integration, {
     required IntegrationChange change,
+    String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,

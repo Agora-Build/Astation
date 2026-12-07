@@ -182,6 +182,7 @@ abstract class AstationGateway {
     WorkspaceSnapshot state,
     String integration, {
     required IntegrationChange change,
+    String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,
@@ -376,6 +377,7 @@ class NativeGateway implements AstationGateway {
     WorkspaceSnapshot state,
     String integration, {
     required IntegrationChange change,
+    String? sdkPublicKey,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,
@@ -388,6 +390,7 @@ class NativeGateway implements AstationGateway {
       'head': state.deviceListHead!,
       'integration': integration,
       'change': change.name,
+      'sdkPublicKey': ?sdkPublicKey,
       'hosts': hosts,
       'sessions': sessions,
       'projects': projects,

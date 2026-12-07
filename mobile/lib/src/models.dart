@@ -723,11 +723,13 @@ class DeviceRecoveryRequest {
 
 enum IntegrationChange {
   approve('Review access'),
+  enrollSDK('Review SDK key'),
   renew('Renew access'),
   restrictSessions('Restrict sessions');
 
   const IntegrationChange(this.label);
   final String label;
+  bool get enrolls => this == approve || this == enrollSDK;
 }
 
 @immutable
@@ -741,6 +743,7 @@ class PhoneIntegration {
     this.canReview = false,
     this.canRenew = false,
     this.canRestrictSessions = false,
+    this.canEnrollSDK = false,
     this.changeHead,
     this.pendingChange = IntegrationChange.approve,
     this.pendingApproval,
@@ -754,7 +757,7 @@ class PhoneIntegration {
   final List<String> scopes;
   final DateTime expiresAt;
   final bool canReview;
-  final bool canRenew, canRestrictSessions;
+  final bool canRenew, canRestrictSessions, canEnrollSDK;
   final String? changeHead;
   final IntegrationChange pendingChange;
   final String? pendingApproval;
@@ -770,6 +773,7 @@ class PhoneIntegration {
         List<String>.unmodifiable(json['scopes'] as List),
         DateTime.parse(_string(json, 'expiresAt')),
         canReview: json['canReview'] == true,
+        canEnrollSDK: json['canEnrollSDK'] == true,
         canRenew: json['canRenew'] == true,
         canRestrictSessions: json['canRestrictSessions'] == true,
         changeHead: json['changeHead'] as String?,

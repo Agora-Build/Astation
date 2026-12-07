@@ -812,7 +812,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
                               requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("projects")),
                               requireNotNull(call.argument<Boolean>("markTasks")),
-                              MobileIntegrationChange.valueOf(call.argument<String>("change") ?: "approve")), ::current).let { (approval, data) ->
+                              MobileIntegrationChange.valueOf(call.argument<String>("change") ?: "approve"),
+                              call.argument<String>("sdkPublicKey")), ::current).let { (approval, data) ->
                               require(current() && foreground)
                               integrationReview = approval
                               data
@@ -902,7 +903,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val message = when {
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
                     reason == "integration_pending" -> "Finish the saved integration approval first."
-                    reason == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
+                    (error as? MobileLoginFailure)?.code == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
+                    reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
                     reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
                     reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
                     reason == "process_conflict" ->

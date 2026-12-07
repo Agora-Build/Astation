@@ -428,6 +428,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         if call.method == "authorizeIntegrations" { return nil }
+        #if DEBUG || ASTATION_DEV_PHONE_MANAGER
+        let enrollmentStation = ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
+        #else
+        let enrollmentStation: String? = nil
+        #endif
         if removing {
           guard let id = args["integration"] as? String, let head = args["head"] as? String,
                 let member = args["service"] as? String, let key = args["fingerprint"] as? String else { throw AccountLoginError.changed }
@@ -438,11 +443,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if signing {
           guard let id = args["integration"] as? String, let operation = args["approvalId"] as? String,
                 let resume = args["resume"] as? Bool else { throw AccountLoginError.changed }
-          #if DEBUG || ASTATION_DEV_PHONE_MANAGER
-          let enrollmentStation = ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
-          #else
-          let enrollmentStation: String? = nil
-          #endif
           try await device.approveIntegration(id, operation: operation, genesis: genesis,
             reviewed: resume ? nil : self.integrationReview, enrollmentStation: enrollmentStation, current: current,
             confirmConnections: { await self.confirmManagerAction("Connect to your paired Atem hosts to check this integration.", current: current) },
@@ -459,7 +459,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           else { throw AccountLoginError.changed }
           let (record, approval) = try await device.reviewIntegration(id, genesis: genesis, head: head, hosts: hosts,
             sessions: sessions.isEmpty ? nil : sessions, projects: projects.isEmpty ? nil : projects, markTasks: marks,
-            change: change, on: login.integrationStation(for: owner), current: current)
+            change: change, sdkPublicKey: args["sdkPublicKey"] as? String, enrollmentStation: enrollmentStation,
+            on: login.integrationStation(for: owner), current: current)
           let review = try RemoteServiceReview(approval: approval)
           guard current() else { throw AccountLoginError.changed }
           self.integrationReview = (record, approval)
@@ -482,6 +483,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return ["records": try records.map { record in
           var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
             "expiresAt": record.expiresAt, "canReview": record.canReviewAccess, "changeHead": log.head().hash,
+            "canEnrollSDK": enrollmentStation == record.stationOrigin && record.acceptsSDKViewKey,
             "canRenew": try record.extendsSignedService(in: log, at: now.wallMs)]
           if let pending, pending.id == record.id {
             row["pendingApproval"] = pending.operation
