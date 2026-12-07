@@ -170,7 +170,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun refreshHosts(refreshProfiles: Boolean = false) {
         val active = account ?: return
         val owner = active.subject ?: return
-        if (!foreground || managerAccess != "enrolled" || managerJob?.isActive == true) return
+        val pending = managerAccess == "pending"
+        if (!foreground || (managerAccess != "enrolled" && !pending) || managerJob?.isActive == true) return
         val context = contextId
         directoryJob?.cancel()
         directoryJob = accountScope.launch {
@@ -178,10 +179,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 val directory = identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        if (pending) {
+                            val saved = identity.homeCheckpoint(active.config.station)
+                            if (saved?.has("restore_kit") != true || !saved.optBoolean("committed")) return@launch
+                        }
                         MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
                     }
                 }
                 if (current()) {
+                    managerAccess = "enrolled"
                     hostDirectory = directory.hosts
                     deviceListGenesis = directory.genesis
                     localDeviceID = directory.localDevice
@@ -200,7 +206,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     startHome(active, owner, directory.homeHosts)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            catch (failure: Exception) {
+                if (pending && failure is MobileDeviceIdentityFailure && failure.reason == "recovery_pending") return@launch
                 if (current()) {
                     disconnectAgents()
                     hostDirectory = emptyMap()

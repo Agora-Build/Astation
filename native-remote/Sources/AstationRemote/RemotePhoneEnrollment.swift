@@ -167,6 +167,7 @@ public final class RemotePhoneEnrollment {
     public func homeEncryptionMode() throws -> RemoteAccountEncryptionMode? {
         guard try hasHomeSetup() else { return nil }
         let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
         return try authority(for: log).encryptionMode(in: log)
     }
 
@@ -201,6 +202,8 @@ public final class RemotePhoneEnrollment {
         switch previous {
         case .enrolled, .replacement: throw RemoteDeviceEnrollmentError.alreadyUsed
         case .pending(let invitation, _) where now().wallMs < invitation.expires: throw RemoteDeviceEnrollmentError.alreadyUsed
+        case .home(let home) where home.kitSaved:
+            try requireHomeManager(in: try await refreshHome(home, check: check))
         default: break
         }
         let requiresInitialOff: Bool
@@ -244,6 +247,7 @@ public final class RemotePhoneEnrollment {
         }
         guard case .home(let home) = try saved() else { throw RemoteRecoveryError.notCommitted }
         let log = try await refreshHome(home, check: check)
+        try requireHomeManager(in: log)
         let kit = try operation.kit(now: now())
         guard case .home(var updated) = try saved() else { throw RemoteRecoveryError.notCommitted }
         try await RemotePhoneAccountBackup.prepare(saved: updated.offBackup, log: log, kit: kit,
@@ -252,6 +256,7 @@ public final class RemotePhoneEnrollment {
                 try self.save(.home(updated))
             }
         let currentLog = try await refreshHome(updated, check: check)
+        try requireHomeManager(in: currentLog)
         guard updated.offBackup?.matches(currentLog) == true else { throw RemoteRecoveryError.requiresReview }
         return kit
     }
@@ -335,7 +340,7 @@ public final class RemotePhoneEnrollment {
         switch log.member(deviceId: deviceID)?.status {
         case .pending: return .awaitingApproval
         case .active:
-            try requireHomeManager(in: log)
+            _ = try activeMemberRoles(in: log)
             return .active
         default: throw RemoteRecoveryError.requiresReview
         }
@@ -346,7 +351,7 @@ public final class RemotePhoneEnrollment {
         var updated = saved
         func commit(_ log: MembershipLog, refreshed: Bool) throws {
             let membership = try log.storedJson()
-            let active = (refreshed || updated.active) && (try? requireHomeManager(in: log)) != nil
+            let active = (refreshed || updated.active) && (try? activeMemberRoles(in: log)) != nil
             if updated.membership != membership || updated.active != active {
                 updated.membership = membership
                 updated.active = active
@@ -360,13 +365,30 @@ public final class RemotePhoneEnrollment {
         return log
     }
 
-    private func requireHomeManager(in log: MembershipLog) throws {
+    /// Refresh an already published replacement without starting or signing a recovery request.
+    public func refreshPublishedReplacement(current: () -> Bool) async throws {
+        guard case .replacement(let recovery) = try saved(), recovery.membership != nil else { return }
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        _ = try await refreshReplacement(recovery) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    private func activeMemberRoles(in log: MembershipLog) throws -> [String] {
         let device = identity.publicIdentity
         guard log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
-              member.kind == "native", member.status == .active, member.roles.contains("manage"),
+              member.kind == "native", member.status == .active,
               member.authKey == device.authKey, member.encKey == device.encryptionKey else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
+        return member.roles
+    }
+
+    private func requireHomeManager(in log: MembershipLog) throws {
+        guard try activeMemberRoles(in: log).contains("manage") else { throw RemoteDeviceEnrollmentError.wrongContext }
     }
 
     private func refreshHome(_ home: Home, check: () throws -> Void) async throws -> MembershipLog {
@@ -384,7 +406,7 @@ public final class RemotePhoneEnrollment {
                 try self.save(.home(updated))
             }
         }
-        try requireHomeManager(in: log)
+        _ = try activeMemberRoles(in: log)
         return log
     }
 
@@ -402,7 +424,7 @@ public final class RemotePhoneEnrollment {
                 try Task.checkCancellation()
                 guard current() else { throw AccountLoginError.changed }
             }
-            try requireHomeManager(in: log)
+            _ = try activeMemberRoles(in: log)
             return log
         }
         if case .home(let home) = checkpoint, home.kitSaved {
@@ -940,7 +962,7 @@ public final class RemotePhoneEnrollment {
         if case .replacement(let replacement) = checkpoint {
             guard replacement.active else { throw RemoteRecoveryError.enrollmentPending }
             let log = try replacement.log(now: now())
-            try requireHomeManager(in: log)
+            _ = try activeMemberRoles(in: log)
             return log
         }
         if case .home(let home) = checkpoint, home.kitSaved, let membership = home.membership {
@@ -948,7 +970,7 @@ public final class RemotePhoneEnrollment {
             guard operation.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
             let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
                 storedJson: membership, now: now())
-            try requireHomeManager(in: log)
+            _ = try activeMemberRoles(in: log)
             return log
         }
         guard let device = try enrolledDevice() else { throw RemoteRecoveryError.notCommitted }

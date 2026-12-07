@@ -37,8 +37,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
         }
         check()
-        val previous = identity.homeCheckpoint(station)
+        var previous = identity.homeCheckpoint(station)
         require(previous?.has("restore_kit") != true)
+        if (previous?.optBoolean("kit_saved") == true) {
+            previous = withList(current) { state, _ -> state }
+        }
         val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
         val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
         check()
@@ -90,7 +93,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val genesis = log.genesisHash()
         fun persistHead() {
             val stored = log.storedJson()
-            val lostAccess = state.optBoolean("recovery_active") && !isActiveManager(log)
+            val lostAccess = state.optBoolean("recovery_active") && !isActiveDevice(log)
             if (lostAccess) state.put("recovery_active", false)
             if (lostAccess || state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
         }
@@ -107,6 +110,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             require(applied.stop == null && log.frozen() == null)
             if (!MobileMembershipPages.more(page)) {
                 require(MobileMembershipPages.head(page) == log.head())
+                if (state.has("restore_kit") && !state.optBoolean("recovery_active") && isActiveDevice(log)) {
+                    identity.homeCheckpoint(station, state.put("recovery_active", true))
+                }
                 break
             }
             require(entries.isNotEmpty())
@@ -143,7 +149,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return recovery.restore(kitText, confirm) { state, log ->
             refreshMembership(state, log, ::check)
             when (log.member(identity.deviceId)?.status) {
-                MemberStatusKind.ACTIVE -> { requireManager(log); true }
+                MemberStatusKind.ACTIVE -> { require(isActiveDevice(log)); true }
                 MemberStatusKind.PENDING -> false
                 else -> throw MobileDeviceIdentityFailure("recovery_refused")
             }
@@ -169,7 +175,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
             if (refresh) refreshMembership(state, log, ::check)
             if (managerRequired) requireManager(log)
-            else if (!isActiveDevice(log)) throw MobileDeviceIdentityFailure("context_changed")
+            else if (!isActiveDevice(log)) {
+                if (state.has("restore_kit") && log.member(identity.deviceId)?.status == MemberStatusKind.PENDING) {
+                    throw MobileDeviceIdentityFailure("recovery_pending")
+                }
+                throw MobileDeviceIdentityFailure("context_changed")
+            }
             check()
             use(state, log)
         }

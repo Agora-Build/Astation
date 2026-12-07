@@ -264,12 +264,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let existing = self.activeApplicant(owner)
         let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
-        if state == .enrolled && self.agents?.connecting != true {
+        if state != .notEnrolled && self.agents?.connecting != true {
           let applicant = try existing ?? login.phoneEnrollment()
           do {
-            _ = try await applicant.enrolledHosts(current: {
+            let current = {
               self.contextID == epoch && self.accountLogin === login && login.subject == owner
-            })
+            }
+            if state == .pending {
+              try await applicant.refreshPublishedReplacement(current: current)
+              return nil
+            }
+            _ = try await applicant.enrolledHosts(current: current)
             if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
                let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshProfiles() }
           } catch RemoteRecoveryError.busy {
