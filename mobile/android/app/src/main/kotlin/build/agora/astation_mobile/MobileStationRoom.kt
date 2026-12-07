@@ -13,9 +13,11 @@ import okio.ByteString
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
 
-internal class MobileStationRoom(station: String, code: String, private val introduction: Boolean = false) : Closeable {
+internal class MobileStationRoom(station: String, code: String, private val introduction: Boolean = false,
+    private val knownHosts: Set<String> = emptySet()) : Closeable {
     private val frames = Channel<String>(32)
-    @Volatile var host: String? = null
+    private var recipients = emptySet<String>()
+    private val connected = mutableMapOf<String, String>()
     private val socket: WebSocket
 
     init {
@@ -31,7 +33,7 @@ internal class MobileStationRoom(station: String, code: String, private val intr
                     // An occupied identity room carries other hosts' events during registration.
                     if (!introduction) {
                         val route = JSONObject(canonicalJson(text))
-                        if (route.has("atem_id") && route.opt("atem_id") != host) return
+                        if (route.has("atem_id") && !accept(route)) return
                     }
                     require(frames.trySend(text).isSuccess)
                 } catch (_: Exception) { frames.close(IOException("Invalid Station frame")); webSocket.cancel() }
@@ -44,6 +46,30 @@ internal class MobileStationRoom(station: String, code: String, private val intr
                 frames.close(); webSocket.close(code, null)
             }
         })
+    }
+
+    // Station can announce already connected hosts before acknowledging registration.
+    // Remember one current route per pinned host until the authenticated reader takes over.
+    @Synchronized private fun accept(route: JSONObject): Boolean {
+        val host = route.opt("atem_id") as? String ?: return false
+        if (host in recipients) return true
+        if (host in knownHosts) {
+            val id = route.opt("connection_id") as? String ?: return false
+            if (MobileHostPairing.uuid(id)) {
+                if (route.opt("relay_event") == "disconnected") {
+                    if (connected[host] == id) connected.remove(host)
+                } else if (route.opt("relay_event") == "connected" || route.optJSONObject("payload")
+                    ?.optJSONObject("data")?.opt("status") == "hello") connected[host] = id
+            }
+        }
+        return false
+    }
+
+    @Synchronized fun listen(hosts: Set<String>): Map<String, String> {
+        recipients = hosts.toSet()
+        val ready = connected.filterKeys { it in hosts }
+        ready.keys.forEach(connected::remove)
+        return ready
     }
 
     suspend fun receive(): String = frames.receive()

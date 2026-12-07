@@ -1,6 +1,9 @@
 package build.agora.astation_mobile
 
 import com.google.crypto.tink.hybrid.internal.HpkeContext
+import com.google.crypto.tink.hybrid.HpkePublicKey
+import com.google.crypto.tink.hybrid.HpkeParameters
+import com.google.crypto.tink.hybrid.internal.HpkeEncrypt
 import com.google.crypto.tink.hybrid.internal.HpkeKemPrivateKey
 import com.google.crypto.tink.hybrid.internal.HpkePrimitiveFactory
 import com.google.crypto.tink.subtle.X25519
@@ -18,6 +21,18 @@ import uniffi.atem_client_ffi.signingInput
 
 /** Isolates Tink's fixed RFC 9180 suite; never assemble HPKE primitives in application code. */
 internal object MobileHpke {
+    private val parameters = HpkeParameters.builder().setVariant(HpkeParameters.Variant.NO_PREFIX)
+        .setKemId(HpkeParameters.KemId.DHKEM_X25519_HKDF_SHA256).setKdfId(HpkeParameters.KdfId.HKDF_SHA256)
+        .setAeadId(HpkeParameters.AeadId.CHACHA20_POLY1305).build()
+
+    fun sealStorageKey(publicKey: ByteArray, key: ByteArray, info: ByteArray): Pair<ByteArray, ByteArray> {
+        require(publicKey.size == 32 && key.size == 32 && info.isNotEmpty())
+        val recipient = HpkePublicKey.create(parameters, Bytes.copyFrom(publicKey), null)
+        val sealed = HpkeEncrypt.create(recipient).encrypt(key, info)
+        require(sealed.size == 80)
+        return sealed.copyOfRange(0, 32) to sealed.copyOfRange(32, 80)
+    }
+
     fun open(privateKey: ByteArray, enc: ByteArray, ciphertext: ByteArray, info: ByteArray, aad: ByteArray): ByteArray {
         if (privateKey.size != 32 || enc.size != 32 || ciphertext.size !in 16..262_144 || info.size > 65_536 || aad.size > 65_536)
             throw MobileDeviceIdentityFailure("invalid_ciphertext")

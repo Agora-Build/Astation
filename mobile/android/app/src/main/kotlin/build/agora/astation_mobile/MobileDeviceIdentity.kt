@@ -259,6 +259,10 @@ internal class MobileDeviceIdentity private constructor(
         return Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(input); sign() }
     }
 
+    fun storage(station: String, host: String, log: MembershipLog, state: JSONObject) =
+        MobileHostStorage(host, log, state, { homeCheckpoint(station, it) }, { enc, ct, info -> open(enc, ct, info, byteArrayOf()) },
+            { statement -> checkStorage(); sign(statement) }, authPublicKey)
+
     // The identity file lock serializes processes. Bind the separate manager
     // checkpoint to this account, device key and selected Station.
     @Synchronized

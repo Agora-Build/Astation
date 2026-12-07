@@ -219,7 +219,7 @@ internal object MobileDeviceEnrollment {
         }
     }
 
-    private fun verifyP256(publicKey: ByteArray, raw: ByteArray, input: ByteArray) {
+    fun verifyP256(publicKey: ByteArray, raw: ByteArray, input: ByteArray) {
         fun integer(value: ByteArray): ByteArray {
             val positive = BigInteger(1, value).toByteArray()
             return byteArrayOf(2, positive.size.toByte()) + positive

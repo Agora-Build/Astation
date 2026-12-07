@@ -5,6 +5,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import java.security.SecureRandom
+import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -126,16 +129,37 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    data class Directory(val hosts: List<String>, val canPair: Boolean)
+    data class Directory(val hosts: List<String>, val canPair: Boolean, val homeHosts: Set<String>)
 
-    suspend fun directory(current: () -> Boolean): Directory = withList(current) { _, log ->
+    suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
             val body = JSONObject(signedObjectInfo(entry).bodyJcs)
             val host = body.optJSONObject("host")?.getString("host_id")
             host?.let { log.host(it)?.hostId }
         }.distinct().sorted()
-        Directory(hosts, log.kBackup() == null)
+        Directory(hosts, log.kBackup() == null, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
     }
+
+    suspend fun <T> storage(host: String, current: () -> Boolean, action: (MobileHostStorage) -> T): T =
+        withList(current) { state, log -> action(identity.storage(station, host, log, state)) }
+
+    suspend fun authenticateHost(host: String, sessionID: String, challenge: String, proof: String, current: () -> Boolean): Boolean =
+        withList(current) { state, log ->
+            if (MobileHostStorage.verifiedPin(host, state, log) == null) return@withList false
+            val session = state.optJSONObject("host_sessions")?.optJSONObject(host) ?: return@withList false
+            val time = System.currentTimeMillis()
+            val used = session.getLong("last_used")
+            if (session.get("session") != sessionID || used !in 0..time || time - used >= 7L * 24 * 60 * 60 * 1000 ||
+                !MobileDeviceEnrollment.hash(challenge) || !Regex("[0-9a-fA-F]{64}").matches(proof)) return@withList false
+            val message = listOf("astation-auth-v2", challenge, identity.deviceId, host, sessionID).joinToString("\n")
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(session.getString("token").toByteArray(), "HmacSHA256"))
+            val supplied = proof.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            if (!MessageDigest.isEqual(mac.doFinal(message.toByteArray()), supplied)) return@withList false
+            session.put("last_used", time)
+            identity.homeCheckpoint(station, state)
+            true
+        }
 
     suspend fun verification(commit: String, host: String, roomAccount: String, current: () -> Boolean) =
         withList(current) { _, log ->
@@ -175,7 +199,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (body == null) return@withList
             val saved = state.optJSONObject("host_publication")
             val resume = saved != null && saved.getString("head") == reviewedHead.hash && saved.getString("body") == body
-            val publisher = if (resume) EntryPublisher.resume(saved!!.getString("prepared")) else EntryPublisher()
+            val publisher = if (resume) EntryPublisher.resume(saved.getString("prepared")) else EntryPublisher()
             publisher.use {
                 fun persist() {
                     val journal = JSONObject().put("body", body).put("head", reviewedHead.hash)

@@ -8,6 +8,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -21,19 +22,25 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
     private data class Introduction(val host: String, val attempt: String)
     private data class Request(val connection: String, val name: String)
 
-    suspend fun pair(input: String, allow: suspend (String, String) -> Boolean,
-        compare: suspend (String, String) -> Boolean): String = withTimeout(600_000) {
+    suspend fun pair(input: String, knownHosts: Set<String>, allow: suspend (String, String) -> Boolean,
+        compare: suspend (String, String) -> Boolean): MobileHomeRelay.Connection {
         val code = input.trim().uppercase(Locale.ROOT)
         require(Regex("[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}").matches(code))
-        MobileStationRoom(auth.config.station, identity.deviceId).use { room ->
-            val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
-            val checkpoint = requireNotNull(identity.homeCheckpoint(auth.config.station))
-            require(checkpoint.getBoolean("kit_saved") && checkpoint.getString("account") == account)
-            MobileStationRoom(auth.config.station, code, introduction = true).use { shortRoom ->
-                val target = withTimeout(20_000) { introduction(shortRoom, room) }
-                exchange(room, target, code, account, allow, compare)
-                target.host
+        val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = knownHosts)
+        try {
+            return withTimeout(600_000) {
+                val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
+                val checkpoint = requireNotNull(identity.homeCheckpoint(auth.config.station))
+                require(checkpoint.getBoolean("kit_saved") && checkpoint.getString("account") == account)
+                MobileStationRoom(auth.config.station, code, introduction = true).use { shortRoom ->
+                    val target = withTimeout(20_000) { introduction(shortRoom, room) }
+                    val peer = exchange(room, target, code, account, allow, compare)
+                    MobileHomeRelay.Connection(room, identity.deviceId, peer)
+                }
             }
+        } catch (failure: Throwable) {
+            room.close()
+            throw failure
         }
     }
 
@@ -53,7 +60,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 data.namesSet() == setOf("id", "v", "op") && data.get("v") == 1 && data.get("op") == "hello")
             val id = data.get("id") as String
             require(uuid(id) && current())
-            ownerRoom.host = host
+            ownerRoom.listen(setOf(host))
             val response = frame("pairing", JSONObject().put("v", 1).put("op", "introduction").put("id", id)
                 .put("astation_id", identity.deviceId))
             shortRoom.send(route(host, connection, response))
@@ -156,10 +163,13 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 room.send(route(target.host, request.connection, attempt.keys()))
                 val review = attempt.Reveal(verification.receive())
                 val certificate = manager.completeHost(target.host, review, current) { safety -> compare(request.name, safety) }
+                // Hand the next receive to the home manager before Atem can send its first key.
+                reader.cancelAndJoin()
                 check()
                 room.send(route(target.host, request.connection, certificate))
                 verified = true
             }
+            MobileHomeRelay.Peer(target.host, request.connection, session)
         } finally {
             reader.cancel()
             val request = pending
@@ -172,11 +182,11 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
 
     companion object {
         private fun JSONObject.namesSet() = keys().asSequence().toSet()
-        private fun uuid(text: String) = text.length == 36 && runCatching { UUID.fromString(text).toString().equals(text, true) }.getOrDefault(false)
-        private fun randomHex() = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+        internal fun uuid(text: String) = text.length == 36 && runCatching { UUID.fromString(text).toString().equals(text, true) }.getOrDefault(false)
+        internal fun randomHex() = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
         private fun frame(type: String, data: JSONObject) = MobileHostVerification.frame(type, data)
-        private fun status(value: String, data: JSONObject) = frame("statusUpdate", JSONObject().put("status", value).put("data", data))
-        private fun route(host: String, connection: String, data: JSONObject) =
+        internal fun status(value: String, data: JSONObject) = frame("statusUpdate", JSONObject().put("status", value).put("data", data))
+        internal fun route(host: String, connection: String, data: JSONObject) =
             JSONObject().put("atem_id", host).put("connection_id", connection).put("payload", data)
 
         /** The outer document has passed the SDK's strict reader. Preserve the inner numeric spelling for verifyCommit. */

@@ -1,0 +1,173 @@
+package build.agora.astation_mobile
+
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import uniffi.atem_client_ffi.canonicalJson
+
+/** Foreground owner room. Every new host connection must prove its own saved session. */
+internal class MobileHomeRelay(private val context: Context, private val auth: MobileAccountAuth, private val owner: String,
+    private val keyLock: Mutex, private val current: () -> Boolean, private val confirm: suspend (MobileHostStorage.Unlock) -> Boolean,
+    private val notice: (String) -> Unit) {
+    data class Peer(val host: String, val connection: String, val session: String)
+    data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
+
+    private suspend fun <T> withManager(operation: suspend (MobileHomeManager, MobileDeviceIdentity) -> T): T = keyLock.withLock {
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        MobileDeviceIdentity.open(context, auth.config.issuer, owner, existingOnly = true).use {
+            operation(MobileHomeManager(context, auth, owner, it), it)
+        }
+    }
+
+    private suspend fun open(hosts: Set<String>): Connection = withManager { _, identity ->
+        val state = requireNotNull(identity.homeCheckpoint(auth.config.station))
+        require(state.getBoolean("kit_saved"))
+        val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = hosts)
+        try {
+            val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
+            require(state.getString("account") == account && current())
+            Connection(room, identity.deviceId)
+        } catch (failure: Throwable) { room.close(); throw failure }
+    }
+
+    suspend fun serve(hosts: Set<String>, existing: Connection?, ready: () -> Unit = {}) = coroutineScope {
+        val connection = existing ?: open(hosts)
+        connection.room.use { room ->
+            val links = mutableMapOf<String, Link>()
+            var approval: Job? = null
+            fun connect(host: String, id: String, session: String? = null): Link {
+                links[host]?.close()
+                val link = Link(host, id, session, room, connection.manager)
+                links[host] = link
+                link.worker = launch {
+                    for (body in link.inbox) {
+                        if (body.opt("type") == "unlockRequest" && link.session != null) {
+                            val request = body.optJSONObject("data") ?: continue
+                            if (approval?.isActive == true) link.deny("Another unlock request is being reviewed.")
+                            else {
+                                approval = launch { link.unlock(request) }
+                                link.approval = approval
+                            }
+                        } else link.receive(body)
+                    }
+                }
+                return link
+            }
+            connection.paired?.let { connect(it.host, it.connection, it.session) }
+            for ((host, id) in room.listen(hosts)) if (links[host]?.id != id) connect(host, id).challenge()
+            try {
+                ready()
+                while (current()) {
+                    val frame = JSONObject(canonicalJson(room.receive()))
+                    val host = frame.opt("atem_id") as? String ?: continue
+                    val id = frame.opt("connection_id") as? String ?: continue
+                    if (host !in hosts || !MobileHostPairing.uuid(id) || frame.length() != 3) continue
+                    val link = links[host]
+                    when (frame.opt("relay_event")) {
+                        "connected" -> if (link?.id != id) connect(host, id).challenge() else link.challenge()
+                        "disconnected" -> if (link?.id == id) links.remove(host)?.close()
+                        null -> {
+                            val body = frame.optJSONObject("payload") ?: continue
+                            val type = body.opt("type")
+                            if (type !in setOf("statusUpdate", "unlockRequest", "storageKeyRotate", "storageKeyConfirm", "storageKeyAbandon")) continue
+                            val peer = link ?: connect(host, id)
+                            if (peer.id == id && !peer.inbox.trySend(body).isSuccess) {
+                                links.remove(host)?.close()
+                            }
+                        }
+                    }
+                }
+            } finally { links.values.forEach(Link::close) }
+        }
+    }
+
+    private inner class Link(val host: String, val id: String, var session: String?, private val room: MobileStationRoom,
+        private val managerID: String) {
+        val inbox = Channel<JSONObject>(8)
+        var worker: Job? = null
+        var approval: Job? = null
+        private var active = true
+        private var nonce: String? = null
+        private fun live() = active && current()
+        fun close() { active = false; approval?.cancel(); worker?.cancel(); inbox.cancel() }
+        private fun send(body: JSONObject) {
+            if (live()) room.send(MobileHostPairing.route(host, id, body))
+        }
+        fun challenge() {
+            if (session != null) return
+            val challenge = nonce ?: MobileHostPairing.randomHex().also { nonce = it }
+            send(MobileHostPairing.status("auth_required", JSONObject().put("challenge", challenge).put("protocol", "2")
+                .put("transport", "relay").put("astation_id", managerID).put("hostname", "unknown")))
+        }
+        fun deny(reason: String) = send(MobileHostVerification.frame("unlockDenied", JSONObject().put("revoked", false).put("reason", reason)))
+
+        private suspend fun authenticate(data: JSONObject) {
+            if (data.opt("status") == "hello") { challenge(); return }
+            if (data.opt("status") != "auth") return
+            val challenge = nonce ?: return
+            val fields = data.optJSONObject("data") ?: return
+            if (fields.opt("atem_id") != host) return
+            val sessionID = fields.opt("session_id") as? String ?: return
+            val proof = fields.opt("proof") as? String ?: return
+            nonce = null
+            val valid = try { withManager { manager, _ -> manager.authenticateHost(host, sessionID, challenge, proof, ::live) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
+            if (!live()) return
+            if (valid) {
+                session = sessionID
+                send(MobileHostPairing.status("authenticated", JSONObject().put("session_id", sessionID)
+                    .put("method", "session_proof").put("protocol", "2")))
+            } else send(MobileHostPairing.status("error", JSONObject().put("message", "Session proof invalid - pairing required")))
+        }
+
+        private suspend fun <T> storage(action: (MobileHostStorage) -> T) =
+            withManager { manager, _ -> manager.storage(host, ::live, action) }
+
+        suspend fun receive(body: JSONObject) {
+            val data = body.optJSONObject("data") ?: return
+            if (session == null) {
+                if (body.opt("type") == "statusUpdate") authenticate(data)
+                return
+            }
+            when (val type = body.opt("type")) {
+                "storageKeyRotate" -> {
+                    val ack = try { storage { it.rotate(data) } }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        val reason = JSONObject().put("reason", "The phone could not accept this storage key.")
+                        if (error is MobileHostStorage.Pending) reason.put("pending_kid", error.id)
+                        send(MobileHostVerification.frame("storageKeyRejected", reason))
+                        return
+                    }
+                    send(MobileHostVerification.frame("storageKeyAck", JSONObject().put("ack", ack)))
+                    if (live()) notice("Storage key saved for $host.")
+                }
+                "storageKeyConfirm", "storageKeyAbandon" -> try { storage { it.settle(data, type == "storageKeyAbandon") } }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* Invalid settlements leave the durable key unchanged. */ }
+            }
+        }
+
+        suspend fun unlock(data: JSONObject) {
+            try {
+                val review = storage { it.review(data) }
+                if (!live() || !confirm(review)) { deny("Unlock declined on the phone."); return }
+                val grant = storage { it.grant(review) }
+                send(MobileHostVerification.frame("unlockGrant", grant))
+                if (live()) notice("Unlock approved for $host.")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { deny("The phone could not approve this unlock request.") }
+        }
+    }
+}

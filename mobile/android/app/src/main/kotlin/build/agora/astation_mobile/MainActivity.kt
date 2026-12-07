@@ -22,6 +22,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
@@ -48,6 +51,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var hostPairingAvailable = false
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
+    private val identityLock = Mutex()
+    private var homeJob: Job? = null
+    private var homeHosts = emptySet<String>()
     private var foreground = false
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
@@ -89,6 +95,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val changed = reset || managerContext != (active to owner)
         if (changed) {
             directoryJob?.cancel()
+            homeJob?.cancel()
+            homeHosts = emptySet()
             hostDirectory = emptyList()
             hostPairingAvailable = false
         }
@@ -120,14 +128,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         directoryJob = accountScope.launch {
             fun current() = foreground && contextId == context && account === active && active.subject == owner
             try {
-                val directory = MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                    MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
+                val directory = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
+                    }
                 }
                 if (current()) {
                     hostDirectory = directory.hosts.map { mapOf("id" to it, "name" to it, "platform" to "Atem host") }
                     hostPairingAvailable = directory.canPair
                     if (notice == directoryUnavailable) notice = null
                     publish()
+                    startHome(active, owner, directory.homeHosts)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
@@ -139,6 +150,42 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
         }
+    }
+
+    private fun startHome(active: MobileAccountAuth, owner: String, hosts: Set<String>, paired: MobileHomeRelay.Connection? = null) {
+        if (paired == null && homeHosts == hosts && homeJob?.isActive == true) return
+        val previous = homeJob
+        previous?.cancel()
+        homeHosts = hosts
+        val context = contextId
+        fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
+            managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
+        if (!current() || hosts.isEmpty()) { paired?.room?.close(); return }
+        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { request ->
+            val last = request.previous?.let { "\nLast approved unlock: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) }.orEmpty()
+            val boot = request.boot.filterNot(Char::isISOControl).takeIf(String::isNotBlank)?.let { "\nHost boot ID: $it" }.orEmpty()
+            foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
+        }, { message -> if (current()) { notice = message; publish() } })
+        homeJob = accountScope.launch {
+            previous?.join()
+            var initial = paired
+            var retry = 2_000L
+            val reconnecting = "Reconnecting to Station for host unlock requests."
+            while (current()) {
+                val started = android.os.SystemClock.elapsedRealtime()
+                try { relay.serve(hosts, initial) { if (current() && notice == reconnecting) { notice = null; publish() } } }
+                catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) { /* Retry a timed-out registration. */ }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { /* A new socket must authenticate before hosting resumes. */ }
+                initial = null
+                if (current()) {
+                    if (notice != reconnecting) { notice = reconnecting; publish() }
+                    if (android.os.SystemClock.elapsedRealtime() - started >= 60_000) retry = 2_000
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(30_000)
+                }
+            }
+        }.also { job -> job.invokeOnCompletion { paired?.room?.close() } }
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
@@ -219,7 +266,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             (foreground || credential != null) && !isFinishing && !isDestroyed
         managerJob = accountScope.launch {
             var waiting: AlertDialog? = null
+            var paired: MobileHomeRelay.Connection? = null
             try {
+                homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 val field = EditText(this@MainActivity).apply {
                     isSingleLine = true
@@ -235,14 +284,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
-                        val host = pairing.pair(field.text.toString(), { name, id ->
+                        paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                             waiting.setMessage("Waiting for the host's safety code…")
                             dialog("Pair with $name?", "Atem host: $id", "Continue")
                         }, { name, code ->
                             dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code.", "Codes match") &&
                                 current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                         })
-                        notice = "Verified $host."
+                        notice = "Verified ${requireNotNull(paired.paired).host}."
                     }
                 }
                 result.success(null)
@@ -256,6 +305,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 waiting?.dismiss()
                 managerJob = null
                 publish()
+                paired?.let { joined ->
+                    val host = requireNotNull(joined.paired).host
+                    startHome(active, owner, homeHosts + host, joined)
+                }
                 refreshHosts()
             }
         }
@@ -271,6 +324,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         fun current() = foreground && account === active && active.subject == owner && !isFinishing && !isDestroyed
         managerJob = accountScope.launch {
             try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
                 val create = dialog("Set up this phone as a manager?",
                     "Account: $owner\n\nCreate or resume a separate device list on this phone. Existing lists keep their own hosts.", "Continue")
                 if (create && current()) {
@@ -312,6 +367,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     @Suppress("DEPRECATION")
     private suspend fun confirmOwner(title: String, description: String): Boolean {
+        if (credential != null) return false
         val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(title, description) ?: return false
         return suspendCancellableCoroutine { waiter ->
             val request = nextCredentialRequest
@@ -346,7 +402,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onStop() {
         foreground = false
         directoryJob?.cancel()
-        if (credential == null) managerJob?.cancel()
+        if (credential == null) { homeJob?.cancel(); managerJob?.cancel() }
         super.onStop()
     }
 

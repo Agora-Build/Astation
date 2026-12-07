@@ -41,8 +41,9 @@ invitation instead.
 On a new phone-managed list with account encryption off, open **Agents → Pair
 an Atem** and enter the code from `atem pair`. Compare the safety code on both
 devices and approve on the phone. Agents reads paired hosts from the verified
-device list. The iPhone can also receive a host's storage key and approve an
-unlock while the app is open. Android storage-key handling is pending.
+device list. Keep the managing phone's app open to receive the host's storage
+key. Later, run `atem cred unlock` on the host and approve its request on the
+phone. Reopening the app reconnects the home manager to its Station.
 
 An enrolled iPhone can connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for
