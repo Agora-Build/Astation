@@ -218,6 +218,21 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return mapOf("records" to records)
     }
 
+    suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Map<String, Any> {
+        require(auth.hasIntegrationAccess)
+        val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration && it["canReview"] == true }
+        require(MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) > System.currentTimeMillis())
+        val (stamp, draft) = withList(current) { _, log ->
+            val stamp = now().wallMs
+            val request = choice.request(log, identity.deviceId, stamp)
+            stamp to auth.provisionIntegration(owner, choice, request, current)
+        }
+        require(record in auth.ownedIntegrations(owner, current))
+        return withList(current) { _, log ->
+            choice.review(draft, record, auth.config.issuer, owner, station, log, identity.deviceId, stamp, now().wallMs.toLong())
+        }
+    }
+
     suspend fun hostSenders(current: () -> Boolean) = withList(current) { _, log ->
         historicalHosts(log).mapNotNull { host ->
             log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),

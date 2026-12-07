@@ -25,6 +25,35 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     public private(set) var sdkPublicKeyJSON: String?
 
     @MainActor
+    public init(stationDraft draft: StationServiceDraft, record: PortalIntegrationRecord, issuer: String,
+                owner: String, log: MembershipLog, manager: String, hosts: [String], sessions: [String]?,
+                projects: [String]?, markTasks: Bool, signedAt: UInt64, now: HostClock) throws {
+        let service = "svc-" + record.id
+        guard draft.integrationId == record.id, draft.issuer == issuer, draft.ownerAccount == owner,
+              draft.stationOrigin == record.stationOrigin, draft.genesisHash == log.genesisHash(),
+              record.canReviewAccess,
+              log.member(deviceId: service) == nil, (1...64).contains(hosts.count),
+              Set(hosts).count == hosts.count, hosts.allSatisfy({ log.host(hostId: $0) != nil }),
+              [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
+        else { throw AccountLoginError.changed }
+        try self.init(operationID: UUID().uuidString, integrationID: record.id, issuer: issuer, ownerAccount: owner,
+            stationOrigin: record.stationOrigin, bodyJSON: draft.bodyJSON, log: log, managerID: manager, now: now)
+        let review = try RemoteServiceReview(approval: self)
+        try review.check(record: record, hosts: hosts, sessions: sessions, projects: projects,
+            now: Date(timeIntervalSince1970: Double(now.wallMs) / 1000), markTasks: markTasks)
+        guard review.serviceID == service, draft.fingerprint == fingerprint,
+              let member = try Self.object(bodyJSON)["member"] as? [String: Any],
+              let keyFields = member["auth_key"] as? [String: Any] else { throw AccountLoginError.changed }
+        let key = try Self.signingKey(keyFields)
+        guard !log.members().contains(where: { $0.authKey == key }) else { throw StationIntegrationError.sdkKeyInUse }
+        let action = try serviceAddAction(deviceId: service, authKey: key, scope: ServiceScopeInfo(hosts: hosts.sorted(),
+            projects: projects?.sorted(), sessions: sessions?.sorted(), ops: review.operations.sorted()),
+            expiresAt: try Self.number(member["expires_at"]), signedAt: signedAt)
+        guard try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action) == bodyJSON
+        else { throw AccountLoginError.changed }
+    }
+
+    @MainActor
     public init(sdkPublicKeyJSON: String, record: PortalIntegrationRecord, issuer: String, ownerAccount: String,
                 hosts: [String], sessions: [String]?, projects: [String]?, log: MembershipLog,
                 managerID: String, now: HostClock) throws {

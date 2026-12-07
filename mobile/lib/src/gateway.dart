@@ -178,6 +178,14 @@ abstract class AstationGateway {
     String genesis, {
     required bool authorize,
   });
+  Future<IntegrationAccessReview> reviewIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration, {
+    required List<String> hosts,
+    required List<String> sessions,
+    required List<String> projects,
+    required bool markTasks,
+  });
   Future<MessagingProjects> messagingProjects(String context, String account);
   Future<void> changeMessagingProject(
     String context,
@@ -311,6 +319,35 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<IntegrationAccessReview> reviewIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration, {
+    required List<String> hosts,
+    required List<String> sessions,
+    required List<String> projects,
+    required bool markTasks,
+  }) async {
+    final value = await _invoke<Map>('reviewIntegrationAccess', {
+      'context': state.context,
+      'account': state.account!.id,
+      'genesis': state.deviceListGenesis!,
+      'head': state.deviceListHead!,
+      'integration': integration,
+      'hosts': hosts,
+      'sessions': sessions,
+      'projects': projects,
+      'markTasks': markTasks,
+    });
+    if (value == null || value['needsConsent'] == true) {
+      throw const GatewayFailure(
+        'changed',
+        'Reopen Integrations and allow access to the Portal.',
+      );
+    }
+    return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value));
+  }
+
   @override
   Future<List<PhoneIntegration>?> reviewIntegrations(
     String context,

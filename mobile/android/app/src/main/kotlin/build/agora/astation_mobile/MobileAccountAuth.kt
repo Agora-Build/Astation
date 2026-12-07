@@ -45,6 +45,8 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "storage" -> "Unlock this device to access your saved sign-in."
     "busy" -> "Finish the current sign-in first."
     "station_unavailable" -> "Station could not verify this sign-in. Try again."
+    "integration_changed" -> "The integration or device list changed. Reopen integrations."
+    "host_work_not_verified" -> "Agent launch and messaging are not enabled on this Station yet."
     "invalid_target" -> "This account cannot access the selected Station. Check its registered address in Portal."
     "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
     "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
@@ -536,16 +538,19 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         if (body == null) require(endpoint == "verifiers" || report)
         else require(endpoint in setOf("verifier-requests", "verifier-reports", "verifiers/services") || report)
         val prefix = if (endpoint == "verifiers/services") "/agora-build/v1" else "/api/remote/v1"
-        return verifierHttp(owner, "$prefix/logs/$genesis/$endpoint", body, current)
+        return stationJSON(owner, "$prefix/logs/$genesis/$endpoint", body, current)
     }
 
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
-        val reply = verifierHttp(owner, "/api/remote/v1/capabilities", null, current)
+        val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current)
         if (reply.opt("api") != "atem-remote" || reply.opt("host_messaging_enrollment") != true)
             throw MobileDeviceIdentityFailure("enrollment_unavailable")
     }
 
-    private suspend fun verifierHttp(owner: String, path: String, body: JSONObject?, current: () -> Boolean): JSONObject {
+    private suspend fun stationJSON(owner: String, path: String, body: JSONObject?, current: () -> Boolean,
+        maximumBytes: Int = 262_144, checkStatus: (Int, JSONObject) -> Unit = { code, _ ->
+            if (code !in 200..299) throw MobileLoginFailure("unavailable")
+        }): JSONObject {
         val epoch = generation
         fun checkContext() {
             checked(epoch)
@@ -555,9 +560,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         val access = accessToken()
         checkContext()
         val (code, reply) = http(config.station + path, token = access,
-            method = if (body == null) "GET" else "POST", jsonBody = body, maximumBytes = 262_144)
+            method = if (body == null) "GET" else "POST", jsonBody = body, maximumBytes = maximumBytes)
         checkContext()
-        if (code !in 200..299) throw MobileLoginFailure("unavailable")
+        checkStatus(code, reply)
         return reply
     }
 
@@ -587,6 +592,17 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         if (status != 200) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
         return MobilePortalIntegrations.owned(reply, config.station)
     }
+
+    suspend fun provisionIntegration(owner: String, choice: MobileServiceAccess, body: JSONObject,
+        current: () -> Boolean): JSONObject =
+        stationJSON(owner, "/agora-build/v1/integrations/" + choice.integration + "/provision", body, current, 65_536) { code, reply ->
+            if (code != 200) throw MobileLoginFailure(when {
+                code == 503 && reply.optJSONObject("error")?.opt("code") == "host_work_not_verified" -> "host_work_not_verified"
+                code == 401 -> "sign_in_required"
+                code in listOf(403, 404, 409) -> "integration_changed"
+                else -> "unavailable"
+            })
+        }
 
     private suspend fun token(fields: Map<String, String>, portal: Boolean = false): JSONObject {
         val (status, value) = http(endpoint(discovery().getString("token_endpoint")),

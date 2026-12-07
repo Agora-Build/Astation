@@ -723,13 +723,15 @@ class PhoneIntegration {
     this.name,
     this.state,
     this.scopes,
-    this.expiresAt,
-  );
+    this.expiresAt, {
+    this.canReview = false,
+  });
   final String id;
   final String name;
   final String state;
   final List<String> scopes;
   final DateTime expiresAt;
+  final bool canReview;
 
   factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
       PhoneIntegration(
@@ -738,7 +740,29 @@ class PhoneIntegration {
         _string(json, 'state'),
         List<String>.unmodifiable(json['scopes'] as List),
         DateTime.parse(_string(json, 'expiresAt')),
+        canReview: json['canReview'] == true,
       );
+}
+
+class IntegrationAccessReview {
+  IntegrationAccessReview.fromJson(Map<String, Object?> json)
+    : integration = _string(json, 'integration'),
+      name = _string(json, 'name'),
+      head = _string(json, 'head'),
+      service = _string(json, 'service'),
+      hosts = List<String>.unmodifiable(json['hosts'] as List),
+      sessions = List<String>.unmodifiable(json['sessions'] as List),
+      projects = List<String>.unmodifiable(json['projects'] as List),
+      operations = List<String>.unmodifiable(json['operations'] as List),
+      expires = DateTime.fromMillisecondsSinceEpoch(
+        _integer(json, 'expiresAtMs'),
+        isUtc: true,
+      ),
+      fingerprint = _string(json, 'fingerprint');
+
+  final String integration, name, head, service, fingerprint;
+  final List<String> hosts, sessions, projects, operations;
+  final DateTime expires;
 }
 
 @immutable

@@ -377,7 +377,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
-    case "reviewIntegrations", "authorizeIntegrations":
+    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
@@ -402,10 +402,25 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         if call.method == "authorizeIntegrations" { return nil }
+        if call.method == "reviewIntegrationAccess" {
+          guard let id = args["integration"] as? String, let head = args["head"] as? String,
+                let hosts = args["hosts"] as? [String], let marks = args["markTasks"] as? Bool,
+                let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String]
+          else { throw AccountLoginError.changed }
+          let (record, approval) = try await device.reviewIntegration(id, genesis: genesis, head: head, hosts: hosts,
+            sessions: sessions.isEmpty ? nil : sessions, projects: projects.isEmpty ? nil : projects, markTasks: marks,
+            on: login.integrationStation(for: owner), current: current)
+          let review = try RemoteServiceReview(approval: approval)
+          guard current() else { throw AccountLoginError.changed }
+          return ["integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
+                  "hosts": review.hosts, "sessions": review.sessions ?? [], "projects": review.projects ?? [],
+                  "operations": review.operations, "expiresAtMs": Int64((review.expiresAt.timeIntervalSince1970 * 1000).rounded()),
+                  "fingerprint": approval.fingerprint] as [String: Any]
+        }
         let records = try await device.ownedIntegrations(current: current)
         guard current(), try device.localMembership().genesisHash() == genesis else { throw AccountLoginError.changed }
         return ["records": records.map { ["id": $0.id, "name": $0.name, "state": $0.state, "scopes": $0.scopes,
-          "expiresAt": $0.expiresAt] as [String: Any] }]
+          "expiresAt": $0.expiresAt, "canReview": $0.canReviewAccess] as [String: Any] }]
       }
     case "signIn", "switchAccount":
       let choosing = call.method == "switchAccount"

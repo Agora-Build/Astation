@@ -118,6 +118,10 @@ public struct StationIntegrationHTTP: Sendable {
 }
 
 extension PortalIntegrationRecord {
+    public var canReviewAccess: Bool {
+        role == "owner" && state == "awaiting_approval" && r9Svc == nil && stationRemoved != true && pendingHostRevocation != true
+    }
+
     public var acceptsSDKViewKey: Bool {
         role == "owner" && state == "awaiting_approval" && scopes == ["agent.view"]
             && stationRemoved != true && pendingHostRevocation != true && r9Svc == nil

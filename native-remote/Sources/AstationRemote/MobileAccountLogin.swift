@@ -209,6 +209,15 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         return grant?.session.subject == owner && grant?.station == configuration
     }
 
+    public func integrationStation(for owner: String) throws -> StationIntegrationHTTP {
+        guard subject == owner else { throw AccountLoginError.changed }
+        let epoch = generation
+        return try StationIntegrationHTTP(origin: configuration.resource) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.enrollmentToken(owner: owner, epoch: epoch)
+        }
+    }
+
     private func authorizedResourceToken(_ target: AccountOIDCConfiguration, owner: String, epoch: UUID) async throws -> String {
         guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
         guard try await provider.current(for: target)?.session.subject == owner else { throw AccountLoginError.signInRequired }

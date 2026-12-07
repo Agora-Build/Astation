@@ -473,6 +473,37 @@ public final class RemotePhoneEnrollment {
         return try Self.hosts(in: log)
     }
 
+    public func reviewIntegration(_ id: String, genesis: String, head: String, hosts: [String], sessions: [String]?,
+        projects: [String]?, markTasks: Bool, on api: StationIntegrationHTTP, current: () -> Bool) async throws
+        -> (PortalIntegrationRecord, RemoteServiceApproval) {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis, log.head().hash == head, (1...64).contains(hosts.count),
+              hosts.allSatisfy({ log.host(hostId: $0) != nil }),
+              [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
+        else { throw AccountLoginError.changed }
+        let records = try await portal.owned(stationOrigin: station)
+        guard current(), let record = records.first(where: { $0.id == id }), record.canReviewAccess,
+              let expiry = record.expiry, expiry.timeIntervalSince1970 > Double(now().wallMs) / 1000 else { throw AccountLoginError.changed }
+        let signedAt = now().wallMs
+        let draft = try await api.prepare(record: record, ownerAccount: owner, issuer: issuer, log: log, managerID: deviceID,
+            hosts: hosts, sessions: sessions, projects: projects, signedAt: signedAt, markTasks: markTasks)
+        guard current() else { throw AccountLoginError.changed }
+        let confirmed = try await portal.owned(stationOrigin: station)
+        guard current(), confirmed.contains(record) else { throw AccountLoginError.changed }
+        let latest = try await refreshMembership(current: current)
+        try requireHomeManager(in: latest)
+        guard current(), latest.genesisHash() == genesis, latest.head() == log.head() else { throw AccountLoginError.changed }
+        let approval = try RemoteServiceApproval(stationDraft: draft, record: record, issuer: issuer, owner: owner,
+            log: latest, manager: deviceID, hosts: hosts, sessions: sessions, projects: projects, markTasks: markTasks,
+            signedAt: signedAt, now: now())
+        return (record, approval)
+    }
+
     /// The result describes this inspection. Every member channel is closed before it returns.
     public func inspectHostVerifiers(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws
         -> [RemotePhoneHostVerifier] {

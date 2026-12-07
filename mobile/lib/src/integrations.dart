@@ -140,6 +140,27 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             title: const Text('Integration ID'),
                             subtitle: SelectableText(record.id),
                           ),
+                          if (record.canReview &&
+                              record.expiresAt.isAfter(DateTime.now()))
+                            TextButton(
+                              onPressed: () async {
+                                final state = widget.controller.snapshot;
+                                if (!current || state?.deviceListHead == null) {
+                                  return;
+                                }
+                                await Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) => _IntegrationAccessPage(
+                                      controller: widget.controller,
+                                      reviewed: state!,
+                                      record: record,
+                                    ),
+                                  ),
+                                );
+                                if (mounted && current) await load();
+                              },
+                              child: const Text('Review access'),
+                            ),
                         ],
                       ),
                 ],
@@ -150,4 +171,258 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     },
   );
+}
+
+class _IntegrationAccessPage extends StatefulWidget {
+  const _IntegrationAccessPage({
+    required this.controller,
+    required this.reviewed,
+    required this.record,
+  });
+  final WorkspaceController controller;
+  final WorkspaceSnapshot reviewed;
+  final PhoneIntegration record;
+
+  @override
+  State<_IntegrationAccessPage> createState() => _IntegrationAccessPageState();
+}
+
+class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
+  final hosts = <String>{};
+  final sessions = TextEditingController();
+  final projects = TextEditingController();
+  bool marks = false, busy = false, retired = false;
+  String? error;
+  IntegrationAccessReview? review;
+
+  bool get current {
+    final state = widget.controller.snapshot;
+    final original = widget.reviewed;
+    return widget.controller.foreground &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        state.context == original.context &&
+        state.account?.id == original.account?.id &&
+        state.deviceId == original.deviceId &&
+        state.station == original.station &&
+        state.deviceListGenesis == original.deviceListGenesis &&
+        state.deviceListHead == original.deviceListHead;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(onContextChange);
+  }
+
+  void onContextChange() {
+    if (!current && !retired) {
+      setState(() {
+        retired = true;
+        review = null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(onContextChange);
+    sessions.dispose();
+    projects.dispose();
+    super.dispose();
+  }
+
+  List<String> restriction(String value) =>
+      value
+          .split(RegExp(r'[,\s]+'))
+          .where((item) => item.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+
+  Future<void> prepare() async {
+    if (busy || retired || !current || hosts.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    final picked = hosts.toList()..sort();
+    final selectedSessions = restriction(sessions.text),
+        selectedProjects = restriction(projects.text);
+    if (picked.length > 64 ||
+        selectedSessions.length > 64 ||
+        selectedProjects.length > 64) {
+      setState(
+        () => error = 'Choose up to 64 hosts, sessions or projects per list.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final candidate = await widget.controller.gateway.reviewIntegrationAccess(
+        widget.reviewed,
+        widget.record.id,
+        hosts: picked,
+        sessions: selectedSessions,
+        projects: selectedProjects,
+        markTasks: marks,
+      );
+      if (!mounted || retired || !current) return;
+      if (candidate.integration != widget.record.id ||
+          candidate.head != widget.reviewed.deviceListHead ||
+          !candidate.expires.isAfter(DateTime.now())) {
+        throw const GatewayFailure(
+          'changed',
+          'The access request changed. Reopen integrations.',
+        );
+      }
+      setState(() => review = candidate);
+    } catch (failure) {
+      if (mounted && !retired) {
+        setState(
+          () => error = failure is GatewayFailure
+              ? failure.message
+              : 'Could not verify this access request.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = review;
+    final available = widget.reviewed.hosts.where(
+      (host) => host.trustGeneration != null,
+    );
+    final local = result?.expires.toLocal();
+    final dates = MaterialLocalizations.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Review access')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            if (retired || !current)
+              const Text(
+                'Reopen integrations to review the current account and device list.',
+              )
+            else ...[
+              Text(
+                result?.name ?? widget.record.name,
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              SelectableText(widget.reviewed.station),
+              const SizedBox(height: 20),
+              if (result == null) ...[
+                Text(
+                  'Allowed Atem hosts',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                if (available.isEmpty)
+                  const Text('Pair an Atem host to review access.'),
+                for (final host in available)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(host.displayName),
+                    value: hosts.contains(host.id),
+                    onChanged: busy
+                        ? null
+                        : (on) => setState(() {
+                            if (on == true) {
+                              hosts.add(host.id);
+                            } else {
+                              hosts.remove(host.id);
+                            }
+                          }),
+                  ),
+                TextField(
+                  controller: sessions,
+                  enabled: !busy,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Allowed session IDs',
+                    helperText:
+                        'Leave empty for all sessions on the selected hosts.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: projects,
+                  enabled: !busy,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Allowed project hashes',
+                    helperText:
+                        'Leave empty for all projects on the selected hosts.',
+                  ),
+                ),
+                if (widget.record.scopes.contains('agent.prompt'))
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow annotated mark tasks'),
+                    subtitle: const Text(
+                      'Send annotated screenshots to agents on the selected hosts.',
+                    ),
+                    value: marks,
+                    onChanged: busy
+                        ? null
+                        : (on) => setState(() => marks = on == true),
+                  ),
+                const SizedBox(height: 16),
+                if (error != null) Text(error!),
+                if (busy)
+                  const LinearProgressIndicator()
+                else
+                  FilledButton(
+                    onPressed: hosts.isEmpty ? null : prepare,
+                    child: const Text('Review proposed access'),
+                  ),
+              ] else ...[
+                const Text(
+                  'The Station operator can read and process agent content allowed by these permissions.',
+                ),
+                for (final (label, value) in [
+                  ('Operations', result.operations.join(', ')),
+                  ('Atem hosts', result.hosts.join('\n')),
+                  (
+                    'Sessions',
+                    result.sessions.isEmpty
+                        ? 'All on selected hosts'
+                        : result.sessions.join('\n'),
+                  ),
+                  (
+                    'Projects',
+                    result.projects.isEmpty
+                        ? 'All on selected hosts'
+                        : result.projects.join('\n'),
+                  ),
+                  (
+                    'Expires',
+                    '${dates.formatFullDate(local!)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}',
+                  ),
+                  ('Service', result.service),
+                  ('Key fingerprint (SHA-256)', result.fingerprint),
+                ])
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(label),
+                    subtitle: SelectableText(value),
+                  ),
+                const Text('Access is pending a manager signature.'),
+                TextButton(
+                  onPressed: () => setState(() => review = null),
+                  child: const Text('Edit access'),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

@@ -41,8 +41,16 @@ In a dev build, enrolled managers can open **Account → Integrations** to revie
 the integrations they own on the selected Station. Expand a row to see the
 requested permissions, expiry and integration ID. A Station-only sign-in shows
 **Continue to Agora.Build** to request Portal access for that account and the
-selected Station in one browser consent. The phone presents the list read-only.
-Live verification of grouped consent for the two phone client IDs is pending.
+selected Station in one browser consent.
+
+For an integration awaiting approval, tap **Review access**, choose its Atem
+hosts, and optionally restrict it to session IDs or project hashes. View and
+prompt access can also include annotated mark tasks. **Review proposed access**
+shows the operations, hosts, restrictions, expiration and signing-key fingerprint
+from the Station's draft. Both phones check the proposed entry against the
+current signed device list and Portal policy. The signature, publication and
+Portal acknowledgment are still pending implementation on phones. Live grouped
+consent for the two phone client IDs also needs verification.
 
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
