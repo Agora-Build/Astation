@@ -3,7 +3,17 @@ package build.agora.astation_mobile
 import java.util.UUID
 import org.json.JSONObject
 import uniffi.atem_client_ffi.WelcomeInfo
+import uniffi.atem_client_ffi.hostWorkRequestValid
 import uniffi.atem_client_ffi.hostWorkResultAnswers
+
+internal fun WelcomeInfo.launchRequest(op: String, exchangeId: String, requestId: String? = null): String {
+    val host = JSONObject().put("account_id", accountId).put("atem_device_id", atemDeviceId)
+        .put("host_trust_gen", hostTrustGen.toLong())
+    val data = JSONObject().put("v", 1).put("op", op).put("id", exchangeId).put("host", host).put("request_id", requestId)
+    val json = JSONObject().put("type", "session").put("data", data).toString()
+    require(hostWorkRequestValid(json))
+    return json
+}
 
 /** Profile choices belong to the authenticated host attachment that supplied them. */
 internal class MobileLaunchProfiles(private val welcome: WelcomeInfo) {
@@ -23,10 +33,7 @@ internal class MobileLaunchProfiles(private val welcome: WelcomeInfo) {
         if ("control" !in welcome.permissions) { notice = "Control access is required to launch an agent."; return }
         if ("host.launch" !in welcome.features) { notice = "Remote launch is disabled on this Atem."; return }
         val id = UUID.randomUUID().toString()
-        val host = JSONObject().put("account_id", welcome.accountId).put("atem_device_id", welcome.atemDeviceId)
-            .put("host_trust_gen", welcome.hostTrustGen.toLong())
-        val data = JSONObject().put("v", 1).put("op", "host_profiles").put("id", id).put("host", host)
-        val json = JSONObject().put("type", "session").put("data", data).toString()
+        val json = welcome.launchRequest("host_profiles", id)
         request = json
         requestId = id
         deadline = now + 15_000

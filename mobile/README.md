@@ -178,11 +178,11 @@ process. A pending launch is checked by its original request ID. Closing the
 sheet leaves the agent accessible from **Agents** once it starts. Live workspace
 launch requires the Stage 1 Atem SDK on the phone and a compatible host.
 
-On iPhone, reconnect to the same host and open **Agents → New agent → Check
+On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original
 request ID. Once the host confirms the session and running process, the sheet
-opens its chat. The iPhone journal is scoped to this account, device list,
-Station and pairing. The mobile preview also shows this flow.
+opens its chat. Each phone protects its launch journal with device storage and
+scopes it to the signed-in account, device list, Station and host pairing.
 
 An enrolled iPhone can also connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for

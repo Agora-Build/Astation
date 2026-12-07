@@ -114,6 +114,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,
+                "lastLaunch" to workspace?.lastLaunch,
                 "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },
@@ -370,6 +371,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
+            "queryLaunch" -> {
+                val workspace = agentWorkspace
+                val trust = call.argument<Any>("trustGeneration")
+                try {
+                    require(workspace != null && foreground && workspace.online && workspace.owner == account?.subject &&
+                        call.argument<String>("context") == contextId && call.argument<String>("host") == workspace.host &&
+                        (trust == workspace.trust || (trust as? Int)?.toLong() == workspace.trust) &&
+                        hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead)
+                    result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
+                } catch (_: Exception) {
+                    result.error("launch_unavailable", "Reconnect to this host to check the saved launch.", null)
+                }
+            }
             "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {

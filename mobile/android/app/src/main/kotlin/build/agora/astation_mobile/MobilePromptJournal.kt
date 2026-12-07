@@ -38,6 +38,8 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
     }
 
     private var records = linkedMapOf<String, Record>()
+    var lastLaunch: MobileLaunchReceipt? = null
+        private set
     private var writable = true
     operator fun get(id: String) = records[id]
     fun forTarget(session: String, process: String) = records.values.filter { it.session == session && it.process == process }
@@ -77,6 +79,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             val saved = JSONObject(MobileTokenValidator.utf8(bytes))
             val rows = saved.getJSONArray("requests")
             require(saved.getInt("version") == 1 && rows.length() <= 4096)
+            if (saved.has("launch")) lastLaunch = MobileLaunchReceipt.read(saved.getJSONObject("launch"))
             repeat(rows.length()) { i ->
                 val row = rows.getJSONObject(i)
                 val record = Record(row.getString("id"), row.getString("session"), row.getString("process"),
@@ -101,12 +104,30 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         if (records[record.id] == record) return
         val next = LinkedHashMap(records)
         next[record.id] = record
+        persist(next, lastLaunch, record.id)
+    }
+
+    fun saveLaunch(receipt: MobileLaunchReceipt) {
+        check(writable)
+        val before = lastLaunch
+        if (before == receipt) return
+        if (before == null || before.id != receipt.id) {
+            require(before?.pending != true && receipt.status == "pending")
+        } else {
+            require(before.pending && receipt.status != "pending")
+            require(before.session == null || (before.session == receipt.session && before.process == receipt.process))
+        }
+        persist(LinkedHashMap(records), receipt, null)
+    }
+
+    private fun persist(next: LinkedHashMap<String, Record>, launch: MobileLaunchReceipt?, changedPrompt: String?) {
         fun serialize() = JSONObject().put("version", 1)
+            .put("launch", launch?.json())
             .put("requests", JSONArray(next.values.map { it.json() })).toString().toByteArray()
         var bytes = serialize()
         while (next.size > 4096 || bytes.size > limit) {
             bytes.fill(0)
-            val old = next.values.firstOrNull { it.final && it.id != record.id } ?: error("Unresolved receipt limit reached")
+            val old = next.values.firstOrNull { it.final && it.id != changedPrompt } ?: error("Unresolved receipt limit reached")
             next.remove(old.id)
             bytes = serialize()
         }
@@ -125,6 +146,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             try { Os.fsync(directory) } finally { Os.close(directory) }
             check(file.openRead().use { it.readBytes().contentEquals(encrypted) })
             records = next
+            lastLaunch = launch
         } catch (failure: Exception) {
             writable = false
             throw failure
