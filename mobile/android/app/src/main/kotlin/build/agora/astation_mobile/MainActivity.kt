@@ -49,6 +49,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
+    private var deviceListGenesis: String? = null
     private var agentWorkspace: MobileAgentWorkspace? = null
     private var agentJob: Job? = null
     private var agentConfirming = false
@@ -93,7 +94,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
         "access" to (agentWorkspace?.access ?: managerAccess),
-        "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "loginAvailable" to (account != null),
+        "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
+        "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
@@ -124,6 +126,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeJob?.cancel()
             homeHosts = emptySet()
             hostDirectory = emptyMap()
+            deviceListGenesis = null
             recoveryRequests = emptyList()
             trustedDevices = emptyList()
             localDeviceID = ""
@@ -177,6 +180,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 if (current()) {
                     hostDirectory = directory.hosts
+                    deviceListGenesis = directory.genesis
                     localDeviceID = directory.localDevice
                     trustedDevices = directory.trustedDevices
                     recoveryRequests = directory.recoveryRequests
@@ -197,6 +201,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     disconnectAgents()
                     hostDirectory = emptyMap()
+                    deviceListGenesis = null
                     recoveryRequests = emptyList()
                     trustedDevices = emptyList()
                     localDeviceID = ""

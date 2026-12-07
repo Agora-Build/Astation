@@ -103,8 +103,10 @@ On an enrolled iPhone or Android home manager, open **Agents → View agents**, 
 and choose a running agent to read its chat. You can load older messages
 when the host retains more history. Reading leaves the current controller
 in place. With control access on either phone, type a prompt and tap **Send**. If another
-controller holds the session, the phone asks before taking over. Reconnect from
-Agents after backgrounding the phone. The phone checks outstanding requests
+controller holds the session, the phone asks before taking over. If the link
+drops while a chat is open, tap **Reconnect to chat**. After verifying the same
+host and agent process, the app reopens its history and keeps your unsent draft.
+The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
 status** to see recent receipts from this phone.
 

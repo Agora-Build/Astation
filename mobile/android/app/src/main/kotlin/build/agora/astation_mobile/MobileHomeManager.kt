@@ -175,7 +175,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
+    data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String)
 
@@ -191,7 +191,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val manages = isActiveManager(log)
         val matches = manages && MobileAccountBackup.matchesKey(state, log)
         val policy = if (matches) identity.encryption(state, log).policy() else null
-        Directory(hosts, log.head().hash,
+        Directory(hosts, log.genesisHash(), log.head().hash,
             matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,

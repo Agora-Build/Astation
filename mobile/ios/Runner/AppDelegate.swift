@@ -82,6 +82,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var canPair = false
     var canInvite = false
     var localDeviceID = ""
+    var deviceListGenesis: String?
     var trustedDevices: [[String: Any]]?
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
@@ -107,13 +108,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
           }
           encryptionMode = try? device.homeEncryptionMode()
+          let membership = try device.localMembership()
+          deviceListGenesis = membership.genesisHash()
           if let agents, agents.owner == owner {
-            if agents.matches(try device.localMembership()) {
+            if agents.matches(membership) {
               live = agents
               if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
             } else { disconnectAgents() }
           }
-          hosts = try device.savedHosts().map { host in
+          hosts = try RemotePhoneEnrollment.hosts(in: membership).map { host in
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
               "platform": "Atem host", "trustGeneration": host.host_trust_gen]
             if let live, live.host == host {
@@ -132,6 +135,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         access = "unavailable"
         recoveries = []
         localDeviceID = ""
+        deviceListGenesis = nil
         trustedDevices = nil
         status = error.localizedDescription
       }
@@ -141,7 +145,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "environment": environment,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
-     "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "loginAvailable": accountLogin != nil,
+     "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
+     "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),

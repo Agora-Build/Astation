@@ -34,7 +34,51 @@ class _ConversationPaneState extends State<ConversationPane> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final agent = controller.agent(widget.target);
-    if (agent == null) return const EmptyConversation();
+    if (agent == null) {
+      final host = controller.host(widget.target.host);
+      final connecting = host?.connecting == true;
+      return Material(
+        color: AppColors.surface,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              IconButton(
+                tooltip: 'Back to conversations',
+                onPressed: controller.closeConversation,
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Expanded(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        host?.displayName ?? widget.target.host,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      if (connecting)
+                        const Text('Connecting to host…')
+                      else
+                        OutlinedButton(
+                          onPressed: controller.foreground && !controller.busy
+                              ? () => controller.reconnectConversation(
+                                  widget.target,
+                                )
+                              : null,
+                          child: const Text('Reconnect to chat'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final conversation = controller.conversation(widget.target);
     final draft = controller.draft(widget.target);
     if (_draft.text != draft) {

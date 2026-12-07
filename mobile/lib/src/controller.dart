@@ -25,6 +25,8 @@ class WorkspaceController extends ChangeNotifier {
   int _generation = 0;
   int _revision = -1;
   int _operation = 0;
+  int _watchGeneration = 0;
+  bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
@@ -108,20 +110,61 @@ class WorkspaceController extends ChangeNotifier {
         _retiredContexts.contains(next.context)) {
       return;
     }
-    if (snapshot?.context != next.context) {
-      if (snapshot != null) _retiredContexts.add(snapshot!.context);
+    final previous = snapshot;
+    final changedContext = previous?.context != next.context;
+    final changedAccount =
+        changedContext || previous?.account?.id != next.account?.id;
+    if (changedAccount ||
+        previous?.deviceId != next.deviceId ||
+        previous?.deviceListGenesis != next.deviceListGenesis) {
+      if (changedContext && previous != null) {
+        _retiredContexts.add(previous.context);
+      }
       _generation++;
       _drafts.clear();
+      _reopenChat = false;
+      _watchGeneration++;
       selected = null;
       selectedHost = null;
-      tab = WorkspaceTab.chats;
+      if (changedAccount) tab = WorkspaceTab.chats;
     }
     _revision = next.revision;
     snapshot = next;
     if (host(selectedHost) == null) selectedHost = null;
     final targets = next.agents.map((item) => item.target).toSet();
-    _drafts.removeWhere((target, _) => !targets.contains(target));
-    if (!targets.contains(selected)) selected = null;
+    final target = selected;
+    if (target != null) {
+      final machine = host(target.host);
+      final row = agent(target);
+      // Keep the navigation target while the signed host is offline. A live
+      // session list is authoritative about process replacement or removal.
+      if (next.enrolled &&
+          next.account?.id == target.account &&
+          next.deviceListGenesis != null &&
+          machine?.trustGeneration == target.trustGeneration &&
+          machine?.online != true) {
+        if (!_reopenChat) _watchGeneration++;
+        _reopenChat = true;
+      } else if (!next.enrolled ||
+          row?.chatAvailable != true ||
+          row?.lifecycle != AgentLifecycle.running ||
+          machine?.trustGeneration != target.trustGeneration) {
+        if (_reopenChat && machine?.online == true) {
+          error = 'The original agent session is no longer available.';
+        }
+        _reopenChat = false;
+        selected = null;
+        _watchGeneration++;
+      } else if (_reopenChat && foreground) {
+        _reopenChat = false;
+        unawaited(_watchSelected(target));
+      }
+    }
+    _drafts.removeWhere(
+      (target, _) =>
+          !next.enrolled ||
+          (!targets.contains(target) && !(_reopenChat && selected == target)),
+    );
     notifyListeners();
   }
 
@@ -140,6 +183,8 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _reopenChat = false;
+    _watchGeneration++;
     selected = null;
     selectedHost = null;
     snapshot = null;
@@ -385,18 +430,51 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> selectConversation(AgentTarget target) async {
     if (!foreground || agent(target)?.chatAvailable != true) return;
+    _reopenChat = false;
     selected = target;
     notifyListeners();
+    await _watchSelected(target);
+  }
+
+  Future<void> _watchSelected(AgentTarget target) async {
+    final watch = ++_watchGeneration;
     final context = snapshot!.context;
     try {
       await gateway.watchConversation(context, target);
     } catch (failure) {
-      if (!_disposed && snapshot?.context == context && selected == target) {
+      if (!_disposed &&
+          watch == _watchGeneration &&
+          snapshot?.context == context &&
+          selected == target) {
         selected = null;
         error = _message(failure);
         notifyListeners();
       }
     }
+  }
+
+  Future<void> reconnectConversation(AgentTarget target) async {
+    final machine = host(target.host);
+    final state = snapshot;
+    if (state == null ||
+        !state.enrolled ||
+        !foreground ||
+        busy ||
+        selected != target ||
+        !_reopenChat ||
+        machine == null ||
+        machine.connecting ||
+        machine.trustGeneration != target.trustGeneration ||
+        machine.online == true) {
+      return;
+    }
+    await _perform(
+      () => gateway.connectHost(
+        state.context,
+        target.host,
+        target.trustGeneration,
+      ),
+    );
   }
 
   void closeConversation() {
@@ -407,6 +485,8 @@ class WorkspaceController extends ChangeNotifier {
   void _leaveSelected() {
     final target = selected;
     final state = snapshot;
+    _watchGeneration++;
+    _reopenChat = false;
     selected = null;
     if (target != null && state != null) {
       unawaited(

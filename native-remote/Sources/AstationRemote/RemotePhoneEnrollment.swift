@@ -709,7 +709,7 @@ public final class RemotePhoneEnrollment {
         try Self.hosts(in: localMembership())
     }
 
-    private static func hosts(in log: MembershipLog) throws -> [RemoteWorkHost] {
+    public static func hosts(in log: MembershipLog) throws -> [RemoteWorkHost] {
         return try RemoteMembershipCheckpoint.hosts(in: log).map {
             RemoteWorkHost(account: log.accountId(), device: $0.hostId, trust: $0.hostTrustGen)
         }

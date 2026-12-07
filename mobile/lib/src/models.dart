@@ -509,6 +509,7 @@ class WorkspaceSnapshot {
     this.access = DeviceAccess.notEnrolled,
     this.deviceName = 'This device',
     this.deviceId = '',
+    this.deviceListGenesis,
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
@@ -535,6 +536,7 @@ class WorkspaceSnapshot {
   final DeviceAccess access;
   final String deviceName;
   final String deviceId;
+  final String? deviceListGenesis;
   final bool loginAvailable;
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
@@ -584,6 +586,7 @@ class WorkspaceSnapshot {
       access: _enum(json, 'access', DeviceAccess.values),
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
+      deviceListGenesis: json['deviceListGenesis'] as String?,
       loginAvailable: _bool(json, 'loginAvailable'),
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
@@ -620,7 +623,9 @@ class WorkspaceSnapshot {
     final account = result.account?.id;
     final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
-    if ((!result.enrolled && result.recoveryRequests.isNotEmpty) ||
+    if ((result.deviceListGenesis != null &&
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListGenesis!)) ||
+        (!result.enrolled && result.recoveryRequests.isNotEmpty) ||
         result.recoveryRequests.map((row) => row.target).toSet().length !=
             result.recoveryRequests.length ||
         hosts.length != result.hosts.length ||
