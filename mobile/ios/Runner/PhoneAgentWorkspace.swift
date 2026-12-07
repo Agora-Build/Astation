@@ -62,6 +62,8 @@ final class PhoneAgentWorkspace {
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
+  private var policyRead: RemoteHostPolicyRead?
+  var relayOnlyPolicy: Bool? { online ? policyRead?.policy?.relayOnly : nil }
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var earlierPage: String?
@@ -164,6 +166,7 @@ final class PhoneAgentWorkspace {
     hostWork?.onChange = nil
     hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
     hostWork = nil
+    policyRead = nil
     earlierPage = nil
   }
 
@@ -180,6 +183,14 @@ final class PhoneAgentWorkspace {
 
   private func receive(_ event: RemoteAgentChannel.Event) {
     guard isCurrent else { return }
+    if case .update(let update) = event, let policyRead {
+      do {
+        if try policyRead.receive(update) { changed(); return }
+      } catch {
+        fail("The host's policy belongs to a different device list head. Refresh Agents and reconnect.")
+        return
+      }
+    }
     switch event {
     case .ready(let info):
       guard info.clientKind == "native", info.accountId == host.account_id,
@@ -260,18 +271,33 @@ final class PhoneAgentWorkspace {
     client.start()
     client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
     guard isCurrent else { return }
+    if welcome.features.contains("host.policy"), log.frozen() == nil, let member = log.member(deviceId: deviceID),
+       member.kind == "native", member.status == .active, member.roles.contains("manage") {
+      policyRead = RemoteHostPolicyRead(head: welcome.head) { [weak self] in
+        guard let self, isCurrent, let relay else { throw RemoteChannelError.staleLink }
+        return try relay.perform(.hostPolicyGet(desired: true))
+      }
+      policyRead?.read()
+    }
     refreshProfiles()
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         guard let self, isCurrent else { return }
         sessionClient?.tick()
+        policyRead?.tick()
         hostWork?.tick()
       }
     }
   }
 
-  func refreshProfiles() {
+  func refreshHostDetails() {
+    guard isCurrent else { return }
+    policyRead?.read()
+    refreshProfiles()
+  }
+
+  private func refreshProfiles() {
     guard isCurrent, let welcome, relay != nil, hostWork?.loadingProfiles != true, !profileReconnectRequired else { return }
     if let hostWork { hostWork.refreshProfiles(); return }
     let work = Self.launchTracker(for: host, store: Result { try openLaunchStore() }) { [weak self] json in

@@ -127,6 +127,11 @@ its name, and confirm on the phone. The signed removal ends that host's current
 membership in every messaging project. Pairing it again requires a fresh
 verification and new project grants.
 
+To check a host's connection policy, open **Account → Paired hosts** and tap
+the host. Approve the connection on the phone. The row shows whether its
+relay-only policy is on or off once the host reports a durable value on the
+encrypted connection. **Refresh device list** checks the connected host again.
+
 During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
 identify the row to review on the managing device. Keep the screen open to

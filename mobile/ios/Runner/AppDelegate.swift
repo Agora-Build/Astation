@@ -187,6 +187,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                 row["online"] = true
                 row["attachment"] = live.welcome?.attachmentGen
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
+                row["relayOnlyPolicy"] = live.relayOnlyPolicy
                 row["lastLaunch"] = live.lastLaunch
               }
               row["connectionNotice"] = live.notice
@@ -387,7 +388,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             }
             _ = try await applicant.enrolledHosts(current: current)
             if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
-               let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshProfiles() }
+               let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
           } catch RemoteRecoveryError.busy {
             // An active manager operation is already refreshing this same protected list.
           }

@@ -158,6 +158,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,
                 "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
+                "relayOnlyPolicy" to workspace?.relayOnlyPolicy,
                 "lastLaunch" to workspace?.lastLaunch,
                 "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
@@ -264,7 +265,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     recoveryRequests = directory.recoveryRequests
                     agentWorkspace?.let {
                         if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
-                        else if (refreshProfiles) it.refreshProfiles()
+                        else if (refreshProfiles) it.refreshHostDetails()
                     }
                     hostPairingAvailable = directory.canPair
                     deviceInvitationAvailable = directory.canInvite

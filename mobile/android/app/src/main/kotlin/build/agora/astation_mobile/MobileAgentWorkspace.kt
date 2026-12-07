@@ -13,6 +13,7 @@ import uniffi.atem_client_ffi.ClientIdentity
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SessionInfo
+import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultAnswers
@@ -53,6 +54,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var chat: MobileAgentChat? = null
     private var prompts: MobileAgentPrompts? = null
     private var reviews: MobileAgentApprovals? = null
+    private var policyRead: MobileHostPolicyRead? = null
+    val relayOnlyPolicy get() = policyRead?.policy?.relayOnly?.takeIf { online }
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
     private data class WorkspaceRead(val wire: String, val answer: CompletableDeferred<String>)
@@ -84,6 +87,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
+                val member = log.member(device)
+                if ("host.policy" in info.features && log.frozen() == null && member?.kind == "native" &&
+                    member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
+                    policyRead = MobileHostPolicyRead(info.head) {
+                        val read = client.hostPolicyGet(true, now().toULong())
+                        relay.frame(read.frame)
+                        read.id
+                    }.also { it.read() }
+                }
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
                     profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }
@@ -98,6 +110,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
+                            policyRead?.tick()
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
@@ -118,6 +131,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
+                policyRead = null
                 launchProfiles = null
                 launches = null
                 core = null
@@ -131,9 +145,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
     }
 
-    fun refreshProfiles() {
+    fun refreshHostDetails() {
         if (!online) return
         try {
+            policyRead?.read()
             launchProfiles?.load(now()) { json ->
                 requireNotNull(socket).frame(requireNotNull(core).sendJson(json, now().toULong()))
             }
@@ -204,7 +219,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         }
         for (event in events) when (event) {
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
+            is ClientEvent.HostPolicy, is ClientEvent.HostPolicyChanged -> if (policyRead?.receive(event) == true) update = true
             is ClientEvent.Error -> {
+                if (policyRead?.receive(event) == true) { update = true; continue }
                 workspaceReads[event.re]?.answer?.completeExceptionally(WorkspaceReadRefused(event.code))
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true

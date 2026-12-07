@@ -1504,6 +1504,24 @@ class AccountHome extends StatelessWidget {
               for (final host in state.hosts)
                 ListTile(
                   title: Text(host.displayName),
+                  subtitle: Text(switch ((host.online, host.relayOnlyPolicy)) {
+                    (true, true) => 'Relay-only policy on',
+                    (true, false) => 'Relay-only policy off',
+                    (true, null) => 'Host policy unconfirmed',
+                    _ when host.connecting => 'Connecting…',
+                    _ => 'Connect to check policy',
+                  }),
+                  onTap:
+                      host.online == true ||
+                          host.connecting ||
+                          controller.busy ||
+                          !controller.foreground ||
+                          host.trustGeneration == null
+                      ? null
+                      : () => controller.selectHost(
+                          host,
+                          reviewedContext: state.context,
+                        ),
                   trailing: TextButton(
                     onPressed:
                         controller.busy ||

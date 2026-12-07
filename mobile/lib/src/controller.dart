@@ -485,13 +485,17 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
-  Future<void> selectHost(HostSummary machine) async {
+  Future<void> selectHost(
+    HostSummary machine, {
+    String? reviewedContext,
+  }) async {
     final id = machine.id;
     final state = snapshot;
     final current = host(id);
     if (!foreground ||
         current == null ||
         state == null ||
+        (reviewedContext != null && reviewedContext != state.context) ||
         state.account == null ||
         current.trustGeneration != machine.trustGeneration) {
       return;

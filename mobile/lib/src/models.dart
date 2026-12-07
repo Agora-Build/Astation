@@ -160,6 +160,7 @@ class HostSummary {
     this.profileNotice,
     this.profileReconnectRequired = false,
     this.workspaceLaunchAvailable = false,
+    this.relayOnlyPolicy,
     this.lastLaunch,
     this.attachment,
   });
@@ -174,6 +175,7 @@ class HostSummary {
   final String? profileNotice;
   final bool profileReconnectRequired;
   final bool workspaceLaunchAvailable;
+  final bool? relayOnlyPolicy;
   final LaunchReceipt? lastLaunch;
   final String? attachment;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
@@ -192,6 +194,7 @@ class HostSummary {
     profileNotice: json['profileNotice'] as String?,
     profileReconnectRequired: json['profileReconnectRequired'] == true,
     workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
+    relayOnlyPolicy: json['relayOnlyPolicy'] as bool?,
     lastLaunch: json['lastLaunch'] == null
         ? null
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
