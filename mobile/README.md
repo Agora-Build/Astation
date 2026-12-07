@@ -238,8 +238,8 @@ connection drops after a decision, the phone checks its saved receipt on reconne
 Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. On a host and
 phone SDK that support `host.workspaces`, choose a profile and a ready recorded workspace, or tap **Browse folders**
-to choose an existing directory on the host. Open a root, navigate to the
-directory and tap **Use this folder**, then **Create agent**. The list shows
+to choose an existing directory on the host. Open a root, choose a subfolder
+and tap **Use this folder**, then **Create agent**. The list shows
 ready workspaces by last use. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
 The phone waits when Atem needs to read a folder's project on first use. Each

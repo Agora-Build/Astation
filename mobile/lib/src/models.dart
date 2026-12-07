@@ -511,8 +511,6 @@ class LaunchWorkspace {
   final String root;
   final String path;
   final WorkspaceBrowseScope? browseScope;
-  LaunchWorkspace withRecordedId(String recordedId) =>
-      LaunchWorkspace._folder(browseScope!, root, path, recordedId);
   Map<String, String> get selection =>
       id == null ? {'root': root, 'path': path} : {'id': id!};
 }
@@ -553,6 +551,9 @@ class WorkspaceCatalog {
       throw const FormatException('Invalid workspace list.');
     }
     final rows = _list(json['workspaces'], (row) => row, maximum: 256);
+    if (rows.any((row) => _string(row, 'path', empty: true).isEmpty)) {
+      throw const FormatException('A workspace must be below its root.');
+    }
     // The wire list is sorted by ID. Present recently used workspaces first.
     final ready = rows.where((row) => row['state'] == 'ready').toList()
       ..sort((a, b) {
@@ -568,7 +569,7 @@ class WorkspaceCatalog {
           host: scope.host,
           id: _string(row, 'id'),
           root: _string(row, 'root'),
-          path: _string(row, 'path', empty: true),
+          path: _string(row, 'path'),
         ),
     ];
     return WorkspaceCatalog(

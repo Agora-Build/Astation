@@ -896,7 +896,7 @@ class WorkspaceController extends ChangeNotifier {
           );
 
   LaunchWorkspace? currentWorkspace(LaunchWorkspace? choice) {
-    if (choice == null) return null;
+    if (choice == null || choice.path.isEmpty) return null;
     final catalog = catalogFor(workspaceBrowseScope(choice.host));
     if (catalog == null) return null;
     final atPath = catalog.workspaces.where(
@@ -924,10 +924,6 @@ class WorkspaceController extends ChangeNotifier {
       }
       // A directory can identify a saved workspace outside the recent list.
       return choice;
-    }
-    if (choice.path.isEmpty) {
-      final recorded = atPath.singleOrNull;
-      return recorded == null ? null : choice.withRecordedId(recorded.id!);
     }
     return atPath.isEmpty ? choice : null;
   }
