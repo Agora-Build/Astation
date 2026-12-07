@@ -112,7 +112,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     /// Keep the Station token inside the native transport and bind every request
     /// to the sign-in that opened the enrollment screen.
-    public func phoneEnrollment() throws -> RemotePhoneEnrollment {
+    public func phoneEnrollment(existingOnly: Bool = false) throws -> RemotePhoneEnrollment {
         guard let owner = subject else { throw AccountLoginError.signInRequired }
         let epoch = generation
         let http = try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
@@ -120,7 +120,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
         return try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
-            station: configuration.resource, transport: http)
+            station: configuration.resource, transport: http, existingOnly: existingOnly)
     }
 
     private func enrollmentToken(owner: String, epoch: UUID) async throws -> String {

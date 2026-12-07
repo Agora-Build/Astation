@@ -150,7 +150,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    private suspend fun <T> withList(current: () -> Boolean, managerRequired: Boolean = true,
+    private suspend fun <T> withList(current: () -> Boolean, managerRequired: Boolean = true, refresh: Boolean = true,
         use: suspend (JSONObject, MembershipLog) -> T): T {
         val job = currentCoroutineContext()
         fun check() {
@@ -167,8 +167,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
         }
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
-            refreshMembership(state, log, ::check)
-            if (managerRequired) requireManager(log) else require(isActiveDevice(log))
+            if (refresh) refreshMembership(state, log, ::check)
+            if (managerRequired) requireManager(log)
+            else if (!isActiveDevice(log)) throw MobileDeviceIdentityFailure("context_changed")
             check()
             use(state, log)
         }
@@ -382,7 +383,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {
+        withList(current, managerRequired = false, refresh = false) { _, log -> run.requireHead(log) }
+    }
+
     /** The caller owns this verified snapshot after the identity file lock is released. */
+    suspend fun verifierMembership(current: () -> Boolean): MembershipLog =
+        withList(current, managerRequired = false) { _, log -> log.snapshot() }
+
     suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current, managerRequired = false) { _, log ->
         require("view" in requireNotNull(log.member(identity.deviceId)).roles && trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
         MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())

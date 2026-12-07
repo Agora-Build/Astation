@@ -57,13 +57,14 @@ public final class RemotePhoneEnrollment {
     private var homeEncryptionChanged: (() async -> Void)?
     private var homeConnectionID: UUID?
 
-    public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
+    public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false) throws {
         guard PortalIntegrationRecord.validOrigin(issuer), PortalIntegrationRecord.validOrigin(station),
               RemoteRecoveryKit.validID(owner), transport.controlStationOrigin == station else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         let store = try Self.store(issuer: issuer, owner: owner, station: station)
-        let identity = try RemoteAppleDeviceIdentity(issuer: issuer, accountID: owner)
+        let identity = try existingOnly ? RemoteAppleDeviceIdentity.loadExisting(issuer: issuer, accountID: owner)
+            : RemoteAppleDeviceIdentity(issuer: issuer, accountID: owner)
         self.init(issuer: issuer, owner: owner, station: station, transport: transport, identity: identity,
             read: store.read, write: store.write, now: RemoteSystemClock.now)
     }
@@ -535,6 +536,28 @@ public final class RemotePhoneEnrollment {
             }
             return await confirm(row)
         }
+    }
+
+    public func beginVerifierCheck(current: () -> Bool) async throws -> RemotePhoneVerifierCheck {
+        let log = try await currentMembership(current: current)
+        guard current() else { throw AccountLoginError.changed }
+        return try RemotePhoneVerifierCheck(log: log, origin: station, identity: identity.publicIdentity)
+    }
+
+    public func answerVerifierCheck(_ run: RemotePhoneVerifierCheck, current: () -> Bool) async throws -> Int {
+        let log = try await currentMembership(current: current)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), run.member == deviceID, run.origin == station else { throw AccountLoginError.changed }
+            let local = try localMembership()
+            try run.anchor.require(local)
+            guard local.head() == run.head else { throw RemoteVerifierGateError.staleMembership }
+        }
+        return try await run.answer(log: log, transport: transport, now: { self.now().wallMs },
+            current: check, sign: { challenge, wall in
+                try self.identity.verifierReport(log: log, anchor: run.anchor, challengeJSON: challenge,
+                    slot: RemotePhoneVerifierCheck.slot, origin: self.station, wallMs: wall, current: current)
+            })
     }
 
     public func trustedDevices() throws -> [RemotePhoneTrustedDevice]? {

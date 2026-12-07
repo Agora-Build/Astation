@@ -31,6 +31,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
   private var homeApplicant: RemotePhoneEnrollment?
+  private var verifierCheck: RemotePhoneVerifierCheck?
+  private var verifierGeneration = UUID()
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -158,6 +160,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    verifierGeneration = UUID()
+    verifierCheck = nil
     if agents != nil {
       disconnectAgents()
       revision += 1
@@ -330,6 +334,55 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
+      }
+    case "endVerifierCheck":
+      if let run = verifierCheck, args["id"] as? String == run.id {
+        verifierCheck = nil
+        verifierGeneration = UUID()
+      }
+      reply(nil)
+    case "beginVerifierCheck", "pollVerifierCheck":
+      guard enrollmentAvailable, let login = accountLogin, let owner = login.subject, owner == args["account"] as? String,
+            let epoch = args["context"] as? String, contextID == epoch else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the check from Account.", details: nil)); return
+      }
+      let starting = call.method == "beginVerifierCheck"
+      if starting { verifierGeneration = UUID(); verifierCheck = nil }
+      else if verifierCheck == nil || verifierCheck?.id != args["id"] as? String {
+        reply(FlutterError(code: "context_changed", message: "Reopen the check from Account.", details: nil)); return
+      }
+      let generation = verifierGeneration
+      Task { @MainActor in
+        let current = {
+          self.verifierGeneration == generation && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
+        }
+        do {
+          guard current() else { throw AccountLoginError.changed }
+          let existing = activeApplicant(owner)
+          if existing == nil {
+            guard try RemotePhoneEnrollment.setupState(issuer: login.configuration.issuer, owner: owner,
+              station: login.configuration.resource) == .enrolled else { throw AccountLoginError.changed }
+          }
+          let device = try existing ?? login.phoneEnrollment(existingOnly: true)
+          if starting {
+            let run = try await device.beginVerifierCheck(current: current)
+            guard current() else { throw AccountLoginError.changed }
+            verifierCheck = run
+            reply(["id": run.id, "member": run.member, "slot": RemotePhoneVerifierCheck.slot, "process": run.process, "version": Int(run.version)])
+          } else {
+            guard let run = verifierCheck, run.id == args["id"] as? String else { throw AccountLoginError.changed }
+            let answered = try await device.answerVerifierCheck(run, current: current)
+            guard current() else { throw AccountLoginError.changed }
+            reply(answered)
+          }
+        } catch {
+          let retired = !current() || error as? AccountLoginError == .changed || error as? RemoteVerifierGateError == .staleMembership ||
+            error as? RemoteDeviceEnrollmentError == .wrongContext
+          if retired && verifierGeneration == generation { verifierGeneration = UUID(); verifierCheck = nil }
+          reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
+            message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
+        }
       }
     case "decideRecovery", "changeManagerAccess":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,

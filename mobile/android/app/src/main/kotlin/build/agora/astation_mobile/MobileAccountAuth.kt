@@ -404,6 +404,24 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         return reply
     }
 
+    suspend fun verifierPost(owner: String, genesis: String, endpoint: String, body: JSONObject, current: () -> Boolean): JSONObject {
+        val epoch = generation
+        require(MobileDeviceEnrollment.hash(genesis) && (endpoint == "verifier-requests" ||
+            Regex("verifier-reports/[A-Za-z0-9_-]{43}").matches(endpoint)))
+        fun checkContext() {
+            checked(epoch)
+            if (!current() || subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        checkContext()
+        val access = accessToken()
+        checkContext()
+        val (code, reply) = http(config.station + "/api/remote/v1/logs/$genesis/$endpoint", token = access,
+            method = "POST", jsonBody = body, maximumBytes = 262_144)
+        checkContext()
+        if (code !in 200..299) throw MobileLoginFailure("unavailable")
+        return reply
+    }
+
     fun enrollmentTransport(owner: String, current: () -> Boolean): MobileDeviceEnrollmentHTTP = MobileDeviceEnrollmentHTTP(config.station) { method, path, body ->
         val epoch = generation
         require(current() && subject == owner)

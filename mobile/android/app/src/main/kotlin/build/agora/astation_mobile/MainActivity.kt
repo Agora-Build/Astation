@@ -54,6 +54,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentConfirming = false
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
+    private var verifierCheck: MobileVerifierCheck? = null
+    private var verifierGeneration = UUID.randomUUID()
     private var managesList = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
@@ -114,6 +116,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
+            retireVerifierCheck()
             disconnectAgents()
             directoryJob?.cancel()
             homeJob?.cancel()
@@ -306,6 +309,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
+            "endVerifierCheck" -> {
+                if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
+                result.success(null)
+            }
             "decideRecovery", "changeManagerAccess" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
@@ -537,6 +545,87 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 managerJob = null
                 publish()
                 refreshHosts()
+            }
+        }
+    }
+
+    private fun retireVerifierCheck() {
+        verifierCheck = null
+        verifierGeneration = UUID.randomUUID()
+    }
+
+    private fun verifierOperation(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val epoch = call.argument<String>("context")
+        if (!managerSetupAvailable || active == null || owner == null || call.argument<String>("account") != owner ||
+            managerAccess != "enrolled" || contextId != epoch || !foreground) {
+            result.error("context_changed", "Reopen the check from Account.", null); return
+        }
+        val starting = call.method == "beginVerifierCheck"
+        if (starting) retireVerifierCheck()
+        else if (verifierCheck?.id != call.argument<String>("id") || verifierCheck == null) {
+            result.error("context_changed", "Reopen the check from Account.", null); return
+        }
+        val generation = verifierGeneration
+        fun current() = verifierGeneration == generation && foreground && !isFinishing && !isDestroyed &&
+            !getSystemService(KeyguardManager::class.java).isDeviceLocked && contextId == epoch && account === active && active.subject == owner && managerAccess == "enrolled"
+        fun checkCurrent() {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        accountScope.launch {
+            try {
+                val (member, snapshot) = identityLock.withLock {
+                    checkCurrent()
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        identity.deviceId to MobileHomeManager(this@MainActivity, active, owner, identity).verifierMembership(::current)
+                    }
+                }
+                snapshot.use { log ->
+                    checkCurrent()
+                    if (starting) {
+                        val run = MobileVerifierCheck(member, active.config.station, log)
+                        verifierCheck = run
+                        result.success(run.presentation())
+                    } else {
+                        val run = verifierCheck
+                        if (run == null || run.member != member || run.station != active.config.station || run.id != call.argument<String>("id"))
+                            throw MobileDeviceIdentityFailure("context_changed")
+                        suspend fun checkHead() {
+                            checkCurrent()
+                            identityLock.withLock {
+                                checkCurrent()
+                                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { device ->
+                                    if (device.deviceId != member) throw MobileDeviceIdentityFailure("context_changed")
+                                    MobileHomeManager(this@MainActivity, active, owner, device).checkVerifierHead(run, ::current)
+                                }
+                            }
+                        }
+                        val total = run.answer(log, ::checkHead, { System.currentTimeMillis().toULong() },
+                            post = { path, body -> active.verifierPost(owner, log.genesisHash(), path, body, ::current) },
+                            sign = { challenge ->
+                                identityLock.withLock {
+                                    checkCurrent()
+                                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { device ->
+                                        val manager = MobileHomeManager(this@MainActivity, active, owner, device)
+                                        manager.verifierMembership(::current).use { latest ->
+                                            run.requireHead(latest)
+                                            require(device.deviceId == member)
+                                            device.verifierReport(latest, run.anchor, challenge, run.slot, run.station,
+                                                System.currentTimeMillis().toULong(), ::current)
+                                        }
+                                    }
+                                }
+                            })
+                        checkCurrent()
+                        result.success(total)
+                    }
+                }
+            } catch (failure: Exception) {
+                val retired = !current() || (failure as? MobileDeviceIdentityFailure)?.reason == "context_changed"
+                if (retired && generation == verifierGeneration) retireVerifierCheck()
+                result.error(if (retired) "context_changed" else "verifier_unavailable",
+                    if (retired) "The device or list changed. Reopen the check from Account." else "Waiting for the selected Station.", null)
             }
         }
     }
@@ -851,6 +940,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     override fun onStop() {
+        retireVerifierCheck()
         foreground = false
         if (!agentConfirming || credential == null) { disconnectAgents(); publish() }
         directoryJob?.cancel()

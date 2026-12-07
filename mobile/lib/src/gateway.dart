@@ -58,6 +58,18 @@ class CommandResult {
   }
 }
 
+class DeviceVerifierCheck {
+  const DeviceVerifierCheck(
+    this.id,
+    this.member,
+    this.slot,
+    this.process,
+    this.version,
+  );
+  final String id, member, slot, process;
+  final int version;
+}
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -78,6 +90,12 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+  Future<DeviceVerifierCheck> beginVerifierCheck(
+    String context,
+    String account,
+  );
+  Future<int> pollVerifierCheck(String context, String account, String id);
+  Future<void> endVerifierCheck(String id);
   Future<void> inviteDevice(String context, String account);
   Future<void> changeManagerAccess(
     String context,
@@ -221,6 +239,43 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
+  @override
+  Future<DeviceVerifierCheck> beginVerifierCheck(
+    String context,
+    String account,
+  ) async {
+    final row = await _invoke<Map>('beginVerifierCheck', {
+      'context': context,
+      'account': account,
+    });
+    if (row == null) {
+      throw const GatewayFailure(
+        'verifier_unavailable',
+        'Could not open the compatibility check.',
+      );
+    }
+    return DeviceVerifierCheck(
+      row['id'] as String,
+      row['member'] as String,
+      row['slot'] as String,
+      row['process'] as String,
+      row['version'] as int,
+    );
+  }
+
+  @override
+  Future<int> pollVerifierCheck(
+    String context,
+    String account,
+    String id,
+  ) async => (await _invoke<int>('pollVerifierCheck', {
+    'context': context,
+    'account': account,
+    'id': id,
+  }))!;
+  @override
+  Future<void> endVerifierCheck(String id) =>
+      _invoke<void>('endVerifierCheck', {'id': id});
   @override
   Future<void> inviteDevice(String context, String account) =>
       _invoke<void>('inviteDevice', {'context': context, 'account': account});

@@ -56,6 +56,14 @@ access**. Confirm on the managing phone. Turn the same switch off to remove
 manager access. Each change preserves the device's existing view and control
 permissions. Refresh Account on the other device to read its new permissions.
 
+During a manager's verifier check, open **Account → Device compatibility** on
+the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
+identify the row to review on the managing device. Keep the screen open to
+answer the manager's requests through the selected Station. The count advances
+when the phone verifies Station's receipt for its signed report. Closing the
+screen or backgrounding the app ends the check. Reopen it after the device list
+changes.
+
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed

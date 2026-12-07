@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'chat.dart';
 import 'controller.dart';
 import 'device_access.dart';
+import 'device_verifier_check.dart';
 import 'models.dart';
 import 'theme.dart';
 
@@ -1130,6 +1131,23 @@ class AccountHome extends StatelessWidget {
         const SectionLabel('Your account'),
         if (state.recoveryRequests.isNotEmpty)
           _RecoveryRequests(controller: controller),
+        if (state.enrolled &&
+            state.enrollmentAvailable &&
+            !state.preview &&
+            state.deviceId.isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.verified_user_outlined),
+            title: const Text('Device compatibility'),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => DeviceVerifierScreen(
+                  controller: controller,
+                  reviewed: state,
+                ),
+              ),
+            ),
+          ),
         if (state.deviceInvitationAvailable)
           ListTile(
             contentPadding: EdgeInsets.zero,

@@ -268,6 +268,25 @@ class PreviewGateway implements AstationGateway {
   Future<void> pairHost(String context) async =>
       throw const GatewayFailure('preview', 'Pairing requires the native app.');
   @override
+  Future<DeviceVerifierCheck> beginVerifierCheck(
+    String context,
+    String account,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open this check on an enrolled device.',
+  );
+  @override
+  Future<int> pollVerifierCheck(
+    String context,
+    String account,
+    String id,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open this check on an enrolled device.',
+  );
+  @override
+  Future<void> endVerifierCheck(String id) async {}
+  @override
   Future<void> inviteDevice(String context, String account) async =>
       throw const GatewayFailure(
         'preview',
