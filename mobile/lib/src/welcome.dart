@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'adaptive.dart';
 import 'controller.dart';
 import 'models.dart';
+import 'station_selection.dart';
 import 'theme.dart';
 
 class WelcomeScreen extends StatelessWidget {
@@ -203,6 +204,26 @@ class _WelcomeCopy extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (controller.snapshot case final state?)
+                  TextButton.icon(
+                    onPressed: controller.busy
+                        ? null
+                        : () async {
+                            final selected = await chooseStation(
+                              context,
+                              state,
+                            );
+                            if (selected != null) {
+                              await controller.selectStation(state, selected);
+                            }
+                          },
+                    icon: const Icon(Icons.hub_outlined, size: 16),
+                    label: Text(
+                      state.station == state.environment.station
+                          ? 'Choose Station'
+                          : state.station,
+                    ),
+                  ),
                 if (controller.snapshot?.canChangeEnvironment == true) ...[
                   const SizedBox(height: 20),
                   Wrap(

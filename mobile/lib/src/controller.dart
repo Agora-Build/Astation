@@ -185,7 +185,20 @@ class WorkspaceController extends ChangeNotifier {
   });
   Future<void> signOut() => _reset(gateway.signOut);
   Future<void> selectEnvironment(ServerEnvironment environment) =>
-      _reset(() => gateway.selectEnvironment(environment));
+      _perform(() async {
+        if (snapshot?.environment == environment) return;
+        await gateway.selectEnvironment(environment);
+        _accept(await gateway.readState());
+      }, supersede: true);
+  Future<void> selectStation(WorkspaceSnapshot reviewed, String station) =>
+      _perform(() async {
+        if (snapshot?.context != reviewed.context ||
+            station == reviewed.station) {
+          return;
+        }
+        await gateway.selectStation(reviewed.context, station);
+        _accept(await gateway.readState());
+      });
   Future<void> _reset(Future<void> Function() operation) => _perform(() async {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);

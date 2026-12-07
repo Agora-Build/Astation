@@ -27,6 +27,7 @@ class EnrollmentGateway extends PreviewGateway {
     context: 'test-$generation',
     revision: revision,
     environment: environment,
+    station: environment.station,
     account: signedIn
         ? const AccountSummary(id: 'account', name: 'Owner')
         : null,

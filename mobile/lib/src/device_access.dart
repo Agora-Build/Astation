@@ -102,7 +102,7 @@ Future<void> _showDeviceAccess(
                   ],
                   const SizedBox(height: 18),
                   Text(
-                    state.environment.station,
+                    state.station,
                     style: const TextStyle(
                       fontSize: 12,
                       color: AppColors.muted,

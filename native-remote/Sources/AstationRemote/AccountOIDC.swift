@@ -129,6 +129,15 @@ public struct AccountLoginAttempt: Sendable {
               let queryStart = url.absoluteString.firstIndex(of: "?"),
               String(url.absoluteString[..<queryStart]) == expected,
               let query = parts.percentEncodedQuery else { throw AccountLoginError.rejected }
+        if let items = parts.queryItems, items.filter({ $0.name == "error" }).map(\.value) == ["invalid_target"],
+           items.filter({ $0.name == "state" }).map(\.value) == [state],
+           !items.contains(where: { $0.name == "code" }) {
+            let issuers = items.filter { $0.name == "iss" }
+            guard issuers.isEmpty || (issuers.count == 1 && issuers[0].value == configuration.issuer) else {
+                throw AccountLoginError.rejected
+            }
+            throw AccountLoginError.invalidTarget
+        }
         if selectingAccount, let items = parts.queryItems {
             let issuers = items.filter { $0.name == "iss" }
             guard issuers.isEmpty || (issuers.count == 1 && issuers[0].value == configuration.issuer) else {

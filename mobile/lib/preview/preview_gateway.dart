@@ -65,6 +65,7 @@ class PreviewGateway implements AstationGateway {
   int generation = 0;
   int commandCount = 0;
   ServerEnvironment environment = ServerEnvironment.development;
+  final _stations = <ServerEnvironment, String>{};
   final Set<String> answered = {};
   final List<SessionRule> rules = [];
   final Map<AgentTarget, List<ChatMessage>> sent = {};
@@ -95,6 +96,7 @@ class PreviewGateway implements AstationGateway {
     context: 'preview-$generation',
     revision: revision,
     environment: environment,
+    station: _stations[environment] ?? environment.station,
     canChangeEnvironment: true,
     account: signedIn
         ? const AccountSummary(id: 'preview-account', name: 'Brent Guo')
@@ -307,6 +309,13 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> selectEnvironment(ServerEnvironment value) async {
     environment = value;
+    await signOut();
+  }
+
+  @override
+  Future<void> selectStation(String context, String station) async {
+    if (context != state().context || station == state().station) return;
+    _stations[environment] = station;
     await signOut();
   }
 

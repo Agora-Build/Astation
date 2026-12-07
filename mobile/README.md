@@ -300,8 +300,13 @@ Auth's two public clients are live on dev. Their exact callbacks are:
 | `astation-ios` | `build.agora.astation.ios:/oauth/callback` |
 | `astation-android` | `build.agora.astation.android:/oauth/callback` |
 
-Use issuer `https://auth.dev.agora.build`, resource
-`https://station-dev.agora.build`, and scopes
+Use **Choose Station** before sign-in or **Account → Station → Change Station**
+after sign-in. For a custom Station, enter its exact HTTPS origin from Portal,
+including its registered port. Changing Station closes the active connections
+and requires a fresh sign-in. Each environment remembers its own Station.
+
+Dev uses issuer `https://auth.dev.agora.build`, the selected Station as its
+resource (built-in `https://station-dev.agora.build`), and scopes
 `openid profile offline_access astation.remote`. The Mac callback stays loopback.
 Development builds select dev by default; release builds select production.
 Production mobile client registration has not been verified by this work.

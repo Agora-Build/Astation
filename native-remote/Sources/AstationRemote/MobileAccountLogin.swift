@@ -5,11 +5,11 @@ import Security
 import UIKit
 
 private struct MobileAccountStorage: AccountSessionStorage {
-    let environment: String
+    let slot: String
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "build.agora.astation.mobile.oidc.v1",
-         kSecAttrAccount as String: environment,
+         kSecAttrAccount as String: slot,
          kSecAttrSynchronizable as String: false]
     }
     func read() throws -> AccountSessionRecord? {
@@ -56,16 +56,26 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     public var selectingAccount: Bool { authorizationMode == .selectAccount }
     public private(set) var subject: String?
 
-    public init(development: Bool) throws {
+    public static func builtInStation(development: Bool) -> String {
+        development ? "https://station-dev.agora.build" : "https://station.agora.build"
+    }
+
+    public init(development: Bool, station selected: String? = nil) throws {
+        let station = selected ?? Self.builtInStation(development: development)
+        guard station.utf8.count <= 2048,
+              station.range(of: #"\Ahttps://[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[1-9][0-9]{0,4})?\z"#, options: .regularExpression) != nil,
+              PortalIntegrationRecord.validOrigin(station) else { throw AccountLoginError.configuration }
         let configuration = try AccountOIDCConfiguration(
             issuer: development ? "https://auth.dev.agora.build" : "https://auth.agora.build",
             clientID: "astation-ios",
-            resource: development ? "https://station-dev.agora.build" : "https://station.agora.build",
+            resource: station,
             requiredScope: "astation.remote")
         self.configuration = configuration
         client = AccountOIDCClient(configuration: configuration)
+        let environment = development ? "development" : "production"
+        let slot = station == Self.builtInStation(development: development) ? environment : environment + "|" + station
         provider = AccountTokenProvider(configuration: configuration, client: client,
-            storage: MobileAccountStorage(environment: development ? "development" : "production"))
+            storage: MobileAccountStorage(slot: slot))
     }
 
     public func restore() async throws {

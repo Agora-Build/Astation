@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.openid.appauth.AuthorizationRequest
+import net.openid.appauth.AuthorizationException
 import net.openid.appauth.AuthorizationResponse
 import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
@@ -44,6 +45,7 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "storage" -> "Unlock this device to access your saved sign-in."
     "busy" -> "Finish the current sign-in first."
     "station_unavailable" -> "Station could not verify this sign-in. Try again."
+    "invalid_target" -> "This account cannot access the selected Station. Check its registered address in Portal."
     "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
     "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
     "ownership_refused" -> "Station could not match this ownership change. Check the last receipt and try again."
@@ -53,9 +55,25 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     else -> "The account service returned an invalid sign-in."
 })
 
-internal data class MobileOAuthConfig(val development: Boolean) {
+internal data class MobileOAuthConfig(val development: Boolean, val station: String = builtInStation(development)) {
+    companion object {
+        fun builtInStation(development: Boolean) =
+            if (development) "https://station-dev.agora.build" else "https://station.agora.build"
+
+        fun validOrigin(value: String): Boolean {
+            if (value.length > 2048) return false
+            val uri = runCatching { URI(value) }.getOrNull() ?: return false
+            val host = uri.host ?: return false
+            if (uri.scheme != "https" || !host.contains('.') || host != host.lowercase(java.util.Locale.ROOT) ||
+                host.endsWith('.') || host.contains(':') || host.all { it.isDigit() || it == '.' }) return false
+            val port = uri.port
+            if (port != -1 && (port !in 1..65535 || port == 443)) return false
+            return value == "https://" + host + if (port == -1) "" else ":$port"
+        }
+    }
+
+    init { require(validOrigin(station)) }
     val issuer = if (development) "https://auth.dev.agora.build" else "https://auth.agora.build"
-    val station = if (development) "https://station-dev.agora.build" else "https://station.agora.build"
     val clientId = "astation-android"
     val redirect = "build.agora.astation.android:/oauth/callback"
 
@@ -98,7 +116,8 @@ private data class MobileLoginSession(
 /** Refresh credentials are device-bound and encrypted; no token is passed to Flutter. */
 private class MobileTokenStorage(context: Context, private val config: MobileOAuthConfig) {
     private val preferences = context.getSharedPreferences("mobile.oidc.v1", Context.MODE_PRIVATE)
-    private val slot = if (config.development) "development" else "production"
+    private val slot = (if (config.development) "development" else "production") +
+        (if (config.station == MobileOAuthConfig.builtInStation(config.development)) "" else "|" + config.station)
     private fun key(): SecretKey {
         val alias = "build.agora.astation.mobile.oidc.v1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -259,7 +278,10 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
                 try { config.selectionCode(data?.data, attempt.state) }
                 catch (error: MobileLoginFailure) { cleanCancel = error.code == "cancelled"; throw error }
             } else null
-            val response = data?.let(AuthorizationResponse::fromIntent) ?: throw MobileLoginFailure("cancelled")
+            val response = data?.let(AuthorizationResponse::fromIntent) ?: run {
+                if (data?.let(AuthorizationException::fromIntent)?.error == "invalid_target") throw MobileLoginFailure("invalid_target")
+                throw MobileLoginFailure("cancelled")
+            }
             if (response.state != attempt.state || response.request.redirectUri.toString() != config.redirect ||
                 response.request.clientId != config.clientId || response.authorizationCode.isNullOrEmpty() ||
                 (selectedCode != null && response.authorizationCode != selectedCode)) throw MobileLoginFailure("invalid_response")
@@ -525,7 +547,12 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     private suspend fun token(fields: Map<String, String>): JSONObject {
         val (status, value) = http(endpoint(discovery().getString("token_endpoint")),
             fields + mapOf("client_id" to config.clientId, "resource" to config.station))
-        if (status != 200) throw MobileLoginFailure(if (value.optString("error") == "invalid_grant") "sign_in_required" else if (status >= 500) "unavailable" else "invalid_response")
+        if (status != 200) throw MobileLoginFailure(when {
+            status >= 500 -> "unavailable"
+            status == 400 && value.optString("error") == "invalid_target" -> "invalid_target"
+            value.optString("error") == "invalid_grant" -> "sign_in_required"
+            else -> "invalid_response"
+        })
         return value
     }
     private suspend fun accessToken(force: Boolean = false): String {

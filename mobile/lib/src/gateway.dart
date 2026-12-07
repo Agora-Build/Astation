@@ -154,6 +154,7 @@ abstract class AstationGateway {
   Future<void> signIn({bool chooseAccount = false});
   Future<void> signOut();
   Future<void> selectEnvironment(ServerEnvironment environment);
+  Future<void> selectStation(String context, String station);
   Future<void> refresh();
   Future<void> setForeground(bool foreground);
   Future<String> reviewStationOwnership(String context, String account);
@@ -456,6 +457,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> selectEnvironment(ServerEnvironment environment) =>
       _invoke<void>('selectEnvironment', {'environment': environment.name});
+  @override
+  Future<void> selectStation(String context, String station) =>
+      _invoke<void>('selectStation', {'context': context, 'station': station});
   @override
   Future<void> refresh() => _invoke<void>('refresh');
   @override

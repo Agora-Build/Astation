@@ -86,11 +86,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         developmentBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         environment = if (developmentBuild) getPreferences(MODE_PRIVATE)
             .getString("environment", "development") ?: "development" else "production"
-        account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development"))
+        val station = savedStation(environment)
+        if (MobileOAuthConfig.validOrigin(station)) {
+            account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development", station))
+        } else notice = "Choose a valid registered Station to sign in."
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "build.agora.astation/mobile.v1").setMethodCallHandler(::handle)
         EventChannel(messenger, "build.agora.astation/workspace.v1").setStreamHandler(this)
-        val active = account!!
+        val active = account ?: return
         accountScope.launch {
             try { active.restore() }
             catch (error: Exception) { if (account === active) notice = safeError(error) }
@@ -98,9 +101,45 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun savedStation(environment: String) = getPreferences(MODE_PRIVATE).getString("station.$environment", null)
+        ?: MobileOAuthConfig.builtInStation(environment == "development")
+
+    private fun selectServer(selected: String, station: String, result: MethodChannel.Result) {
+        if (!MobileOAuthConfig.validOrigin(station)) {
+            result.error("invalid_station", "Enter the registered HTTPS Station origin.", null)
+            return
+        }
+        if (selected == environment && station == account?.config?.station) { result.success(null); return }
+        val development = selected == "development"
+        val next = MobileAccountAuth(this, MobileOAuthConfig(development, station))
+        cancelPendingLogin()
+        managerJob?.cancel()
+        try {
+            account?.signOut()
+            next.signOut()
+            val edit = getPreferences(MODE_PRIVATE).edit().putString("environment", selected)
+            if (station == MobileOAuthConfig.builtInStation(development)) edit.remove("station.$selected")
+            else edit.putString("station.$selected", station)
+            if (!edit.commit()) throw MobileLoginFailure("storage")
+            account?.dispose()
+            environment = selected
+            account = next
+        } catch (error: Exception) {
+            next.dispose()
+            notice = safeError(error)
+            publish(reset = true)
+            result.error("account_error", notice, null)
+            return
+        }
+        notice = null
+        publish(reset = true)
+        result.success(null)
+    }
+
     private fun snapshot(): Map<String, Any?> = mapOf(
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "canChangeEnvironment" to developmentBuild,
+        "station" to (account?.config?.station ?: savedStation(environment)),
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
@@ -293,7 +332,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         if (account?.selectingAccount == true) {
             if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
-            if (call.method !in listOf("readState", "signOut", "selectEnvironment")) {
+            if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
                 result.error("busy", "Finish choosing an account first.", null); return
             }
         }
@@ -346,14 +385,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("invalid_environment", "Server selection is available in development builds.", null)
                     return
                 }
-                cancelPendingLogin()
-                accountOperation(result, reset = true) {
-                    it.signOut(); it.dispose()
-                    environment = selected!!
-                    getPreferences(MODE_PRIVATE).edit().putString("environment", environment).apply()
-                    account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development"))
-                    null
+                selectServer(selected!!, savedStation(selected), result)
+            }
+            "selectStation" -> {
+                val station = call.argument<String>("station")
+                if (call.argument<String>("context") != contextId || station == null) {
+                    result.error("context_changed", "Open Station settings again.", null)
+                    return
                 }
+                selectServer(environment, station, result)
             }
             "openExternal" -> {
                 val uri = call.argument<String>("url")?.let(Uri::parse)
@@ -1255,6 +1295,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         accountScope.launch {
             try {
                 val value = operation(active)
+                if (account !== active) throw MobileLoginFailure("changed")
                 val sameAccount = accountSelection && active.subject == previous
                 notice = null; publish(reset && !sameAccount)
                 if (sameAccount) refreshHosts()

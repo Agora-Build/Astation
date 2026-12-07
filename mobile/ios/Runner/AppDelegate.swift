@@ -28,6 +28,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var environment: String
   private let developmentBuild: Bool
   private var accountLogin: MobileAccountLogin?
+  private var changingServer = false
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
   private var homeApplicant: RemotePhoneEnrollment?
@@ -68,7 +69,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
-    accountLogin = try? MobileAccountLogin(development: environment == "development")
+    let station = savedStation(for: environment)
+    do { accountLogin = try MobileAccountLogin(development: environment == "development", station: station) }
+    catch { notice = "Choose a valid registered Station to sign in." }
     uniffiEnsureAtemClientFfiInitialized()
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
@@ -78,6 +81,47 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       do { try await login.restore() }
       catch { if self.accountLogin === login { self.notice = error.localizedDescription } }
       if self.accountLogin === login { self.publish(reset: true) }
+    }
+  }
+
+  private func savedStation(for environment: String) -> String {
+    UserDefaults.standard.string(forKey: "mobile.station." + environment)
+      ?? MobileAccountLogin.builtInStation(development: environment == "development")
+  }
+
+  private func selectServer(environment selected: String, station: String, reply: @escaping FlutterResult) {
+    let development = selected == "development"
+    let next: MobileAccountLogin
+    do { next = try MobileAccountLogin(development: development, station: station) }
+    catch {
+      reply(FlutterError(code: "invalid_station", message: "Enter the registered HTTPS Station origin.", details: nil))
+      return
+    }
+    if selected == environment && station == accountLogin?.configuration.resource { reply(nil); return }
+    changingServer = true
+    suspendHome()
+    enrollment?.accountChanged()
+    Task {
+      defer { changingServer = false }
+      do {
+        try await accountLogin?.signOut()
+        // A previously selected destination may still have a saved grant. Require fresh consent.
+        try await next.signOut()
+        let defaults = UserDefaults.standard
+        if station == MobileAccountLogin.builtInStation(development: development) {
+          defaults.removeObject(forKey: "mobile.station." + selected)
+        } else { defaults.set(station, forKey: "mobile.station." + selected) }
+        defaults.set(selected, forKey: "mobile.environment")
+        environment = selected
+        accountLogin = next
+        notice = nil
+        publish(reset: true)
+        reply(nil)
+      } catch {
+        notice = error.localizedDescription
+        publish(reset: true)
+        reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
+      }
     }
   }
 
@@ -174,7 +218,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     return ["bridgeVersion": 1, "context": contextID, "revision": revision,
-     "environment": environment,
+     "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
@@ -230,7 +274,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func resumeHome() {
-    guard homeTask == nil, !pairingVisible, enrollmentAvailable,
+    guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
           let login = accountLogin, !login.selectingAccount, let owner = login.subject else { return }
     do {
@@ -291,9 +335,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    if changingServer && call.method != "readState" {
+      reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return
+    }
     if accountLogin?.selectingAccount == true {
       if call.method == "setForeground" || call.method == "refresh" { reply(nil); return }
-      if !["readState", "signOut", "selectEnvironment"].contains(call.method) {
+      if !["readState", "signOut", "selectEnvironment", "selectStation"].contains(call.method) {
         reply(FlutterError(code: "busy", message: "Finish choosing an account first.", details: nil)); return
       }
     }
@@ -353,18 +400,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "invalid_environment", message: "Server selection is available in development builds.", details: nil))
         return
       }
-      suspendHome()
-      enrollment?.accountChanged()
-      Task {
-        do {
-          try await accountLogin?.signOut()
-          environment = selected
-          UserDefaults.standard.set(selected, forKey: "mobile.environment")
-          accountLogin = try MobileAccountLogin(development: selected == "development")
-          notice = nil
-          publish(reset: true); reply(nil)
-        } catch { reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil)) }
+      selectServer(environment: selected, station: savedStation(for: selected), reply: reply)
+    case "selectStation":
+      guard args["context"] as? String == contextID, let station = args["station"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Open Station settings again.", details: nil)); return
       }
+      selectServer(environment: environment, station: station, reply: reply)
     case "openExternal":
       guard let text = args["url"] as? String, let url = URL(string: text),
             url.scheme == "https", let host = url.host, !host.isEmpty,

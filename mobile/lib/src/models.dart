@@ -656,6 +656,7 @@ class WorkspaceSnapshot {
     required this.context,
     required this.revision,
     required this.environment,
+    required this.station,
     this.canChangeEnvironment = false,
     this.account,
     this.access = DeviceAccess.notEnrolled,
@@ -687,6 +688,7 @@ class WorkspaceSnapshot {
   final String context;
   final int revision;
   final ServerEnvironment environment;
+  final String station;
   final bool canChangeEnvironment;
   final AccountSummary? account;
   final DeviceAccess access;
@@ -724,6 +726,7 @@ class WorkspaceSnapshot {
     if (json['bridgeVersion'] != 1) {
       throw const FormatException('Update Astation to use this native bridge.');
     }
+    final environment = _enum(json, 'environment', ServerEnvironment.values);
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
@@ -740,7 +743,8 @@ class WorkspaceSnapshot {
           ? null
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
       revision: _integer(json, 'revision'),
-      environment: _enum(json, 'environment', ServerEnvironment.values),
+      environment: environment,
+      station: json['station'] as String? ?? environment.station,
       canChangeEnvironment: json['canChangeEnvironment'] == true,
       account: json['account'] == null
           ? null

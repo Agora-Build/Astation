@@ -8,6 +8,7 @@ import 'controller.dart';
 import 'device_access.dart';
 import 'device_verifier_check.dart';
 import 'station_servers.dart';
+import 'station_selection.dart';
 import 'models.dart';
 import 'theme.dart';
 import 'workspace_browser.dart';
@@ -1529,16 +1530,38 @@ class AccountHome extends StatelessWidget {
           'Station',
           Icons.hub_outlined,
           () => _info(context, 'Station', [
-            const Text('Built-in Station'),
+            Text(
+              state.station == state.environment.station
+                  ? 'Built-in Station'
+                  : 'Custom Station',
+            ),
             const SizedBox(height: 14),
             SelectableText(
-              state.environment.station,
+              state.station,
               style: const TextStyle(fontFamily: 'PlexMono', fontSize: 12),
             ),
             const SizedBox(height: 14),
             const Text(
               'This device connects to the Station independently of your Mac.',
               style: TextStyle(color: AppColors.muted, height: 1.7),
+            ),
+            Builder(
+              builder: (sheet) => TextButton(
+                onPressed: controller.busy
+                    ? null
+                    : () async {
+                        final station = await chooseStation(sheet, state);
+                        if (station == null ||
+                            station == state.station ||
+                            !sheet.mounted ||
+                            ModalRoute.of(sheet)?.isCurrent != true) {
+                          return;
+                        }
+                        Navigator.pop(sheet);
+                        await controller.selectStation(state, station);
+                      },
+                child: const Text('Change Station'),
+              ),
             ),
             if (state.loginAvailable && !state.preview)
               _StationOwnershipReview(controller: controller, reviewed: state),

@@ -4,7 +4,6 @@ import android.util.Base64
 import com.google.crypto.tink.hybrid.internal.sealEnrollment
 import com.google.crypto.tink.subtle.X25519
 import java.math.BigInteger
-import java.net.URI
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.MessageDigest
@@ -56,16 +55,7 @@ internal class MobileEnrollmentInvitation private constructor(private val wire: 
 
     fun validate(issuer: String, owner: String, station: String, now: Long) {
         val v = value()
-        fun origin(name: String) {
-            val raw = v.getString(name)
-            val uri = URI(raw)
-            val host = uri.host ?: ""
-            require(uri.scheme == "https" && host.contains('.') && host == host.lowercase(java.util.Locale.ROOT) &&
-                !host.endsWith('.') && !host.contains(':') && !host.all { it.isDigit() || it == '.' } &&
-                (uri.port == -1 || (uri.port in 1..65535 && uri.port != 443)) && uri.rawPath == "" && uri.rawQuery == null &&
-                uri.rawFragment == null && uri.rawUserInfo == null && uri.toASCIIString() == raw)
-        }
-        origin("issuer"); origin("station")
+        require(MobileOAuthConfig.validOrigin(v.getString("issuer")) && MobileOAuthConfig.validOrigin(v.getString("station")))
         require(v.getString("issuer") == issuer && v.getString("owner") == owner && v.getString("station") == station)
         for (name in listOf("owner", "account", "manager")) require(MobileDeviceEnrollment.id(v.getString(name)))
         require(v.getString("manager") != "recovery")
