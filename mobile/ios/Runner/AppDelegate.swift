@@ -141,6 +141,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if live.online {
                 row["online"] = true
                 row["attachment"] = live.welcome?.attachmentGen
+                row["lastLaunch"] = live.lastLaunch
               }
               row["connectionNotice"] = live.notice
               row["profileNotice"] = live.profileNotice
@@ -755,8 +756,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         disconnectAgents()
         let generation = agentGeneration
         let epoch = contextID
+        let membership = try applicant.localMembership()
+        let launchScope = hashFields(fields: ["astation-phone-launches-v1", login.configuration.issuer, owner,
+          login.configuration.resource, membership.accountId(), membership.genesisHash(), applicant.deviceID,
+          host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
         let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
-          membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal, openLink: { current, confirm, observe in
+          membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
+          openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
+          openLink: { current, confirm, observe in
             try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
@@ -771,6 +778,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
+    case "queryLaunch":
+      guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
+            args["host"] as? String == agents.host.atem_device_id,
+            PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
+            let id = args["requestId"] as? String, let applicant = agentApplicant,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+            let log = try? applicant.localMembership(), agents.matches(log),
+            let receipt = try? agents.checkLaunch(requestID: id) else {
+        reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host to check the saved launch.", details: nil)); return
+      }
+      reply(receipt)
     case "leaveConversation":
       if args["context"] as? String == contextID, let target = args["target"] as? [String: Any] {
         agents?.leave(target)

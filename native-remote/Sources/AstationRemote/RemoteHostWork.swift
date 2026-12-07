@@ -45,6 +45,7 @@ public struct RemoteLaunchRecord: Codable, Equatable, Identifiable, Sendable {
     public var status: RemoteLaunchStatus?
     public var refusal: String?
     public var id: String { requestID }
+    fileprivate var awaitingResult: Bool { refusal == nil && (status == nil || status?.state == .starting) }
 }
 
 public struct RemoteWorkProgress: Codable, Equatable, Identifiable, Sendable {
@@ -283,7 +284,7 @@ public final class RemoteHostWork {
     @discardableResult
     public func launch(_ profile: RemoteLaunchProfile) -> String? {
         guard available, !storageFailed, let host, profiles.contains(profile), launches.count < 4096,
-              !needsReconnect, !currentLaunches.contains(where: { ($0.status == nil && $0.refusal == nil) || $0.status?.state == .starting }) else { return nil }
+              !needsReconnect, !currentLaunches.contains(where: \.awaitingResult) else { return nil }
         let record = RemoteLaunchRecord(host: host, requestID: makeID(), profile: profile,
             expiresAt: clock() + 5 * 60_000, status: nil, refusal: nil)
         guard Self.uuid(record.requestID), persist(launches + [record]) else { return nil }
@@ -295,12 +296,25 @@ public final class RemoteHostWork {
         return record.requestID
     }
 
+    public func checkLaunch(requestID: String) -> RemoteLaunchRecord? {
+        guard available, !storageFailed, !needsReconnect,
+              let record = launches.first(where: { $0.host == host && $0.requestID == requestID }) else { return nil }
+        queryIfPending(record)
+        return record
+    }
+
+    private func queryIfPending(_ record: RemoteLaunchRecord) {
+        if record.awaitingResult && !pending.values.contains(where: { $0.identity == record.requestID }) {
+            _ = request("host_launch_query", identity: record.requestID, fields: ["request_id": record.requestID])
+        }
+    }
+
     public func refresh() {
         guard let host, attachment != nil, !storageFailed, !needsReconnect else { return }
-        for record in currentLaunches where available && ((record.status == nil && record.refusal == nil) || record.status?.state == .starting) {
-            guard pending.count < 32 else { break }
-            if !pending.values.contains(where: { $0.identity == record.requestID }) {
-                _ = request("host_launch_query", identity: record.requestID, fields: ["request_id": record.requestID])
+        if available {
+            for record in currentLaunches {
+                guard pending.count < 32 else { break }
+                queryIfPending(record)
             }
         }
         var taskIDs = trackedTasks[host] ?? []

@@ -108,7 +108,7 @@ class PreviewGateway implements AstationGateway {
     preview: true,
     hosts: !signedIn
         ? const []
-        : const [
+        : [
             HostSummary(
               id: 'genie-preview',
               name: 'Genie',
@@ -117,9 +117,16 @@ class PreviewGateway implements AstationGateway {
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
-              workspaceRoots: ['Dev', 'Projects'],
+              workspaceRoots: const ['Dev', 'Projects'],
+              lastLaunch: access == DeviceAccess.control && _launches.isNotEmpty
+                  ? LaunchReceipt(
+                      requestId: _launches.keys.last,
+                      status: 'started',
+                      target: _launches.values.last.target,
+                    )
+                  : null,
             ),
-            HostSummary(
+            const HostSummary(
               id: 'studio-preview',
               name: 'Studio',
               platform: 'macOS',

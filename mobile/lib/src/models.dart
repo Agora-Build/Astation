@@ -160,6 +160,7 @@ class HostSummary {
     this.profileNotice,
     this.profileReconnectRequired = false,
     this.workspaceLaunchAvailable = false,
+    this.lastLaunch,
     this.attachment,
     this.workspaceRoots = const [],
   });
@@ -174,6 +175,7 @@ class HostSummary {
   final String? profileNotice;
   final bool profileReconnectRequired;
   final bool workspaceLaunchAvailable;
+  final LaunchReceipt? lastLaunch;
   final String? attachment;
   final List<String> workspaceRoots;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
@@ -192,6 +194,9 @@ class HostSummary {
     profileNotice: json['profileNotice'] as String?,
     profileReconnectRequired: json['profileReconnectRequired'] == true,
     workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
+    lastLaunch: json['lastLaunch'] == null
+        ? null
+        : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
     workspaceRoots: _workspaceRoots(json['workspaceRoots']),
     connecting: json['connecting'] == true,
@@ -785,6 +790,21 @@ class WorkspaceSnapshot {
     final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
     final saved = result.lastChat;
+    for (final host in result.hosts.where((host) => host.lastLaunch != null)) {
+      final target = host.lastLaunch!.target;
+      if (result.access != DeviceAccess.control ||
+          result.account == null ||
+          host.online != true ||
+          host.trustGeneration == null ||
+          (target != null &&
+              (target.account != account ||
+                  target.host != host.id ||
+                  target.trustGeneration != host.trustGeneration))) {
+        throw const FormatException(
+          'The saved launch belongs to a different account or host.',
+        );
+      }
+    }
     if (saved != null &&
         (!result.enrolled ||
             result.deviceListGenesis == null ||

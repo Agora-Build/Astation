@@ -67,6 +67,7 @@ final class PhoneAgentWorkspace {
   private var timer: Task<Void, Never>?
   private let dates = ISO8601DateFormatter()
   private let openJournal: (MembershipLog, String) throws -> AtemSessionJournal
+  private let openLaunchStore: () throws -> RemoteRecoveryStore
 
   private struct ReceiptWaiter {
     let requestID: String
@@ -93,9 +94,11 @@ final class PhoneAgentWorkspace {
 
   init(owner: String, host: RemoteWorkHost, deviceID: String, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
+       openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
        openLink: @escaping OpenLink,
        current: @escaping () -> Bool, changed: @escaping () -> Void) {
     self.openJournal = openJournal
+    self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
     self.membership = membership
     self.openLink = openLink
@@ -267,16 +270,32 @@ final class PhoneAgentWorkspace {
 
   func refreshProfiles() {
     guard isCurrent, let welcome, relay != nil, hostWork?.loadingProfiles != true, !profileReconnectRequired else { return }
-    // This view only reads the profile list. Each refresh retires the previous choices.
-    let work = RemoteHostWork(load: { [] }, save: { _ in throw RemoteRecoveryError.notCommitted },
-      send: { [weak self] json in
-        guard let self, isCurrent, let relay else { return false }
-        return (try? relay.perform(.message(json))) != nil
-      })
+    if let hostWork { hostWork.refreshProfiles(); return }
+    let work = Self.launchTracker(for: host, store: Result { try openLaunchStore() }) { [weak self] json in
+      guard let self, isCurrent, let relay else { return false }
+      return (try? relay.perform(.message(json))) != nil
+    }
     hostWork = work
     work.onChange = changed
     work.connected(host: host, attachment: welcome.attachmentGen,
       features: Set(welcome.features).intersection(["host.launch"]), control: welcome.permissions.contains("control"))
+  }
+
+  static func launchTracker(for host: RemoteWorkHost, store: Result<RemoteRecoveryStore, Error>,
+                            send: @escaping (String) -> Bool) -> RemoteHostWork {
+    RemoteHostWork(load: {
+      guard let bytes = try store.get().read() else { return [] }
+      _ = try AtemSessionJSON.parse(bytes, limit: 4_194_304)
+      let records = try JSONDecoder().decode([RemoteLaunchRecord].self, from: bytes)
+      guard records.allSatisfy({ $0.host == host && ($0.status == nil || $0.refusal == nil) }) else {
+        throw RemoteRecoveryError.invalidCheckpoint
+      }
+      return records
+    }, save: { records in
+      let bytes = try JSONEncoder().encode(records)
+      guard bytes.count <= 4_194_304 else { throw RemoteRecoveryError.invalidCheckpoint }
+      try store.get().write(bytes)
+    }, send: send)
   }
 
   var profiles: [[String: Any]] {
@@ -289,12 +308,37 @@ final class PhoneAgentWorkspace {
     guard online, let work = hostWork else { return nil }
     if welcome?.permissions.contains("control") != true { return "Control access is required to launch an agent." }
     if !work.available { return "Remote launch is disabled on this Atem." }
+    if work.storageFailed { return work.status }
     if work.needsReconnect { return "Atem did not return its profiles. Reconnect to try again." }
     if work.loadingProfiles { return "Loading agent profiles..." }
     if work.profiles.isEmpty { return work.status }
     return nil
   }
-  var profileReconnectRequired: Bool { hostWork?.needsReconnect == true }
+  var profileReconnectRequired: Bool { hostWork?.needsReconnect == true || hostWork?.storageFailed == true }
+
+  private func presentLaunch(_ record: RemoteLaunchRecord) -> [String: Any]? {
+    var row: [String: Any] = ["requestId": record.requestID,
+      "status": record.refusal == nil ? (record.status?.state.rawValue ?? "pending") : "refused"]
+    if let status = record.status {
+      let target = AtemSessionTarget(account_id: host.account_id, atem_device_id: host.atem_device_id,
+        host_trust_gen: host.host_trust_gen, session_id: status.session_id, process_gen: status.process_gen)
+      guard target.valid else { return nil }
+      row["target"] = presentationTarget(target)
+    }
+    return row
+  }
+
+  var lastLaunch: [String: Any]? {
+    guard online, let work = hostWork, work.available, !work.storageFailed,
+          let record = work.currentLaunches.first else { return nil }
+    return presentLaunch(record)
+  }
+
+  func checkLaunch(requestID: String) throws -> [String: Any] {
+    guard online, let record = hostWork?.checkLaunch(requestID: requestID),
+          let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
+    return receipt
+  }
 
   private func transmit(_ packet: some Encodable, from source: RemoteTerminalConnection) -> Bool {
     guard isCurrent, source == route, let relay, let bytes = try? JSONEncoder().encode(packet) else { return false }

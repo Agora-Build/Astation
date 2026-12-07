@@ -912,6 +912,10 @@ Future<void> showLaunchAgent(
           final machine = controller.host(host.id);
           final connected =
               state != null && sameManager() && machine?.online == true;
+          final previousLaunch =
+              connected && state.access == DeviceAccess.control
+              ? machine?.lastLaunch
+              : null;
           final profiles = connected
               ? state.profiles.where((p) => p.host == host.id).toList()
               : <LaunchProfile>[];
@@ -1021,6 +1025,32 @@ Future<void> showLaunchAgent(
                   'Run on ${host.displayName}',
                   style: const TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
+                if (!submitted && previousLaunch != null)
+                  TextButton.icon(
+                    icon: const Icon(Icons.history),
+                    label: Text(
+                      previousLaunch.pending
+                          ? 'Check pending launch'
+                          : 'Check last launch',
+                    ),
+                    onPressed: controller.busy || !controller.foreground
+                        ? null
+                        : () {
+                            final current = controller
+                                .host(host.id)
+                                ?.lastLaunch;
+                            if (!sheetActive() ||
+                                current?.requestId !=
+                                    previousLaunch.requestId) {
+                              return;
+                            }
+                            setState(() {
+                              receipt = previousLaunch;
+                              submitted = true;
+                            });
+                            if (previousLaunch.pending) unawaited(check());
+                          },
+                  ),
                 const SizedBox(height: 20),
                 if (profiles.isEmpty)
                   Text(
@@ -1134,6 +1164,7 @@ Future<void> showLaunchAgent(
                       onPressed:
                           profile == null ||
                               choice == null ||
+                              previousLaunch?.pending == true ||
                               !supportsWorkspaces ||
                               !controller.foreground ||
                               state.access != DeviceAccess.control ||
