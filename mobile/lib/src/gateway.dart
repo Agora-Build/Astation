@@ -172,6 +172,12 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<List<HostSender>> hostSenders(String context, String account);
+  Future<List<PhoneIntegration>?> reviewIntegrations(
+    String context,
+    String account,
+    String genesis, {
+    required bool authorize,
+  });
   Future<MessagingProjects> messagingProjects(String context, String account);
   Future<void> changeMessagingProject(
     String context,
@@ -305,6 +311,26 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<List<PhoneIntegration>?> reviewIntegrations(
+    String context,
+    String account,
+    String genesis, {
+    required bool authorize,
+  }) async {
+    final args = {'context': context, 'account': account, 'genesis': genesis};
+    if (authorize) await _invoke<void>('authorizeIntegrations', args);
+    final result = await _invoke<Map>('reviewIntegrations', args);
+    if (result?['needsConsent'] == true) return null;
+    final records = result?['records'] as List;
+    return records
+        .map(
+          (row) =>
+              PhoneIntegration.fromJson(Map<String, Object?>.from(row as Map)),
+        )
+        .toList(growable: false);
+  }
+
   @override
   Future<MessagingProjects> messagingProjects(
     String context,

@@ -37,6 +37,13 @@ Each account keeps its own device list and saved chats. Cancelling in Auth’s
 chooser before switching keeps the current account. If Auth has already signed
 out the previous account, sign in again to continue.
 
+In a dev build, enrolled managers can open **Account → Integrations** to review
+the integrations they own on the selected Station. Expand a row to see the
+requested permissions, expiry and integration ID. A Station-only sign-in shows
+**Continue to Agora.Build** to request Portal access for that account and the
+selected Station in one browser consent. The phone presents the list read-only.
+Live verification of grouped consent for the two phone client IDs is pending.
+
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.

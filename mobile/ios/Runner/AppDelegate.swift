@@ -228,6 +228,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "hostSendingManagementAvailable": trustedDevices != nil,
+     "integrationReviewAvailable": trustedDevices != nil,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
@@ -277,7 +278,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   @objc private func resumeHome() {
     guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
-          let login = accountLogin, !login.selectingAccount, let owner = login.subject else { return }
+          let login = accountLogin, !login.authorizing, let owner = login.subject else { return }
     do {
       let applicant: RemotePhoneEnrollment
       if homeOwner == owner, let homeApplicant { applicant = homeApplicant }
@@ -339,10 +340,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if changingServer && call.method != "readState" {
       reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return
     }
-    if accountLogin?.selectingAccount == true {
+    if accountLogin?.authorizing == true {
       if call.method == "setForeground" || call.method == "refresh" { reply(nil); return }
       if !["readState", "signOut", "selectEnvironment", "selectStation"].contains(call.method) {
-        reply(FlutterError(code: "busy", message: "Finish choosing an account first.", details: nil)); return
+        reply(FlutterError(code: "busy", message: "Finish the current sign-in first.", details: nil)); return
       }
     }
     switch call.method {
@@ -375,6 +376,36 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
         }
         return nil
+      }
+    case "reviewIntegrations", "authorizeIntegrations":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
+        reply(FlutterError(code: "context_changed", message: "Reopen integrations on the current account.", details: nil)); return
+      }
+      accountOperation(reply: reply) { selected in
+        let current = {
+          !Task.isCancelled && self.accountLogin === login && selected === login && login.subject == owner &&
+            self.contextID == epoch && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        guard try device.localMembership().genesisHash() == genesis, try device.trustedDevices() != nil else {
+          throw AccountLoginError.changed
+        }
+        if try await !login.hasIntegrationAccess(for: owner) {
+          guard current() else { throw AccountLoginError.changed }
+          guard call.method == "authorizeIntegrations" else { return ["needsConsent": true] }
+          guard UIApplication.shared.applicationState == .active else { throw AccountLoginError.changed }
+          try await login.signIn(integrationOwner: owner)
+        }
+        guard current() else { throw AccountLoginError.changed }
+        if call.method == "authorizeIntegrations" { return nil }
+        let records = try await device.ownedIntegrations(current: current)
+        guard current(), try device.localMembership().genesisHash() == genesis else { throw AccountLoginError.changed }
+        return ["records": records.map { ["id": $0.id, "name": $0.name, "state": $0.state, "scopes": $0.scopes,
+          "expiresAt": $0.expiresAt] as [String: Any] }]
       }
     case "signIn", "switchAccount":
       let choosing = call.method == "switchAccount"

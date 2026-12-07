@@ -10,6 +10,7 @@ import 'device_access.dart';
 import 'device_verifier_check.dart';
 import 'station_servers.dart';
 import 'station_selection.dart';
+import 'integrations.dart';
 import 'models.dart';
 import 'theme.dart';
 import 'workspace_browser.dart';
@@ -1518,6 +1519,19 @@ class AccountHome extends StatelessWidget {
             Uri.parse('${state.environment.portal}/account/'),
           ),
         ),
+        if (state.enrolled &&
+            state.managesDeviceList &&
+            state.integrationReviewAvailable)
+          _setting(
+            'Integrations',
+            Icons.extension_outlined,
+            () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    IntegrationsPage(controller: controller, reviewed: state),
+              ),
+            ),
+          ),
         _setting(
           'Devices & security',
           Icons.verified_user_outlined,

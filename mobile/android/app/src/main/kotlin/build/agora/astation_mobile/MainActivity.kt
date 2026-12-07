@@ -150,6 +150,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "deviceInvitationAvailable" to deviceInvitationAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
+        "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
@@ -230,7 +231,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun refreshHosts(refreshProfiles: Boolean = false) {
         val active = account ?: return
-        if (active.selectingAccount) return
+        if (active.authorizing) return
         val owner = active.subject ?: return
         val pending = managerAccess == "pending"
         if (!foreground || (managerAccess != "enrolled" && !pending) || managerJob?.isActive == true) return
@@ -331,10 +332,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
-        if (account?.selectingAccount == true) {
+        if (account?.authorizing == true) {
             if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
             if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
-                result.error("busy", "Finish choosing an account first.", null); return
+                result.error("busy", "Finish the current sign-in first.", null); return
             }
         }
         when (call.method) {
@@ -343,17 +344,27 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
-            "signIn", "switchAccount" -> {
+            "signIn", "switchAccount", "authorizeIntegrations" -> {
                 if (loginResult != null || account?.authorizing == true) { result.error("busy", "Finish the current sign-in first.", null); return }
+                val active = account ?: run { result.error("unavailable", "Sign-in is unavailable.", null); return }
+                val integrationOwner = if (call.method == "authorizeIntegrations") {
+                    val owner = active.subject
+                    if (!managerSetupAvailable || !foreground || !managesList || owner == null ||
+                        call.argument<String>("account") != owner || call.argument<String>("context") != contextId ||
+                        deviceListGenesis == null || call.argument<String>("genesis") != deviceListGenesis) {
+                        result.error("context_changed", "Reopen integrations on the current account.", null); return
+                    }
+                    if (active.hasIntegrationAccess) { result.success(null); return }
+                    owner
+                } else null
                 loginResult = result
-                val active = account ?: run { loginResult = null; result.error("unavailable", "Sign-in is unavailable.", null); return }
                 accountScope.launch {
                     try {
                         if (call.method == "switchAccount") {
                             directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
                             retireVerifierCheck(); stationServerReview = null; processReview = null
                         }
-                        val intent = active.signInIntent(call.method == "switchAccount")
+                        val intent = active.signInIntent(call.method == "switchAccount", integrationOwner)
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
                         val code = nextLoginRequest
                         nextLoginRequest = if (code == 4379) 3200 else code + 1
@@ -412,7 +423,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -784,6 +795,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
+                          "reviewIntegrations" -> manager.reviewIntegrations(requireNotNull(call.argument<String>("genesis")), ::current)
                           "hostSenders" -> manager.hostSenders(::current)
                           "messagingProjects" -> manager.messagingProjects(::current)
                           "changeMessagingProject" -> {
@@ -866,6 +878,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     reason == "station_sign_in_required" -> "This change needs verifier access to each reviewed Station."
                     reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
                     reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
                     call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
                     changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."
@@ -1364,8 +1377,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val pending = loginResult ?: return
         loginResult = null
         loginRequest = null
-        accountOperation(pending, reset = true, accountSelection = account?.selectingAccount == true) {
-            it.finishSignIn(if (resultCode == RESULT_OK) data else null); null
+        val upgrading = account?.upgradingAccess == true
+        accountOperation(pending, reset = !upgrading, accountSelection = account?.selectingAccount == true) { active ->
+            try { active.finishSignIn(if (resultCode == RESULT_OK) data else null) }
+            finally { if (upgrading && account === active) refreshHosts() }
+            null
         }
     }
 

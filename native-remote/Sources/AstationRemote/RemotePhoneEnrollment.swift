@@ -455,6 +455,19 @@ public final class RemotePhoneEnrollment {
             }, persist: { try self.save(.enrolled($0)) })
     }
 
+    public func ownedIntegrations(current: () -> Bool) async throws -> [PortalIntegrationRecord] {
+        guard let custodyPortal else { throw AccountLoginError.signInRequired }
+        let membership = try await currentMembership(current: current)
+        try requireHomeManager(in: membership)
+        let records = try await custodyPortal.owned(stationOrigin: station)
+        let latest = try await currentMembership(current: current)
+        try requireHomeManager(in: latest)
+        guard current(), latest.genesisHash() == membership.genesisHash(), latest.head() == membership.head() else {
+            throw AccountLoginError.changed
+        }
+        return records
+    }
+
     public func enrolledHosts(current: () -> Bool) async throws -> [RemoteWorkHost] {
         let log = try await currentMembership(current: current)
         return try Self.hosts(in: log)

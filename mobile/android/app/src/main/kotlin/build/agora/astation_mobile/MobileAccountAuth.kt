@@ -74,16 +74,26 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
 
     init { require(validOrigin(station)) }
     val issuer = if (development) "https://auth.dev.agora.build" else "https://auth.agora.build"
+    val portal = if (development) "https://dev.agora.build" else "https://agora.build"
     val clientId = "astation-android"
     val redirect = "build.agora.astation.android:/oauth/callback"
 
-    fun authorizationRequest(endpoints: AuthorizationServiceConfiguration, selectAccount: Boolean = false): AuthorizationRequest =
-        AuthorizationRequest.Builder(endpoints, clientId, ResponseTypeValues.CODE, Uri.parse(redirect))
-            .setScope("openid profile offline_access astation.remote")
+    fun authorizationRequest(endpoints: AuthorizationServiceConfiguration, selectAccount: Boolean = false,
+                             integrations: Boolean = false): AuthorizationRequest {
+        // AppAuth's additional parameters are a map. Preserve the first RFC 8707
+        // resource on the discovery URL so the selected Station can be the second.
+        require(!integrations || portal != station)
+        val endpoint = if (integrations) AuthorizationServiceConfiguration(
+            endpoints.authorizationEndpoint.buildUpon().appendQueryParameter("resource", portal).build(),
+            endpoints.tokenEndpoint) else endpoints
+        val scopes = if (integrations) "integrations:read integrations:approve astation.remote" else "astation.remote"
+        return AuthorizationRequest.Builder(endpoint, clientId, ResponseTypeValues.CODE, Uri.parse(redirect))
+            .setScope("openid profile offline_access $scopes")
             // OIDC requires explicit consent before issuing an offline refresh token.
             .setPrompt(if (selectAccount) "select_account consent" else "consent")
             .setState(random()).setNonce(random()).setCodeVerifier(random())
             .setAdditionalParameters(mapOf("resource" to station)).build()
+    }
 
     private fun random(): String = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },
         Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -111,6 +121,7 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
 private data class MobileLoginSession(
     val subject: String, val refresh: String, val authTime: Long,
     val access: String = "", val expires: Long = 0,
+    val portalGranted: Boolean = false, val portalAccess: String = "", val portalExpires: Long = 0,
 )
 
 /** Refresh credentials are device-bound and encrypted; no token is passed to Flutter. */
@@ -137,7 +148,8 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOfRange(0, 12)))
             cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
             val value = JSONObject(String(cipher.doFinal(data.copyOfRange(12, data.size)), Charsets.UTF_8))
-            return MobileLoginSession(value.getString("sub"), value.getString("refresh"), value.getLong("auth_time")) to value.getBoolean("pending")
+            return MobileLoginSession(value.getString("sub"), value.getString("refresh"), value.getLong("auth_time"),
+                portalGranted = value.opt("portal") == true) to value.getBoolean("pending")
         } catch (_: Exception) { throw MobileLoginFailure("storage") }
     }
     fun write(session: MobileLoginSession?, pending: Boolean = false) {
@@ -146,7 +158,7 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
             if (session == null) edit.remove(slot)
             else {
                 val value = JSONObject().put("sub", session.subject).put("refresh", session.refresh)
-                    .put("auth_time", session.authTime).put("pending", pending)
+                    .put("auth_time", session.authTime).put("pending", pending).put("portal", session.portalGranted)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, key())
                 cipher.updateAAD((slot + "|" + config.issuer + "|" + config.station).toByteArray())
@@ -168,6 +180,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     var selectingAccount = false
         private set
     private var heldLogin: MobileLoginSession? = null
+    private var integrationOwner: String? = null
+    val upgradingAccess get() = integrationOwner != null
+    val hasIntegrationAccess get() = accountConfirmed && session?.portalGranted == true
     val authorizing get() = preparing || request != null
     private var session: MobileLoginSession? = null
     private var uncertain = false
@@ -239,10 +254,12 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         metadata = value; metadataAt = now
         return value
     }
-    suspend fun signInIntent(selectAccount: Boolean = false): Intent {
+    suspend fun signInIntent(selectAccount: Boolean = false, owner: String? = null): Intent {
         if (authorizing) throw MobileLoginFailure("busy")
+        if (owner != null && (selectAccount || subject != owner)) throw MobileLoginFailure("changed")
         preparing = true
         selectingAccount = selectAccount
+        integrationOwner = owner
         var epoch = generation
         try {
             // An in-flight rotation may already have consumed the previous refresh token.
@@ -254,7 +271,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             val metadata = discovery()
             checked(epoch)
             val endpoints = AuthorizationServiceConfiguration(Uri.parse(metadata.getString("authorization_endpoint")), Uri.parse(metadata.getString("token_endpoint")))
-            val attempt = config.authorizationRequest(endpoints, selectAccount)
+            val attempt = config.authorizationRequest(endpoints, selectAccount, integrations = owner != null || session?.portalGranted == true)
             val intent = service.getAuthorizationRequestIntent(attempt)
             if (selectAccount) rotation.withLock {
                 checked(epoch)
@@ -285,12 +302,24 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             if (response.state != attempt.state || response.request.redirectUri.toString() != config.redirect ||
                 response.request.clientId != config.clientId || response.authorizationCode.isNullOrEmpty() ||
                 (selectedCode != null && response.authorizationCode != selectedCode)) throw MobileLoginFailure("invalid_response")
+            val grouped = "integrations:approve" in attempt.scope.orEmpty().split(' ')
             val value = token(mapOf("grant_type" to "authorization_code", "code" to response.authorizationCode!!,
-                "redirect_uri" to config.redirect, "code_verifier" to (attempt.codeVerifier ?: throw MobileLoginFailure("invalid_response"))))
+                "redirect_uri" to config.redirect, "code_verifier" to (attempt.codeVerifier ?: throw MobileLoginFailure("invalid_response"))), portal = grouped)
             val id = verified(value.getString("id_token"), id = true)
             if (id.optString("nonce") != attempt.nonce) throw MobileLoginFailure("invalid_response")
-            val next = loginSession(value, id.getString("sub"))
-            if (MobileTokenValidator.integer(id, "auth_time") != next.authTime) throw MobileLoginFailure("invalid_response")
+            val first = loginSession(value, id.getString("sub"), portal = grouped)
+            if (MobileTokenValidator.integer(id, "auth_time") != first.authTime ||
+                (integrationOwner != null && first.subject != integrationOwner)) throw MobileLoginFailure("invalid_response")
+            checked(epoch)
+            val next = if (grouped) {
+                val fields = mapOf("grant_type" to "refresh_token", "refresh_token" to first.refresh)
+                val second = try { token(fields) } catch (failure: MobileLoginFailure) {
+                    if (failure.code != "invalid_target") throw failure
+                    checked(epoch)
+                    token(fields)
+                }
+                rotated(second, first, portal = false).copy(portalGranted = true, portalAccess = first.access, portalExpires = first.expires)
+            } else first
             checked(epoch)
             storage.write(next)
             session = next; uncertain = false; accountConfirmed = true
@@ -301,7 +330,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
                     throw MobileLoginFailure("switch_unconfirmed")
             }
             throw error
-        } finally { if (generation == epoch) { request = null; selectingAccount = false; heldLogin = null } }
+        } finally { if (generation == epoch) { request = null; selectingAccount = false; heldLogin = null; integrationOwner = null } }
     }
     private fun finishSelectionFailure(restore: Boolean) {
         val previous = heldLogin?.takeIf { restore }
@@ -319,11 +348,11 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             // The intent was never launched. A prepared switch can safely return its grant.
             if (selectingAccount && request != null) finishSelectionFailure(true)
         } finally {
-            request = null; preparing = false; selectingAccount = false; heldLogin = null
+            request = null; preparing = false; selectingAccount = false; heldLogin = null; integrationOwner = null
         }
     }
     fun signOut() {
-        selectingAccount = false; heldLogin = null
+        selectingAccount = false; heldLogin = null; integrationOwner = null
         generation = UUID.randomUUID(); request = null; preparing = false; session = null; accountConfirmed = false; uncertain = true
         storage.write(null)
         uncertain = false
@@ -544,9 +573,24 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         require(current() && subject == owner)
         response
     }
-    private suspend fun token(fields: Map<String, String>): JSONObject {
+    suspend fun ownedIntegrations(owner: String, current: () -> Boolean): List<Map<String, Any>> {
+        val epoch = generation
+        fun check() {
+            checked(epoch)
+            if (!current() || subject != owner) throw MobileLoginFailure("changed")
+        }
+        check()
+        val access = accessToken(portal = true)
+        check()
+        val (status, reply) = http(config.portal + "/api/v1/integrations", token = access, maximumBytes = 262_144)
+        check()
+        if (status != 200) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
+        return MobilePortalIntegrations.owned(reply, config.station)
+    }
+
+    private suspend fun token(fields: Map<String, String>, portal: Boolean = false): JSONObject {
         val (status, value) = http(endpoint(discovery().getString("token_endpoint")),
-            fields + mapOf("client_id" to config.clientId, "resource" to config.station))
+            fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station))
         if (status != 200) throw MobileLoginFailure(when {
             status >= 500 -> "unavailable"
             status == 400 && value.optString("error") == "invalid_target" -> "invalid_target"
@@ -555,45 +599,61 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         })
         return value
     }
-    private suspend fun accessToken(force: Boolean = false): String {
+    private suspend fun accessToken(force: Boolean = false, portal: Boolean = false): String {
         val epoch = generation
-        val seen = session?.access
+        val seen = if (portal) session?.portalAccess else session?.access
         return rotation.withLock {
             checked(epoch)
             if (uncertain || request != null || preparing) throw MobileLoginFailure("sign_in_required")
             val current = session ?: throw MobileLoginFailure("sign_in_required")
-            if (current.expires > System.currentTimeMillis() / 1000 + 60 && (!force || seen != current.access)) return@withLock current.access
+            if (portal && !current.portalGranted) throw MobileLoginFailure("sign_in_required")
+            val cached = if (portal) current.portalAccess else current.access
+            val expires = if (portal) current.portalExpires else current.expires
+            if (cached.isNotEmpty() && expires > System.currentTimeMillis() / 1000 + 60 && (!force || seen != cached)) return@withLock cached
             // Persist before sending a one-use refresh token; never replay after a lost reply.
             uncertain = true
             storage.write(current, pending = true)
             try {
-                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh))
-                val next = loginSession(result, current.subject)
-                if (result.has("id_token")) {
-                    val id = verified(result.getString("id_token"), id = true)
-                    if (id.getString("sub") != current.subject || MobileTokenValidator.integer(id, "auth_time") != current.authTime) throw MobileLoginFailure("invalid_response")
-                }
-                if (next.refresh == current.refresh || next.authTime != current.authTime) throw MobileLoginFailure("invalid_response")
+                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal)
+                val next = rotated(result, current, portal)
                 checked(epoch)
-                storage.write(next)
-                session = next; uncertain = false; accountConfirmed = true
+                val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires)
+                    else next.copy(portalGranted = current.portalGranted, portalAccess = current.portalAccess, portalExpires = current.portalExpires)
+                storage.write(saved)
+                session = saved; uncertain = false; accountConfirmed = true
                 next.access
             } catch (e: Exception) {
-                if (generation == epoch) { session = null }
+                if (generation == epoch) {
+                    if (portal && (e as? MobileLoginFailure)?.code == "invalid_target") {
+                        val remaining = current.copy(portalGranted = false, portalAccess = "", portalExpires = 0)
+                        storage.write(remaining)
+                        session = remaining; uncertain = false
+                    } else session = null
+                }
                 throw e
             }
         }
     }
-    private suspend fun loginSession(result: JSONObject, subject: String): MobileLoginSession {
+    private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean): MobileLoginSession {
+        if (result.has("id_token")) {
+            val id = verified(result.getString("id_token"), id = true)
+            if (id.getString("sub") != previous.subject || MobileTokenValidator.integer(id, "auth_time") != previous.authTime)
+                throw MobileLoginFailure("invalid_response")
+        }
+        val next = loginSession(result, previous.subject, portal)
+        if (next.refresh == previous.refresh || next.authTime != previous.authTime) throw MobileLoginFailure("invalid_response")
+        return next
+    }
+    private suspend fun loginSession(result: JSONObject, subject: String, portal: Boolean = false): MobileLoginSession {
         if (!result.getString("token_type").equals("Bearer", ignoreCase = true)) throw MobileLoginFailure("invalid_response")
         val refresh = result.getString("refresh_token")
         if (refresh.isEmpty() || refresh.length > 16384) throw MobileLoginFailure("invalid_response")
         val access = result.getString("access_token")
-        val value = verified(access)
+        val value = verified(access, portal = portal)
         if (value.getString("sub") != subject) throw MobileLoginFailure("invalid_response")
         return MobileLoginSession(subject, refresh, MobileTokenValidator.integer(value, "auth_time"), access, MobileTokenValidator.integer(value, "exp"))
     }
-    private suspend fun verified(jwt: String, id: Boolean = false): JSONObject {
+    private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false): JSONObject {
         val now = System.currentTimeMillis()
         var current = keys
         if (current == null || now - keysAt !in 0..59_999) {
@@ -601,7 +661,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             if (status != 200) throw MobileLoginFailure("unavailable")
             current = value; keys = value; keysAt = now
         }
-        return MobileTokenValidator.verify(jwt, current, config, id, now / 1000) { canonicalJson(it) }
+        return MobileTokenValidator.verify(jwt, current, config, id, now / 1000, portal) { canonicalJson(it) }
     }
     suspend fun verifyLogin(): Map<String, Any> {
         val epoch = generation

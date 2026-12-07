@@ -171,7 +171,7 @@ public struct AccountLoginSession: Codable, Equatable, Sendable {
 
     public func removingAccessToken() -> Self {
         Self(configuration: configuration, subject: subject, accessToken: "", refreshToken: refreshToken,
-            expiresAt: .distantPast, authenticatedAt: nil)
+             expiresAt: .distantPast, authenticatedAt: configuration.mobileRedirectURI == nil ? nil : authenticatedAt)
     }
 }
 
@@ -191,8 +191,8 @@ public struct AccountSignInGrants: Sendable {
 }
 
 private extension AccountOIDCConfiguration {
-    var macAccountResource: Bool {
-        mobileRedirectURI == nil && (Set(apiScopes) == ["agora:projects", "agora:certificates"] || apiScopes == ["astation.remote"])
+    var exactAccessGrant: Bool {
+        mobileRedirectURI != nil || Set(apiScopes) == ["agora:projects", "agora:certificates"] || apiScopes == ["astation.remote"]
     }
 
     func validateStationGrant(_ station: Self) throws {
@@ -201,8 +201,9 @@ private extension AccountOIDCConfiguration {
                   url.percentEncodedPath.isEmpty else { return false }
             return url.port.map { (1...65535).contains($0) } ?? true
         }
-        guard mobileRedirectURI == nil, issuer == station.issuer, clientID == station.clientID,
-              Set(apiScopes) == ["agora:projects", "agora:certificates"], station.apiScopes == ["astation.remote"],
+        let portalScopes = mobileRedirectURI == nil ? ["agora:projects", "agora:certificates"] : ["integrations:read", "integrations:approve"]
+        guard issuer == station.issuer, clientID == station.clientID,
+              Set(apiScopes) == Set(portalScopes), station.apiScopes == ["astation.remote"],
               isOrigin(resource), isOrigin(station.resource), !permitsRelay(station.resource)
         else { throw AccountLoginError.configuration }
     }
@@ -402,14 +403,15 @@ public actor AccountOIDCClient {
         guard (result["token_type"] as? String)?.lowercased() == "bearer",
               let access = result["access_token"] as? String, let refresh = result["refresh_token"] as? String,
               !refresh.isEmpty, refresh.utf8.count <= 16384, refresh != oldRefresh else { throw AccountLoginError.invalidResponse }
-        let value = try await claims(access, type: "at+jwt", audience: resource.resource, singleAudience: resource.macAccountResource)
+        let value = try await claims(access, type: "at+jwt", audience: resource.resource, singleAudience: resource.exactAccessGrant)
         guard value["sub"] as? String == expectedSubject,
               value["client_id"] as? String == resource.clientID,
               let scopes = value["scope"] as? String,
               let exp = integer(value["exp"]) else { throw AccountLoginError.rejected }
         let apiScopes = Set(scopes.split(separator: " ").map(String.init)).subtracting(["openid", "profile", "offline_access"])
         let required = Set(resource.apiScopes)
-        guard required.isSubset(of: apiScopes), !resource.macAccountResource || apiScopes == required else { throw AccountLoginError.rejected }
+        guard required.isSubset(of: apiScopes), !resource.exactAccessGrant || apiScopes == required else { throw AccountLoginError.rejected }
+        if resource.mobileRedirectURI != nil, integer(value["auth_time"]) == nil { throw AccountLoginError.rejected }
         return AccountLoginSession(configuration: resource, subject: expectedSubject, accessToken: access,
             refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: Double(exp)), authenticatedAt: integer(value["auth_time"]))
     }
@@ -522,6 +524,7 @@ public actor AccountTokenProvider {
     private let storage: AccountSessionStorage
     private let client: AccountOIDCClient
     private let configuration: AccountOIDCConfiguration
+    private let standaloneStation: AccountOIDCConfiguration?
     private let now: @Sendable () -> Date
     private var generation = UUID()
     private var login: UUID?
@@ -531,14 +534,27 @@ public actor AccountTokenProvider {
 
     public init(configuration: AccountOIDCConfiguration, client: AccountOIDCClient, storage: AccountSessionStorage, now: @escaping @Sendable () -> Date = { Date() }) {
         self.configuration = configuration; self.client = client; self.storage = storage; self.now = now
+        standaloneStation = nil
+    }
+
+    // A phone may already have a Station-only sign-in in this storage slot.
+    // Both grant shapes use the same rotation lock and durable pending marker.
+    init(phonePortal: AccountOIDCConfiguration, station: AccountOIDCConfiguration, client: AccountOIDCClient,
+         storage: AccountSessionStorage, now: @escaping @Sendable () -> Date = { Date() }) throws {
+        guard phonePortal.mobileRedirectURI != nil, client.configuration == phonePortal else { throw AccountLoginError.configuration }
+        try phonePortal.validateStationGrant(station)
+        configuration = phonePortal; standaloneStation = station
+        self.client = client; self.storage = storage; self.now = now
     }
     private var liveStation: AccountLoginSession?
 
     public func current(for resource: AccountOIDCConfiguration? = nil) throws -> AccountSessionRecord? {
         guard let record = try storage.read() else { return nil }
-        guard record.session.configuration == configuration else { throw AccountLoginError.changed }
-        let target = resource ?? configuration
-        let primary = target == configuration
+        let stored = record.session.configuration
+        guard (stored == configuration && (standaloneStation == nil || record.station == nil || record.station == standaloneStation))
+                || (stored == standaloneStation && record.station == nil) else { throw AccountLoginError.changed }
+        let target = resource ?? stored
+        let primary = target == stored
         guard primary || record.station == target else { return nil }
         if !record.refreshPending, let cached = primary ? liveSession : liveStation,
            cached.configuration == target, cached.subject == record.session.subject, cached.refreshToken == record.session.refreshToken {
@@ -546,7 +562,7 @@ public actor AccountTokenProvider {
         }
         if primary { return record }
         let session = AccountLoginSession(configuration: target, subject: record.session.subject, accessToken: "",
-            refreshToken: record.session.refreshToken, expiresAt: .distantPast, authenticatedAt: nil)
+            refreshToken: record.session.refreshToken, expiresAt: .distantPast, authenticatedAt: record.session.authenticatedAt)
         return AccountSessionRecord(session: session, refreshPending: record.refreshPending, station: record.station)
     }
 
@@ -572,7 +588,9 @@ public actor AccountTokenProvider {
     }
 
     private func saveLogin(_ session: AccountLoginSession, station: AccountLoginSession?, attempt: UUID) throws {
-        guard generation == attempt, login == attempt, session.configuration == configuration else { throw AccountLoginError.changed }
+        guard generation == attempt, login == attempt,
+              session.configuration == configuration || (session.configuration == standaloneStation && station == nil),
+              standaloneStation == nil || station == nil || station?.configuration == standaloneStation else { throw AccountLoginError.changed }
         do { try storage.write(AccountSessionRecord(session: session, station: station?.configuration)) }
         catch { uncertain = true; login = nil; throw AccountLoginError.storage }
         liveSession = session; liveStation = station; uncertain = false; login = nil
@@ -580,6 +598,10 @@ public actor AccountTokenProvider {
 
     public func install(_ grants: AccountSignInGrants) throws {
         try saveLogin(grants.portal, station: grants.station, attempt: beginLogin())
+    }
+
+    func finishLogin(_ grants: AccountSignInGrants, attempt: UUID) throws {
+        try saveLogin(grants.portal, station: grants.station, attempt: attempt)
     }
 
     public func cancelLogin(_ attempt: UUID) { if login == attempt { login = nil } }
@@ -593,7 +615,7 @@ public actor AccountTokenProvider {
     }
 
     public func cancelSelection(_ attempt: UUID, restoring previous: AccountSessionRecord) throws {
-        guard login == attempt, previous.session.configuration == configuration,
+        guard login == attempt, previous.session.configuration == configuration || previous.session.configuration == standaloneStation,
               try storage.read() == nil else { throw AccountLoginError.changed }
         try storage.write(previous)
         login = nil
@@ -608,9 +630,10 @@ public actor AccountTokenProvider {
     }
 
     /// Explicit renewal shares the same rotation and crash-safety gates as API retries.
-    public func renewToken() async throws -> String {
-        let token = try current()?.session.accessToken
-        return try await validToken(for: configuration, rejectedToken: token)
+    public func renewToken(for resource: AccountOIDCConfiguration? = nil) async throws -> String {
+        let target = resource ?? configuration
+        let token = try current(for: target)?.session.accessToken
+        return try await validToken(for: target, rejectedToken: token)
     }
 
     /// Retry a rejected access token once, sharing rotation with concurrent callers.
@@ -691,7 +714,8 @@ public actor AccountTokenProvider {
             throw AccountLoginError.signInRequired
         }
         guard generation == epoch, login == nil else { throw AccountLoginError.changed }
-        let primary = next.configuration == configuration ? next : previous.session.withRefreshToken(next.refreshToken)
+        let isPrimary = next.configuration == previous.session.configuration
+        let primary = isPrimary ? next : previous.session.withRefreshToken(next.refreshToken)
         do { try storage.replace(pending, with: AccountSessionRecord(session: primary, station: previous.station)) }
         catch AccountLoginError.changed { throw AccountLoginError.changed }
         catch {
@@ -700,7 +724,7 @@ public actor AccountTokenProvider {
             throw AccountLoginError.storage
         }
         liveSession = primary
-        if next.configuration != configuration { liveStation = next }
+        if !isPrimary { liveStation = next }
         else if liveStation?.refreshToken == session.refreshToken { liveStation = liveStation?.withRefreshToken(next.refreshToken) }
         else { liveStation = nil }
         return next.accessToken

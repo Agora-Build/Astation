@@ -1,0 +1,40 @@
+package build.agora.astation_mobile
+
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+internal object MobilePortalIntegrations {
+    private val id = Regex("i-[0-9a-hjkmnp-tv-z]{26}")
+    private val expiry = Regex("""([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})""")
+    private val allowed = setOf("agent.view", "agent.prompt", "agent.approve", "agent.interrupt", "agent.terminal",
+        "agent.launch", "agent.message", "agent.notify")
+
+    fun owned(response: JSONObject, station: String): List<Map<String, Any>> {
+        require(response.opt("stale") == false)
+        val rows = response.getJSONArray("integrations")
+        require(rows.length() <= 500)
+        val seen = mutableSetOf<String>()
+        val dates = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply { isLenient = false }
+        return buildList {
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                val key = row.get("id") as String
+                require(seen.add(key))
+                if (row.opt("role") != "owner" || row.opt("stationOrigin") != station) continue
+                val name = row.get("name") as String
+                val state = row.get("state") as String
+                val until = row.get("expiresAt") as String
+                val match = requireNotNull(expiry.matchEntire(until))
+                dates.parse(match.groupValues[1] + match.groupValues[2])
+                val values = row.getJSONArray("scopes")
+                require(id.matches(key) && name.isNotEmpty() && name.toByteArray().size <= 320 &&
+                    name.none(Char::isISOControl) && state.isNotEmpty() && values.length() in 1..8)
+                val scopes = (0 until values.length()).map { values.get(it) as String }
+                require("agent.view" in scopes && allowed.containsAll(scopes) && scopes.distinct().size == scopes.size &&
+                    ("agent.notify" !in scopes || scopes.containsAll(listOf("agent.prompt", "agent.message"))))
+                add(mapOf("id" to key, "name" to name, "state" to state, "scopes" to scopes, "expiresAt" to until))
+            }
+        }
+    }
+}

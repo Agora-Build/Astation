@@ -207,6 +207,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun hosts(log: MembershipLog): Map<String, Long> =
         historicalHosts(log).mapNotNull { id -> log.host(id)?.let { id to it.hostTrustGen.toLong() } }.toMap()
 
+    suspend fun reviewIntegrations(genesis: String, current: () -> Boolean): Map<String, Any> {
+        val head = withList(current) { _, log ->
+            require(log.genesisHash() == genesis)
+            log.head()
+        }
+        if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
+        val records = auth.ownedIntegrations(owner, current)
+        withList(current) { _, log -> require(log.genesisHash() == genesis && log.head() == head) }
+        return mapOf("records" to records)
+    }
+
     suspend fun hostSenders(current: () -> Boolean) = withList(current) { _, log ->
         historicalHosts(log).mapNotNull { host ->
             log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),

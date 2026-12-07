@@ -48,12 +48,14 @@ private struct MobileAccountStorage: AccountSessionStorage {
 public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentationContextProviding {
     public let configuration: AccountOIDCConfiguration
     private let client: AccountOIDCClient
+    private let portalConfiguration: AccountOIDCConfiguration
+    private let portalClient: AccountOIDCClient
     private let provider: AccountTokenProvider
     private var browser: ASWebAuthenticationSession?
     private var completeBrowser: ((Result<URL, Error>) -> Void)?
     private var generation = UUID()
     private var authorizationMode: AccountAuthorizationMode?
-    public var selectingAccount: Bool { authorizationMode == .selectAccount }
+    public var authorizing: Bool { authorizationMode != nil }
     public private(set) var subject: String?
 
     public static func builtInStation(development: Bool) -> String {
@@ -72,29 +74,35 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             requiredScope: "astation.remote")
         self.configuration = configuration
         client = AccountOIDCClient(configuration: configuration)
+        portalConfiguration = try AccountOIDCConfiguration(issuer: configuration.issuer, clientID: configuration.clientID,
+            resource: development ? "https://dev.agora.build" : "https://agora.build",
+            requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        portalClient = AccountOIDCClient(configuration: portalConfiguration)
         let environment = development ? "development" : "production"
         let slot = station == Self.builtInStation(development: development) ? environment : environment + "|" + station
-        provider = AccountTokenProvider(configuration: configuration, client: client,
+        provider = try AccountTokenProvider(phonePortal: portalConfiguration, station: configuration, client: portalClient,
             storage: MobileAccountStorage(slot: slot))
     }
 
     public func restore() async throws {
         let epoch = generation
-        guard try await provider.current() != nil else { return }
-        _ = try await provider.validToken()
-        let restored = try await provider.current()?.session.subject
+        guard try await provider.current(for: configuration) != nil else { return }
+        _ = try await provider.validToken(for: configuration)
+        let restored = try await provider.current(for: configuration)?.session.subject
         guard generation == epoch else { throw AccountLoginError.changed }
         subject = restored
     }
 
-    public func signIn(selectAccount: Bool = false) async throws {
+    public func signIn(selectAccount: Bool = false, integrationOwner: String? = nil) async throws {
         guard authorizationMode == nil else { throw AccountLoginError.busy }
-        generation = UUID()
+        if let integrationOwner {
+            guard !selectAccount, subject == integrationOwner else { throw AccountLoginError.changed }
+        } else { generation = UUID() }
         authorizationMode = selectAccount ? .selectAccount : .consent
         let epoch = generation
         defer { if generation == epoch { authorizationMode = nil } }
         let confirmed = subject
-        let login = selectAccount ? try await provider.beginAccountSelection() : try await provider.beginLogin()
+        let login = try await provider.beginAccountSelection()
         var previous: AccountSessionRecord?
         var held = false
         var opened = false
@@ -102,7 +110,11 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         do {
             let attempt = try AccountLoginAttempt()
             let redirect = configuration.mobileRedirectURI!
-            let url = try await client.authorizationURL(attempt: attempt, redirectURI: redirect, mode: selectAccount ? .selectAccount : .consent)
+            let existing = try await provider.current(for: portalConfiguration)
+            let grouped = integrationOwner != nil || existing != nil
+            let authorization = grouped ? portalClient : client
+            let url = try await authorization.authorizationURL(attempt: attempt, redirectURI: redirect,
+                mode: selectAccount ? .selectAccount : .consent, station: grouped ? configuration : nil)
             guard generation == epoch else { throw AccountLoginError.changed }
             if selectAccount {
                 previous = try await provider.takeLoginForSelection(login)
@@ -114,11 +126,20 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             let code: String
             do { code = try attempt.mobileCallbackCode(url: callback, configuration: configuration, selectingAccount: selectAccount) }
             catch AccountLoginError.cancelled { cancelledByIssuer = true; throw AccountLoginError.cancelled }
-            let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
+            let owner: String
+            if grouped {
+                let grants = try await portalClient.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: configuration)
+                owner = grants.station.subject
+                guard generation == epoch, integrationOwner == nil || owner == integrationOwner else { throw AccountLoginError.changed }
+                try await provider.finishLogin(grants, attempt: login)
+            } else {
+                let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
+                owner = session.subject
+                guard generation == epoch else { throw AccountLoginError.changed }
+                try await provider.finishLogin(session, attempt: login)
+            }
             guard generation == epoch else { throw AccountLoginError.changed }
-            try await provider.finishLogin(session, attempt: login)
-            guard generation == epoch else { throw AccountLoginError.changed }
-            subject = session.subject
+            subject = owner
         } catch {
             if selectAccount && held && generation == epoch {
                 subject = nil
@@ -139,8 +160,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     public func refresh() async throws {
         let epoch = generation
-        _ = try await provider.validToken()
-        let refreshed = try await provider.current()?.session.subject
+        _ = try await provider.validToken(for: configuration)
+        let refreshed = try await provider.current(for: configuration)?.session.subject
         guard generation == epoch else { throw AccountLoginError.changed }
         subject = refreshed
     }
@@ -163,11 +184,9 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
-        let portalOrigin = configuration.issuer == "https://auth.dev.agora.build" ? "https://dev.agora.build" : "https://agora.build"
-        let portalConfig = try AccountOIDCConfiguration(issuer: configuration.issuer, clientID: configuration.clientID,
-            resource: portalOrigin, requiredScope: "integrations:read", additionalScopes: ["integrations:approve"])
+        let portalConfig = portalConfiguration
         let portal = try PortalIntegrationRecord.validAccountID(owner) ? PortalIntegrationHTTP(
-            configuration: portalConfig, portalOrigin: portalOrigin, ownerAccount: owner) { [weak self] in
+            configuration: portalConfig, portalOrigin: portalConfig.resource, ownerAccount: owner) { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
         } : nil
@@ -181,6 +200,13 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                     return try await self.authorizedResourceToken(target, owner: owner, epoch: epoch)
                 }
             }, custodyPortal: portal)
+    }
+
+    public func hasIntegrationAccess(for owner: String) async throws -> Bool {
+        let epoch = generation
+        let grant = try await provider.current(for: portalConfiguration)
+        guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
+        return grant?.session.subject == owner && grant?.station == configuration
     }
 
     private func authorizedResourceToken(_ target: AccountOIDCConfiguration, owner: String, epoch: UUID) async throws -> String {
@@ -199,8 +225,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
 
     private func stationSession(owner: String, epoch: UUID) async throws -> AccountLoginSession {
         guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
-        let token = try await provider.validToken()
-        let session = try await provider.current()?.session
+        let token = try await provider.validToken(for: configuration)
+        let session = try await provider.current(for: configuration)?.session
         guard generation == epoch, subject == owner, let session, session.subject == owner, session.accessToken == token else {
             throw AccountLoginError.changed
         }
@@ -235,14 +261,14 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     /// Redacted acceptance evidence. A missing membership log is expected before enrollment.
     public func verifyLogin() async throws -> [String: Any] {
         let epoch = generation
-        let before = try await provider.current()
-        _ = try await provider.renewToken()
-        guard generation == epoch, let after = try await provider.current(),
+        let before = try await provider.current(for: configuration)
+        _ = try await provider.renewToken(for: configuration)
+        guard generation == epoch, let after = try await provider.current(for: configuration),
               let before, before.session.refreshToken != after.session.refreshToken,
               let authenticatedAt = after.session.authenticatedAt,
               before.session.authenticatedAt == authenticatedAt
         else { throw AccountLoginError.rejected }
-        let token = try await provider.validToken()
+        let token = try await provider.validToken(for: configuration)
         var request = URLRequest(url: URL(string: configuration.resource + "/api/remote/v1/logs/" + String(repeating: "0", count: 64) + "/entries?after=0")!)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let (data, status) = try await AccountURLSessionHTTP().send(request)

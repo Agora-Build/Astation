@@ -695,6 +695,31 @@ class DeviceRecoveryRequest {
 }
 
 @immutable
+class PhoneIntegration {
+  const PhoneIntegration(
+    this.id,
+    this.name,
+    this.state,
+    this.scopes,
+    this.expiresAt,
+  );
+  final String id;
+  final String name;
+  final String state;
+  final List<String> scopes;
+  final DateTime expiresAt;
+
+  factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
+      PhoneIntegration(
+        _string(json, 'id'),
+        _string(json, 'name'),
+        _string(json, 'state'),
+        List<String>.unmodifiable(json['scopes'] as List),
+        DateTime.parse(_string(json, 'expiresAt')),
+      );
+}
+
+@immutable
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
     required this.context,
@@ -713,6 +738,7 @@ class WorkspaceSnapshot {
     this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
     this.hostSendingManagementAvailable = false,
+    this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
@@ -744,6 +770,7 @@ class WorkspaceSnapshot {
   final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
   final bool hostSendingManagementAvailable;
+  final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
@@ -774,6 +801,7 @@ class WorkspaceSnapshot {
       hostPairingAvailable: json['hostPairingAvailable'] == true,
       hostSendingManagementAvailable:
           json['hostSendingManagementAvailable'] == true,
+      integrationReviewAvailable: json['integrationReviewAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(
