@@ -134,7 +134,8 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         return value
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
-        jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
+        jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536,
+        backupEntry: String? = null): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
@@ -143,6 +144,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
                 connection.readTimeout = 20_000
                 connection.useCaches = false
                 token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+                backupEntry?.let { connection.setRequestProperty("X-Astation-Backup-Entry", it) }
                 method?.let { connection.requestMethod = it }
                 if (jsonBody != null) {
                     connection.doOutput = true
@@ -245,7 +247,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     }
 
     suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean,
-        room: MobileStationRoom? = null): String {
+        room: MobileStationRoom? = null, requireInitialEncryptionOff: Boolean = false): String {
         val epoch = generation
         fun active() = generation == epoch && subject == owner && current()
         if (!active()) throw MobileLoginFailure("changed")
@@ -253,7 +255,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             accessToken().also { if (!active()) throw MobileLoginFailure("changed") }
         }
         return if (room != null) MobileManagerStation.authenticate(room, identity, label, ::active, token)
-        else MobileManagerStation.register(config.station, identity, label, ::active, token)
+        else MobileManagerStation.register(config.station, identity, label, ::active, token, requireInitialEncryptionOff)
     }
 
     suspend fun managerEntries(owner: String, genesis: String, after: ULong, entry: String? = null): JSONObject {
@@ -273,7 +275,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         return reply
     }
 
-    suspend fun appendManagerEntry(owner: String, genesis: String, request: uniffi.atem_client_ffi.AppendRequest) {
+    suspend fun appendManagerEntry(owner: String, genesis: String, request: uniffi.atem_client_ffi.AppendRequest): JSONObject? {
         val epoch = generation
         require(subject == owner && MobileDeviceEnrollment.hash(genesis))
         val token = accessToken()
@@ -284,9 +286,28 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             method = "POST", jsonBody = JSONObject().put("expected", expected).put("entry", JSONObject(request.entryJson)),
             maximumBytes = 262_144)
         checked(epoch)
-        if (status == 409) return // The caller rereads the signed list and checks the exact committed host entry.
+        if (status == 409) return reply
         if (status !in 200..299 || canonicalJson(reply.getJSONObject("entry").toString()) != request.entryJson)
             throw MobileEnrollmentTransportFailure("unavailable")
+        return null
+    }
+
+    suspend fun accountBackup(owner: String, genesis: String, version: ULong, upload: String? = null,
+        signedEntry: String? = null): Pair<Int, JSONObject> {
+        val epoch = generation
+        require(subject == owner && MobileDeviceEnrollment.hash(genesis) && version in 1uL..9_007_199_254_740_991uL &&
+            ((upload == null) == (signedEntry == null)))
+        val intent = signedEntry?.let { MobileDeviceEnrollment.text(it.toByteArray(Charsets.UTF_8)) }
+        require(intent == null || intent.length <= 16_384)
+        val access = accessToken()
+        checked(epoch)
+        require(subject == owner)
+        val reply = http(config.station + "/api/remote/v1/logs/$genesis/backups/$version", token = access,
+            method = if (upload == null) "GET" else "PUT", jsonBody = upload?.let(::JSONObject),
+            maximumBytes = 262_144, backupEntry = intent)
+        checked(epoch)
+        if (reply.first != 200 && !(upload != null && reply.first == 409)) throw MobileEnrollmentTransportFailure("unavailable")
+        return reply
     }
 
     fun enrollmentTransport(): MobileDeviceEnrollmentHTTP = MobileDeviceEnrollmentHTTP(config.station) { method, path, body ->

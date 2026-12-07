@@ -8,6 +8,7 @@ import Security
 @MainActor
 public final class RemotePhoneEnrollment {
     public enum SetupState: String { case notEnrolled, pending, enrolled }
+    public enum HomeApproval { case setup, backup }
 
     private enum Checkpoint: Codable {
         case pending(RemoteDeviceEnrollmentInvitation, RemoteDeviceEnrollmentRequest)
@@ -17,9 +18,10 @@ public final class RemotePhoneEnrollment {
 
     private struct Home: Codable {
         let account: String
-        let bootstrap: Data
+        var bootstrap: Data
         var membership: String?
         var kitSaved: Bool
+        var offBackup: RemotePhoneAccountBackup?
     }
 
     private let issuer: String
@@ -119,21 +121,31 @@ public final class RemotePhoneEnrollment {
     }
 
     public func canPairHost() throws -> Bool {
-        guard try hasHomeSetup(), try hasEnrollmentCheckpoint() else { return false }
+        guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()
+        return try canSignOffState(for: log)
+    }
+
+    private func canSignOffState(for log: MembershipLog) throws -> Bool {
+        guard case .home(let home) = try saved(), home.kitSaved, home.account == log.accountId(),
+              try homeBootstrap(home).genesisHash == log.genesisHash() else { return false }
+        if let backup = home.offBackup { return backup.matches(log) }
+        // Existing phone-created lists could pair before recovery backup was introduced.
         return log.kBackup() == nil
     }
 
     private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
         try RemoteRecoveryBootstrap(checkpoint: home.bootstrap, accountID: home.account, now: now()) { bytes in
-            try self.save(.home(Home(account: home.account, bootstrap: bytes,
-                membership: home.membership, kitSaved: savingKit || home.kitSaved)))
+            var updated = home
+            updated.bootstrap = bytes
+            updated.kitSaved = savingKit || home.kitSaved
+            try self.save(.home(updated))
         }
     }
 
     /// Explicitly creates a separate signed device list, or resumes this phone's exact saved genesis.
     public func prepareHomeManager(name: String, current: @escaping () -> Bool,
-        confirm: () async -> Bool) async throws -> RemoteRecoveryKit {
+        confirm: (HomeApproval) async -> Bool) async throws -> RemoteRecoveryKit {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -148,7 +160,10 @@ public final class RemotePhoneEnrollment {
         case .pending(let invitation, _) where now().wallMs < invitation.expires: throw RemoteDeviceEnrollmentError.alreadyUsed
         default: break
         }
-        let account = try await transport.registerManager(identity, label: name, check: check)
+        let requiresInitialOff: Bool
+        if case .home(let home) = previous { requiresInitialOff = home.offBackup?.verifiedHash == nil }
+        else { requiresInitialOff = true }
+        let account = try await transport.registerManager(identity, label: name, requireInitialEncryptionOff: requiresInitialOff, check: check)
         try check()
         let operation: RemoteRecoveryBootstrap
         if case .home(let home) = previous {
@@ -169,25 +184,32 @@ public final class RemotePhoneEnrollment {
         if (try? operation.committedLog(now: now())) == nil {
             let request: AppendRequest
             if let outstanding = try operation.outstanding() {
-                guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+                guard await confirm(.setup) else { throw RemoteRecoveryError.confirmationRequired }
                 try check()
                 request = outstanding
             } else {
                 request = try await identity.confirmGenesis(operation, dataAccount: account, now: now,
-                    current: current, confirm: confirm)
+                    current: current, confirm: { await confirm(.setup) })
             }
             let reply = try await transport.append(genesisHash: operation.genesisHash, request: request)
             try check()
             guard case .stored = reply else { throw RemoteRecoveryError.requiresReview }
             try operation.relayStored(now: now())
         } else {
-            guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+            guard await confirm(.setup) else { throw RemoteRecoveryError.confirmationRequired }
             try check()
         }
         guard case .home(let home) = try saved() else { throw RemoteRecoveryError.notCommitted }
         let log = try await refreshHome(home, check: check)
         let kit = try operation.kit(now: now())
-        guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
+        guard case .home(var updated) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        try await RemotePhoneAccountBackup.prepare(saved: updated.offBackup, log: log, kit: kit,
+            identity: identity, transport: transport, now: now, check: check, confirm: { await confirm(.backup) }) { backup in
+                updated.offBackup = backup
+                try self.save(.home(updated))
+            }
+        let currentLog = try await refreshHome(updated, check: check)
+        guard updated.offBackup?.matches(currentLog) == true else { throw RemoteRecoveryError.requiresReview }
         return kit
     }
 
@@ -199,7 +221,9 @@ public final class RemotePhoneEnrollment {
         let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
             storedJson: membership, now: now())
         try requireHomeManager(in: log)
-        guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
+        guard log.recoveryKey() == kit.recoveryKey, home.offBackup?.matches(log) == true else {
+            throw RemoteRecoveryError.kitNotCurrent
+        }
         try operation.markKitSaved(kit, now: now())
     }
 
@@ -271,7 +295,8 @@ public final class RemotePhoneEnrollment {
             pinned.genesisHash(), deviceID].map { Data($0.utf8) })
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
         let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
-            append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write, refresh: { [weak self] current in
+            append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
+            canSignOffState: { [weak self] log in try self?.canSignOffState(for: log) == true }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
             })
@@ -288,7 +313,7 @@ public final class RemotePhoneEnrollment {
         guard current() else { throw AccountLoginError.changed }
         let pinned = try localMembership()
         try requireHomeManager(in: pinned)
-        guard try hasHomeSetup(), pinned.kBackup() == nil else { throw RemotePhonePairingError.encryptionStateRequired }
+        guard try canSignOffState(for: pinned) else { throw RemotePhonePairingError.encryptionStateRequired }
         activeHostPairing?.cancel()
         let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
             station: station, astationID: identity.publicIdentity.deviceID)

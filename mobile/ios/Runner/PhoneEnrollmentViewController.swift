@@ -134,11 +134,13 @@ final class PhoneEnrollmentViewController: UIViewController {
         guard let self else { return }
         defer { if generation == id { task = nil; auth = nil } }
         do {
-          let kit = try await applicant.prepareHomeManager(name: UIDevice.current.model, current: { self.valid(id) }) {
+          let kit = try await applicant.prepareHomeManager(name: UIDevice.current.model, current: { self.valid(id) }) { approval in
             let context = LAContext()
             self.auth = context
+            let reason = approval == .backup ? "Back up this account's data key to your Recovery Kit." :
+              "Authorize this phone's manager setup and show its Recovery Kit."
             return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-              localizedReason: "Authorize this phone's manager setup and show its Recovery Kit.")) == true
+              localizedReason: reason)) == true
           }
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")

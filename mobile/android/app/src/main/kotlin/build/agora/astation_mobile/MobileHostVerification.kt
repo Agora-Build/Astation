@@ -110,7 +110,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
 
         fun certificate(log: MembershipLog, manager: String, epoch: Long, sign: (ByteArray) -> ByteArray): JSONObject {
             require(epoch in 1 until Long.MAX_VALUE && log.accountId() == account && log.genesisHash() == genesis &&
-                log.frozen() == null && log.kBackup() == null && log.recoveryKey().raw.contentEquals(recoveryKey))
+                log.frozen() == null && log.recoveryKey().raw.contentEquals(recoveryKey))
             val member = requireNotNull(log.member(manager))
             require(member.kind == "native" && member.status == uniffi.atem_client_ffi.MemberStatusKind.ACTIVE && "manage" in member.roles)
             requireSigner(member.authKey.raw, requireNotNull(member.encKey).raw)

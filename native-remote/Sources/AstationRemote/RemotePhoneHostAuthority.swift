@@ -46,11 +46,13 @@ final class RemotePhoneHostAuthority {
     private let write: (Data) throws -> Void
     private let append: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
+    private let canSignOffState: (MembershipLog) throws -> Bool
     private var publishing = false
 
     init(identity: RemoteAppleDeviceIdentity, account: String, genesis: String,
         append: @escaping (String, AppendRequest) async throws -> RemoteRecoveryAppendReply,
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
+        canSignOffState: @escaping (MembershipLog) throws -> Bool,
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
         self.identity = identity
         self.account = account
@@ -60,6 +62,7 @@ final class RemotePhoneHostAuthority {
         self.read = read
         self.write = write
         self.refresh = refresh
+        self.canSignOffState = canSignOffState
     }
 
     private func load() throws -> Saved {
@@ -193,8 +196,7 @@ final class RemotePhoneHostAuthority {
         let latest = try await log(current)
         try check()
         guard latest.head() == review.head else { throw RemoteRecoveryError.requiresReview }
-        // A newly created phone list has no account data key. Never sign Off over an existing backup.
-        guard latest.kBackup() == nil else { throw RemotePhonePairingError.encryptionStateRequired }
+        guard try canSignOffState(latest) else { throw RemotePhonePairingError.encryptionStateRequired }
         if let add = review.add, let publisher = review.publication {
             let entry: AppendRequest
             if let outstanding = try publisher.outstanding() {
@@ -219,7 +221,7 @@ final class RemotePhoneHostAuthority {
         try check()
         let entries = try review.keys.membershipEntries(log: committed, managerID: identity.publicIdentity.deviceID,
             commit: review.commit, reveal: review.reveal)
-        guard committed.kBackup() == nil else { throw RemotePhonePairingError.encryptionStateRequired }
+        guard try canSignOffState(committed) else { throw RemotePhonePairingError.encryptionStateRequired }
         let state = try load()
         guard state.epoch < UInt64.max - 1 else { throw RemoteRecoveryError.invalidCheckpoint }
         let wire = try identity.pairingCertificate(commit: review.commit, keys: review.keys, reveal: review.reveal,

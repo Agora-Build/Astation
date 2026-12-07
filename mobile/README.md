@@ -33,10 +33,12 @@ after sign-out/environment changes. Access tokens remain in native memory.
 **Dev builds** expose first-manager setup on Android and on iOS when launched
 with `--astation-dev-phone-enrollment`. Sign in, open **Set up access**, and
 choose to create a device list on the phone. Station verifies the phone's room
-key and returns its data account. The owner then confirms creating the signed
-list with the phone's protected key and saves the Recovery Kit. Creating a new
-list gives it its own hosts. To join an existing list on iOS, scan a manager's
-invitation instead.
+key and returns its data account. Confirm the signed device list, then approve
+the encrypted backup of its account data key. The phone reads the backup from
+Station and opens it with the Recovery Kit before showing the kit to save.
+Interrupted setup resumes with the same key. Account encryption starts off.
+Creating a new list gives it its own hosts. To join an existing list on iOS,
+scan a manager's invitation instead.
 
 On a new phone-managed list with account encryption off, open **Agents → Pair
 an Atem** and enter the code from `atem pair`. Compare the safety code on both

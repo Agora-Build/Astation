@@ -28,7 +28,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         ?.let { "boot-$it" } ?: UUID.randomUUID().toString()
     private fun now() = HostClock(System.currentTimeMillis().toULong(), SystemClock.elapsedRealtime().toULong(), boot)
 
-    suspend fun prepare(current: () -> Boolean, confirm: suspend () -> Boolean): String {
+    suspend fun prepare(current: () -> Boolean, confirm: suspend () -> Boolean, confirmBackup: suspend () -> Boolean): String {
         reviewedMembership = null
         val job = currentCoroutineContext()
         fun check() {
@@ -36,9 +36,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
         }
         check()
-        val account = auth.registerManager(identity, owner, Build.MODEL, current)
-        check()
         val previous = identity.homeCheckpoint(station)
+        val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
+        val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
+        check()
         val state: JSONObject
         if (previous == null) {
             val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -71,6 +72,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             try {
                 RecoveryKitHandle.make(secret, account, genesis).use { kit ->
                     require(kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
+                    MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, confirmBackup)
+                    refreshMembership(state, log, ::check)
+                    require(MobileAccountBackup.canSignOff(state, log))
                     reviewedMembership = state.getString("membership")
                     listOf("Astation Recovery Kit v2", "Account ID: $account", "Relay: $station",
                         "Recovery Secret: " + MobileDeviceEnrollment.text(secret), "Genesis Fingerprint: $genesis",
@@ -138,7 +142,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             host?.let { log.host(it)?.hostId }
         }.distinct().sorted()
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
-            log.kBackup() == null, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
+            MobileAccountBackup.canSignOff(state, log), hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
     }
 
     /** The caller owns this verified snapshot after the identity file lock is released. */
@@ -169,8 +173,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
 
     suspend fun verification(commit: String, host: String, roomAccount: String, current: () -> Boolean) =
-        withList(current) { _, log ->
-            require(roomAccount == log.accountId() && log.kBackup() == null)
+        withList(current) { state, log ->
+            require(roomAccount == log.accountId() && MobileAccountBackup.canSignOff(state, log))
             MobileHostVerification(commit, host, roomAccount, log.genesisHash(), identity.authPublicKey,
                 identity.encryptionPublicKey, log.recoveryKey().raw)
         }
@@ -178,7 +182,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun completeHost(host: String, review: MobileHostVerification.Reveal, current: () -> Boolean,
         compare: suspend (String) -> Boolean): JSONObject {
         val (reviewedHead, body) = withList(current) { state, log ->
-            require(log.kBackup() == null)
+            require(MobileAccountBackup.canSignOff(state, log))
             val head = log.head()
             val action = review.addHost()
             val target = action.getJSONObject("host")
@@ -202,7 +206,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val confirmed = SystemClock.elapsedRealtime()
         fun authorized() = current() && SystemClock.elapsedRealtime() - confirmed in 0 until 30_000
         withList(::authorized) { state, log ->
-            require(log.head() == reviewedHead && log.kBackup() == null)
+            require(log.head() == reviewedHead && MobileAccountBackup.canSignOff(state, log))
             if (body == null) return@withList
             val saved = state.optJSONObject("host_publication")
             val resume = saved != null && saved.getString("head") == reviewedHead.hash && saved.getString("body") == body
@@ -224,7 +228,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return withList(::authorized) { state, log ->
             val lastEpoch = state.optLong("host_epoch", 0)
             require(lastEpoch in 0 until Long.MAX_VALUE - 1 && authorized())
-            val certificate = identity.hostCertificate(review, log, lastEpoch + 1)
+            val certificate = identity.hostCertificate(review, log, state, lastEpoch + 1)
             val pins = state.optJSONObject("host_pins") ?: JSONObject()
             state.put("host_pins", pins.put(host, review.pin())).put("host_epoch", lastEpoch + 2)
             state.remove("host_publication")

@@ -1650,41 +1650,14 @@ final class AstationRecoveryCoordinator {
                     persist: { [unowned self] bytes in try self.persist { $0.backup = bytes } })
             }
         }
-        let operation = backup!
-        for _ in 0..<128 {
-            try check()
-            guard !operation.storageUncertain else { throw RemoteRecoveryError.storageUncertain }
-            switch operation.step {
-            case .seal:
-                _ = try operation.seal(keys: keys.map { AccountKey(kid: $0.kid, k: $0.key) }, signedAt: now().wallMs)
-            case .sign(let body):
-                // A CAS conflict may have removed this manager while confirmation was open.
-                let signingLog = try operation.committedLog()
-                try requireManager(signingLog)
-                let signer = try await confirmed(RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID))
-                try check()
-                _ = try operation.sign(provider: signer, keyID: managerID)
-            case .put(_, let bytes):
-                let occupied = try await http.uploadBackup(genesisHash: genesis, envelopeJSON: bytes, signedEntryJSON: operation.uploadEntryJSON())
-                _ = try operation.uploadReply(maxOccupied: occupied)
-            case .append(let request):
-                switch try await http.append(genesisHash: genesis, request: request) {
-                case .stored: _ = try operation.relayStored(now: now(), signedAt: now().wallMs)
-                case .conflict(let page): _ = try operation.relayConflict(head: page.head, entries: page.entries,
-                    more: page.more, now: now(), signedAt: now().wallMs)
-                }
-            case .fetch(let after):
-                let page = try await http.entries(genesisHash: genesis, after: after)
-                _ = try operation.fetched(entries: page.entries, more: page.more, now: now(), signedAt: now().wallMs)
-            case .done:
-                try commitLog(operation.committedLog()) { $0.backup = nil }
-                backup = nil
-                try installPendingKey()
-                return
-            case .failed: throw RemoteRecoveryError.requiresReview
+        let committed = try await backup!.publish(keys: keys.map { AccountKey(kid: $0.kid, k: $0.key) },
+            managerID: managerID, transport: http, now: now, check: check) { log, request in
+                try self.requireManager(log)
+                return try await self.confirmed(request)
             }
-        }
-        throw RemoteRecoveryTransportError.unavailable
+        try commitLog(committed) { $0.backup = nil }
+        backup = nil
+        try installPendingKey()
     }
 
     private func installPendingKey() throws {

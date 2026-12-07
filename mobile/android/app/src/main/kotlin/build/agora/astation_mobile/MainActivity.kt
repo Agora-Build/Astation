@@ -452,7 +452,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (create && current()) {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        val kit = manager.prepare(::current, ::confirmOwner)
+                        val kit = manager.prepare(::current, ::confirmOwner) {
+                            confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
+                        }
                         if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                         if (dialog("Save your Recovery Kit", "Keep a private copy of the complete kit.\n\n$kit", "I saved the kit") && current()) {
                             manager.markKitSaved()

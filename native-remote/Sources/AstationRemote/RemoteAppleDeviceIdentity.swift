@@ -296,7 +296,30 @@ public final class RemoteAppleDeviceIdentity {
         guard review.addHost.keyId == publicIdentity.deviceID, keys.signingPublicKey == publicIdentity.authKey.raw,
               keys.encryptionPublicKey == publicIdentity.encryptionKey.raw else { throw RemoteDeviceIdentityError.invalidIdentity }
         let signature = try RemoteP256Signature.normalize(crypto.sign(add.input, material: material))
-        return ReviewedHostSignature(request: add, key: publicIdentity.authKey, signature: signature)
+        return ReviewedMembershipSignature(request: add, key: publicIdentity.authKey, signature: signature)
+    }
+
+    func signInitialBackup(_ request: SignRequest, log: MembershipLog, keyID: String, kit: RemoteRecoveryKit,
+        check: () throws -> Void, confirm: () async -> Bool) async throws -> AppKeyProvider {
+        try check()
+        try checkStorage()
+        guard request.purpose == .keyBackup, request.keyId == publicIdentity.deviceID,
+              let body = request.bodyJson, request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: publicIdentity.deviceID)),
+              log.accountId() == kit.accountID, log.genesisHash() == kit.genesisHash, log.recoveryKey() == kit.recoveryKey,
+              log.kBackup() == nil, log.frozen() == nil, let member = log.member(deviceId: publicIdentity.deviceID),
+              member.status == .active, member.roles.contains("manage"), member.authKey == publicIdentity.authKey,
+              member.encKey == publicIdentity.encryptionKey,
+              let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              fields["account_id"] as? String == kit.accountID, fields["genesis_hash"] as? String == kit.genesisHash,
+              fields["signer"] as? String == publicIdentity.deviceID,
+              let backup = fields["k_backup"] as? [String: Any], backup["kids"] as? [String] == [keyID],
+              backup["recovery_key"] as? [String: String] == ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(kit.recoveryKey.raw)]
+        else { throw RemoteRecoveryError.requiresReview }
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        try check()
+        try checkStorage()
+        let signature = try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+        return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
     func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
@@ -382,8 +405,8 @@ public final class RemoteAppleDeviceIdentity {
     }
 }
 
-/// The UniFFI callback can retrieve only the signature already made for the reviewed host.
-private final class ReviewedHostSignature: AppKeyProvider, @unchecked Sendable {
+/// The UniFFI callback can retrieve only the signature for the exact reviewed entry.
+private final class ReviewedMembershipSignature: AppKeyProvider, @unchecked Sendable {
     private let request: SignRequest
     private let key: PublicKeyData
     private let signature: Data

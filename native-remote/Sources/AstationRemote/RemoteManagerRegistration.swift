@@ -23,7 +23,7 @@ enum RemoteManagerRegistration {
         return fields
     }
 
-    static func run(identity: RemoteAppleDeviceIdentity, label: String,
+    static func run(identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
         token: () async throws -> String, check: () throws -> Void, hostFrame: (String) throws -> Void = { _ in },
         receive: () async throws -> String, send: (String) async throws -> Void) async throws -> String {
         let deviceID = identity.publicIdentity.deviceID
@@ -68,6 +68,12 @@ enum RemoteManagerRegistration {
         let mine = devices.filter { $0["astation_id"] as? String == deviceID }
         guard mine.count == 1, let account = mine[0]["data_account"] as? String, RemoteRecoveryKit.validID(account) else {
             throw RemoteRecoveryTransportError.invalidResponse
+        }
+        if requireInitialEncryptionOff {
+            try await send(#"{"type":"relayEncryptionGet"}"#)
+            let encryption = try await frame("relayEncryptionState")
+            guard encryption["data_account"] as? String == account, encryption["mode"] as? String == "off",
+                  encryption["kid"] is NSNull else { throw RemotePhonePairingError.encryptionStateRequired }
         }
         return account
     }

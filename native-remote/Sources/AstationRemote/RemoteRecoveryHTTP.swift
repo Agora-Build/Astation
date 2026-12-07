@@ -102,9 +102,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
 
-    @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String,
+    @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool,
         check: () throws -> Void) async throws -> String {
-        let (account, socket, _) = try await openManagerRoom(identity, label: label, check: check)
+        let (account, socket, _) = try await openManagerRoom(identity, label: label,
+            requireInitialEncryptionOff: requireInitialEncryptionOff, check: check)
         socket.cancel(with: .normalClosure, reason: nil)
         return account
     }
@@ -125,7 +126,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     /// The caller owns the authenticated socket after registration and closes it on context loss.
-    @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String,
+    @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
         knownHost: (String) throws -> Bool = { _ in false },
         check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
         guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
@@ -143,7 +144,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         do {
             var connected: [String: String] = [:]
             let account = try await withTaskCancellationHandler {
-                try await RemoteManagerRegistration.run(identity: identity, label: label, token: accessToken, check: check,
+                try await RemoteManagerRegistration.run(identity: identity, label: label,
+                    requireInitialEncryptionOff: requireInitialEncryptionOff, token: accessToken, check: check,
                     hostFrame: { raw in
                         let frame = try RawFields.read(Data(raw.utf8))
                         guard let host = frame.string("atem_id"), let id = frame.string("connection_id"),

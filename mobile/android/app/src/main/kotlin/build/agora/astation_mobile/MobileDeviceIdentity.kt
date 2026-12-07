@@ -226,6 +226,25 @@ internal class MobileDeviceIdentity private constructor(
         checkStorage()
         review.requireSigner(authPublic, encryptionPublic)
         review.requireHostEntry(JSONObject(body), deviceId)
+        return reviewedSigner(body, SigningPurpose.HOST)
+    }
+
+    @Synchronized
+    fun initialBackupSigner(body: String, log: MembershipLog, kid: String, kit: RecoveryKitHandle): AppKeyProvider {
+        checkStorage()
+        val fields = JSONObject(body)
+        val backup = fields.getJSONObject("k_backup")
+        val member = requireNotNull(log.member(deviceId))
+        require(log.kBackup() == null && log.frozen() == null && member.status == MemberStatusKind.ACTIVE &&
+            "manage" in member.roles && member.authKey.raw.contentEquals(authPublic) &&
+            member.encKey?.raw?.contentEquals(encryptionPublic) == true && log.recoveryKey().raw.contentEquals(kit.recoveryKey().raw) &&
+            fields.get("action") == "k_backup" && fields.get("signer") == deviceId && fields.get("account_id") == log.accountId() &&
+            fields.get("genesis_hash") == log.genesisHash() && backup.getJSONArray("kids").let { it.length() == 1 && it.get(0) == kid } &&
+            backup.getJSONObject("recovery_key").let { it.get("alg") == "ed25519" && it.get("pub") == b64(kit.recoveryKey().raw) })
+        return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
+    }
+
+    private fun reviewedSigner(body: String, purpose: SigningPurpose): AppKeyProvider {
         val envelope = JSONObject().put("body", JSONObject(body)).put("sig", b64(ByteArray(64)))
         val info = signedObjectInfo(envelope.toString())
         val signature = sign(info.signingInput)
@@ -236,7 +255,7 @@ internal class MobileDeviceIdentity private constructor(
                 return publicKey
             }
             override fun sign(request: SignRequest): ByteArray {
-                if (request.keyId != deviceId || request.purpose != SigningPurpose.HOST || !request.freshConfirmation ||
+                if (request.keyId != deviceId || request.purpose != purpose || !request.freshConfirmation ||
                     request.bodyJson != info.bodyJcs || !request.input.contentEquals(info.signingInput))
                     throw ProviderException.Cancelled("review changed")
                 return signature.copyOf()
@@ -248,8 +267,9 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, epoch: Long): JSONObject {
+    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, state: JSONObject, epoch: Long): JSONObject {
         checkStorage()
+        require(MobileAccountBackup.canSignOff(state, log))
         review.requireSigner(authPublic, encryptionPublic)
         return review.certificate(log, deviceId, epoch, ::sign).also { checkStorage() }
     }

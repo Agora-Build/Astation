@@ -20,12 +20,12 @@ internal object MobileManagerStation {
     }
 
     suspend fun register(station: String, identity: MobileDeviceIdentity, label: String, current: () -> Boolean,
-        token: suspend () -> String): String = MobileStationRoom(station, identity.deviceId).use { room ->
-        authenticate(room, identity, label, current, token)
+        token: suspend () -> String, requireInitialEncryptionOff: Boolean): String = MobileStationRoom(station, identity.deviceId).use { room ->
+        authenticate(room, identity, label, current, token, requireInitialEncryptionOff)
     }
 
     suspend fun authenticate(room: MobileStationRoom, identity: MobileDeviceIdentity, label: String,
-        current: () -> Boolean, token: suspend () -> String): String = withTimeout(30_000) {
+        current: () -> Boolean, token: suspend () -> String, requireInitialEncryptionOff: Boolean = false): String = withTimeout(30_000) {
         suspend fun check() {
             currentCoroutineContext().ensureActive()
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
@@ -52,6 +52,14 @@ internal object MobileManagerStation {
         require(ack.getString("for") == "relayRegisterAccount" && ack.get("ok") == true)
         val devices = frame("relayAccountState").getJSONArray("devices")
         val own = (0 until devices.length()).map(devices::getJSONObject).single { it.getString("astation_id") == identity.deviceId }
-        own.getString("data_account").also { require(MobileDeviceEnrollment.id(it)) }
+        val account = own.getString("data_account")
+        require(MobileDeviceEnrollment.id(account))
+        if (requireInitialEncryptionOff) {
+            room.send(JSONObject().put("type", "relayEncryptionGet"))
+            val encryption = frame("relayEncryptionState")
+            require(encryption.get("data_account") == account && encryption.get("mode") == "off" &&
+                encryption.get("kid") == JSONObject.NULL)
+        }
+        account
     }
 }
