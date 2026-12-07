@@ -1,6 +1,6 @@
 import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
+import '../tool/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';

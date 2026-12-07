@@ -1,4 +1,4 @@
-import 'package:astation_mobile/preview/preview_gateway.dart';
+import '../tool/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';

@@ -263,7 +263,7 @@ are recorded in [PR #72](https://github.com/Agora-Build/Astation/pull/72#issueco
 ## Review the interface
 
 ```sh
-flutter run -t lib/main_preview.dart
+flutter run -t tool/preview/main_preview.dart
 flutter test tool/capture_previews_test.dart
 ```
 

@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:ui' show ImageByteFormat;
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
+import 'preview/preview_gateway.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';

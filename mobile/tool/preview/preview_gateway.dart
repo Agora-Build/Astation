@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import '../src/gateway.dart';
-import '../src/models.dart';
+import 'package:astation_mobile/src/gateway.dart';
+import 'package:astation_mobile/src/models.dart';
 
-/// Deliberately imported only by main_preview.dart and tests, never main.dart.
+/// In-memory hosts and agents for the interactive design preview and Flutter tests.
 class PreviewGateway implements AstationGateway {
   @override
   Future<MessagingProjects> messagingProjects(
