@@ -25,6 +25,7 @@
 		FA7B630C4B8D431C8D45E702 /* PhoneEnrollmentViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7B630C4B8D431C8D45E701 /* PhoneEnrollmentViewController.swift */; };
 		B7C9AAE174444F10AD278100 /* PhoneTaskReplyViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C9AAE174444F10AD278101 /* PhoneTaskReplyViewController.swift */; };
 		F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */; };
+		C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
@@ -75,6 +76,7 @@
 		FA7B630C4B8D431C8D45E701 /* PhoneEnrollmentViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneEnrollmentViewController.swift; sourceTree = "<group>"; };
 		B7C9AAE174444F10AD278101 /* PhoneTaskReplyViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTaskReplyViewController.swift; sourceTree = "<group>"; };
 		F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHostPairingViewController.swift; sourceTree = "<group>"; };
+		C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDeviceInvitationViewController.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
@@ -161,6 +163,7 @@
 				FA7B630C4B8D431C8D45E701 /* PhoneEnrollmentViewController.swift */,
 				B7C9AAE174444F10AD278101 /* PhoneTaskReplyViewController.swift */,
 				F0C3ED258833465586C17301 /* PhoneHostPairingViewController.swift */,
+				C4360E850D284944BB2D3601 /* PhoneDeviceInvitationViewController.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -336,6 +339,7 @@
 				FA7B630C4B8D431C8D45E702 /* PhoneEnrollmentViewController.swift in Sources */,
 				B7C9AAE174444F10AD278100 /* PhoneTaskReplyViewController.swift in Sources */,
 				F0C3ED258833465586C17300 /* PhoneHostPairingViewController.swift in Sources */,
+				C4360E850D284944BB2D3600 /* PhoneDeviceInvitationViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

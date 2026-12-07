@@ -75,6 +75,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
     var canPair = false
+    var canInvite = false
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
@@ -90,6 +91,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if state == .enrolled {
           let device = try applicant ?? login.phoneEnrollment()
           canPair = try device.canPairHost()
+          canInvite = try device.canInviteDevice()
           recoveries = try device.recoveryRequests().map {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
           }
@@ -128,6 +130,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "deviceInvitationAvailable": canInvite,
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "conversations": live?.conversations ?? [], "rules": [],
@@ -374,6 +377,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       presentEnrollment(reply, destination: .pairHost)
+    case "inviteDevice":
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to add a trusted device.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .inviteDevice)
     case "connectHost":
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -450,7 +460,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  private enum Destination { case setup, tasks, pairHost }
+  private enum Destination { case setup, tasks, pairHost, inviteDevice }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
     enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
@@ -511,6 +521,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           suspendHome()
           pairingVisible = true
           navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+        } else if destination == .inviteDevice {
+          guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
+          let manager = try applicant.deviceInvitations()
+          navigation.setViewControllers([screen, PhoneDeviceInvitationViewController(manager: manager, current: current)], animated: false)
         } else {
           navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
         }

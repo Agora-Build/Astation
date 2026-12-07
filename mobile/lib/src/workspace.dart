@@ -1130,6 +1130,15 @@ class AccountHome extends StatelessWidget {
         const SectionLabel('Your account'),
         if (state.recoveryRequests.isNotEmpty)
           _RecoveryRequests(controller: controller),
+        if (state.deviceInvitationAvailable)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.add_to_home_screen_rounded),
+            title: const Text('Add a trusted device'),
+            onTap: controller.busy
+                ? null
+                : () => controller.inviteDevice(state),
+          ),
         _setting(
           'Agora.Build account',
           Icons.open_in_new,

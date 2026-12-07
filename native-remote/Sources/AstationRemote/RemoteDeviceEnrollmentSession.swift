@@ -17,6 +17,7 @@ public final class RemoteDeviceEnrollmentSession {
     private var writing = false
     public private(set) var storageUncertain = false
     public var invitation: RemoteDeviceEnrollmentInvitation { saved.invitation }
+    var hasHandoff: Bool { saved.response != nil }
 
     public init(invitation: RemoteDeviceEnrollmentInvitation, now: HostClock, persist: @escaping (Data) throws -> Void) throws {
         try invitation.validate(issuer: invitation.issuer, owner: invitation.owner, station: invitation.station, now: now)

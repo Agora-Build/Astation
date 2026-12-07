@@ -74,6 +74,14 @@ struct RemotePhoneRecoveryDecision {
     let read: () throws -> Data?
     let write: (Data) throws -> Void
 
+    func hasOutstanding(in log: MembershipLog) throws -> Bool {
+        guard let data = try read(), !data.isEmpty else { return false }
+        let signed = try RemoteSignedRecoveryDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        if signed.request.expected == log.head() { return true }
+        _ = try Self.contains(signed.request, in: log)
+        return false
+    }
+
     func publish(head: String, target: String, allow: Bool,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {

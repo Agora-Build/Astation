@@ -58,12 +58,14 @@ final class RemotePhoneHostAuthority {
     private let append: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
     private let accountKey: (MembershipLog) throws -> AccountKey?
+    private let canSignMembership: (MembershipLog) throws -> Void
     private var publishing = false
 
     init(identity: RemoteAppleDeviceIdentity, account: String, genesis: String,
         append: @escaping (String, AppendRequest) async throws -> RemoteRecoveryAppendReply,
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         accountKey: @escaping (MembershipLog) throws -> AccountKey?,
+        canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
         self.identity = identity
         self.account = account
@@ -74,10 +76,19 @@ final class RemotePhoneHostAuthority {
         self.write = write
         self.refresh = refresh
         self.accountKey = accountKey
+        self.canSignMembership = canSignMembership
     }
 
     private func load() throws -> Saved {
         try read().map { try PropertyListDecoder().decode(Saved.self, from: $0) } ?? Saved()
+    }
+
+    func hasOutstanding(in log: MembershipLog) throws -> Bool {
+        guard let bytes = try load().publication else { return false }
+        let publication = try RemoteMembershipPublication(checkpoint: bytes, accountID: account,
+            genesisHash: genesis, now: now(), persist: { _ in })
+        guard log.entries().starts(with: publication.entries) else { throw RemoteRecoveryError.requiresReview }
+        return try !publication.requiresRefresh && publication.outstanding()?.expected == log.head()
     }
 
     private func update(_ change: (inout Saved) throws -> Void) throws {
@@ -222,6 +233,7 @@ final class RemotePhoneHostAuthority {
                 }
                 entry = outstanding
             } else {
+                try canSignMembership(latest)
                 let signer = try identity.pairingSigner(add: add, commit: review.commit, keys: review.keys, reveal: review.reveal)
                 entry = try publisher.sign(provider: signer, keyID: identity.publicIdentity.deviceID)
             }

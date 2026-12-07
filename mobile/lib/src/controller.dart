@@ -185,6 +185,22 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.pairHost(state.context));
   }
 
+  Future<void> inviteDevice(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        owner == null ||
+        state == null ||
+        !state.enrolled ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        !state.deviceInvitationAvailable) {
+      return;
+    }
+    await _perform(() => gateway.inviteDevice(state.context, owner));
+  }
+
   void selectTab(WorkspaceTab value) {
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;

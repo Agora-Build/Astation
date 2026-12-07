@@ -133,7 +133,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         homeSetup.setTitle("Continue setup", for: .normal)
         homeSetup.isHidden = false
       } else if let code = try applicant.pendingCode() {
-        show("Compare this code with the one in Astation on your Mac.\n\n" + code)
+        show("Compare this code with the one on your trusted device.\n\n" + code)
         poll(code: code)
       } else {
         show("Scan an invitation to join an existing device list, or start a new list with this phone as its first manager.",
@@ -277,7 +277,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           self.invitation = nil
           task = nil
           enrollmentChanged?()
-          show("Compare this code with the one in Astation on your Mac.\n\n" + code)
+          show("Compare this code with the one on your trusted device.\n\n" + code)
           poll(code: code)
         } catch {
           guard valid(id) else { return }
@@ -315,7 +315,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   private func poll(code: String) {
     guard task == nil else { return }
     let id = generation
-    show("Compare this code with the one in Astation on your Mac.\n\n" + code)
+    show("Compare this code with the one on your trusted device.\n\n" + code)
     task = Task { [weak self] in
       guard let self else { return }
       defer { if generation == id { task = nil } }
@@ -331,7 +331,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         }
       } catch RemoteDeviceEnrollmentError.expired {
         guard valid(id) else { return }
-        show("The invitation expired. Open a new invitation on your Mac.", button: "Scan invitation")
+        show("The invitation expired. Open a new invitation on your trusted device.", button: "Scan invitation")
       } catch {
         guard valid(id) else { return }
         show(error.localizedDescription + "\n\n" + code, button: "Retry")
@@ -349,7 +349,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "Scan Mac invitation"
+    title = "Scan device invitation"
     view.backgroundColor = .black
     navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
     let layer = AVCaptureVideoPreviewLayer(session: capture)
@@ -400,7 +400,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
   }
   private enum ScanError: LocalizedError {
     case camera
-    var errorDescription: String? { "Allow camera access in Settings to scan the invitation from your Mac." }
+    var errorDescription: String? { "Allow camera access in Settings to scan the invitation from your trusted device." }
   }
   private func finish(_ result: Result<String, Error>) {
     guard visible else { return }

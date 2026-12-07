@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
-    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled
+    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled, approvalPending
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +13,7 @@ public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
         case .invalidProof: return "The device keys or setup code do not match. Nothing was approved."
         case .alreadyUsed: return "This setup code is already being used by another device. Start a new setup."
         case .cancelled: return "Device setup was cancelled."
+        case .approvalPending: return "Check the signed device approval before closing this invitation."
         }
     }
 }

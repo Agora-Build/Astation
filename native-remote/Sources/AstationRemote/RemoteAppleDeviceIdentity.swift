@@ -322,6 +322,29 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
+    func signDeviceEnrollment(_ review: RemoteNativeEnrollment, request: RemoteDeviceEnrollmentRequest,
+        invitation: RemoteDeviceEnrollmentInvitation, log: MembershipLog, now: HostClock) throws -> AppKeyProvider {
+        try checkStorage()
+        try request.validate(invitation: invitation, now: now)
+        try invitation.checkManager(log: log, now: now)
+        let manager = publicIdentity
+        guard invitation.manager == manager.deviceID, let member = log.member(deviceId: manager.deviceID),
+              member.authKey == manager.authKey, member.encKey == manager.encryptionKey,
+              let fields = try JSONSerialization.jsonObject(with: Data(review.bodyJSON.utf8)) as? [String: Any],
+              let stamp = fields["signed_at"] as? UInt64 else { throw RemoteRecoveryError.requiresReview }
+        var draftedAt = now
+        draftedAt.wallMs = stamp
+        let expected = try RemoteNativeEnrollment(requestID: invitation.id, stationOrigin: invitation.station, deviceID: request.deviceID,
+            authKey: request.authKey, encryptionKey: request.encryptionKey, roles: request.roles,
+            expiresAt: invitation.expires, log: log, managerID: manager.deviceID, now: draftedAt)
+        guard expected == review else { throw RemoteRecoveryError.requiresReview }
+        try review.validate(log: log, managerID: manager.deviceID, now: now)
+        let signing = try RemoteConfirmedSigner.membershipRequest(bodyJSON: review.bodyJSON, keyID: manager.deviceID)
+        let signature = try RemoteP256Signature.normalize(crypto.sign(signing.input, material: material))
+        try checkStorage()
+        return ReviewedMembershipSignature(request: signing, key: manager.authKey, signature: signature)
+    }
+
     func signStationBinding(_ approval: RemoteStationBindingApproval.ApprovedKeyRequest,
         expectedKey: PublicKeyData) throws -> Data {
         let request = try approval.consume()

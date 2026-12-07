@@ -53,6 +53,7 @@ public final class RemotePhoneEnrollment {
     private var busy = false
     private weak var activeHostPairing: RemotePhonePairing?
     private var hostAuthority: RemotePhoneHostAuthority?
+    private var invitations: RemotePhoneDeviceInvitations?
     private var homeEncryptionChanged: (() async -> Void)?
     private var homeConnectionID: UUID?
 
@@ -459,6 +460,72 @@ public final class RemotePhoneEnrollment {
         return try RemotePhoneRecoveryRequest.pending(in: log, now: now())
     }
 
+    public func canInviteDevice() throws -> Bool {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
+        return log.kBackup() != nil
+    }
+
+    private func invitationKeys(for log: MembershipLog) async throws -> [AccountKey] {
+        try requireHomeManager(in: log)
+        let keys: [AccountKey]
+        switch try saved() {
+        case .home:
+            guard let key = try pairingAccountKey(for: log) else { throw RemoteRecoveryError.requiresReview }
+            keys = [key]
+        case .enrolled(let data):
+            keys = try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner, station: station,
+                identity: identity.publicIdentity, now: now()).accountKeys
+        case .replacement(let replacement):
+            guard replacement.active else { throw RemoteRecoveryError.enrollmentPending }
+            let kit = try RemoteRecoveryKit(text: replacement.kitText)
+            guard kit.accountID == log.accountId(), kit.genesisHash == log.genesisHash(),
+                  kit.recoveryKey == log.recoveryKey() else { throw RemoteRecoveryError.kitNotCurrent }
+            let envelope = try await transport.backup(log: log)
+            keys = try kit.openBackup(envelope)
+        default: throw RemoteRecoveryError.notCommitted
+        }
+        guard !keys.isEmpty, let backup = log.kBackup(), backup.recoveryKey == log.recoveryKey(),
+              keys.map(\.kid).sorted() == backup.kids.sorted() else { throw RemoteRecoveryError.requiresReview }
+        return keys
+    }
+
+    public func deviceInvitations() throws -> RemotePhoneDeviceInvitations {
+        try makeInvitations(for: localMembership())
+    }
+
+    private func makeInvitations(for log: MembershipLog) throws -> RemotePhoneDeviceInvitations {
+        if let invitations { return invitations }
+        let scope = hashFields(fields: [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID, "device-invitations"].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-device-invitations")
+        let manager = try RemotePhoneDeviceInvitations(identity: identity, issuer: issuer, owner: owner, station: station,
+            mailbox: transport, append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
+            membership: { [weak self] current in
+                guard let self else { throw AccountLoginError.changed }
+                let latest = try await self.currentMembership(current: current)
+                try self.requireHomeManager(in: latest)
+                return latest
+            }, accountKeys: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try await self.invitationKeys(for: log)
+            }, canSign: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                guard try !self.authority(for: log).hasOutstanding(in: log),
+                      try !self.recoveryDecision(genesis: log.genesisHash()).hasOutstanding(in: log) else {
+                    throw RemoteRecoveryError.busy
+                }
+            })
+        invitations = manager
+        return manager
+    }
+
+    private func recoveryDecision(genesis: String) throws -> RemotePhoneRecoveryDecision {
+        let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "recovery-decisions"].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
+        return RemotePhoneRecoveryDecision(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
+            read: store.read, write: store.write)
+    }
+
     public func decideRecovery(genesis: String, head: String, target: String, allow: Bool,
         current: () -> Bool, confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
@@ -474,12 +541,11 @@ public final class RemotePhoneEnrollment {
             try check()
             try requireHomeManager(in: log)
             guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+            guard try !makeInvitations(for: log).hasOutstanding(in: log),
+                  try !authority(for: log).hasOutstanding(in: log) else { throw RemoteRecoveryError.busy }
             return log
         }
-        let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "recovery-decisions"].map { Data($0.utf8) })
-        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
-        let decision = RemotePhoneRecoveryDecision(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
-            read: store.read, write: store.write)
+        let decision = try recoveryDecision(genesis: genesis)
         try await decision.publish(head: head, target: target, allow: allow,
             verified: verified, check: check, confirm: confirm)
     }
@@ -504,6 +570,12 @@ public final class RemotePhoneEnrollment {
             accountKey: { [weak self] log in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.pairingAccountKey(for: log)
+            }, canSignMembership: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                guard try !self.makeInvitations(for: log).hasOutstanding(in: log),
+                      try !self.recoveryDecision(genesis: log.genesisHash()).hasOutstanding(in: log) else {
+                    throw RemoteRecoveryError.busy
+                }
             }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
