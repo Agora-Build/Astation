@@ -113,6 +113,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
+                "attachment" to workspace?.attachment,
                 "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },

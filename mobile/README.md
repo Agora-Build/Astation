@@ -170,7 +170,9 @@ connection drops after a decision, the phone checks its saved receipt on reconne
 
 Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. In the mobile
-preview, choose a profile and workspace and tap **Create agent**. The sheet opens
+preview, choose a profile and a recorded workspace, or tap **Browse folders**
+to choose an existing directory on the host. Open a root, navigate to the
+directory and tap **Use this folder**, then **Create agent**. The sheet opens
 chat when the launch receipt and the current agent list identify the same running
 process. A pending launch is checked by its original request ID. Closing the
 sheet leaves the agent accessible from **Agents** once it starts. Live workspace

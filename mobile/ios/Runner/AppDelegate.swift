@@ -138,7 +138,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               "platform": "Atem host", "trustGeneration": host.host_trust_gen]
             if let live, live.host == host {
               row["connecting"] = live.connecting
-              if live.online { row["online"] = true }
+              if live.online {
+                row["online"] = true
+                row["attachment"] = live.welcome?.attachmentGen
+              }
               row["connectionNotice"] = live.notice
               row["profileNotice"] = live.profileNotice
               row["profileReconnectRequired"] = live.profileReconnectRequired

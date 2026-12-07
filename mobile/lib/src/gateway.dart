@@ -275,6 +275,11 @@ abstract class AstationGateway {
     String? message,
   });
   Future<CommandResult> revokeRule(String context, SessionRule rule);
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  );
   Future<LaunchReceipt> launchAgent(
     String context,
     int trust,
@@ -829,6 +834,30 @@ class NativeGateway implements AstationGateway {
         'reviewId': rule.reviewId,
       });
   @override
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  ) async {
+    final page = await _invoke<Map>('browseWorkspace', {
+      'context': scope.context,
+      'host': scope.host,
+      'trustGeneration': scope.trust,
+      'attachment': scope.attachment,
+      'deviceListHead': scope.head,
+      'root': root,
+      'path': path,
+    });
+    if (page == null) {
+      throw const GatewayFailure(
+        'browse_failed',
+        'The host did not return this folder.',
+      );
+    }
+    return WorkspaceDirectory.fromJson(scope, Map<String, Object?>.from(page));
+  }
+
+  @override
   Future<LaunchReceipt> launchAgent(
     String context,
     int trust,
@@ -840,7 +869,9 @@ class NativeGateway implements AstationGateway {
     'trustGeneration': trust,
     'profileId': profile.id,
     'profileRevision': profile.revision,
-    'workspace': {'id': workspace.id},
+    'attachment': ?workspace.browseScope?.attachment,
+    'deviceListHead': ?workspace.browseScope?.head,
+    'workspace': workspace.selection,
   });
   @override
   Future<LaunchReceipt> queryLaunch(

@@ -102,6 +102,8 @@ class PreviewGateway implements AstationGateway {
     access: signedIn ? access : DeviceAccess.notEnrolled,
     deviceName: 'Preview phone',
     deviceId: 'preview-device',
+    deviceListGenesis: signedIn ? '1' * 64 : null,
+    deviceListHead: signedIn ? '2' * 64 : null,
     loginAvailable: true,
     preview: true,
     hosts: !signedIn
@@ -114,6 +116,8 @@ class PreviewGateway implements AstationGateway {
               online: true,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
+              attachment: 'preview-attachment',
+              workspaceRoots: ['Dev', 'Projects'],
             ),
             HostSummary(
               id: 'studio-preview',
@@ -165,13 +169,13 @@ class PreviewGateway implements AstationGateway {
         : const [
             LaunchWorkspace(
               host: 'genie-preview',
-              id: 'ws-astation',
+              id: 'ws-aaaaaaaaaaaa',
               root: 'Dev',
               path: 'Agora.Build/Astation',
             ),
             LaunchWorkspace(
               host: 'genie-preview',
-              id: 'ws-atem',
+              id: 'ws-bbbbbbbbbbbb',
               root: 'Dev',
               path: 'Agora.Build/Atem',
             ),
@@ -571,6 +575,44 @@ class PreviewGateway implements AstationGateway {
       requestId: 'preview-revoke',
       status: 'completed',
     );
+  }
+
+  @override
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  ) async {
+    const directories = {
+      ('Dev', ''): [WorkspaceFolder('Agora.Build'), WorkspaceFolder('Notes')],
+      ('Dev', 'Agora.Build'): [
+        WorkspaceFolder(
+          'Astation',
+          project: 'agora-build/astation',
+          inUse: true,
+        ),
+        WorkspaceFolder('Atem', project: 'agora-build/atem'),
+      ],
+      ('Dev', 'Agora.Build/Astation'): <WorkspaceFolder>[],
+      ('Dev', 'Agora.Build/Atem'): <WorkspaceFolder>[],
+      ('Dev', 'Notes'): <WorkspaceFolder>[],
+      ('Projects', ''): [WorkspaceFolder('Mobile prototype')],
+      ('Projects', 'Mobile prototype'): <WorkspaceFolder>[],
+    };
+    final folders = directories[(root, path)];
+    if (!signedIn ||
+        access != DeviceAccess.control ||
+        scope.context != state().context ||
+        scope.host != codex.host ||
+        scope.trust != codex.trustGeneration ||
+        scope.attachment != 'preview-attachment' ||
+        folders == null) {
+      throw const GatewayFailure(
+        'folder_unavailable',
+        'This folder is unavailable.',
+      );
+    }
+    return WorkspaceDirectory(scope, root, path, folders);
   }
 
   @override

@@ -160,6 +160,8 @@ class HostSummary {
     this.profileNotice,
     this.profileReconnectRequired = false,
     this.workspaceLaunchAvailable = false,
+    this.attachment,
+    this.workspaceRoots = const [],
   });
   final String id;
   final String name;
@@ -172,6 +174,8 @@ class HostSummary {
   final String? profileNotice;
   final bool profileReconnectRequired;
   final bool workspaceLaunchAvailable;
+  final String? attachment;
+  final List<String> workspaceRoots;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
@@ -188,6 +192,8 @@ class HostSummary {
     profileNotice: json['profileNotice'] as String?,
     profileReconnectRequired: json['profileReconnectRequired'] == true,
     workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
+    attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
+    workspaceRoots: _workspaceRoots(json['workspaceRoots']),
     connecting: json['connecting'] == true,
   );
 }
@@ -471,14 +477,26 @@ class LaunchProfile {
 class LaunchWorkspace {
   const LaunchWorkspace({
     required this.host,
-    required this.id,
+    required String this.id,
     required this.root,
     required this.path,
-  });
+  }) : browseScope = null;
+  LaunchWorkspace._folder(
+    WorkspaceBrowseScope scope,
+    this.root,
+    this.path, [
+    this.id,
+  ]) : host = scope.host,
+       browseScope = scope;
   final String host;
-  final String id;
+  final String? id;
   final String root;
   final String path;
+  final WorkspaceBrowseScope? browseScope;
+  LaunchWorkspace withRecordedId(String recordedId) =>
+      LaunchWorkspace._folder(browseScope!, root, path, recordedId);
+  Map<String, String> get selection =>
+      id == null ? {'root': root, 'path': path} : {'id': id!};
   factory LaunchWorkspace.fromJson(Map<String, Object?> json) =>
       LaunchWorkspace(
         host: _string(json, 'host'),
@@ -486,6 +504,76 @@ class LaunchWorkspace {
         root: _string(json, 'root'),
         path: _string(json, 'path', empty: true),
       );
+}
+
+typedef WorkspaceBrowseScope = ({
+  String context,
+  int generation,
+  String host,
+  int trust,
+  String attachment,
+  String head,
+});
+
+List<String> _workspaceRoots(Object? value) {
+  if (value == null) return const [];
+  if (value is! List ||
+      value.any(
+        (root) => root is! String || root.isEmpty || root.contains('\u0000'),
+      ) ||
+      value.toSet().length != value.length) {
+    throw const FormatException('Invalid workspace roots.');
+  }
+  return List.unmodifiable(value.cast<String>());
+}
+
+class WorkspaceFolder {
+  const WorkspaceFolder(this.name, {this.project, this.inUse = false});
+  final String name;
+  final String? project;
+  final bool inUse;
+
+  factory WorkspaceFolder.fromJson(Map<String, Object?> json) {
+    final name = _string(json, 'name');
+    if (name.startsWith('.') || name.contains('/') || name.contains('\u0000')) {
+      throw const FormatException('Invalid workspace folder.');
+    }
+    return WorkspaceFolder(
+      name,
+      project: json['project'] == null ? null : _string(json, 'project'),
+      inUse: _bool(json, 'inUse'),
+    );
+  }
+}
+
+class WorkspaceDirectory {
+  WorkspaceDirectory(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+    this.folders,
+  ) : workspace = LaunchWorkspace._folder(scope, root, path);
+  final LaunchWorkspace workspace;
+  final List<WorkspaceFolder> folders;
+  factory WorkspaceDirectory.fromJson(
+    WorkspaceBrowseScope scope,
+    Map<String, Object?> json,
+  ) {
+    final folders = _list(
+      json['folders'],
+      WorkspaceFolder.fromJson,
+      maximum: 256,
+    );
+    if (folders.map((folder) => folder.name).toSet().length != folders.length) {
+      throw const FormatException('The host returned duplicate folders.');
+    }
+    return WorkspaceDirectory(
+      scope,
+      _string(json, 'root'),
+      _string(json, 'path', empty: true),
+      folders,
+    );
+  }
 }
 
 @immutable

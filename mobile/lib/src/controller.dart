@@ -720,6 +720,95 @@ class WorkspaceController extends ChangeNotifier {
     return _result(() => gateway.revokeRule(snapshot!.context, rule));
   }
 
+  WorkspaceBrowseScope? workspaceBrowseScope(String hostId) {
+    final state = snapshot;
+    final machine = host(hostId);
+    final attachment = machine?.attachment;
+    final trust = machine?.trustGeneration;
+    final head = state?.deviceListHead;
+    if (_disposed ||
+        !foreground ||
+        state == null ||
+        state.account == null ||
+        state.access != DeviceAccess.control ||
+        machine?.online != true ||
+        machine?.workspaceLaunchAvailable != true ||
+        attachment == null ||
+        trust == null ||
+        head == null ||
+        !state.profiles.any((p) => p.host == hostId)) {
+      return null;
+    }
+    return (
+      context: state.context,
+      generation: _generation,
+      host: hostId,
+      trust: trust,
+      attachment: attachment,
+      head: head,
+    );
+  }
+
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  ) async {
+    bool current() =>
+        workspaceBrowseScope(scope.host) == scope &&
+        host(scope.host)!.workspaceRoots.contains(root);
+    if (!current() || !_folderPath(path)) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'Reconnect to the host and choose a folder again.',
+      );
+    }
+    final page = await gateway.browseWorkspace(scope, root, path);
+    if (!current() ||
+        page.workspace.browseScope != scope ||
+        page.workspace.root != root ||
+        page.workspace.path != path) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'The host or folder changed. Open the folder picker again.',
+      );
+    }
+    return page;
+  }
+
+  bool _folderPath(String path) =>
+      path.isEmpty ||
+      path
+          .split('/')
+          .every(
+            (name) =>
+                name.isNotEmpty &&
+                !name.startsWith('.') &&
+                !name.contains('\u0000'),
+          );
+
+  LaunchWorkspace? currentWorkspace(LaunchWorkspace? choice) {
+    if (choice == null) return null;
+    final recorded = snapshot?.workspaces
+        .where(
+          (item) =>
+              item.host == choice.host &&
+              item.root == choice.root &&
+              item.path == choice.path &&
+              (choice.id == null || choice.id == item.id),
+        )
+        .firstOrNull;
+    final scope = choice.browseScope;
+    if (scope == null) return recorded;
+    if (workspaceBrowseScope(choice.host) != scope ||
+        host(choice.host)?.workspaceRoots.contains(choice.root) != true ||
+        !_folderPath(choice.path)) {
+      return null;
+    }
+    if (recorded?.id case final id?) return choice.withRecordedId(id);
+    return choice.id == null ? choice : null;
+  }
+
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace, {
@@ -727,6 +816,7 @@ class WorkspaceController extends ChangeNotifier {
     required int trust,
   }) async {
     final machine = host(profile.host);
+    final choice = currentWorkspace(workspace);
     if (!foreground ||
         busy ||
         snapshot?.access != DeviceAccess.control ||
@@ -735,10 +825,7 @@ class WorkspaceController extends ChangeNotifier {
         snapshot?.context != context ||
         machine?.trustGeneration != trust ||
         workspace.host != profile.host ||
-        !(snapshot?.workspaces.any(
-              (item) => item.host == workspace.host && item.id == workspace.id,
-            ) ??
-            false) ||
+        choice == null ||
         !(snapshot?.profiles.any(
               (item) =>
                   item.host == profile.host &&
@@ -753,7 +840,7 @@ class WorkspaceController extends ChangeNotifier {
         context,
         trust,
         profile,
-        workspace,
+        choice,
       );
       _checkLaunchTarget(receipt, profile.host, trust);
       return receipt;

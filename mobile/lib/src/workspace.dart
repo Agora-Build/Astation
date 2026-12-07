@@ -10,6 +10,7 @@ import 'device_verifier_check.dart';
 import 'station_servers.dart';
 import 'models.dart';
 import 'theme.dart';
+import 'workspace_browser.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
@@ -922,9 +923,10 @@ Future<void> showLaunchAgent(
                 (p) => p.id == selected?.id && p.revision == selected?.revision,
               )
               .firstOrNull;
-          final choice = choices
-              .where((w) => w.id == workspace?.id)
-              .firstOrNull;
+          final choice = connected
+              ? controller.currentWorkspace(workspace)
+              : null;
+          final scope = controller.workspaceBrowseScope(host.id);
           final trust = host.trustGeneration;
           final supportsWorkspaces =
               connected &&
@@ -1062,21 +1064,26 @@ Future<void> showLaunchAgent(
                 const SizedBox(height: 20),
                 if (profile != null) ...[
                   const SectionLabel('Workspace'),
-                  if (choices.isEmpty)
+                  if (choices.isEmpty &&
+                      choice == null &&
+                      (scope == null || machine!.workspaceRoots.isEmpty))
                     Text(
                       supportsWorkspaces
                           ? 'No recorded workspaces on this Atem.'
                           : 'Workspace launch is unavailable on this connection.',
                       style: const TextStyle(color: AppColors.muted),
                     ),
-                  for (final entry in choices)
+                  for (final entry in [
+                    ...choices,
+                    if (choice != null && choice.id == null) choice,
+                  ])
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.folder_outlined),
                       title: Text(entry.path.isEmpty ? entry.root : entry.path),
                       subtitle: entry.path.isEmpty ? null : Text(entry.root),
                       trailing: Icon(
-                        entry.id == choice?.id
+                        choice != null && entry.id == choice.id
                             ? Icons.radio_button_checked
                             : Icons.radio_button_off,
                         color: AppColors.olive,
@@ -1084,6 +1091,39 @@ Future<void> showLaunchAgent(
                       onTap: submitted
                           ? null
                           : () => setState(() => workspace = entry),
+                    ),
+                  if (scope != null && machine!.workspaceRoots.isNotEmpty)
+                    Builder(
+                      builder: (buttonContext) => TextButton.icon(
+                        icon: const Icon(Icons.folder_open_outlined),
+                        label: const Text('Browse folders'),
+                        onPressed: submitted || controller.busy
+                            ? null
+                            : () async {
+                                final box =
+                                    buttonContext.findRenderObject()
+                                        as RenderBox;
+                                final folder =
+                                    await showDialog<LaunchWorkspace>(
+                                      context: context,
+                                      anchorPoint: box.localToGlobal(
+                                        box.size.center(Offset.zero),
+                                      ),
+                                      builder: (_) => WorkspaceBrowser(
+                                        controller: controller,
+                                        scope: scope,
+                                      ),
+                                    );
+                                if (sheetActive() &&
+                                    folder != null &&
+                                    controller.workspaceBrowseScope(host.id) ==
+                                        scope &&
+                                    controller.currentWorkspace(folder) !=
+                                        null) {
+                                  setState(() => workspace = folder);
+                                }
+                              },
+                      ),
                     ),
                   const SizedBox(height: 16),
                 ],
