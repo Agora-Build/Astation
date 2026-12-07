@@ -1,4 +1,5 @@
 import Flutter
+import LocalAuthentication
 import UIKit
 import AstationRemote
 import AtemClient
@@ -29,6 +30,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var accountLogin: MobileAccountLogin?
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
+  private var homeApplicant: RemotePhoneEnrollment?
+  private var homeOwner: String?
+  private var pairingVisible = false
+  private var homeTask: Task<Void, Never>?
+  private var homeGeneration = UUID()
+  private var unlockPrompt: LAContext?
 
   private var enrollmentAvailable: Bool {
     developmentBuild && environment == "development" && accountLogin?.subject != nil
@@ -44,6 +51,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     environment = "production"
     #endif
     super.init()
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
     accountLogin = try? MobileAccountLogin(development: environment == "development")
     uniffiEnsureAtemClientFfiInitialized()
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
@@ -63,7 +74,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
       do {
         // The presented applicant already holds the protected store lock.
-        let applicant = enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+        let applicant = enrollment.flatMap { $0.isCurrent ? $0.applicant : nil } ?? (homeOwner == owner ? homeApplicant : nil)
         let state = try applicant?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
         access = state.rawValue
@@ -84,9 +95,77 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func publish(reset: Bool = false) {
-    if reset { contextID = UUID().uuidString }
+    if reset || (homeOwner != nil && homeOwner != accountLogin?.subject) {
+      suspendHome()
+      homeApplicant = nil
+      homeOwner = nil
+      contextID = UUID().uuidString
+    }
     revision += 1
     sink?(snapshot())
+    resumeHome()
+  }
+
+  @objc private func suspendHome() {
+    homeGeneration = UUID()
+    homeTask?.cancel()
+    homeTask = nil
+    unlockPrompt?.invalidate()
+    unlockPrompt = nil
+  }
+
+  @objc private func resumeHome() {
+    guard homeTask == nil, !pairingVisible, enrollmentAvailable,
+          UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+          let login = accountLogin, let owner = login.subject else { return }
+    do {
+      let applicant: RemotePhoneEnrollment
+      if homeOwner == owner, let homeApplicant { applicant = homeApplicant }
+      else {
+        if let enrollment, enrollment.isCurrent { applicant = enrollment.applicant }
+        else {
+          guard try RemotePhoneEnrollment.setupState(issuer: login.configuration.issuer, owner: owner,
+            station: login.configuration.resource) == .enrolled else { return }
+          applicant = try login.phoneEnrollment()
+        }
+        guard try applicant.hasHomeSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        homeApplicant = applicant
+        homeOwner = owner
+      }
+      let generation = homeGeneration
+      let current = { [weak self, weak login] in
+        guard let self, let login else { return false }
+        return self.homeGeneration == generation && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.isProtectedDataAvailable
+      }
+      homeTask = Task { [weak self] in
+        defer { if self?.homeGeneration == generation { self?.homeTask = nil } }
+        var delay = 1
+        while current() && !Task.isCancelled {
+          let start = ProcessInfo.processInfo.systemUptime
+          do {
+            try await applicant.serveHome(label: UIDevice.current.model, current: current, confirm: { [weak self] request in
+              guard let self, current(), !Task.isCancelled else { return false }
+              let context = LAContext()
+              self.unlockPrompt = context
+              defer { if self.unlockPrompt === context { self.unlockPrompt = nil } }
+              return await withTaskCancellationHandler {
+                let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+                  localizedReason: "Allow " + request.host + " to unlock its Atem credentials?")) == true
+                return allowed && current() && !Task.isCancelled
+              } onCancel: { context.invalidate() }
+            })
+          } catch {
+            guard current(), !Task.isCancelled else { return }
+            if let reason = error as? RemoteDeviceEnrollmentError, reason == .wrongContext { return }
+          }
+          guard current(), !Task.isCancelled else { return }
+          if ProcessInfo.processInfo.systemUptime - start > 30 { delay = 1 }
+          do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+          delay = min(delay * 2, 30)
+        }
+      }
+    } catch { notice = error.localizedDescription }
   }
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
@@ -100,6 +179,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "signIn":
       accountOperation(reply: reply, reset: true) { try await $0.signIn(); return nil }
     case "signOut":
+      suspendHome()
       enrollment?.accountChanged()
       accountOperation(reply: reply, reset: true) { try await $0.signOut(); return nil }
     case "verifyLogin":
@@ -111,6 +191,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "invalid_environment", message: "Server selection is available in development builds.", details: nil))
         return
       }
+      suspendHome()
       enrollment?.accountChanged()
       Task {
         do {
@@ -153,14 +234,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     do {
       let context = contextID
-      let applicant = try login.phoneEnrollment()
+      let applicant = try (homeOwner == owner ? homeApplicant : nil) ?? login.phoneEnrollment()
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
         return self.contextID == context && self.accountLogin === login && login.subject == owner
       }
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
-      let navigation = UINavigationController(rootViewController: screen)
+      let navigation = PhoneSetupNavigationController(rootViewController: screen)
       if openTasks {
         guard try applicant.hasEnrollmentCheckpoint() else {
           publish()
@@ -169,6 +250,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
       }
       enrollment = screen
+      navigation.onPairing = { [weak self] visible in
+        guard let self, current() else { return }
+        self.pairingVisible = visible
+        if visible { self.suspendHome() } else { self.resumeHome() }
+      }
+      navigation.delegate = navigation
+      navigation.onClose = { [weak self, weak screen] in
+        guard let self, self.enrollment === screen else { return }
+        self.enrollment = nil
+        self.pairingVisible = false
+        if current(), (try? applicant.hasHomeSetup()) == true {
+          self.homeApplicant = applicant
+          self.homeOwner = owner
+        }
+        self.publish()
+      }
       root.present(navigation, animated: true) { reply(nil) }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
@@ -196,4 +293,28 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     sink = events; events(snapshot()); return nil
   }
   func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; return nil }
+}
+
+private final class PhoneSetupNavigationController: UINavigationController, UINavigationControllerDelegate {
+  var onClose: (() -> Void)?
+  var onPairing: ((Bool) -> Void)?
+
+  func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController,
+                            animated: Bool) {
+    if viewController is PhoneHostPairingViewController { onPairing?(true) }
+  }
+
+  func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController,
+                            animated: Bool) {
+    onPairing?(viewController is PhoneHostPairingViewController)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isBeingDismissed || presentingViewController == nil {
+      let finished = onClose
+      onClose = nil
+      finished?()
+    }
+  }
 }

@@ -133,14 +133,7 @@ public struct RemotePairingReveal: Equatable, Sendable {
     }
 
     private static func hash(_ fields: [Data]) throws -> Data {
-        var encoded = Data()
-        for field in fields {
-            guard let length = UInt32(exactly: field.count) else { throw RemoteChannelError.invalidInput }
-            var value = length.bigEndian
-            withUnsafeBytes(of: &value) { encoded.append(contentsOf: $0) }
-            encoded.append(field)
-        }
-        return Data(SHA256.hash(data: encoded))
+        return try Data(SHA256.hash(data: AtemE2ECrypto.encode(fields)))
     }
 }
 

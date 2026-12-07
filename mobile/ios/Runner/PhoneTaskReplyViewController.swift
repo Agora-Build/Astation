@@ -49,6 +49,10 @@ final class PhoneTaskReplyViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "Tasks"
+    if (try? applicant.hasHomeSetup()) == true {
+      navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Pair an Atem", style: .plain,
+        target: self, action: #selector(pairHost))
+    }
     view.backgroundColor = .systemBackground
     picker.contentHorizontalAlignment = .leading
     picker.addTarget(self, action: #selector(loadHosts), for: .touchUpInside)
@@ -90,6 +94,12 @@ final class PhoneTaskReplyViewController: UIViewController {
     center.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(background), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
+  }
+
+  @objc private func pairHost() {
+    guard accountCurrent() else { return }
+    navigationController?.pushViewController(PhoneHostPairingViewController(applicant: applicant, current: accountCurrent),
+      animated: true)
   }
 
   override func viewDidAppear(_ animated: Bool) {

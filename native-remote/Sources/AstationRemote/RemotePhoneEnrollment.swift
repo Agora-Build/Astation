@@ -32,6 +32,7 @@ public final class RemotePhoneEnrollment {
     private let transport: RemoteRecoveryHTTP
     private var busy = false
     private weak var activeHostPairing: RemotePhonePairing?
+    private var hostAuthority: RemotePhoneHostAuthority?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
         guard PortalIntegrationRecord.validOrigin(issuer), PortalIntegrationRecord.validOrigin(station),
@@ -250,22 +251,41 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    private func authority(for pinned: MembershipLog) throws -> RemotePhoneHostAuthority {
+        if let hostAuthority { return hostAuthority }
+        let scope = hashFields(fields: ["astation-phone-host-authority-v1", issuer, owner, station, pinned.accountId(),
+            pinned.genesisHash(), deviceID].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
+        let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
+            append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write, refresh: { [weak self] current in
+                guard let self else { throw AccountLoginError.changed }
+                return try await self.currentMembership(current: current)
+            })
+        hostAuthority = authority
+        return authority
+    }
+
     public func beginHostPairing(code: String, label: String, current: @escaping () -> Bool,
-        observe: @escaping (NativePairingState) -> Void, review: @escaping (RemotePhonePairing.Request) -> Void
+        observe: @escaping (NativePairingState) -> Void, review: @escaping (RemotePhonePairing.Request) -> Void,
+        compare: @escaping (RemotePhonePairing.SafetyCode) -> Void,
+        storageChanged: @escaping (RemotePhonePairing.StorageStatus) -> Void,
+        confirmUnlock: @escaping (RemotePhoneUnlockRequest) async -> Bool
     ) throws -> RemotePhonePairing {
         guard current() else { throw AccountLoginError.changed }
         let pinned = try localMembership()
         try requireHomeManager(in: pinned)
+        guard try hasHomeSetup(), pinned.kBackup() == nil else { throw RemotePhonePairingError.encryptionStateRequired }
         activeHostPairing?.cancel()
         let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
             station: station, astationID: identity.publicIdentity.deviceID)
-        let pairing = RemotePhonePairing(context: context, transport: transport, register: { [self] in
+        let authority = try authority(for: pinned)
+        let pairing = RemotePhonePairing(context: context, transport: transport, authority: authority, register: { [self] in
             let log = try await currentMembership(current: current)
             try requireHomeManager(in: log)
             guard current(), log.accountId() == context.account, log.genesisHash() == pinned.genesisHash() else {
                 throw RemoteDeviceEnrollmentError.wrongContext
             }
-            let (account, socket) = try await transport.openManagerRoom(identity, label: label) {
+            let (account, socket, _) = try await transport.openManagerRoom(identity, label: label) {
                 try Task.checkCancellation()
                 guard current() else { throw AccountLoginError.changed }
             }
@@ -274,10 +294,47 @@ public final class RemotePhoneEnrollment {
                 throw RemoteDeviceEnrollmentError.wrongContext
             }
             return socket
-        }, current: current, observe: observe, review: review)
+        }, current: current, observe: observe, review: review, compare: compare,
+           storageChanged: storageChanged, confirmUnlock: confirmUnlock)
         activeHostPairing = pairing
         pairing.start(code: code)
         return pairing
+    }
+
+    /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
+    public func serveHome(label: String, current: @escaping () -> Bool,
+        confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
+        guard try hasHomeSetup() else { throw RemoteRecoveryError.notCommitted }
+        let membership = try await currentMembership(current: current)
+        try requireHomeManager(in: membership)
+        let authority = try authority(for: membership)
+        let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label, knownHost: authority.hasPin(host:)) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        guard account == membership.accountId() else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let link = RemotePhoneHomeLink(authority: authority, managerID: deviceID, current: current, send: { bytes, peer in
+            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
+            let wrapped = try RemoteRelayEnvelope.wrap(bytes, host: peer.device, connection: peer.connection)
+            try await socket.send(.string(String(decoding: wrapped, as: UTF8.self)))
+        }, confirm: confirm, changed: { _, _ in })
+        defer { link.close() }
+        func receive(_ text: String) async throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            let frame = try RawFields.read(Data(text.utf8))
+            if let host = frame.string("atem_id"), let connection = frame.string("connection_id") {
+                try await link.receive(frame, host: host, connection: connection)
+            }
+        }
+        try await withTaskCancellationHandler {
+            for frame in waiting { try await receive(frame) }
+            while !Task.isCancelled {
+                guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }
+                try await receive(text)
+            }
+        } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
     }
 
     /// Open the phone's own Station socket after checking the selected host against the current signed list.

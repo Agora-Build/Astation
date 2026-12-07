@@ -1,10 +1,7 @@
 import Foundation
 import AstationRemote
 
-struct AtemSignedWire: Codable, Equatable {
-    let statement: Data
-    let signature: Data
-}
+typealias AtemSignedWire = AstationRemote.AtemSignedWire
 
 struct AtemGrantWire: Codable, Equatable {
     let signed: AtemSignedWire
@@ -175,22 +172,14 @@ struct AtemVerifiedMembership: Codable, Equatable {
     }
 }
 
-enum AtemStatements {
-    static func accountState(account: String, mode: String, kid: String?, epoch: UInt64) throws -> Data {
-        try AtemE2ECrypto.encode([
-            Data("atem-account-state-v1".utf8), Data(account.utf8), number(1),
-            Data(mode.utf8), Data((kid ?? "").utf8), number(epoch),
-        ])
-    }
+typealias AtemStatements = RemotePairingStatements
 
+extension AtemStatements {
     static func deviceVerified(
         account: String, deviceId: String, reveal: AtemVerifyReveal, transcript: Data, epoch: UInt64
     ) throws -> Data {
-        try AtemE2ECrypto.encode([
-            Data("atem-device-verified-v1".utf8), Data(account.utf8), number(1),
-            Data(deviceId.utf8), reveal.devicePub, reveal.deviceSignPub, reveal.unlockAuthPub,
-            transcript, number(epoch),
-        ])
+        try RemotePairingStatements.deviceVerified(account: account, device: deviceId, deviceKey: reveal.devicePub,
+            signingKey: reveal.deviceSignPub, unlockKey: reveal.unlockAuthPub, transcript: transcript, epoch: epoch)
     }
 
     static func grantInfo(account: String, deviceId: String, devicePub: Data, kid: String) throws -> Data {
@@ -207,10 +196,5 @@ enum AtemStatements {
             Data("atem-grant-v1".utf8), Data(account.utf8), number(1), Data("K".utf8),
             Data(deviceId.utf8), devicePub, Data(kid.utf8), Data(), sealedHash,
         ])
-    }
-
-    static func number(_ value: UInt64) -> Data {
-        var bigEndian = value.bigEndian
-        return withUnsafeBytes(of: &bigEndian) { Data($0) }
     }
 }

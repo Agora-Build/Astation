@@ -159,6 +159,10 @@ public final class NativePairingSession {
         if state.active { fail("The connection to Station closed. Start pairing again.") }
     }
 
+    func verificationStopped(_ reason: String) {
+        if state.active { fail(reason) }
+    }
+
     public func beginAuthentication(code: String, attemptID: String, device: String, connection: String) -> Bool {
         // Record only fixed failure names; pairing codes and routing IDs stay out of diagnostics.
         guard state == .waitingForVerification else {

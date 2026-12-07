@@ -722,24 +722,14 @@ final class AtemE2EIdentity {
         }
         let request = authorization.request
         let binding = try AtemDeviceStorageKeys.binding(deviceId: request.deviceId, devicePub: authorization.pin.devicePub)
-        guard var keys = record.storageKeys[binding], keys.account == request.account,
-              let held = keys.held(kid: request.storageKid) else { throw AtemStorageKeyError.unavailableKey }
-        let requestHash = Data(SHA256.hash(data: authorization.wire.request))
-        let sealed = try AtemE2ECrypto.sealKey(held.key, to: request.ephemeralPublicKey, info: AtemStatements.unlockInfo(
-            account: request.account, deviceId: request.deviceId, kid: request.storageKid, requestHash: requestHash
-        ))
-        let grant = try sign(AtemStatements.unlockGrant(
-            account: request.account, deviceId: request.deviceId, kid: request.storageKid,
-            requestHash: requestHash, sealedHash: AtemE2ECrypto.sealedKeyDigest(sealed)
-        ), record: record)
-        if keys.pending?.held.kid == request.storageKid { keys.promotePending() }
+        guard var keys = record.storageKeys[binding], keys.account == request.account else { throw AtemStorageKeyError.unavailableKey }
         guard now.timeIntervalSince1970.isFinite, now.timeIntervalSince1970 >= 0,
               let timestamp = UInt64(exactly: now.timeIntervalSince1970.rounded(.down)) else { throw AtemStorageKeyError.invalidStatement }
-        keys.lastUnlock = timestamp
-        record.storageKeys[binding] = keys
-        // Promotion and last-unlock metadata must persist before a grant leaves this Mac.
-        try save(record)
-        return AtemUnlockGrantWire(grant: grant, encappedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext)
+        return try keys.unlock(request, signedRequest: authorization.wire.request, at: timestamp,
+            sign: { try sign($0, record: record) }, persist: { updated in
+                record.storageKeys[binding] = updated
+                try save(record)
+            })
     }
 
     func rotateStorageKey(_ wire: AtemStorageRotateWire, account: String, deviceId: String) throws -> AtemSignedWire {
@@ -747,36 +737,15 @@ final class AtemE2EIdentity {
         guard var record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
             throw AtemStorageKeyError.wrongDevice
         }
-        try AtemStatementReader.verify(wire.rotate, publicKey: pin.deviceSignPub)
-        let rotate = try AtemStorageRotate(statement: wire.rotate.statement)
-        guard rotate.account == account, rotate.deviceId == deviceId else { throw AtemStorageKeyError.wrongDevice }
-        guard try AtemE2ECrypto.sealedKeyDigest(wire.sealed) == rotate.sealedHash else { throw AtemStorageKeyError.invalidStatement }
         let binding = try AtemDeviceStorageKeys.binding(deviceId: deviceId, devicePub: pin.devicePub)
         var keys = record.storageKeys[binding] ?? AtemDeviceStorageKeys(account: account, deviceId: deviceId, devicePub: pin.devicePub)
         guard keys.account == account else { throw AtemStorageKeyError.wrongDevice }
-        if let pending = keys.pending, pending.held.kid == rotate.newKid {
-            guard pending.rotateStatement == wire.rotate.statement else { throw AtemStorageKeyError.pendingKey(pending.held.kid) }
-            return pending.ack
-        }
-        if keys.pending?.held.kid == rotate.oldKid {
-            keys.promotePending()
-            record.storageKeys[binding] = keys
-            // Naming the pending key confirms it even if the next rotation is refused.
+        return try keys.rotate(wire, signingKey: pin.deviceSignPub, open: { sealed, info in
+            try crypto.openStorageKey(sealed, info: info, material: record.material)
+        }, sign: { try sign($0, record: record) }, persist: { updated in
+            record.storageKeys[binding] = updated
             try save(record)
-        }
-        if let pending = keys.pending { throw AtemStorageKeyError.pendingKey(pending.held.kid) }
-        guard !keys.acked.contains(rotate.newKid), keys.current?.kid != rotate.newKid else { throw AtemStorageKeyError.replayedKey }
-        guard rotate.oldKid == (keys.current?.kid ?? "") else { throw AtemStorageKeyError.wrongCurrentKey }
-        let key = try crypto.openStorageKey(wire.sealed, info: AtemStatements.storageKeyInfo(
-            account: account, deviceId: deviceId, kid: rotate.newKid
-        ), material: record.material)
-        guard key.count == 32 else { throw AtemStorageKeyError.invalidStatement }
-        let ack = try sign(AtemStatements.storageAck(account: account, deviceId: deviceId, kid: rotate.newKid), record: record)
-        keys.pending = AtemPendingStorageKey(held: AtemHeldStorageKey(kid: rotate.newKid, key: key), rotateStatement: wire.rotate.statement, ack: ack)
-        keys.acked.insert(rotate.newKid)
-        record.storageKeys[binding] = keys
-        try save(record)
-        return ack
+        })
     }
 
     func settleStorageKey(_ signed: AtemSignedWire, account: String, deviceId: String, abandoning: Bool) throws {

@@ -289,6 +289,40 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.sharedSecret(peer, material: material)
     }
 
+    func pairingSigner(add: SignRequest, commit: RemotePairingCommit, keys: RemotePairingKeys,
+        reveal: RemotePairingReveal) throws -> AppKeyProvider {
+        try checkStorage()
+        let review = try RemotePairingMembershipReview(addHost: add, commit: commit, keys: keys, reveal: reveal)
+        guard review.addHost.keyId == publicIdentity.deviceID, keys.signingPublicKey == publicIdentity.authKey.raw,
+              keys.encryptionPublicKey == publicIdentity.encryptionKey.raw else { throw RemoteDeviceIdentityError.invalidIdentity }
+        let signature = try RemoteP256Signature.normalize(crypto.sign(add.input, material: material))
+        return ReviewedHostSignature(request: add, key: publicIdentity.authKey, signature: signature)
+    }
+
+    func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
+        entries: [String], epoch: UInt64) throws -> Data {
+        try checkStorage()
+        try reveal.verifyHostKey(commit: commit, keys: keys)
+        guard epoch < UInt64.max, keys.signingPublicKey == publicIdentity.authKey.raw,
+              keys.encryptionPublicKey == publicIdentity.encryptionKey.raw else { throw RemoteDeviceIdentityError.invalidIdentity }
+        let certificate = try RemotePairingStatements.deviceVerified(account: keys.accountID, device: commit.context.hostID,
+            deviceKey: reveal.devicePublicKey, signingKey: reveal.deviceSigningPublicKey, unlockKey: reveal.unlockAuthPublicKey,
+            transcript: reveal.transcript(keys: keys), epoch: epoch)
+        let initialState = try RemotePairingStatements.accountState(account: keys.accountID, mode: "off", kid: nil, epoch: epoch + 1)
+        func signed(_ bytes: Data) throws -> [String: String] {
+            let signature = try RemoteP256Signature.normalize(crypto.sign(bytes, material: material))
+            return ["statement": bytes.base64EncodedString(), "signature": signature.base64EncodedString()]
+        }
+        // Embed the SDK-verified entries verbatim. Foundation object keys can normalize Unicode.
+        let cert = try RemoteEnrollmentCoding.json(signed(certificate))
+        let state = try RemoteEnrollmentCoding.json(signed(initialState))
+        let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert +
+            #","account_state":"# + state + #","grants":[],"membership":{"entries":["# +
+            entries.joined(separator: ",") + "]}}}").utf8)
+        try checkStorage()
+        return result
+    }
+
     func validateEnrollmentContext(_ invitation: RemoteDeviceEnrollmentInvitation, now: HostClock) throws {
         try checkStorage()
         try invitation.validate(issuer: issuer, owner: accountID, station: invitation.station, now: now)
@@ -300,6 +334,34 @@ public final class RemoteAppleDeviceIdentity {
             throw RemoteChannelError.invalidInput
         }
         return try crypto.open(enc: enc, ct: ciphertext, info: info, aad: aad, material: material)
+    }
+
+    func receiveStorageKey(_ wire: AtemStorageRotateWire, signingKey: Data, keys: inout AtemDeviceStorageKeys,
+        persist: (AtemDeviceStorageKeys) throws -> Void) throws -> AtemSignedWire {
+        try checkStorage()
+        return try keys.rotate(wire, signingKey: signingKey, open: { sealed, info in
+            try self.open(enc: sealed.encapsulatedKey, ciphertext: sealed.ciphertext, info: info, aad: Data())
+        }, sign: { statement in
+            try self.checkStorage()
+            let signature = try self.crypto.sign(statement, material: self.material)
+            return try AtemSignedWire(statement: statement, signature: RemoteP256Signature.normalize(signature))
+        }, persist: { value in
+            try self.checkStorage()
+            try persist(value)
+        })
+    }
+
+    func grantStorageUnlock(_ wire: AtemUnlockRequestWire, request: AtemUnlockRequest, at time: UInt64,
+        keys: inout AtemDeviceStorageKeys, persist: (AtemDeviceStorageKeys) throws -> Void) throws -> AtemUnlockGrantWire {
+        try checkStorage()
+        return try keys.unlock(request, signedRequest: wire.request, at: time, sign: { statement in
+            try self.checkStorage()
+            return try AtemSignedWire(statement: statement,
+                signature: RemoteP256Signature.normalize(self.crypto.sign(statement, material: self.material)))
+        }, persist: { value in
+            try self.checkStorage()
+            try persist(value)
+        })
     }
 
     private func checkStorage() throws {
@@ -318,4 +380,28 @@ public final class RemoteAppleDeviceIdentity {
         }
         return hashFields(fields: ["astation-native-device-identity-v1", issuer, accountID].map { Data($0.utf8) })
     }
+}
+
+/// The UniFFI callback can retrieve only the signature already made for the reviewed host.
+private final class ReviewedHostSignature: AppKeyProvider, @unchecked Sendable {
+    private let request: SignRequest
+    private let key: PublicKeyData
+    private let signature: Data
+
+    init(request: SignRequest, key: PublicKeyData, signature: Data) {
+        self.request = request
+        self.key = key
+        self.signature = signature
+    }
+
+    func publicKey(keyId: String) throws -> PublicKeyData {
+        guard keyId == request.keyId else { throw RemoteDeviceIdentityError.invalidIdentity }
+        return key
+    }
+    func sign(request: SignRequest) throws -> Data {
+        guard request == self.request else { throw RemoteRecoveryError.requiresReview }
+        return signature
+    }
+    func x25519(keyId: String, peer: Data) throws -> Data { throw RemoteChannelError.invalidInput }
+    func hpkeOpen(keyId: String, enc: Data, ct: Data, info: Data, aad: Data) throws -> Data { throw RemoteChannelError.invalidInput }
 }

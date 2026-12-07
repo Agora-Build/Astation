@@ -104,7 +104,7 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String,
         check: () throws -> Void) async throws -> String {
-        let (account, socket) = try await openManagerRoom(identity, label: label, check: check)
+        let (account, socket, _) = try await openManagerRoom(identity, label: label, check: check)
         socket.cancel(with: .normalClosure, reason: nil)
         return account
     }
@@ -126,7 +126,8 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     /// The caller owns the authenticated socket after registration and closes it on context loss.
     @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String,
-        check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask) {
+        knownHost: (String) throws -> Bool = { _ in false },
+        check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
         guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
             throw RemoteRecoveryTransportError.insecureURL
         }
@@ -140,8 +141,19 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
         defer { deadline.cancel() }
         do {
+            var connected: [String: String] = [:]
             let account = try await withTaskCancellationHandler {
                 try await RemoteManagerRegistration.run(identity: identity, label: label, token: accessToken, check: check,
+                    hostFrame: { raw in
+                        let frame = try RawFields.read(Data(raw.utf8))
+                        guard let host = frame.string("atem_id"), let id = frame.string("connection_id"),
+                              id.utf8.count == 36, UUID(uuidString: id) != nil, try knownHost(host) else { return }
+                        if frame.string("relay_event") == "connected" || (frame.values["payload"] != nil && connected[host] == nil) {
+                            connected[host] = id
+                        } else if frame.string("relay_event") == "disconnected", connected[host] == id {
+                            connected.removeValue(forKey: host)
+                        }
+                    },
                     receive: {
                         guard case .string(let text) = try await socket.receive() else {
                             throw RemoteRecoveryTransportError.invalidResponse
@@ -151,7 +163,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
             try Task.checkCancellation()
             try check()
-            return (account, socket)
+            let waiting = try connected.map { host, id in
+                try RemoteEnrollmentCoding.json(["atem_id": host, "connection_id": id, "relay_event": "connected"])
+            }
+            return (account, socket, waiting)
         } catch {
             socket.cancel(with: .goingAway, reason: nil)
             throw error

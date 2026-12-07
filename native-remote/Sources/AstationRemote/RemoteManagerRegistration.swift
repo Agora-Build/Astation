@@ -24,7 +24,7 @@ enum RemoteManagerRegistration {
     }
 
     static func run(identity: RemoteAppleDeviceIdentity, label: String,
-        token: () async throws -> String, check: () throws -> Void,
+        token: () async throws -> String, check: () throws -> Void, hostFrame: (String) throws -> Void = { _ in },
         receive: () async throws -> String, send: (String) async throws -> Void) async throws -> String {
         let deviceID = identity.publicIdentity.deviceID
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,7 +35,7 @@ enum RemoteManagerRegistration {
                 try check()
                 let raw = try await receive()
                 try check()
-                guard let fields = try controlFrame(raw) else { continue }
+                guard let fields = try controlFrame(raw) else { try hostFrame(raw); continue }
                 guard fields["type"] as? String == type else { throw RemoteRecoveryTransportError.invalidResponse }
                 return fields
             }
