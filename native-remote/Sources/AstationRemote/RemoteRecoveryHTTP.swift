@@ -104,12 +104,32 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String,
         check: () throws -> Void) async throws -> String {
-        guard var parts = URLComponents(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
+        let (account, socket) = try await openManagerRoom(identity, label: label, check: check)
+        socket.cancel(with: .normalClosure, reason: nil)
+        return account
+    }
+
+    func managerRoomURL(code: String) -> URL? {
+        guard var parts = URLComponents(string: stationOrigin), RemoteRecoveryKit.validID(code) else { return nil }
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
-        parts.path = "/ws"
+        parts.percentEncodedPath += "/ws"
         parts.queryItems = [URLQueryItem(name: "role", value: "astation"),
-                            URLQueryItem(name: "code", value: identity.publicIdentity.deviceID)]
-        guard let endpoint = parts.url else { throw RemoteRecoveryTransportError.insecureURL }
+                            URLQueryItem(name: "code", value: code)]
+        return parts.url
+    }
+
+    func pairingRoomSocket(_ endpoint: URL) -> IdentityRelaySocket {
+        let socket = session.webSocketTask(with: endpoint)
+        socket.maximumMessageSize = 4096
+        return socket
+    }
+
+    /// The caller owns the authenticated socket after registration and closes it on context loss.
+    @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String,
+        check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask) {
+        guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
+            throw RemoteRecoveryTransportError.insecureURL
+        }
         try check()
         let socket = session.webSocketTask(with: endpoint)
         socket.maximumMessageSize = 262_144
@@ -118,14 +138,24 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             try await Task.sleep(for: .seconds(30))
             socket.cancel(with: .goingAway, reason: nil)
         }
-        defer { deadline.cancel(); socket.cancel(with: .normalClosure, reason: nil) }
-        return try await withTaskCancellationHandler {
-            try await RemoteManagerRegistration.run(identity: identity, label: label, token: accessToken, check: check,
-                receive: {
-                    guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }
-                    return text
-                }, send: { try await socket.send(.string($0)) })
-        } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+        defer { deadline.cancel() }
+        do {
+            let account = try await withTaskCancellationHandler {
+                try await RemoteManagerRegistration.run(identity: identity, label: label, token: accessToken, check: check,
+                    receive: {
+                        guard case .string(let text) = try await socket.receive() else {
+                            throw RemoteRecoveryTransportError.invalidResponse
+                        }
+                        return text
+                    }, send: { try await socket.send(.string($0)) })
+            } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+            try Task.checkCancellation()
+            try check()
+            return (account, socket)
+        } catch {
+            socket.cancel(with: .goingAway, reason: nil)
+            throw error
+        }
     }
 
     @MainActor func memberRelay(genesis: String, host: String,

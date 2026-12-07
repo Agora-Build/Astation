@@ -19,6 +19,18 @@ internal object MobileManagerStation {
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
 
+    // Host notifications can arrive while Station is registering this phone.
+    // Discard them before the bounded queue so an occupied room can reconnect.
+    internal fun controlFrame(text: String): JSONObject? {
+        require(text.length <= 262_144 && text.toByteArray(Charsets.UTF_8).size <= 262_144)
+        val fields = JSONObject(text)
+        if (fields.opt("atem_id") is String && fields.opt("connection_id") is String && fields.length() == 3) {
+            if (fields.has("payload") || fields.opt("relay_event") in setOf("connected", "disconnected")) return null
+        }
+        require(!fields.has("atem_id") && !fields.has("connection_id"))
+        return JSONObject(canonicalJson(text))
+    }
+
     suspend fun register(station: String, identity: MobileDeviceIdentity, label: String, current: () -> Boolean,
         token: suspend () -> String): String = withTimeout(30_000) {
         val origin = station.toHttpUrl()
@@ -26,10 +38,13 @@ internal object MobileManagerStation {
             && origin.query == null && origin.fragment == null)
         val endpoint = origin.newBuilder().addPathSegment("ws").addQueryParameter("role", "astation")
             .addQueryParameter("code", identity.deviceId).build()
-        val frames = Channel<String>(8)
+        val frames = Channel<JSONObject>(8)
         val socket = client.newWebSocket(Request.Builder().url(endpoint).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.length > 262_144 || !frames.trySend(text).isSuccess) {
+                try {
+                    val frame = controlFrame(text) ?: return
+                    require(frames.trySend(frame).isSuccess)
+                } catch (_: Exception) {
                     frames.close(IOException("Invalid Station frame")); webSocket.cancel()
                 }
             }
@@ -45,11 +60,9 @@ internal object MobileManagerStation {
                 if (!current()) throw MobileDeviceIdentityFailure("context_changed")
             }
             suspend fun frame(type: String): JSONObject {
-                val text = frames.receive()
+                val body = frames.receive()
                 check()
-                require(text.toByteArray(Charsets.UTF_8).size <= 262_144)
-                val body = JSONObject(canonicalJson(text))
-                require(body.getString("type") == type && !body.has("atem_id") && !body.has("connection_id"))
+                require(body.getString("type") == type)
                 return body
             }
             val challenge = frame("relayAuthChallenge")

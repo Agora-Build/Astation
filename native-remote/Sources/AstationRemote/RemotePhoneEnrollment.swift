@@ -31,6 +31,7 @@ public final class RemotePhoneEnrollment {
     private let now: () -> HostClock
     private let transport: RemoteRecoveryHTTP
     private var busy = false
+    private weak var activeHostPairing: RemotePhonePairing?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
         guard PortalIntegrationRecord.validOrigin(issuer), PortalIntegrationRecord.validOrigin(station),
@@ -247,6 +248,36 @@ public final class RemotePhoneEnrollment {
         return try RemoteMembershipCheckpoint.hosts(in: log).map {
             RemoteWorkHost(account: log.accountId(), device: $0.hostId, trust: $0.hostTrustGen)
         }
+    }
+
+    public func beginHostPairing(code: String, label: String, current: @escaping () -> Bool,
+        observe: @escaping (NativePairingState) -> Void, review: @escaping (RemotePhonePairing.Request) -> Void
+    ) throws -> RemotePhonePairing {
+        guard current() else { throw AccountLoginError.changed }
+        let pinned = try localMembership()
+        try requireHomeManager(in: pinned)
+        activeHostPairing?.cancel()
+        let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
+            station: station, astationID: identity.publicIdentity.deviceID)
+        let pairing = RemotePhonePairing(context: context, transport: transport, register: { [self] in
+            let log = try await currentMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), log.accountId() == context.account, log.genesisHash() == pinned.genesisHash() else {
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+            let (account, socket) = try await transport.openManagerRoom(identity, label: label) {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }
+            guard account == context.account else {
+                socket.cancel(with: .goingAway, reason: nil)
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+            return socket
+        }, current: current, observe: observe, review: review)
+        activeHostPairing = pairing
+        pairing.start(code: code)
+        return pairing
     }
 
     /// Open the phone's own Station socket after checking the selected host against the current signed list.

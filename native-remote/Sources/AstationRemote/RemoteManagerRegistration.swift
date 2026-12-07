@@ -5,6 +5,24 @@ import Foundation
 /// selects where to publish genesis; manager authority comes from the signed list.
 @MainActor
 enum RemoteManagerRegistration {
+    /// Station can replay connected hosts as soon as it promotes the room owner.
+    /// Only unwrapped Station control frames can advance account registration.
+    static func controlFrame(_ raw: String) throws -> [String: Any]? {
+        guard raw.utf8.count <= 262_144 else { throw RemoteRecoveryTransportError.invalidResponse }
+        let bytes = Data(raw.utf8)
+        let wrapper = try RawFields.read(bytes)
+        if wrapper.string("atem_id") != nil, wrapper.string("connection_id") != nil {
+            let keys = Set(wrapper.values.keys)
+            if keys == ["atem_id", "connection_id", "payload"] { return nil }
+            if keys == ["atem_id", "connection_id", "relay_event"],
+               let event = wrapper.string("relay_event"), ["connected", "disconnected"].contains(event) { return nil }
+        }
+        guard wrapper.values["atem_id"] == nil, wrapper.values["connection_id"] == nil,
+              let fields = try JSONSerialization.jsonObject(with: Data(try canonicalJson(json: raw).utf8)) as? [String: Any]
+        else { throw RemoteRecoveryTransportError.invalidResponse }
+        return fields
+    }
+
     static func run(identity: RemoteAppleDeviceIdentity, label: String,
         token: () async throws -> String, check: () throws -> Void,
         receive: () async throws -> String, send: (String) async throws -> Void) async throws -> String {
@@ -13,14 +31,14 @@ enum RemoteManagerRegistration {
         guard (1...128).contains(label.utf8.count) else { throw RemoteChannelError.invalidInput }
 
         func frame(_ type: String) async throws -> [String: Any] {
-            try check()
-            let raw = try await receive()
-            try check()
-            guard raw.utf8.count <= 262_144,
-                  let fields = try JSONSerialization.jsonObject(with: Data(try canonicalJson(json: raw).utf8)) as? [String: Any],
-                  fields["type"] as? String == type, fields["atem_id"] == nil, fields["connection_id"] == nil
-            else { throw RemoteRecoveryTransportError.invalidResponse }
-            return fields
+            while true {
+                try check()
+                let raw = try await receive()
+                try check()
+                guard let fields = try controlFrame(raw) else { continue }
+                guard fields["type"] as? String == type else { throw RemoteRecoveryTransportError.invalidResponse }
+                return fields
+            }
         }
         let challenge = try await frame("relayAuthChallenge")
         guard challenge["protocol"] as? String == "relay-auth-1", let nonce = challenge["challenge"] as? String else {
