@@ -56,7 +56,8 @@ final class RemotePhoneHostAuthority {
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void
     private let append: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
-    private let routePolicy: (MembershipLog) throws -> Bool
+    private let recordDirectFence: (MembershipLog, String, UInt64) throws -> Bool
+    private let routePolicy: (MembershipLog, String) throws -> Bool
     private let localMembership: () throws -> MembershipLog
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
     private let accountKey: (MembershipLog) throws -> AccountKey?
@@ -68,12 +69,14 @@ final class RemotePhoneHostAuthority {
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         accountKey: @escaping (MembershipLog) throws -> AccountKey?,
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
-        routePolicy: @escaping (MembershipLog) throws -> Bool = { _ in false },
+        routePolicy: @escaping (MembershipLog, String) throws -> Bool = { _, _ in false },
+        recordDirectFence: @escaping (MembershipLog, String, UInt64) throws -> Bool = { _, _, _ in false },
         localMembership: @escaping () throws -> MembershipLog,
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
+        self.recordDirectFence = recordDirectFence
         self.routePolicy = routePolicy
         self.localMembership = localMembership
         self.append = append
@@ -134,11 +137,25 @@ final class RemotePhoneHostAuthority {
         return session
     }
 
+    func hasVerifiedPolicyPin(host: String, in log: MembershipLog) throws -> Bool {
+        do { _ = try verifiedPin(in: log, host: host); return true }
+        catch AtemStorageKeyError.unverifiedDevice { return false }
+    }
+
+    func acceptedRoute(_ route: RemoteStationRoute.Context, _ receipt: RemoteStationRoute.Acceptance) throws -> Bool {
+        guard !route.relayOnly, !receipt.relayOnly, receipt.directBlocked else { return false }
+        let log = try localMembership()
+        try requireManager(in: log)
+        let pin = try verifiedPin(in: log, host: route.atem)
+        guard route.anchor == .init(account: account, genesis: genesis, host: route.atem, trust: pin.generation) else { return false }
+        return try recordDirectFence(log, route.atem, receipt.policyRevision)
+    }
+
     func stationRouteSelection(host: String) throws -> (anchor: RemoteStationRoute.Anchor, relayOnly: Bool) {
         let membership = try localMembership()
         try requireManager(in: membership)
         let pin = try verifiedPin(in: membership, host: host)
-        return (.init(account: account, genesis: genesis, host: host, trust: pin.generation), try routePolicy(membership))
+        return (.init(account: account, genesis: genesis, host: host, trust: pin.generation), try routePolicy(membership, host))
     }
 
     func authenticate(host: String, id: String, proof: String, challenge: String) throws -> Session? {

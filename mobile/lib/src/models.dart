@@ -161,6 +161,8 @@ class HostSummary {
     this.profileReconnectRequired = false,
     this.workspaceLaunchAvailable = false,
     this.relayOnlyPolicy,
+    this.hostPolicyNotice,
+    this.confirmedPolicyID,
     this.lastLaunch,
     this.attachment,
   });
@@ -176,6 +178,8 @@ class HostSummary {
   final bool profileReconnectRequired;
   final bool workspaceLaunchAvailable;
   final bool? relayOnlyPolicy;
+  final String? hostPolicyNotice;
+  final String? confirmedPolicyID;
   final LaunchReceipt? lastLaunch;
   final String? attachment;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
@@ -195,6 +199,8 @@ class HostSummary {
     profileReconnectRequired: json['profileReconnectRequired'] == true,
     workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
     relayOnlyPolicy: json['relayOnlyPolicy'] as bool?,
+    hostPolicyNotice: json['hostPolicyNotice'] as String?,
+    confirmedPolicyID: json['confirmedPolicyID'] as String?,
     lastLaunch: json['lastLaunch'] == null
         ? null
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
@@ -860,16 +866,23 @@ class IntegrationAccessReview {
 
 @immutable
 class TransportPolicyRequest {
-  const TransportPolicyRequest(this.id, this.relayOnly, this.matches);
+  const TransportPolicyRequest(
+    this.id,
+    this.relayOnly,
+    this.matches, [
+    this.conflicts = const [],
+  ]);
   final String id;
   final bool relayOnly;
   final bool matches;
+  final List<String> conflicts;
 
   factory TransportPolicyRequest.fromJson(Map<String, Object?> row) =>
       TransportPolicyRequest(
         _string(row, 'id'),
         _bool(row, 'relayOnly'),
         _bool(row, 'matches'),
+        List<String>.from(row['conflicts'] as List? ?? []),
       );
 }
 

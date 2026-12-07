@@ -159,7 +159,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,
                 "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
-                "relayOnlyPolicy" to workspace?.relayOnlyPolicy,
+                "relayOnlyPolicy" to workspace?.relayOnlyPolicy, "hostPolicyNotice" to workspace?.hostPolicyNotice,
+                "confirmedPolicyID" to workspace?.confirmedPolicyID,
                 "lastLaunch" to workspace?.lastLaunch,
                 "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
@@ -315,7 +316,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val last = request.previous?.let { "\nLast approved unlock: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) }.orEmpty()
             val boot = request.boot.filterNot(Char::isISOControl).takeIf(String::isNotBlank)?.let { "\nHost boot ID: $it" }.orEmpty()
             foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
-        }, { if (current()) refreshHosts() }, { message -> if (current()) { notice = message; publish() } })
+        }, { if (current()) refreshHosts() }, { host ->
+            if (current()) agentWorkspace?.takeIf { it.host == host }?.refreshPolicy()
+        }, { message -> if (current()) { notice = message; publish() } })
         homeJob = accountScope.launch {
             previous?.join()
             var initial = paired
@@ -630,7 +633,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 log.use { journal.use {
                     check(current())
                     active.memberRelay(owner, log.genesisHash(), host).use { relay ->
-                        workspace.serve(relay, log, device, journal) { request ->
+                        fun policy(previous: MobileHostPolicySession.Review?, next: MobileHostPolicySession.Progress?): MobileHostPolicySession.Review? {
+                            check(current() && managerJob == null && identityLock.tryLock())
+                            try {
+                                return MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                    require(identity.deviceId == device)
+                                    MobileHomeManager(this@MainActivity, active, owner, identity).hostPolicyCheckpoint(log, host, trust, previous, next)
+                                }
+                            } finally { identityLock.unlock() }
+                        }
+                        val policies = MobileHostPolicySession.Journal({ policy(null, null) }, { review, next ->
+                            policy(review, next)
+                            val shown = transportPolicy
+                            if (next == MobileHostPolicySession.Progress.Conflict && shown?.get("id") == review.id) {
+                                val conflicts = (shown["conflicts"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                                transportPolicy = shown + ("conflicts" to (conflicts + host).distinct())
+                            }
+                        })
+                        workspace.serve(relay, log, device, journal, policies) { request ->
                             identityLock.withLock {
                                 check(current())
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -965,7 +985,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 processInspectionId = null
                 hostSendingChangeId = null
                 managerJob = null
-                refreshHosts()
+                refreshHosts(refreshProfiles = call.method == "requestTransportPolicy")
             }
         }
     }

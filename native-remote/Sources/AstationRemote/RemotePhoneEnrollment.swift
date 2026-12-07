@@ -1334,6 +1334,10 @@ public final class RemotePhoneEnrollment {
         public let head: String
         public let hosts: [String: UInt64]
         public let relayOnly: Bool
+        var receipts: [String: RemoteHostPolicySession.Progress]?
+        var directFences: [String: UInt64]?
+
+        public var conflicts: [String] { (receipts ?? [:]).compactMap { $0.value == .conflict ? $0.key : nil }.sorted() }
 
         public func applies(station: String, hosts: [RemoteWorkHost]) -> Bool {
             self.station == station && self.hosts == Dictionary(uniqueKeysWithValues:
@@ -1355,6 +1359,46 @@ public final class RemotePhoneEnrollment {
     public func transportPolicy(in log: MembershipLog) throws -> TransportPolicy? {
         try requireHomeManager(in: log)
         return try savedPolicy(policyStore(log))
+    }
+
+    /// This journal is opened afresh for each event. Another host or a newer review can update the same account record.
+    public func hostPolicyJournal(host: RemoteWorkHost, head: LogHead) -> RemoteHostPolicySession.Journal {
+        func checked() throws -> (RemoteRecoveryStore, TransportPolicy?, Bool) {
+            let log = try localMembership()
+            try requireHomeManager(in: log)
+            guard log.accountId() == host.account_id, log.head() == head,
+                  log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else { throw RemoteChannelError.staleLink }
+            let store = try policyStore(log)
+            guard let policy = try savedPolicy(store), try policy.applies(station: station, hosts: Self.hosts(in: log)) else {
+                return (store, nil, false)
+            }
+            return (store, policy, try authority(for: log).hasVerifiedPolicyPin(host: host.atem_device_id, in: log))
+        }
+        let id = host.atem_device_id
+        return .init(load: {
+            let (_, policy, verified) = try checked()
+            return policy.map { .init(id: $0.id, value: $0.relayOnly, verifiedPin: verified, progress: $0.receipts?[id], fence: $0.directFences?[id]) }
+        }, save: { previous, next in
+            let (store, saved, verified) = try checked()
+            guard verified, var policy = saved, policy.id == previous.id, policy.receipts?[id] == previous.progress else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            var receipts = policy.receipts ?? [:]
+            receipts[id] = next
+            policy.receipts = receipts
+            try store.write(PropertyListEncoder().encode(policy))
+        })
+    }
+
+    private func recordDirectFence(in log: MembershipLog, host: String, revision: UInt64) throws -> Bool {
+        let store = try policyStore(log)
+        guard var policy = try savedPolicy(store), !policy.relayOnly, try policy.applies(station: station, hosts: Self.hosts(in: log)),
+              policy.directFences?[host].map({ $0 >= revision }) != true else { return false }
+        var fences = policy.directFences ?? [:]
+        fences[host] = revision
+        policy.directFences = fences
+        try store.write(PropertyListEncoder().encode(policy))
+        return true
     }
 
     private static func policyHosts(_ log: MembershipLog) throws -> [String: UInt64] {
@@ -1412,11 +1456,14 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
-            }, routePolicy: { [weak self] log in
+            }, routePolicy: { [weak self] log, host in
                 guard let self else { throw AccountLoginError.changed }
                 guard let policy = try self.transportPolicy(in: log),
                       try policy.applies(station: self.station, hosts: Self.hosts(in: log)) else { return false }
-                return policy.relayOnly
+                return policy.relayOnly && policy.receipts?[host] != .conflict
+            }, recordDirectFence: { [weak self] log, host, revision in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.recordDirectFence(in: log, host: host, revision: revision)
             }, localMembership: { [weak self] in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.localMembership()
@@ -1465,7 +1512,7 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
-    public func serveHome(label: String, current: @escaping () -> Bool, encryptionChanged: @escaping () -> Void = {},
+    public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
         confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
         guard try hasHomeSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
@@ -1483,7 +1530,7 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
+            policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
         homeLink = link
         homeEncryptionChanged = {
             do { try await link.synchronizeEncryption() }

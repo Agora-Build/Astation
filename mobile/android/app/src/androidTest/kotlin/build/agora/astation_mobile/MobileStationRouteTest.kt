@@ -25,7 +25,7 @@ class MobileStationRouteTest {
         assertEquals(canonicalJson(vector.getJSONObject("offer").toString()), canonicalJson(offer))
         assertNull(link.offer(request, scope, token))
         assertThrows(AtemException::class.java) { link.accept(ack, scope, "different-session-token") }
-        assertEquals(8uL, link.accept(ack, scope, token))
+        assertEquals(MobileStationRoute.Receipt(8uL, 3, true), link.accept(ack, scope, token))
         assertNull(link.accept(ack, scope, token))
     }
 

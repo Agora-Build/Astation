@@ -135,13 +135,25 @@ class _HostConnectionsTileState extends State<HostConnectionsTile> {
   @override
   Widget build(BuildContext context) {
     final request = widget.reviewed.transportPolicy;
-    final status = request == null
-        ? 'Choose how your hosts connect'
-        : !request.matches
-        ? 'Review the changed hosts or Station'
-        : request.relayOnly
-        ? 'Relay only requested'
-        : 'Direct and relay requested';
+    String status = 'Choose how your hosts connect';
+    if (request != null) {
+      if (!request.matches) {
+        status = 'Review the changed hosts or Station';
+      } else if (request.conflicts.isNotEmpty) {
+        status = 'Another manager changed a host policy. Review again.';
+      } else {
+        final hosts = widget.reviewed.hosts;
+        final confirmed = hosts
+            .where(
+              (host) =>
+                  host.online == true && host.confirmedPolicyID == request.id,
+            )
+            .length;
+        final mode = request.relayOnly ? 'Relay only' : 'Direct and relay';
+        status =
+            '$mode requested · $confirmed of ${hosts.length} confirmed now';
+      }
+    }
     return ListTile(
       title: const Text('Host connections'),
       subtitle: Text(error ?? status),

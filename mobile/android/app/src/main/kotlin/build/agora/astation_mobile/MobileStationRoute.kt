@@ -10,7 +10,9 @@ internal class MobileStationRoute(private val clock: () -> Long = SystemClock::e
     data class Scope(val station: String, val manager: String, val host: String, val session: String,
         val account: String, val genesis: String, val trust: Long, val relayOnly: Boolean)
 
-    private data class Pending(val scope: Scope, val offer: String, val deadline: Long)
+    data class Receipt(val routeRevision: ULong, val policyRevision: Long, val directBlocked: Boolean)
+
+    private data class Pending(val scope: Scope, val offer: String, val policyRevision: Long, val deadline: Long)
     private var pending: Pending? = null
     private val seen = mutableMapOf<String, Long>()
 
@@ -30,17 +32,18 @@ internal class MobileStationRoute(private val clock: () -> Long = SystemClock::e
         if (signed.toByteArray().size > MAX_BYTES) return null
         val deadline = now + 30_000
         seen[id] = deadline
-        pending = Pending(scope, signed, deadline)
+        pending = Pending(scope, signed, MobileDeviceEnrollment.number(request, "policy_revision"), deadline)
         return signed
     }
 
-    fun accept(raw: String, scope: Scope, token: String): ULong? {
+    fun accept(raw: String, scope: Scope, token: String): Receipt? {
         val attempt = pending ?: return null
         if (clock() >= attempt.deadline || attempt.scope != scope) { pending = null; return null }
         if (raw.toByteArray().size > MAX_BYTES || token.isEmpty()) return null
         val revision = stationRouteVerifyAccepted(attempt.offer, raw, token)
         pending = null
-        return revision
+        val blocked = JSONObject(raw).getJSONObject("data").getJSONObject("accepted").get("direct_blocked") as Boolean
+        return Receipt(revision, attempt.policyRevision, blocked)
     }
 
     companion object { const val MAX_BYTES = 4096 }

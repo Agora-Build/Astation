@@ -23,6 +23,7 @@ final class RemotePhoneHomeLink {
     private let context: NativePairingContext
     private let current: () -> Bool
     private let room: () -> URLSessionWebSocketTask?
+    private let policyChanged: (String) -> Void
     private let encryptionChanged: () -> Void
     private let confirm: (RemotePhoneUnlockRequest) async -> Bool
     private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
@@ -32,12 +33,13 @@ final class RemotePhoneHomeLink {
 
     init(authority: RemotePhoneHostAuthority, context: NativePairingContext, current: @escaping () -> Bool,
         room: @escaping () -> URLSessionWebSocketTask?,
-        encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
+        policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
         changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void) {
         self.authority = authority
         self.context = context
         self.current = current
         self.room = room
+        self.policyChanged = policyChanged
         self.encryptionChanged = encryptionChanged
         self.confirm = confirm
         self.changed = changed
@@ -210,7 +212,11 @@ final class RemotePhoneHomeLink {
         socket.send(.string(String(decoding: message, as: UTF8.self))) { error in
             if error != nil { socket.cancel(with: .goingAway, reason: nil) }
         }
-    }, accepted: { _, _ in })
+    }, accepted: { [weak self] route, receipt in
+        guard let self, currentRoute(route) else { return }
+        do { if try authority.acceptedRoute(route, receipt) { policyChanged(route.atem) } }
+        catch { room()?.cancel(with: .goingAway, reason: nil) }
+    })
 
     func selectionChanged() {
         for (host, link) in links {

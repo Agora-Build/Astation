@@ -54,7 +54,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var chat: MobileAgentChat? = null
     private var prompts: MobileAgentPrompts? = null
     private var reviews: MobileAgentApprovals? = null
-    private var policyRead: MobileHostPolicyRead? = null
+    private var policyRead: MobileHostPolicySession? = null
+    val confirmedPolicyID get() = policyRead?.confirmedDecision?.takeIf { online }
+    val hostPolicyNotice get() = policyRead?.notice?.takeIf { online }
     val relayOnlyPolicy get() = policyRead?.policy?.relayOnly?.takeIf { online }
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
@@ -73,7 +75,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun now() = SystemClock.elapsedRealtime()
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        sign: suspend (SignRequest) -> ByteArray) {
+        policyJournal: MobileHostPolicySession.Journal, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -90,11 +92,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 val member = log.member(device)
                 if ("host.policy" in info.features && log.frozen() == null && member?.kind == "native" &&
                     member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
-                    policyRead = MobileHostPolicyRead(info.head) {
-                        val read = client.hostPolicyGet(true, now().toULong())
+                    policyRead = MobileHostPolicySession(info.head, policyJournal, get = { desired ->
+                        val read = client.hostPolicyGet(desired, now().toULong())
                         relay.frame(read.frame)
                         read.id
-                    }.also { it.read() }
+                    }, retry = { mutation ->
+                        val write = client.hostPolicyRetry(mutation.value, mutation.id, mutation.revision, now().toULong())
+                        relay.frame(write.frame)
+                        write.id
+                    }).also { it.read() }
                 }
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
@@ -110,7 +116,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
-                            policyRead?.tick()
+                            if (policyRead?.tick() == true) changed()
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
@@ -143,6 +149,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     fun disconnected(description: String) {
         finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
+    }
+
+    fun refreshPolicy() {
+        if (online) { policyRead?.read(); changed() }
     }
 
     fun refreshHostDetails() {

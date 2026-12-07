@@ -62,7 +62,9 @@ final class PhoneAgentWorkspace {
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
-  private var policyRead: RemoteHostPolicyRead?
+  private var policyRead: RemoteHostPolicySession?
+  var confirmedPolicyID: String? { online ? policyRead?.confirmedDecision?.uuidString : nil }
+  var hostPolicyNotice: String? { online ? policyRead?.notice : nil }
   var relayOnlyPolicy: Bool? { online ? policyRead?.policy?.relayOnly : nil }
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
@@ -70,6 +72,7 @@ final class PhoneAgentWorkspace {
   private var timer: Task<Void, Never>?
   private let dates = ISO8601DateFormatter()
   private let openJournal: (MembershipLog, String) throws -> AtemSessionJournal
+  private let policyJournal: (LogHead) -> RemoteHostPolicySession.Journal
   private let openLaunchStore: () throws -> RemoteRecoveryStore
 
   private struct ReceiptWaiter {
@@ -98,9 +101,10 @@ final class PhoneAgentWorkspace {
   init(owner: String, host: RemoteWorkHost, deviceID: String, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
-       openLink: @escaping OpenLink,
+       policyJournal: @escaping (LogHead) -> RemoteHostPolicySession.Journal, openLink: @escaping OpenLink,
        current: @escaping () -> Bool, changed: @escaping () -> Void) {
     self.openJournal = openJournal
+    self.policyJournal = policyJournal
     self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
     self.membership = membership
@@ -273,9 +277,9 @@ final class PhoneAgentWorkspace {
     guard isCurrent else { return }
     if welcome.features.contains("host.policy"), log.frozen() == nil, let member = log.member(deviceId: deviceID),
        member.kind == "native", member.status == .active, member.roles.contains("manage") {
-      policyRead = RemoteHostPolicyRead(head: welcome.head) { [weak self] in
-        guard let self, isCurrent, let relay else { throw RemoteChannelError.staleLink }
-        return try relay.perform(.hostPolicyGet(desired: true))
+      policyRead = RemoteHostPolicySession(head: welcome.head, journal: policyJournal(welcome.head)) { [weak self] op in
+        guard let self, isCurrent, let relay, matches(try membership()) else { throw RemoteChannelError.staleLink }
+        return try relay.perform(op)
       }
       policyRead?.read()
     }
@@ -285,10 +289,16 @@ final class PhoneAgentWorkspace {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         guard let self, isCurrent else { return }
         sessionClient?.tick()
-        policyRead?.tick()
+        if policyRead?.tick() == true { changed() }
         hostWork?.tick()
       }
     }
+  }
+
+  func refreshPolicy() {
+    guard isCurrent else { return }
+    policyRead?.read()
+    changed()
   }
 
   func refreshHostDetails() {

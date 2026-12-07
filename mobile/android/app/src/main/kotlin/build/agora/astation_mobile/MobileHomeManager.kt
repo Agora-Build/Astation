@@ -214,6 +214,35 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             hosts.all { (host, trust) -> reviewed.has(host) && MobileDeviceEnrollment.number(reviewed, host) == trust }
     }
 
+    // The caller holds the identity lock until this read or compare-and-save completes.
+    fun hostPolicyCheckpoint(log: MembershipLog, host: String, trust: Long, previous: MobileHostPolicySession.Review?,
+        next: MobileHostPolicySession.Progress?): MobileHostPolicySession.Review? {
+        require(auth.subject == owner)
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(state.getString("account") == log.accountId())
+        val genesis = log.genesisHash()
+        return MembershipLog.fromStored(log.accountId(), genesis, state.getString("membership"), now()).use { latest ->
+            requireManager(latest)
+            require(latest.head() == log.head() && latest.host(host)?.hostTrustGen == trust.toULong())
+            val saved = identity.transportPolicy(genesis)
+            if (saved == null || !policyMatches(saved, station, hosts(latest))) {
+                require(next == null)
+                return@use null
+            }
+            val verified = MobileHostStorage.verifiedPin(host, state, latest) != null
+            val receipts = if (saved.has("receipts")) saved.getJSONObject("receipts") else JSONObject()
+            val prior = if (receipts.has(host)) MobileHostPolicySession.Progress.parse(receipts.getJSONObject(host)) else null
+            val fences = saved.optJSONObject("direct_fences")
+            val review = MobileHostPolicySession.Review(saved.getString("id"), saved.getBoolean("relayOnly"), verified, prior,
+                fences?.takeIf { it.has(host) }?.let { MobileDeviceEnrollment.number(it, host).toULong() })
+            if (next != null) {
+                require(verified && previous?.id == review.id && previous.progress == prior)
+                identity.transportPolicy(genesis, saved.put("receipts", receipts.put(host, next.json())))
+            }
+            review
+        }
+    }
+
     suspend fun requestTransportPolicy(reviewedStation: String, genesis: String, head: String, reviewed: Map<String, Long>,
         previous: String?, relayOnly: Boolean, current: () -> Boolean, confirm: suspend () -> Boolean) {
         require(reviewed.size in 1..64 && station == reviewedStation)
@@ -446,7 +475,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             runCatching { identity.lastChat(station, log.genesisHash()) }.getOrNull()?.takeIf { hosts[it.host] == it.trust },
             if (manages) identity.transportPolicy(log.genesisHash())?.let { saved ->
                 mapOf("id" to saved.getString("id"), "relayOnly" to saved.getBoolean("relayOnly"),
-                    "matches" to policyMatches(saved, station, hosts))
+                    "matches" to policyMatches(saved, station, hosts),
+                    "conflicts" to hosts.keys.filter { saved.optJSONObject("receipts")?.optJSONObject(it)?.getString("phase") == "conflict" })
             } else null)
     }
 
@@ -865,15 +895,23 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun stationRoute(host: String, sessionID: String, current: () -> Boolean,
-        use: (MobileStationRoute.Scope, String) -> Unit) = withList(current, refresh = false) { state, log ->
-        val pin = MobileHostStorage.verifiedPin(host, state, log) ?: return@withList
-        val session = hostSession(state, host, sessionID) ?: return@withList
-        val saved = identity.transportPolicy(log.genesisHash())
-        val relayOnly = saved != null && policyMatches(saved, station, hosts(log)) && saved.getBoolean("relayOnly")
-        val scope = MobileStationRoute.Scope(station, identity.deviceId, host, sessionID, log.accountId(), log.genesisHash(),
-            pin.getLong("generation"), relayOnly)
-        use(scope, session.getString("token"))
-    }
+        use: (MobileStationRoute.Scope, String) -> MobileStationRoute.Receipt?): Boolean =
+        withList(current, refresh = false) { state, log ->
+            val pin = MobileHostStorage.verifiedPin(host, state, log) ?: return@withList false
+            val session = hostSession(state, host, sessionID) ?: return@withList false
+            val saved = identity.transportPolicy(log.genesisHash())?.takeIf { policyMatches(it, station, hosts(log)) }
+            val conflict = saved?.optJSONObject("receipts")?.optJSONObject(host)?.getString("phase") == "conflict"
+            val relayOnly = saved?.getBoolean("relayOnly") == true && !conflict
+            val scope = MobileStationRoute.Scope(station, identity.deviceId, host, sessionID, log.accountId(), log.genesisHash(),
+                pin.getLong("generation"), relayOnly)
+            val receipt = use(scope, session.getString("token")) ?: return@withList false
+            if (saved == null || saved.getBoolean("relayOnly") || !receipt.directBlocked) return@withList false
+            val fences = if (saved.has("direct_fences")) saved.getJSONObject("direct_fences") else JSONObject()
+            if (fences.has(host) && MobileDeviceEnrollment.number(fences, host) >= receipt.policyRevision) return@withList false
+            try { identity.transportPolicy(log.genesisHash(), saved.put("direct_fences", fences.put(host, receipt.policyRevision))) }
+            catch (error: Exception) { throw java.io.IOException("Could not save the signed routing restriction.", error) }
+            true
+        }
 
     suspend fun authenticateHost(host: String, sessionID: String, challenge: String, proof: String, current: () -> Boolean): Boolean =
         withList(current) { state, log ->

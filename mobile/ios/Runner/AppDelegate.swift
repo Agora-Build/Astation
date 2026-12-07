@@ -181,7 +181,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
           if trustedDevices != nil, let policy = try device.transportPolicy(in: membership) {
-            transportPolicy = ["id": policy.id.uuidString, "relayOnly": policy.relayOnly,
+            transportPolicy = ["id": policy.id.uuidString, "relayOnly": policy.relayOnly, "conflicts": policy.conflicts,
               "matches": policy.applies(station: login.configuration.resource, hosts: roster)]
           }
           hosts = roster.map { host in
@@ -194,6 +194,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                 row["attachment"] = live.welcome?.attachmentGen
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["relayOnlyPolicy"] = live.relayOnlyPolicy
+                row["hostPolicyNotice"] = live.hostPolicyNotice
+                row["confirmedPolicyID"] = live.confirmedPolicyID
                 row["lastLaunch"] = live.lastLaunch
               }
               row["connectionNotice"] = live.notice
@@ -316,7 +318,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         while current() && !Task.isCancelled {
           let start = ProcessInfo.processInfo.systemUptime
           do {
-            try await applicant.serveHome(label: UIDevice.current.model, current: current, encryptionChanged: { [weak self] in
+            try await applicant.serveHome(label: UIDevice.current.model, current: current, policyChanged: { [weak self] host in
+              if current(), let agents = self?.agents, agents.host.atem_device_id == host { agents.refreshPolicy() }
+            }, encryptionChanged: { [weak self] in
               if current() { self?.publish() }
             }, confirm: { [weak self] request in
               guard let self, current(), !Task.isCancelled else { return false }
@@ -867,6 +871,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             return await self.confirmManagerAction("Request " + mode + " connections for " + String(roster.count) +
               " reviewed hosts on " + station + "?", current: current)
         }
+        if current() { self.agents?.refreshPolicy() }
         return nil
       }
     case "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost":
@@ -984,6 +989,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
           membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
+          policyJournal: { applicant.hostPolicyJournal(host: host, head: $0) },
           openLink: { current, confirm, observe in
             try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in

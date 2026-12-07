@@ -1506,13 +1506,22 @@ class AccountHome extends StatelessWidget {
               for (final host in state.hosts)
                 ListTile(
                   title: Text(host.displayName),
-                  subtitle: Text(switch ((host.online, host.relayOnlyPolicy)) {
-                    (true, true) => 'Relay-only policy on',
-                    (true, false) => 'Relay-only policy off',
-                    (true, null) => 'Host policy unconfirmed',
-                    _ when host.connecting => 'Connecting…',
-                    _ => 'Connect to check policy',
-                  }),
+                  subtitle: Text(
+                    host.hostPolicyNotice ??
+                        switch ((host.online, host.relayOnlyPolicy)) {
+                          _
+                              when state.transportPolicy?.matches == true &&
+                                  state.transportPolicy!.conflicts.contains(
+                                    host.id,
+                                  ) =>
+                            'Conflicting policy. Review Host connections.',
+                          (true, true) => 'Relay-only policy on',
+                          (true, false) => 'Relay-only policy off',
+                          (true, null) => 'Host policy unconfirmed',
+                          _ when host.connecting => 'Connecting…',
+                          _ => 'Connect to check policy',
+                        },
+                  ),
                   onTap:
                       host.online == true ||
                           host.connecting ||
