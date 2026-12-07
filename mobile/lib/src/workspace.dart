@@ -634,7 +634,7 @@ class _AgentsHomeState extends State<AgentsHome> {
               AgentListTile(controller: controller, agent: agent),
             const SizedBox(height: 14),
             OutlinedButton.icon(
-              onPressed: selectedHost.online
+              onPressed: selectedHost.online == true
                   ? () => showLaunchAgent(context, controller, selectedHost)
                   : null,
               icon: const Icon(Icons.add, size: 18),
@@ -650,6 +650,17 @@ class _AgentsHomeState extends State<AgentsHome> {
               'Choose a machine to find your agents.',
               style: TextStyle(color: AppColors.muted, fontSize: 12),
             ),
+            if (controller.snapshot?.hostPairingAvailable == true) ...[
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: controller.busy ? null : controller.pairHost,
+                  icon: const Icon(Icons.add_link_rounded),
+                  label: const Text('Pair an Atem'),
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             TextField(
               onChanged: (value) => setState(() => _query = value),
@@ -681,12 +692,16 @@ class _AgentsHomeState extends State<AgentsHome> {
                 ),
               ),
             ],
-            for (final online in [true, false]) ...[
+            for (final online in [true, null, false]) ...[
               if (controller.snapshot?.hosts.any(
                     (host) => host.online == online,
                   ) ??
                   false)
-                SectionLabel(online ? 'Online' : 'Offline'),
+                SectionLabel(switch (online) {
+                  true => 'Online',
+                  false => 'Offline',
+                  null => 'Paired machines',
+                }),
               for (final host in controller.snapshot?.hosts ?? <HostSummary>[])
                 if (host.online == online &&
                     '${host.name} ${host.id}'.toLowerCase().contains(
@@ -695,7 +710,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 14),
                     child: QuietCard(
-                      color: online ? AppColors.surface : AppColors.sage,
+                      color: online == false ? AppColors.sage : AppColors.surface,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -718,7 +733,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                               Icon(
                                 Icons.circle,
                                 size: 7,
-                                color: online
+                                color: online == true
                                     ? AppColors.olive
                                     : AppColors.muted,
                               ),
@@ -727,7 +742,9 @@ class _AgentsHomeState extends State<AgentsHome> {
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             child: Text(
-                              '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
+                              online == null
+                                  ? host.platform
+                                  : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
                               style: const TextStyle(
                                 fontSize: 11,
                                 color: AppColors.muted,
@@ -743,7 +760,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                                 child: const Text('View agents'),
                               ),
                               OutlinedButton(
-                                onPressed: host.online
+                                onPressed: host.online == true
                                     ? () => showLaunchAgent(
                                         context,
                                         controller,

@@ -70,6 +70,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
+    var canPair = false
+    var hosts: [[String: String]] = []
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
       do {
@@ -78,6 +80,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let state = try applicant?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
         access = state.rawValue
+        if state == .enrolled {
+          let device = try applicant ?? login.phoneEnrollment()
+          canPair = try device.canPairHost()
+          hosts = try device.savedHosts().map {
+            ["id": $0.atem_device_id, "name": $0.atem_device_id, "platform": "Atem host"]
+          }
+        }
       } catch {
         access = "unavailable"
         status = error.localizedDescription
@@ -89,8 +98,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
-     "enrollmentAvailable": enrollmentAvailable,
-     "hosts": [], "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
+     "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "hosts": hosts, "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
      "notice": status as Any? ?? NSNull()]
   }
 
@@ -101,9 +110,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       homeOwner = nil
       contextID = UUID().uuidString
     }
+    resumeHome()
     revision += 1
     sink?(snapshot())
-    resumeHome()
   }
 
   @objc private func suspendHome() {
@@ -175,7 +184,26 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     case "refresh", "setForeground":
       guard call.method != "setForeground" || args["foreground"] as? Bool == true,
             accountLogin?.subject != nil else { reply(nil); return }
-      accountOperation(reply: reply) { try await $0.refresh(); return nil }
+      accountOperation(reply: reply) { login in
+        try await login.refresh()
+        guard self.enrollmentAvailable, let owner = login.subject else { return nil }
+        let epoch = self.contextID
+        let existing = self.enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+          ?? (self.homeOwner == owner ? self.homeApplicant : nil)
+        let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
+          issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
+        if state == .enrolled {
+          let applicant = try existing ?? login.phoneEnrollment()
+          do {
+            _ = try await applicant.enrolledHosts(current: {
+              self.contextID == epoch && self.accountLogin === login && login.subject == owner
+            })
+          } catch RemoteRecoveryError.busy {
+            // An active manager operation is already refreshing this same protected list.
+          }
+        }
+        return nil
+      }
     case "signIn":
       accountOperation(reply: reply, reset: true) { try await $0.signIn(); return nil }
     case "signOut":
@@ -213,14 +241,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       UIApplication.shared.open(url, options: [:]) { opened in
         reply(opened ? nil : FlutterError(code: "browser_unavailable", message: "The browser could not open this link.", details: nil))
       }
-    case "enrollDevice", "openDeviceTasks":
-      presentEnrollment(reply, openTasks: call.method == "openDeviceTasks")
+    case "enrollDevice": presentEnrollment(reply, destination: .setup)
+    case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
+    case "pairHost":
+      guard args["context"] as? String == contextID else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the account before pairing.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .pairHost)
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
   }
 
-  private func presentEnrollment(_ reply: @escaping FlutterResult, openTasks: Bool) {
+  private enum Destination { case setup, tasks, pairHost }
+
+  private func presentEnrollment(_ reply: @escaping FlutterResult, destination: Destination) {
     guard enrollmentAvailable, let login = accountLogin, let owner = login.subject else {
       reply(FlutterError(code: "enrollment_not_ready", message: "Device setup is unavailable in this build.", details: nil))
       return
@@ -242,12 +278,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
       let navigation = PhoneSetupNavigationController(rootViewController: screen)
-      if openTasks {
+      if destination != .setup {
         guard try applicant.hasEnrollmentCheckpoint() else {
           publish()
           throw RemoteRecoveryError.notCommitted
         }
-        navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
+        if destination == .pairHost {
+          guard try applicant.canPairHost() else { throw RemoteRecoveryError.requiresReview }
+          suspendHome()
+          pairingVisible = true
+          navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+        } else {
+          navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
+        }
       }
       enrollment = screen
       navigation.onPairing = { [weak self] visible in

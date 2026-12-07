@@ -171,6 +171,19 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(gateway.openDeviceTasks);
   }
 
+  Future<void> pairHost() async {
+    final state = snapshot;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        state.account == null ||
+        state.access != DeviceAccess.enrolled ||
+        !state.hostPairingAvailable) {
+      return;
+    }
+    await _perform(() => gateway.pairHost(state.context));
+  }
+
   void selectTab(WorkspaceTab value) {
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;

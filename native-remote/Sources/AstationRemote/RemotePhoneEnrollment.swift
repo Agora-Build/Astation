@@ -118,6 +118,12 @@ public final class RemotePhoneEnrollment {
         return false
     }
 
+    public func canPairHost() throws -> Bool {
+        guard try hasHomeSetup(), try hasEnrollmentCheckpoint() else { return false }
+        let log = try localMembership()
+        return log.kBackup() == nil
+    }
+
     private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
         try RemoteRecoveryBootstrap(checkpoint: home.bootstrap, accountID: home.account, now: now()) { bytes in
             try self.save(.home(Home(account: home.account, bootstrap: bytes,
@@ -246,6 +252,14 @@ public final class RemotePhoneEnrollment {
 
     public func enrolledHosts(current: () -> Bool) async throws -> [RemoteWorkHost] {
         let log = try await currentMembership(current: current)
+        return try Self.hosts(in: log)
+    }
+
+    public func savedHosts() throws -> [RemoteWorkHost] {
+        try Self.hosts(in: localMembership())
+    }
+
+    private static func hosts(in log: MembershipLog) throws -> [RemoteWorkHost] {
         return try RemoteMembershipCheckpoint.hosts(in: log).map {
             RemoteWorkHost(account: log.accountId(), device: $0.hostId, trust: $0.hostTrustGen)
         }

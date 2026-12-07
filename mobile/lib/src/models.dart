@@ -103,7 +103,7 @@ class HostSummary {
   final String id;
   final String name;
   final String platform;
-  final bool online;
+  final bool? online;
   final DateTime? lastSeen;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
@@ -112,7 +112,7 @@ class HostSummary {
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     platform: _string(json, 'platform'),
-    online: _bool(json, 'online'),
+    online: json['online'] == null ? null : _bool(json, 'online'),
     lastSeen: _optionalDate(json['lastSeen']),
   );
 }
@@ -309,6 +309,7 @@ class WorkspaceSnapshot {
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
+    this.hostPairingAvailable = false,
     this.hosts = const [],
     this.agents = const [],
     this.approvals = const [],
@@ -328,6 +329,7 @@ class WorkspaceSnapshot {
   final bool loginAvailable;
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
+  final bool hostPairingAvailable;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<ApprovalRequest> approvals;
@@ -343,6 +345,7 @@ class WorkspaceSnapshot {
     }
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
+      hostPairingAvailable: json['hostPairingAvailable'] == true,
       revision: _integer(json, 'revision'),
       environment: _enum(json, 'environment', ServerEnvironment.values),
       account: json['account'] == null

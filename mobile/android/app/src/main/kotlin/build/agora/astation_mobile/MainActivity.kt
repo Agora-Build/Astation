@@ -40,6 +40,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var credentialApproved = false
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
+    private var hostDirectory = emptyList<Map<String, String>>()
+    private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
+    private var directoryJob: Job? = null
     private var foreground = false
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
@@ -68,15 +71,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "access" to managerAccess,
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
-        "hosts" to emptyList<Any>(), "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
+        "hosts" to hostDirectory, "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
         "approvals" to emptyList<Any>(), "conversations" to emptyList<Any>(), "rules" to emptyList<Any>(),
-        "notice" to (notice ?: "Verify this device before connecting to your agents.")
+        "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
 
     private fun publish(reset: Boolean = false) {
         if (reset) contextId = UUID.randomUUID().toString()
         val active = account
         val owner = active?.subject
+        val changed = reset || managerContext != (active to owner)
+        if (changed) {
+            directoryJob?.cancel()
+            hostDirectory = emptyList()
+        }
         if (active == null || owner == null || !managerSetupAvailable) {
             managerContext = null
             managerAccess = "notEnrolled"
@@ -93,6 +101,35 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         revision++
         events?.success(snapshot())
+        if (changed) refreshHosts()
+    }
+
+    private fun refreshHosts() {
+        val active = account ?: return
+        val owner = active.subject ?: return
+        if (!foreground || managerAccess != "enrolled" || managerJob?.isActive == true) return
+        val context = contextId
+        directoryJob?.cancel()
+        directoryJob = accountScope.launch {
+            fun current() = foreground && contextId == context && account === active && active.subject == owner
+            try {
+                val hosts = MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                    MobileHomeManager(this@MainActivity, active, owner, identity).hosts(::current)
+                }
+                if (current()) {
+                    hostDirectory = hosts.map { mapOf("id" to it, "name" to it, "platform" to "Atem host") }
+                    if (notice == directoryUnavailable) notice = null
+                    publish()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (current()) {
+                    hostDirectory = emptyList()
+                    notice = directoryUnavailable
+                    publish()
+                }
+            }
+        }
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
@@ -100,7 +137,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "readState" -> result.success(snapshot())
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
-                else accountOperation(result) { it.refresh(); null }
+                else accountOperation(result) { it.refresh(); refreshHosts(); null }
             }
             "signIn" -> {
                 if (loginResult != null) { result.error("busy", "Finish the current sign-in first.", null); return }
@@ -220,6 +257,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onStart() {
         super.onStart()
         foreground = true
+        refreshHosts()
     }
 
     override fun onPostResume() {
@@ -234,6 +272,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStop() {
         foreground = false
+        directoryJob?.cancel()
         if (credential == null) managerJob?.cancel()
         super.onStop()
     }

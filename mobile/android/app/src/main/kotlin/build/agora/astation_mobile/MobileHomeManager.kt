@@ -62,34 +62,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 require(canonicalJson(reply.getJSONObject("entry").toString()) == entry)
                 identity.homeCheckpoint(station, state.put("committed", true))
             }
-            fun persistHead() {
-                val stored = log.storedJson()
-                if (state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
-            }
-            log.advance(now())
-            persistHead()
-            var pages = 0
-            do {
-                require(++pages <= 128)
-                val page = auth.managerEntries(owner, genesis, log.head().seq)
-                check()
-                val array = page.getJSONArray("entries")
-                require(array.length() <= 64)
-                val entries = (0 until array.length()).map { canonicalJson(array.getJSONObject(it).toString()) }
-                val applied = log.extend(entries, now())
-                persistHead()
-                require(applied.stop == null && log.frozen() == null)
-                val more = if (page.has("more")) page.get("more") as Boolean else false
-                if (!more) {
-                    val head = page.getJSONObject("head")
-                    require(head.getString("hash") == log.head().hash && MobileDeviceEnrollment.number(head, "seq").toULong() == log.head().seq)
-                    break
-                }
-                require(entries.isNotEmpty())
-            } while (true)
-            val member = requireNotNull(log.member(identity.deviceId))
-            require(member.status == MemberStatusKind.ACTIVE && member.kind == "native" && "manage" in member.roles &&
-                member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true)
+            refreshMembership(state, log, ::check)
             val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
             try {
                 RecoveryKitHandle.make(secret, account, genesis).use { kit ->
@@ -100,6 +73,58 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                         "Recovery Kit Integrity Check: " + MobileDeviceEnrollment.text(kit.kitTag())).joinToString("\n")
                 }
             } finally { secret.fill(0) }
+        }
+    }
+
+    private suspend fun refreshMembership(state: JSONObject, log: MembershipLog, check: () -> Unit) {
+        val genesis = log.genesisHash()
+        fun persistHead() {
+            val stored = log.storedJson()
+            if (state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
+        }
+        log.advance(now())
+        persistHead()
+        var pages = 0
+        do {
+            require(++pages <= 128)
+            val page = auth.managerEntries(owner, genesis, log.head().seq)
+            check()
+            val array = page.getJSONArray("entries")
+            require(array.length() <= 64)
+            val entries = (0 until array.length()).map { canonicalJson(array.getJSONObject(it).toString()) }
+            val applied = log.extend(entries, now())
+            persistHead()
+            require(applied.stop == null && log.frozen() == null)
+            val more = if (page.has("more")) page.get("more") as Boolean else false
+            if (!more) {
+                val head = page.getJSONObject("head")
+                require(head.getString("hash") == log.head().hash && MobileDeviceEnrollment.number(head, "seq").toULong() == log.head().seq)
+                break
+            }
+            require(entries.isNotEmpty())
+        } while (true)
+        val member = requireNotNull(log.member(identity.deviceId))
+        require(member.status == MemberStatusKind.ACTIVE && member.kind == "native" && "manage" in member.roles &&
+            member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true)
+    }
+
+    suspend fun hosts(current: () -> Boolean): List<String> {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
+        val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
+            refreshMembership(state, log, ::check)
+            log.entries().mapNotNull { entry ->
+                val body = JSONObject(signedObjectInfo(entry).bodyJcs)
+                val host = body.optJSONObject("host")?.getString("host_id")
+                host?.let { log.host(it)?.hostId }
+            }.distinct().sorted()
         }
     }
 
