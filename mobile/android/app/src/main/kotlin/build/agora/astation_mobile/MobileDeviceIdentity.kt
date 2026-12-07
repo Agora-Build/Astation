@@ -30,6 +30,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
+import org.json.JSONArray
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -37,6 +38,9 @@ import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.VerifierReportRequest
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.hashFields
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.RecoveryKitHandle
+import uniffi.atem_client_ffi.signedObjectInfo
 
 internal class MobileDeviceIdentityFailure(val reason: String) : Exception("Protected device identity: $reason")
 
@@ -210,9 +214,85 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     private fun sign(input: ByteArray): ByteArray {
+        return MobileP256Signature.fromDER(signDER(input))
+    }
+
+    private fun signDER(input: ByteArray): ByteArray {
         val privateKey = keyStore.getKey(authAlias, null) as? PrivateKey ?: throw MobileDeviceIdentityFailure("missing_key")
-        val der = Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(input); sign() }
-        return MobileP256Signature.fromDER(der)
+        return Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(input); sign() }
+    }
+
+    // The identity file lock serializes processes. Bind the separate manager
+    // checkpoint to this account, device key and selected Station.
+    @Synchronized
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
+        checkStorage()
+        val contextBytes = listOf("astation-phone-manager-v1", scope, deviceId, station).map { it.toByteArray(Charsets.UTF_8) }
+        val slot = hashFields(contextBytes)
+        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        if (next != null) {
+            cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+            cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
+            val plain = canonicalJson(next.toString()).toByteArray(Charsets.UTF_8)
+            try {
+                val encrypted = b64(cipher.iv + cipher.doFinal(plain))
+                if (!storage.edit().putString(slot, encrypted).commit() || storage.getString(slot, null) != encrypted) {
+                    uncertain = true
+                    throw MobileDeviceIdentityFailure("storage")
+                }
+            } finally { plain.fill(0) }
+            return next
+        }
+        val encrypted = storage.getString(slot, null) ?: return null
+        val bytes = Base64.decode(encrypted, Base64.URL_SAFE or Base64.NO_WRAP)
+        require(bytes.size > 28)
+        cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, bytes, 0, 12))
+        cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
+        val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
+        try { return JSONObject(MobileTokenValidator.utf8(plain)) } finally { plain.fill(0) }
+    }
+
+    @Synchronized
+    fun stationRoomProof(challenge: String): String {
+        require(MobileDeviceEnrollment.hash(challenge))
+        checkStorage()
+        val input = "station-relay-auth-v1\n$challenge\n$deviceId".toByteArray(Charsets.UTF_8)
+        val proof = signDER(input)
+        checkStorage()
+        return proof.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Construct the single owner-reviewed manager entry here; callers cannot supply arbitrary signing bytes. */
+    suspend fun firstManagerEntry(dataAccount: String, recoverySecret: ByteArray, now: () -> HostClock,
+        current: () -> Boolean, confirm: suspend () -> Boolean): String {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+            synchronized(this) { checkStorage() }
+        }
+        check()
+        require(MobileDeviceEnrollment.id(dataAccount) && recoverySecret.size == 32)
+        val emptyHead = "0".repeat(64)
+        val recoveryKey = RecoveryKitHandle.make(recoverySecret, dataAccount, emptyHead).use { it.recoveryKey() }
+        fun key(alg: String, bytes: ByteArray) = JSONObject().put("alg", alg).put("pub", b64(bytes))
+        val member = JSONObject().put("device_id", deviceId).put("kind", "native")
+            .put("roles", JSONArray(listOf("control", "manage", "view")))
+            .put("auth_key", key("p256", authPublicKey)).put("enc_key", key("x25519", encryptionPublicKey))
+        val body = JSONObject().put("type", "atem-membership-entry").put("v", 1).put("account_id", dataAccount)
+            .put("seq", 1).put("prev_hash", emptyHead).put("action", "genesis").put("signer", deviceId)
+            .put("signed_at", now().wallMs.toLong()).put("member", member).put("recovery_key", key("ed25519", recoveryKey.raw))
+        val envelope = JSONObject().put("body", body).put("sig", b64(ByteArray(64)))
+        val review = signedObjectInfo(envelope.toString())
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        check()
+        val signature = synchronized(this) { checkStorage(); sign(review.signingInput) }
+        val entry = canonicalJson(envelope.put("sig", b64(signature)).toString())
+        MembershipLog.verify(dataAccount, requireNotNull(review.entryHash), listOf(entry), now()).use { log ->
+            require(log.head().seq == 1uL && log.recoveryKey().raw.contentEquals(recoveryKey.raw))
+        }
+        return entry
     }
 
     suspend fun enrollmentRequest(invitation: MobileEnrollmentInvitation, station: String, name: String,

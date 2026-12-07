@@ -308,6 +308,7 @@ class WorkspaceSnapshot {
     this.deviceId = '',
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
+    this.deviceTasksAvailable = true,
     this.hosts = const [],
     this.agents = const [],
     this.approvals = const [],
@@ -326,6 +327,7 @@ class WorkspaceSnapshot {
   final String deviceId;
   final bool loginAvailable;
   final bool enrollmentAvailable;
+  final bool deviceTasksAvailable;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<ApprovalRequest> approvals;
@@ -353,6 +355,9 @@ class WorkspaceSnapshot {
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
           : false,
+      deviceTasksAvailable: json.containsKey('deviceTasksAvailable')
+          ? _bool(json, 'deviceTasksAvailable')
+          : true,
       hosts: _list(json['hosts'], HostSummary.fromJson, maximum: 256),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
       approvals: _list(

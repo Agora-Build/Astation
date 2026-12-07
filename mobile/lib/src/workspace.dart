@@ -129,7 +129,8 @@ class ChatsHome extends StatelessWidget {
           'Pick up where you left off.',
           style: TextStyle(color: AppColors.muted, fontSize: 12),
         ),
-        if (controller.snapshot?.access == DeviceAccess.enrolled) ...[
+        if (controller.snapshot?.access == DeviceAccess.enrolled &&
+            controller.snapshot?.deviceTasksAvailable == true) ...[
           const SizedBox(height: 20),
           OutlinedButton(
             onPressed: controller.busy ? null : controller.openDeviceTasks,

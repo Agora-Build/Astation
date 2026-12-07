@@ -38,7 +38,7 @@ android {
     }
 }
 
-val atemSdk = file("../../../build/atem-client/aed8fe5e7e5e859b6ad2bd8874598d58a0e051be/atem-client-android")
+val atemSdk = file("../../../build/atem-client/23faea080378c14daedd6580f490f06958ebf581/atem-client-android")
 check(atemSdk.resolve("README.txt").isFile) {
     "Run python3 scripts/check-atem-client-android.py --install from the repository root."
 }
@@ -52,6 +52,7 @@ android.sourceSets.getByName("androidTest").assets.srcDir(atemSdk.resolve("../te
 dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("net.openid:appauth:0.11.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")

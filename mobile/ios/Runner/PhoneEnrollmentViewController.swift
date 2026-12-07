@@ -12,6 +12,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   private let accountCurrent: () -> Bool
   private let label = UILabel()
   private let action = UIButton(type: .system)
+  private let homeSetup = UIButton(type: .system)
   private var invitation: RemoteDeviceEnrollmentInvitation?
   private var task: Task<Void, Never>?
   private var auth: LAContext?
@@ -34,7 +35,9 @@ final class PhoneEnrollmentViewController: UIViewController {
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
     action.addTarget(self, action: #selector(performAction), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [label, action])
+    homeSetup.setTitle("Create a device list on this phone", for: .normal)
+    homeSetup.addTarget(self, action: #selector(reviewHomeSetup), for: .touchUpInside)
+    let stack = UIStackView(arrangedSubviews: [label, action, homeSetup])
     stack.axis = .vertical
     stack.spacing = 20
     stack.alignment = .leading
@@ -48,18 +51,20 @@ final class PhoneEnrollmentViewController: UIViewController {
     navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(background), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
     resume()
   }
 
   private func show(_ message: String, button: String? = nil) {
+    homeSetup.isHidden = true
     label.text = message
     action.setTitle(button, for: .normal)
     action.isHidden = button == nil
   }
 
   private func valid(_ id: UUID) -> Bool {
-    generation == id && !backgrounded && accountCurrent() && !Task.isCancelled
+    generation == id && !backgrounded && UIApplication.shared.isProtectedDataAvailable && accountCurrent() && !Task.isCancelled
   }
 
   private func invalidate() {
@@ -84,6 +89,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     backgrounded = true
     invalidate()
     view.isHidden = true
+    if presentedViewController is UIAlertController { dismiss(animated: false) }
   }
   @objc private func foreground() {
     guard backgrounded else { return }
@@ -98,14 +104,66 @@ final class PhoneEnrollmentViewController: UIViewController {
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         show("Device enrollment is saved on this phone.", button: "Open tasks")
+      } else if try applicant.hasHomeSetup() {
+        show("Finish saving the Recovery Kit for this phone's device list.")
+        homeSetup.setTitle("Continue setup", for: .normal)
+        homeSetup.isHidden = false
       } else if let code = try applicant.pendingCode() {
         show("Compare this code with the one in Astation on your Mac.\n\n" + code)
         poll(code: code)
       } else {
-        show("On your Mac, open Settings > Security > Trusted Phones and Tablets. Scan the invitation displayed there.",
+        show("Scan an invitation to join an existing device list, or start a new list with this phone as its first manager.",
           button: "Scan invitation")
+        homeSetup.setTitle("Create a device list on this phone", for: .normal)
+        homeSetup.isHidden = false
       }
     } catch { show(error.localizedDescription) }
+  }
+
+  @objc private func reviewHomeSetup() {
+    guard task == nil, valid(generation) else { return }
+    let id = generation
+    let review = UIAlertController(title: "Set up this phone as a manager?",
+      message: "Account: " + owner + "\n\nThis creates or resumes a separate device list. To use hosts from an existing list, join that list with an invitation.",
+      preferredStyle: .alert)
+    review.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    review.addAction(UIAlertAction(title: "Continue", style: .default) { [weak self] _ in
+      guard let self, valid(id) else { return }
+      show("Setting up this phone with Station...")
+      task = Task { [weak self] in
+        guard let self else { return }
+        defer { if generation == id { task = nil; auth = nil } }
+        do {
+          let kit = try await applicant.prepareHomeManager(name: UIDevice.current.model, current: { self.valid(id) }) {
+            let context = LAContext()
+            self.auth = context
+            return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+              localizedReason: "Authorize this phone's manager setup and show its Recovery Kit.")) == true
+          }
+          guard valid(id) else { return }
+          show("Save your Recovery Kit to finish setup.")
+          let export = UIAlertController(title: "Save your Recovery Kit",
+            message: "Keep a private copy of the complete kit so you can recover your device list.\n\n" + kit.text(),
+            preferredStyle: .alert)
+          export.addAction(UIAlertAction(title: "Later", style: .cancel) { [weak self] _ in self?.resume() })
+          export.addAction(UIAlertAction(title: "I saved the kit", style: .default) { [weak self] _ in
+            guard let self, valid(id) else { return }
+            do {
+              try applicant.confirmHomeKitSaved(kit)
+              enrollmentChanged?()
+              resume()
+            } catch { showHomeError(error) }
+          })
+          present(export, animated: true)
+        } catch { if valid(id) { showHomeError(error) } }
+      }
+    })
+    present(review, animated: true)
+  }
+
+  private func showHomeError(_ error: Error) {
+    resume()
+    label.text = error.localizedDescription
   }
 
   @objc private func performAction() {

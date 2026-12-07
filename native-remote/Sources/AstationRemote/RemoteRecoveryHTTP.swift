@@ -8,7 +8,7 @@ public enum RemoteRecoveryTransportError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .authenticationRequired: return "Authorize your Agora.Build account for this Station, then retry."
-        case .registrationRequired: return "This Mac has not registered with the selected Station. Reconnect to the Station, then retry account security setup."
+        case .registrationRequired: return "Register this device with the selected Station, then retry account security setup."
         case .permissionRequired: return "Your Station authorization does not include account recovery access. Authorize Station access again."
         case .accessDenied: return "This Station refused access to the account's recovery data. Your saved setup was retained."
         case .recordNotFound: return "The selected Station does not have this account's saved security data, or it is not accessible to this sign-in. Connect your existing account security to this Station; your keys and verification are retained."
@@ -101,6 +101,32 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     private let baseURL: URL
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
+
+    @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String,
+        check: () throws -> Void) async throws -> String {
+        guard var parts = URLComponents(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        parts.path = "/ws"
+        parts.queryItems = [URLQueryItem(name: "role", value: "astation"),
+                            URLQueryItem(name: "code", value: identity.publicIdentity.deviceID)]
+        guard let endpoint = parts.url else { throw RemoteRecoveryTransportError.insecureURL }
+        try check()
+        let socket = session.webSocketTask(with: endpoint)
+        socket.maximumMessageSize = 262_144
+        socket.resume()
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { deadline.cancel(); socket.cancel(with: .normalClosure, reason: nil) }
+        return try await withTaskCancellationHandler {
+            try await RemoteManagerRegistration.run(identity: identity, label: label, token: accessToken, check: check,
+                receive: {
+                    guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }
+                    return text
+                }, send: { try await socket.send(.string($0)) })
+        } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+    }
 
     @MainActor func memberRelay(genesis: String, host: String,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {

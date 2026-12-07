@@ -12,6 +12,7 @@ final class PhoneTaskReplyViewController: UIViewController {
   private let taskID = UITextField()
   private let read = UIButton(type: .system)
   private let newTask = UIButton(type: .system)
+  private let editRefused = UIButton(type: .system)
   private let savedTasks = UIButton(type: .system)
   private let result = UITextView()
   private var generation = UUID()
@@ -30,6 +31,13 @@ final class PhoneTaskReplyViewController: UIViewController {
   private var history: RemoteRecoveryStore?
   private var recent: [SavedTask] = []
   private var connectedHost: RemoteWorkHost?
+  private var composition = UUID()
+  private struct Draft {
+    let session: SessionInfo
+    let prompt: String
+  }
+  private var submittedDrafts: [String: Draft] = [:]
+  private var refusedDraft: Draft?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -57,6 +65,9 @@ final class PhoneTaskReplyViewController: UIViewController {
     read.addTarget(self, action: #selector(readReply), for: .touchUpInside)
     newTask.setTitle("Send a task", for: .normal)
     newTask.showsMenuAsPrimaryAction = true
+    editRefused.setTitle("Edit refused task", for: .normal)
+    editRefused.addTarget(self, action: #selector(editRefusedTask), for: .touchUpInside)
+    editRefused.isHidden = true
     savedTasks.setTitle("Recent tasks", for: .normal)
     savedTasks.showsMenuAsPrimaryAction = true
     result.font = .preferredFont(forTextStyle: .body)
@@ -64,7 +75,7 @@ final class PhoneTaskReplyViewController: UIViewController {
     result.isEditable = false
     result.backgroundColor = .clear
     result.accessibilityLabel = "Task reply"
-    let stack = UIStackView(arrangedSubviews: [picker, status, newTask, savedTasks, taskID, read, result])
+    let stack = UIStackView(arrangedSubviews: [picker, status, newTask, editRefused, savedTasks, taskID, read, result])
     stack.axis = .vertical
     stack.spacing = 12
     stack.translatesAutoresizingMaskIntoConstraints = false
@@ -117,6 +128,9 @@ final class PhoneTaskReplyViewController: UIViewController {
     work = nil
     connectedHost = nil
     recent = []
+    submittedDrafts.removeAll()
+    refusedDraft = nil
+    editRefused.isHidden = true
     history = nil
     taskID.text = nil
     newTask.menu = nil
@@ -177,6 +191,11 @@ final class PhoneTaskReplyViewController: UIViewController {
     })
     work = client
     client.onChange = { [weak self] in self?.render(id) }
+    client.onTaskRefused = { [weak self] task, code in
+      guard let self, valid(id), let draft = submittedDrafts.removeValue(forKey: task), code == "forbidden" else { return }
+      refusedDraft = draft
+      editRefused.isHidden = false
+    }
     operation = Task { [weak self] in
       guard let self else { return }
       do {
@@ -205,8 +224,8 @@ final class PhoneTaskReplyViewController: UIViewController {
     case .ready(let welcome):
       guard welcome.clientKind == "native", welcome.accountId == host.account_id,
             welcome.atemDeviceId == host.atem_device_id, welcome.hostTrustGen == host.host_trust_gen,
-            let device = try? applicant.enrolledDevice(), device.accountID == host.account_id,
-            welcome.principal == "member:" + device.deviceID else {
+            let membership = try? applicant.localMembership(), membership.accountId() == host.account_id,
+            welcome.principal == "member:" + applicant.deviceID else {
         clearConnection()
         status.text = "The host identity changed. Refresh the signed device list."
         retryPicker()
@@ -216,12 +235,13 @@ final class PhoneTaskReplyViewController: UIViewController {
       connectedHost = host
       let control = welcome.permissions.contains("control")
       work.connected(host: host, attachment: welcome.attachmentGen,
-        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated"]) : [],
+        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated", "host.routes"]) : [],
         control: control)
       guard control else { status.text = "This phone needs control access to send tasks and read their replies."; return }
       status.text = work.canReadReply ? "Connected to " + host.atem_device_id : "This Atem does not support reading task replies."
       do {
-        let store = try RemoteRecoveryStore(taskHistoryFor: device)
+        let store = try RemoteRecoveryStore(taskHistoryAccount: host.account_id,
+          genesisHash: membership.genesisHash(), deviceID: applicant.deviceID)
         let data = try store.read()
         recent = try data.map { try PropertyListDecoder().decode([SavedTask].self, from: $0) } ?? []
         history = store
@@ -294,34 +314,91 @@ final class PhoneTaskReplyViewController: UIViewController {
     newTask.menu = UIMenu(children: choices + [refresh])
   }
 
-  private func compose(for session: SessionInfo) {
+  @objc private func editRefusedTask() {
+    guard let draft = refusedDraft else { return }
+    compose(for: draft.session, prompt: draft.prompt)
+  }
+
+  private func compose(for session: SessionInfo, prompt: String = "") {
     guard let host = connectedHost, let work, work.canSubmitDelegatedTask, history != nil else { return }
     let id = generation
-    let form = UIAlertController(title: "Send a task", message: host.atem_device_id + " / " + session.sessionId +
-      "\nThe task expires in one hour.", preferredStyle: .alert)
-    form.addTextField { field in
-      field.placeholder = "Approved route"
-      field.autocorrectionType = .no
-      field.autocapitalizationType = .none
+    composition = UUID()
+    let attempt = composition
+    guard work.canDiscoverTaskRoutes else {
+      showComposer(for: session, host: host, route: nil, prompt: prompt)
+      return
     }
-    form.addTextField { field in field.placeholder = "Route revision"; field.keyboardType = .numberPad }
-    form.addTextField { $0.placeholder = "Prompt" }
+    status.text = "Checking routes for this session..."
+    work.discoverTaskRoutes(for: session) { [weak self] answer in
+      guard let self, valid(id), attempt == composition, connectedHost == host else { return }
+      switch answer {
+      case .failure(.refused(let code)):
+        status.text = "Atem could not list routes for this session (\(code))."
+      case .failure:
+        status.text = "Could not read routes. Reconnect and select the session again."
+      case .success(let routes):
+        guard let first = routes.first else {
+          status.text = "This host has no approved task route for this session."
+          return
+        }
+        status.text = host.atem_device_id
+        if routes.count == 1 {
+          showComposer(for: session, host: host, route: first, prompt: prompt)
+          return
+        }
+        let picker = UIAlertController(title: "Choose a route", message: session.cwdLabel, preferredStyle: .actionSheet)
+        for route in routes {
+          let title = route.label == route.id ? route.label : "\(route.label) (\(route.id))"
+          picker.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+            guard let self, valid(id), composition == attempt else { return }
+            showComposer(for: session, host: host, route: route, prompt: prompt)
+          })
+        }
+        picker.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        picker.popoverPresentationController?.sourceView = newTask
+        picker.popoverPresentationController?.sourceRect = newTask.bounds
+        present(picker, animated: true)
+      }
+    }
+  }
+
+  private func showComposer(for session: SessionInfo, host: RemoteWorkHost, route: RemoteHostRoute?, prompt: String) {
+    guard let work, connectedHost == host else { return }
+    let id = generation
+    let message = [session.provider + " / " + session.cwdLabel, route?.label].compactMap { $0 }.joined(separator: "\n")
+    let form = UIAlertController(title: "Send a task", message: message, preferredStyle: .alert)
+    if route == nil {
+      form.addTextField { field in
+        field.placeholder = "Approved route"
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+      }
+      form.addTextField { field in field.placeholder = "Route revision"; field.keyboardType = .numberPad }
+    }
+    form.addTextField { $0.placeholder = "Message"; $0.text = prompt }
     form.addAction(UIAlertAction(title: "Cancel", style: .cancel))
     form.addAction(UIAlertAction(title: "Send", style: .default) { [weak self, weak form] _ in
       guard let self, valid(id), connectedHost == host, let fields = form?.textFields else { return }
       guard let current = relay?.sessions.first(where: {
         $0.sessionId == session.sessionId && $0.processGen == session.processGen && $0.state == "running"
       }) else { status.text = "The session changed. Reconnect and select it again."; return }
-      guard let route = fields[0].text, !route.isEmpty, let revision = UInt64(fields[1].text ?? ""), revision > 0,
-            let prompt = fields[2].text, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      else { status.text = "Enter the approved route, its revision and a prompt."; return }
-      let task = work.enqueue(session: current, routeID: route, revision: revision, prompt: prompt) { target, task in
+      guard let routeID = route?.id ?? fields[0].text, !routeID.isEmpty,
+            let revision = route?.revision ?? UInt64(fields[1].text ?? ""), revision > 0,
+            let prompt = fields.last?.text, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { status.text = "Complete the task details before sending."; return }
+      let task = work.enqueue(session: current, routeID: routeID, revision: revision, prompt: prompt) { target, task in
         guard let history = self.history, target == host else { throw RemoteRecoveryError.notCommitted }
         let next = Array((self.recent + [SavedTask(host: host, session: current.sessionId, id: task)]).suffix(128))
         try history.write(PropertyListEncoder().encode(next))
         self.recent = next
+        self.submittedDrafts[task] = Draft(session: current, prompt: prompt)
+        if self.refusedDraft?.session.sessionId == current.sessionId {
+          self.refusedDraft = nil
+          self.editRefused.isHidden = true
+        }
       }
       if let task, valid(id) {
+        submittedDrafts = submittedDrafts.filter { pending, _ in self.recent.contains { $0.id == pending } }
         taskID.text = task
         result.text = nil
         updateRecent(host)
@@ -369,8 +446,10 @@ final class PhoneTaskReplyViewController: UIViewController {
   }
   private func render(_ id: UUID) {
     guard valid(id), let work else { return }
+    for progress in work.work { submittedDrafts.removeValue(forKey: progress.task_id) }
     updateReadButton()
     if work.needsReconnect {
+      submittedDrafts.removeAll()
       status.text = work.trackingStatus ?? work.status
     } else if let progress = work.work.first(where: { $0.task_id == taskID.text }) {
       status.text = "Task " + progress.state + " - " + progress.detail

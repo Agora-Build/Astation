@@ -164,6 +164,7 @@ class WorkspaceController extends ChangeNotifier {
         busy ||
         snapshot?.account == null ||
         snapshot?.enrollmentAvailable != true ||
+        snapshot?.deviceTasksAvailable != true ||
         snapshot?.access != DeviceAccess.enrolled) {
       return;
     }

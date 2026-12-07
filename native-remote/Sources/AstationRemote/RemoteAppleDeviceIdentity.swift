@@ -242,6 +242,47 @@ public final class RemoteAppleDeviceIdentity {
         return request
     }
 
+    /// The Station room challenge uses DER rather than the SDK's raw membership signature.
+    func stationRoomProof(challenge: String) throws -> String {
+        guard RemoteRecoveryKit.validHash(challenge) else { throw RemoteChannelError.invalidInput }
+        try checkStorage()
+        let input = Data("station-relay-auth-v1\n\(challenge)\n\(publicIdentity.deviceID)".utf8)
+        let raw = try crypto.signWithoutInteraction(input, material: material)
+        let der = try P256.Signing.ECDSASignature(rawRepresentation: raw).derRepresentation
+        try checkStorage()
+        return der.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func confirmGenesis(_ bootstrap: RemoteRecoveryBootstrap, dataAccount: String, now: () -> HostClock,
+        current: () -> Bool, confirm: () async -> Bool) async throws -> AppendRequest {
+        let manager = publicIdentity
+        let review = try bootstrap.signingRequest()
+        guard review.purpose == .genesis, review.keyId == manager.deviceID,
+              bootstrap.accountID == dataAccount, let body = review.bodyJson,
+              let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              fields["account_id"] as? String == dataAccount, fields["signer"] as? String == manager.deviceID,
+              let member = fields["member"] as? [String: Any], member["device_id"] as? String == manager.deviceID,
+              member["roles"] as? [String] == ["control", "manage", "view"],
+              member["auth_key"] as? [String: String] == ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(manager.authKey.raw)],
+              member["enc_key"] as? [String: String] == ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(manager.encryptionKey.raw)]
+        else { throw RemoteDeviceIdentityError.invalidIdentity }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            try checkStorage()
+        }
+        try check()
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        try check()
+        return try bootstrap.sign(now: now(), publicKey: { key in
+            guard key == manager.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
+            return manager.authKey
+        }, signature: { request in
+            guard request == review else { throw RemoteRecoveryError.requiresReview }
+            return try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+        })
+    }
+
     public func sharedSecret(peer: Data) throws -> Data {
         try checkStorage()
         guard peer.count == 32 else { throw RemoteChannelError.invalidInput }

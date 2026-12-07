@@ -1,9 +1,12 @@
 package build.agora.astation_mobile
 
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -14,7 +17,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
@@ -27,6 +34,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var account: MobileAccountAuth? = null
     private var loginResult: MethodChannel.Result? = null
     private var notice: String? = null
+    private var managerJob: Job? = null
+    private var managerDialog: AlertDialog? = null
+    private var credential: CancellableContinuation<Boolean>? = null
+    private var credentialApproved = false
+    private var managerAccess = "notEnrolled"
+    private var managerContext: Pair<MobileAccountAuth, String>? = null
+    private var foreground = false
+
+    private val managerSetupAvailable get() = developmentBuild && environment == "development"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -48,9 +64,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun snapshot(): Map<String, Any?> = mapOf(
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
-        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") }, "access" to "notEnrolled",
+        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
+        "access" to managerAccess,
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
-        "enrollmentAvailable" to false,
+        "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hosts" to emptyList<Any>(), "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
         "approvals" to emptyList<Any>(), "conversations" to emptyList<Any>(), "rules" to emptyList<Any>(),
         "notice" to (notice ?: "Verify this device before connecting to your agents.")
@@ -58,6 +75,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun publish(reset: Boolean = false) {
         if (reset) contextId = UUID.randomUUID().toString()
+        val active = account
+        val owner = active?.subject
+        if (active == null || owner == null || !managerSetupAvailable) {
+            managerContext = null
+            managerAccess = "notEnrolled"
+        } else if (managerContext != (active to owner) || reset) {
+            managerAccess = try {
+                MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { identity ->
+                    val saved = identity.homeCheckpoint(active.config.station)
+                    if (saved == null) "notEnrolled" else if (saved.getBoolean("kit_saved")) "enrolled" else "pending"
+                }
+            } catch (error: MobileDeviceIdentityFailure) {
+                if (error.reason == "missing_identity") "notEnrolled" else "unavailable"
+            } catch (_: Exception) { "unavailable" }
+            managerContext = if (managerAccess == "unavailable") null else active to owner
+        }
         revision++
         events?.success(snapshot())
     }
@@ -122,10 +155,87 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("browser_unavailable", "Install a browser to open this link.", null)
                 }
             }
-            "enrollDevice" -> result.error("enrollment_not_ready",
-                "Device setup is not available in this build yet. Your account is signed in, but this phone cannot access agents until trusted-device enrollment is implemented.", null)
+            "enrollDevice" -> startManagerSetup(result)
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
+    }
+
+    private fun startManagerSetup(result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        if (active == null || owner == null || !managerSetupAvailable || !foreground || managerJob != null) {
+            result.error("setup_unavailable", "Return to your signed-in account to set up this phone.", null)
+            return
+        }
+        fun current() = foreground && account === active && active.subject == owner && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                val create = dialog("Set up this phone as a manager?",
+                    "Account: $owner\n\nCreate or resume a separate device list on this phone. Existing lists keep their own hosts.", "Continue")
+                if (create && current()) {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        val kit = manager.prepare(::current, ::confirmOwner)
+                        if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                        if (dialog("Save your Recovery Kit", "Keep a private copy of the complete kit.\n\n$kit", "I saved the kit") && current()) {
+                            manager.markKitSaved()
+                        }
+                    }
+                }
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("setup_incomplete", "Manager setup is incomplete. Unlock this phone and continue setup to retry.", null)
+            } finally {
+                managerJob = null
+                managerContext = null
+                publish()
+            }
+        }
+    }
+
+    private suspend fun dialog(title: String, message: String, accept: String): Boolean = suspendCancellableCoroutine { waiter ->
+        val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
+            .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(false) }
+            .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.create()
+        managerDialog = dialog
+        dialog.setOnDismissListener { if (managerDialog === dialog) managerDialog = null }
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun confirmOwner(): Boolean {
+        val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(
+            "Confirm manager setup", "Authorize this phone's device list and Recovery Kit.") ?: return false
+        return suspendCancellableCoroutine { waiter ->
+            credentialApproved = false
+            credential = waiter
+            waiter.invokeOnCancellation { runOnUiThread { if (credential === waiter) credential = null } }
+            startActivityForResult(prompt, 4382)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        if (credentialApproved) {
+            credentialApproved = false
+            val waiter = credential
+            credential = null
+            if (waiter?.isActive == true) waiter.resume(!getSystemService(KeyguardManager::class.java).isDeviceLocked)
+        }
+    }
+
+    override fun onStop() {
+        foreground = false
+        if (credential == null) managerJob?.cancel()
+        super.onStop()
     }
 
     private fun accountOperation(result: MethodChannel.Result, reset: Boolean = false,
@@ -160,6 +270,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4382) {
+            if (resultCode == RESULT_OK) credentialApproved = true
+            else {
+                val waiter = credential
+                credential = null
+                if (waiter?.isActive == true) waiter.resume(false)
+            }
+            return
+        }
         if (requestCode != 4381) return
         val pending = loginResult ?: return
         loginResult = null

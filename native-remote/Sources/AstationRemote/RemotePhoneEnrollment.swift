@@ -1,6 +1,7 @@
 import AtemClient
 import CryptoKit
 import Foundation
+import Security
 
 /// The applicant retains its signed request across disconnects and commits the verified
 /// device and account keys together before reporting enrollment.
@@ -11,6 +12,14 @@ public final class RemotePhoneEnrollment {
     private enum Checkpoint: Codable {
         case pending(RemoteDeviceEnrollmentInvitation, RemoteDeviceEnrollmentRequest)
         case enrolled(Data)
+        case home(Home)
+    }
+
+    private struct Home: Codable {
+        let account: String
+        let bootstrap: Data
+        var membership: String?
+        var kitSaved: Bool
     }
 
     private let issuer: String
@@ -65,6 +74,7 @@ public final class RemotePhoneEnrollment {
     private static func setupState(_ checkpoint: Checkpoint?, now: HostClock) -> SetupState {
         switch checkpoint {
         case .enrolled: return .enrolled
+        case .home(let home): return home.kitSaved ? .enrolled : .pending
         case .pending(let invitation, _) where now.wallMs < invitation.expires: return .pending
         default: return .notEnrolled
         }
@@ -98,15 +108,133 @@ public final class RemotePhoneEnrollment {
     }
 
     public func hasEnrollmentCheckpoint() throws -> Bool {
-        if case .enrolled = try saved() { return true }
+        try setupState() == .enrolled
+    }
+
+    public func hasHomeSetup() throws -> Bool {
+        if case .home = try saved() { return true }
         return false
+    }
+
+    private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
+        try RemoteRecoveryBootstrap(checkpoint: home.bootstrap, accountID: home.account, now: now()) { bytes in
+            try self.save(.home(Home(account: home.account, bootstrap: bytes,
+                membership: home.membership, kitSaved: savingKit || home.kitSaved)))
+        }
+    }
+
+    /// Explicitly creates a separate signed device list, or resumes this phone's exact saved genesis.
+    public func prepareHomeManager(name: String, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws -> RemoteRecoveryKit {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        try check()
+        let previous = try saved()
+        switch previous {
+        case .enrolled: throw RemoteDeviceEnrollmentError.alreadyUsed
+        case .pending(let invitation, _) where now().wallMs < invitation.expires: throw RemoteDeviceEnrollmentError.alreadyUsed
+        default: break
+        }
+        let account = try await transport.registerManager(identity, label: name, check: check)
+        try check()
+        let operation: RemoteRecoveryBootstrap
+        if case .home(let home) = previous {
+            guard home.account == account else { throw RemoteDeviceEnrollmentError.wrongContext }
+            operation = try homeBootstrap(home)
+        } else {
+            let device = identity.publicIdentity
+            var secret = Data(count: 32)
+            let status = secret.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+            guard status == errSecSuccess else { throw RemoteDeviceIdentityError.invalidIdentity }
+            operation = try RemoteRecoveryBootstrap(accountID: account, managerID: device.deviceID, keyID: device.deviceID,
+                authKey: device.authKey, encryptionKey: device.encryptionKey, recoverySecret: secret, relayURL: station,
+                signedAt: now().wallMs) { bytes in
+                    try self.save(.home(Home(account: account, bootstrap: bytes, membership: nil, kitSaved: false)))
+                }
+        }
+        // Even a resumed append or export reveals the recovery secret, so require presence again.
+        if (try? operation.committedLog(now: now())) == nil {
+            let request: AppendRequest
+            if let outstanding = try operation.outstanding() {
+                guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+                try check()
+                request = outstanding
+            } else {
+                request = try await identity.confirmGenesis(operation, dataAccount: account, now: now,
+                    current: current, confirm: confirm)
+            }
+            let reply = try await transport.append(genesisHash: operation.genesisHash, request: request)
+            try check()
+            guard case .stored = reply else { throw RemoteRecoveryError.requiresReview }
+            try operation.relayStored(now: now())
+        } else {
+            guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+            try check()
+        }
+        guard case .home(let home) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await refreshHome(home, check: check)
+        let kit = try operation.kit(now: now())
+        guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
+        return kit
+    }
+
+    public func confirmHomeKitSaved(_ kit: RemoteRecoveryKit) throws {
+        guard !busy, case .home(let home) = try saved(), let membership = home.membership else {
+            throw RemoteRecoveryError.notCommitted
+        }
+        let operation = try homeBootstrap(home, savingKit: true)
+        let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+            storedJson: membership, now: now())
+        try requireHomeManager(in: log)
+        guard log.recoveryKey() == kit.recoveryKey else { throw RemoteRecoveryError.kitNotCurrent }
+        try operation.markKitSaved(kit, now: now())
+    }
+
+    private func requireHomeManager(in log: MembershipLog) throws {
+        let device = identity.publicIdentity
+        guard log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
+              member.kind == "native", member.status == .active, member.roles.contains("manage"),
+              member.authKey == device.authKey, member.encKey == device.encryptionKey else {
+            throw RemoteDeviceEnrollmentError.wrongContext
+        }
+    }
+
+    private func refreshHome(_ home: Home, check: () throws -> Void) async throws -> MembershipLog {
+        let operation = try homeBootstrap(home)
+        let log: MembershipLog
+        if let saved = home.membership {
+            log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+                storedJson: saved, now: now())
+        } else { log = try operation.committedLog(now: now()) }
+        var updated = home
+        try await RemoteMembershipCheckpoint.refresh(log, from: transport, now: now, check: check) { log in
+            let state = try log.storedJson()
+            if state != updated.membership {
+                updated.membership = state
+                try self.save(.home(updated))
+            }
+        }
+        try requireHomeManager(in: log)
+        return log
     }
 
     func currentMembership(current: () -> Bool) async throws -> MembershipLog {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
-        guard case .enrolled(let bytes) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        let checkpoint = try saved()
+        if case .home(let home) = checkpoint, home.kitSaved {
+            return try await refreshHome(home) {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }
+        }
+        guard case .enrolled(let bytes) = checkpoint else { throw RemoteRecoveryError.notCommitted }
         return try await RemoteEnrolledDevice.refresh(checkpoint: bytes, issuer: issuer, owner: owner,
             station: station, identity: identity.publicIdentity, transport: transport, now: now, check: {
                 try Task.checkCancellation()
@@ -125,8 +253,9 @@ public final class RemotePhoneEnrollment {
     public func connect(to host: RemoteWorkHost, current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
-        guard current(), let device = try enrolledDevice(), device.accountID == host.account_id,
-              try device.membership(now: now()).host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
+        let pinned = try localMembership()
+        guard current(), pinned.accountId() == host.account_id,
+              pinned.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
@@ -144,6 +273,21 @@ public final class RemotePhoneEnrollment {
             try await signer.sign(request, isCurrent: current)
         }
         return relay
+    }
+
+    public var deviceID: String { identity.publicIdentity.deviceID }
+
+    public func localMembership() throws -> MembershipLog {
+        if case .home(let home) = try saved(), home.kitSaved, let membership = home.membership {
+            let operation = try homeBootstrap(home)
+            guard operation.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
+            let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+                storedJson: membership, now: now())
+            try requireHomeManager(in: log)
+            return log
+        }
+        guard let device = try enrolledDevice() else { throw RemoteRecoveryError.notCommitted }
+        return try device.membership(now: now())
     }
 
     private func validate(_ invitation: RemoteDeviceEnrollmentInvitation, _ request: RemoteDeviceEnrollmentRequest) throws {

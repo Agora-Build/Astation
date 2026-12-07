@@ -84,7 +84,7 @@ Future<void> _showDeviceAccess(
                         : state.access == DeviceAccess.revoked
                         ? 'Access to this device has been revoked.'
                         : state.enrollmentAvailable
-                        ? 'Approve this device from a trusted Astation device and compare the safety code.'
+                        ? 'Open device setup to manage access for this phone.'
                         : deviceSetupUnavailable,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,

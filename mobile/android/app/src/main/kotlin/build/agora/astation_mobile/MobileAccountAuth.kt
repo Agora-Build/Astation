@@ -18,6 +18,7 @@ import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.signedObjectInfo
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -133,7 +134,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         return value
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
-        jsonBody: JSONObject? = null, method: String? = null): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
+        jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
@@ -164,7 +165,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
                         while (true) {
                             val count = stream.read(buffer)
                             if (count < 0) break
-                            if (output.size() + count > 65_536) throw MobileLoginFailure("invalid_response")
+                            if (output.size() + count > maximumBytes) throw MobileLoginFailure("invalid_response")
                             output.write(buffer, 0, count)
                         }
                         output.toByteArray()
@@ -233,6 +234,32 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         catch (e: Exception) { if (epoch == generation) session = null; throw e }
     }
     suspend fun refresh() { accessToken() }
+
+    suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean): String {
+        val epoch = generation
+        fun active() = generation == epoch && subject == owner && current()
+        if (!active()) throw MobileLoginFailure("changed")
+        return MobileManagerStation.register(config.station, identity, label, ::active) {
+            accessToken().also { if (!active()) throw MobileLoginFailure("changed") }
+        }
+    }
+
+    suspend fun managerEntries(owner: String, genesis: String, after: ULong, entry: String? = null): JSONObject {
+        val epoch = generation
+        require(MobileDeviceEnrollment.hash(genesis))
+        require(entry == null || (after == 0uL && signedObjectInfo(entry).entryHash == genesis))
+        if (subject != owner) throw MobileLoginFailure("changed")
+        val token = accessToken()
+        checked(epoch)
+        if (subject != owner) throw MobileLoginFailure("changed")
+        val path = config.station + "/api/remote/v1/logs/$genesis/entries"
+        val (status, reply) = if (entry == null) http("$path?after=$after", token = token, maximumBytes = 262_144)
+        else http(path, token = token, method = "POST", jsonBody = JSONObject().put("entry", JSONObject(entry))
+            .put("expected", JSONObject().put("seq", 0).put("hash", "0".repeat(64))))
+        checked(epoch)
+        if (status !in 200..299) throw MobileEnrollmentTransportFailure(if (status == 409) "conflict" else "unavailable")
+        return reply
+    }
 
     fun enrollmentTransport(): MobileDeviceEnrollmentHTTP = MobileDeviceEnrollmentHTTP(config.station) { method, path, body ->
         val epoch = generation

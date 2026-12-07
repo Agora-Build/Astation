@@ -18,6 +18,16 @@ public struct RemoteLaunchProfile: Codable, Equatable, Identifiable, Sendable {
     public let provider: String
 }
 
+public struct RemoteHostRoute: Decodable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let revision: UInt64
+    public let label: String
+}
+
+public enum RemoteHostRouteError: Error, Equatable {
+    case unavailable, disconnected, timedOut, refused(String)
+}
+
 public struct RemoteLaunchStatus: Codable, Equatable, Sendable {
     public enum State: String, Codable, Sendable { case starting, started, failed, outcome_unknown }
     public let request_id: String
@@ -135,11 +145,17 @@ public final class RemoteHostWork {
     public private(set) var alertStatus: String?
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
+    public var onTaskRefused: ((String, String) -> Void)?
 
+    private struct RouteQuery {
+        let request: String
+        let complete: (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void
+    }
     private struct Pending {
         let op: String
         let identity: String?
         let sent: UInt64
+        let route: RouteQuery?
     }
     private var host: RemoteWorkHost?
     private var attachment: String?
@@ -199,6 +215,7 @@ public final class RemoteHostWork {
         self.host = host; self.attachment = attachment; self.features = features
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
+        let retiredRoutes = pending.values.compactMap(\.route)
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
         trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
@@ -207,6 +224,7 @@ public final class RemoteHostWork {
         else if available { status = "Choose a launch profile approved on this host." }
         else if host != nil { status = "Remote launch is unavailable. Enable hosting and approve a profile on Atem." }
         else { status = "Reconnect to check saved launches. Unconfirmed launches are never replayed." }
+        for route in retiredRoutes { route.complete(.failure(.disconnected)) }
         onChange?()
         if available { refreshProfiles() }
         if host != nil { refresh() }
@@ -220,6 +238,17 @@ public final class RemoteHostWork {
         canTrackTasks && hasControl && features.contains("host.delegated")
     }
     public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
+    public var canDiscoverTaskRoutes: Bool { canSubmitDelegatedTask && features.contains("host.routes") }
+
+    public func discoverTaskRoutes(for session: SessionInfo,
+        completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
+        guard canDiscoverTaskRoutes, session.state == "running",
+              request("host_routes", fields: ["session_id": session.sessionId, "process_gen": session.processGen],
+                      onRoutes: completion) else {
+            completion(.failure(.unavailable))
+            return
+        }
+    }
     public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
     private var currentResolutionAuthority: UUID? {
         guard canReviewOutcomes, features.contains("host.delegated"), let host else { return nil }
@@ -342,6 +371,7 @@ public final class RemoteHostWork {
         }
         if !expired.isEmpty {
             needsReconnect = true
+            for exchange in expired.values { exchange.route?.complete(.failure(.timedOut)) }
             status = "Response delayed. Reconnect to check the original request. No launch is replayed."
             if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
                 trackingStatus = "Receipt response delayed. Reconnect to check again."
@@ -369,6 +399,11 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: re)
             if exchange.op == "host_profiles" { loadingProfiles = false }
             let code = data["code"] as? String ?? "unknown_error"
+            if let route = exchange.route {
+                route.complete(.failure(.refused(code)))
+                return true
+            }
+            if exchange.op == "work_enqueue", let task = exchange.identity { onTaskRefused?(task, code) }
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
                 onChange?(); return true
@@ -398,6 +433,16 @@ public final class RemoteHostWork {
               (try? Self.decode(RemoteWorkHost.self, hostJSON)) == host else { return false }
         do {
             switch result["kind"] as? String {
+            case "routes" where exchange.op == "host_routes":
+                guard let route = exchange.route,
+                      let rows = result["routes"],
+                      hostWorkResultAnswers(requestJson: route.request,
+                          resultJson: String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self))
+                else { return false }
+                let choices = try Self.decode([RemoteHostRoute].self, rows)
+                pending.removeValue(forKey: re)
+                route.complete(.success(choices))
+                return true
             case "reply" where exchange.op == "reply_query":
                 guard let taskID = exchange.identity, let value = result["reply"] else { return false }
                 if value is NSNull {
@@ -542,6 +587,7 @@ public final class RemoteHostWork {
     }
 
     private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:],
+        onRoutes: ((Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void)? = nil,
         beforeSend: () -> Bool = { true }) -> Bool {
         guard let host, attachment != nil, !needsReconnect, pending.count < 32 else { return false }
         let id = makeID()
@@ -550,9 +596,10 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        if ["reply_query", "work_enqueue"].contains(op), !hostWorkRequestValid(messageJson: json) { return false }
+        if ["reply_query", "work_enqueue", "host_routes"].contains(op), !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
-        pending[id] = Pending(op: op, identity: identity, sent: clock())
+        pending[id] = Pending(op: op, identity: identity, sent: clock(),
+            route: onRoutes.map { RouteQuery(request: json, complete: $0) })
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
     }

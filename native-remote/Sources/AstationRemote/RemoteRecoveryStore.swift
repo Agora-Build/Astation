@@ -103,8 +103,11 @@ public final class RemoteRecoveryStore {
     }
 
     public convenience init(taskHistoryFor device: RemoteEnrolledDevice) throws {
-        try self.init(notificationAccountID: device.accountID, genesisHash: device.genesisHash,
-            deviceID: device.deviceID, purpose: "phone-task-history")
+        try self.init(taskHistoryAccount: device.accountID, genesisHash: device.genesisHash, deviceID: device.deviceID)
+    }
+
+    public convenience init(taskHistoryAccount account: String, genesisHash: String, deviceID: String) throws {
+        try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-task-history")
     }
 
     private convenience init(notificationAccountID pushAccountID: String, genesisHash: String, deviceID: String, purpose: String) throws {

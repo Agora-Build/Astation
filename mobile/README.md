@@ -30,23 +30,19 @@ PKCE S256, state/nonce and exact registered callbacks, serialize refresh rotatio
 persist a pending marker before consuming a refresh token, and fence late replies
 after sign-out/environment changes. Access tokens remain in native memory.
 
-**Real dev sign-in, code exchange, refresh rotation and authenticated Station
-HTTP admission pass on both platforms as of 2026-11-08. Protected device
-enrollment, live agent dispatch and APNs/FCM are not complete.** The native bridge
-still refuses host actions; successful account login is not device membership.
-The separate preview backend must never be substituted for production state.
+**Dev builds** expose first-manager setup on Android and on iOS when launched
+with `--astation-dev-phone-enrollment`. Sign in, open **Set up access**, and
+choose to create a device list on the phone. Station verifies the phone's room
+key and returns its data account. The owner then confirms creating the signed
+list with the phone's protected key and saves the Recovery Kit. Creating a new
+list gives it its own hosts. To join an existing list on iOS, scan a manager's
+invitation instead.
 
-The native snapshot explicitly reports `enrollmentAvailable: false` until a real
-trusted-device enrollment flow is implemented. Chats and Account show **View
-setup status**, which explains the limitation without calling the placeholder
-native operation or asking the user to sign in again. Enrollment failures appear
-inside the setup sheet, including when it opens above an Account sheet.
-
-The follow-up [protected identity and manager-review core](../designs/protocol/mobile-device-enrollment.md)
-is on `feat/mobile-device-enrollment`. Native device keys and exact signed-log
-approval helpers are implemented and tested. The phone/manager ceremony,
-sealed account-key handoff and independent R9 coordinator are not yet wired to
-the app. These primitives do not change the setup-capability flag.
+An enrolled iPhone can connect to a verified host and send a task or read a
+saved reply. Hosts advertising `host.routes` supply the available choices for
+the selected session and process. Android currently offers manager setup in
+this build. Host pairing, escrow, manager operations, workspace launch and
+chat are under development. The separate preview uses sample agents.
 
 ## Toolchain and dependencies
 
@@ -55,7 +51,7 @@ the app. These primitives do not change the setup-capability flag.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`2b0c384e7213e5d4637cdba1f0a78ccbc53a2083`** on both platforms.
+- Atem SDK **`23faea080378c14daedd6580f490f06958ebf581`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license
