@@ -265,6 +265,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "connectHost" -> connectAgents(call, result)
+            "sendPrompt", "lookupReceipt" -> accountScope.launch {
+                val workspace = agentWorkspace
+                try {
+                    check(call.argument<String>("context") == contextId && foreground && workspace != null)
+                    val target = requireNotNull(call.argument<Map<*, *>>("target"))
+                    val answer = if (call.method == "sendPrompt") {
+                        val expected = call.argument<Any>("expectedController")
+                        require(expected == null || expected is Map<*, *>)
+                        workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
+                    } else {
+                        workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    }
+                    check(agentWorkspace === workspace && call.argument<String>("context") == contextId && foreground)
+                    result.success(answer)
+                } catch (_: Exception) {
+                    val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
+                        else "Could not confirm the prompt. Check the agent's activity."
+                    result.error("request_unavailable", message, null)
+                }
+            }
             "watchConversation", "loadEarlier", "leaveConversation" -> {
                 try {
                     require(call.argument<String>("context") == contextId && foreground)
@@ -281,7 +301,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun disconnectAgents() {
         agentWorkspace = null
         agentConfirming = false
-        agentJob?.cancel(); agentJob = null
+        agentJob?.cancel()
     }
 
     private fun connectAgents(call: MethodCall, result: MethodChannel.Result) {
@@ -298,6 +318,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (agentWorkspace?.let { it.host == host && it.trust == trust && (it.online || it.connecting) } == true) {
             result.success(null); return
         }
+        val previous = agentJob
         disconnectAgents()
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
@@ -308,20 +329,24 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         agentJob = accountScope.launch {
             var failure = "The host disconnected. Select the host to reconnect."
             try {
+                previous?.join()
                 agentConfirming = true
                 val approved = try { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") }
                     finally { if (agentWorkspace === workspace) agentConfirming = false }
                 if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
                 val approvedAt = android.os.SystemClock.elapsedRealtime()
-                val (device, log) = identityLock.withLock {
+                val (device, log, journal) = identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        identity.deviceId to MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
+                        val membership = MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
+                        try {
+                            Triple(identity.deviceId, membership, identity.promptJournal(active.config.station, membership, host, trust))
+                        } catch (failure: Exception) { membership.close(); throw failure }
                     }
                 }
-                log.use {
+                log.use { journal.use {
                     check(current())
                     active.memberRelay(owner, log.genesisHash(), host).use { relay ->
-                        workspace.serve(relay, log, device) { request ->
+                        workspace.serve(relay, log, device, journal) { request ->
                             identityLock.withLock {
                                 check(current())
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -334,7 +359,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             }
                         }
                     }
-                }
+                } }
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 failure = "The host did not answer in time. Select the host to reconnect."
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

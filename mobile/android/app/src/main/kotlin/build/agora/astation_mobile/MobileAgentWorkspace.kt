@@ -32,12 +32,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var ready = false
     private var finished = false
     private var chat: MobileAgentChat? = null
+    private var prompts: MobileAgentPrompts? = null
     val online get() = current() && ready && !finished && now() < authorizedUntil
     val connecting get() = !finished && !ready
     val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
     private fun now() = SystemClock.elapsedRealtime()
 
-    suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, sign: suspend (SignRequest) -> ByteArray) {
+    suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
+        sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -60,6 +62,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     "view" in info.permissions && info.authorizationMsLeft in 1uL..9_007_199_254_740_991uL)
                 authorizedUntil = now() + info.authorizationMsLeft.toLong()
                 welcome = info
+                prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 requestList()
                 changed()
                 coroutineScope {
@@ -67,6 +70,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                         while (true) {
                             delay(250)
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
+                            prompts?.tick(sessions.keys)
                             if (chat?.tick() == true) changed()
                         }
                     }
@@ -78,7 +82,14 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                         if (apply(events, client)) changed()
                     }
                 }
-            } finally { core = null; socket = null; client.disconnect() }
+            } finally {
+                ready = false
+                prompts?.disconnect()
+                prompts = null
+                core = null
+                socket = null
+                client.disconnect()
+            }
         }
     }
 
@@ -87,6 +98,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     }
 
     private fun requestList() {
+        prompts?.select(null, null)
         ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."
         val request = requireNotNull(core).list(now().toULong())
         listRequest = request.id; listDeadline = now() + 15_000
@@ -100,12 +112,19 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         if (registry?.outcome == "buffered" && listRequest == null) { requestList(); update = true }
         if (registry?.outcome == "applied" && (ready || events.any { it is ClientEvent.Session && it.op == "sessions" })) {
             sessions = client.sessions().filter { it.state == "running" }.associateBy { it.sessionId }
-            if (chat?.let { sessions[it.session]?.processGen != it.process } == true) chat = null
+            if (chat?.let { sessions[it.session]?.processGen != it.process } == true) {
+                prompts?.select(null, null)
+                chat = null
+            }
             listRequest = null; notice = null; ready = true; update = true
         }
         for (event in events) when (event) {
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
-            is ClientEvent.Error -> check(listRequest == null || event.re != listRequest)
+            is ClientEvent.Error -> {
+                check(listRequest == null || event.re != listRequest)
+                if (prompts?.receive("error", event.re, event.json) == true) update = true
+            }
+            is ClientEvent.Session -> if (prompts?.receive(event.op, event.re, event.json) == true) update = true
             is ClientEvent.Family -> if (event.family == "agentChat" && chat?.receive(event.json) == true) update = true
             else -> Unit
         }
@@ -138,6 +157,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now)
             chat = active
             active.open()
+            prompts?.select(item.sessionId, item.processGen)
         }
         changed()
     }
@@ -146,20 +166,34 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         val active = chat ?: return
         val row = sessions[active.session] ?: return
         if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) {
+            prompts?.select(null, null)
             chat = null; active.close(); changed()
         }
+    }
+    suspend fun send(input: Map<*, *>, text: String, expected: Map<*, *>?): Map<String, Any?> {
+        val row = checkTarget(input)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen && "chat-v1" in row.capabilities)
+        return requireNotNull(prompts).submit(row.sessionId, row.processGen, text, expected)
+    }
+
+    suspend fun lookup(input: Map<*, *>, id: String): Map<String, Any?> {
+        val row = checkTarget(input)
+        require(MobileHostPairing.uuid(id))
+        return requireNotNull(prompts).lookup(row.sessionId, row.processGen, id)
     }
     fun agents(): List<Map<String, Any>> = if (!online) emptyList() else sessions.values.map { row ->
         val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
         mapOf("target" to target(row), "name" to row.cwdLabel.ifEmpty { row.sessionId }, "provider" to row.provider,
             "activity" to row.activity, "lifecycle" to "running", "updatedAt" to MobileAgentChat.date(since),
-            "preview" to "", "connected" to true, "canControl" to false,
+            "preview" to "", "connected" to true, "canControl" to
+                ("chat-v1" in row.capabilities && prompts?.canSend(row.sessionId, row.processGen) == true),
             "chatAvailable" to ("chat-v1" in row.capabilities && welcome?.features?.contains("chat.history_end") == true))
     }
     fun conversations(): List<Map<String, Any?>> {
         val active = chat ?: return emptyList()
         val row = sessions[active.session] ?: return emptyList()
         if (!online || row.processGen != active.process) return emptyList()
-        return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true))
+        return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true) +
+            ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()))
     }
 }

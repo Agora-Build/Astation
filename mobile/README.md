@@ -48,7 +48,7 @@ phone. Reopening the app reconnects the home manager to its Station.
 On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
 and choose a running agent to read its chat. You can load older messages
 when the host retains more history. Reading leaves the current controller
-in place. On iPhone with control access, type a prompt and tap **Send**. If another
+in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. Reconnect from
 Agents after backgrounding the phone. The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
@@ -56,7 +56,7 @@ status** to see recent receipts from this phone.
 
 An enrolled iPhone can also connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for
-the selected session and process. Android chat submission, workspace launch and the
+the selected session and process. Workspace launch and the
 remaining manager actions are under development. The separate preview uses sample agents.
 
 ## Toolchain and dependencies

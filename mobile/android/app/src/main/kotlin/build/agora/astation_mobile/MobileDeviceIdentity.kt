@@ -263,6 +263,14 @@ internal class MobileDeviceIdentity private constructor(
         MobileHostStorage(host, log, state, { homeCheckpoint(station, it) }, { enc, ct, info -> open(enc, ct, info, byteArrayOf()) },
             { statement -> checkStorage(); sign(statement) }, authPublicKey)
 
+    fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long): MobilePromptJournal {
+        checkStorage()
+        require(log.host(host)?.hostTrustGen == trust.toULong())
+        val fields = listOf("astation-phone-prompts-v1", scope, deviceId, station, log.accountId(), log.genesisHash(), host, trust.toString())
+        return MobilePromptJournal.open(File(context.noBackupFilesDir, "agent-receipts"),
+            hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
+    }
+
     // The identity file lock serializes processes. Bind the separate manager
     // checkpoint to this account, device key and selected Station.
     @Synchronized
