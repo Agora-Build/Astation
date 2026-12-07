@@ -218,8 +218,8 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    private fun sign(input: ByteArray): ByteArray {
-        return MobileP256Signature.fromDER(signDER(input))
+    private fun sign(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
+        return MobileP256Signature.fromDER(signDER(input, beforeSign))
     }
 
     @Synchronized
@@ -275,18 +275,18 @@ internal class MobileDeviceIdentity private constructor(
 
     @Synchronized
     fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
-        expected: String): AppKeyProvider {
+        expected: String, beforeSign: () -> Unit): AppKeyProvider {
         checkStorage()
         val member = requireNotNull(log.member(deviceId))
         require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
             member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
-        return reviewedSigner(expected, review.purpose)
+        return reviewedSigner(expected, review.purpose, beforeSign)
     }
 
-    private fun reviewedSigner(body: String, purpose: SigningPurpose): AppKeyProvider {
+    private fun reviewedSigner(body: String, purpose: SigningPurpose, beforeSign: () -> Unit = {}): AppKeyProvider {
         val envelope = JSONObject().put("body", JSONObject(body)).put("sig", b64(ByteArray(64)))
         val info = signedObjectInfo(envelope.toString())
-        val signature = sign(info.signingInput)
+        val signature = sign(info.signingInput, beforeSign)
         val publicKey = PublicKeyData(KeyAlg.P256, authPublicKey)
         return object : AppKeyProvider {
             override fun publicKey(keyId: String): PublicKeyData {
@@ -319,9 +319,14 @@ internal class MobileDeviceIdentity private constructor(
         sign(bytes)
     }
 
-    private fun signDER(input: ByteArray): ByteArray {
+    private fun signDER(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
         val privateKey = keyStore.getKey(authAlias, null) as? PrivateKey ?: throw MobileDeviceIdentityFailure("missing_key")
-        return Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(input); sign() }
+        return Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(input)
+            beforeSign()
+            sign()
+        }
     }
 
     fun storage(station: String, host: String, log: MembershipLog, state: JSONObject) =

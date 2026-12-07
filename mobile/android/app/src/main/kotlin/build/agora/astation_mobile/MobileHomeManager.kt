@@ -337,15 +337,20 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         if (request == null) {
             if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
             val confirmed = now()
+            val operation = currentCoroutineContext()
             request = withList(current) { state, log ->
-                val time = now()
-                require(time.bootId == confirmed.bootId && time.monoMs >= confirmed.monoMs &&
-                    time.monoMs - confirmed.monoMs < 30_000uL && !state.has("recovery_decision"))
+                require(!state.has("recovery_decision"))
                 val exact = requireNotNull(body)
                 MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
                 EntryPublisher().use { publisher ->
                     publisher.prepare(log, exact)
-                    val signer = identity.memberDecisionSigner(review, allow, stamp, log, exact)
+                    val signer = identity.memberDecisionSigner(review, allow, stamp, log, exact) {
+                        operation.ensureActive()
+                        if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+                        val time = now()
+                        if (time.bootId != confirmed.bootId || time.monoMs < confirmed.monoMs ||
+                            time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
+                    }
                     publisher.sign(signer, identity.deviceId, null).also {
                         identity.homeCheckpoint(station, state.put("recovery_decision", it.entryJson))
                     }
