@@ -38,6 +38,8 @@ enum DeviceAccess {
 
 enum AgentActivity { ready, working, waiting, unknown }
 
+enum AccountEncryptionMode { off, enabling, on, disabling }
+
 enum AgentLifecycle { running, stopped }
 
 enum ApprovalState { pending, answered, expired, autoAllowed }
@@ -389,6 +391,7 @@ class WorkspaceSnapshot {
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
+    this.encryptionMode,
     this.hosts = const [],
     this.agents = const [],
     this.approvals = const [],
@@ -410,6 +413,7 @@ class WorkspaceSnapshot {
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
+  final AccountEncryptionMode? encryptionMode;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<ApprovalRequest> approvals;
@@ -432,6 +436,9 @@ class WorkspaceSnapshot {
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
+      encryptionMode: json['encryptionMode'] == null
+          ? null
+          : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
       revision: _integer(json, 'revision'),
       environment: _enum(json, 'environment', ServerEnvironment.values),
       account: json['account'] == null

@@ -35,7 +35,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
   private var homeGeneration = UUID()
-  private var unlockPrompt: LAContext?
+  private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
@@ -75,6 +75,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
     var canPair = false
+    var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
     var live: PhoneAgentWorkspace?
     var status = notice
@@ -88,6 +89,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if state == .enrolled {
           let device = try applicant ?? login.phoneEnrollment()
           canPair = try device.canPairHost()
+          encryptionMode = try? device.homeEncryptionMode()
           if let agents, agents.owner == owner {
             if agents.matches(try device.localMembership()) {
               live = agents
@@ -121,6 +123,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [],
      "conversations": live?.conversations ?? [], "rules": [],
      "notice": status as Any? ?? NSNull()]
@@ -147,8 +150,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     homeGeneration = UUID()
     homeTask?.cancel()
     homeTask = nil
-    unlockPrompt?.invalidate()
-    unlockPrompt = nil
+    managerPrompt?.invalidate()
+    managerPrompt = nil
   }
 
   @objc private func resumeHome() {
@@ -181,16 +184,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         while current() && !Task.isCancelled {
           let start = ProcessInfo.processInfo.systemUptime
           do {
-            try await applicant.serveHome(label: UIDevice.current.model, current: current, confirm: { [weak self] request in
+            try await applicant.serveHome(label: UIDevice.current.model, current: current, encryptionChanged: { [weak self] in
+              if current() { self?.publish() }
+            }, confirm: { [weak self] request in
               guard let self, current(), !Task.isCancelled else { return false }
-              let context = LAContext()
-              self.unlockPrompt = context
-              defer { if self.unlockPrompt === context { self.unlockPrompt = nil } }
-              return await withTaskCancellationHandler {
-                let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-                  localizedReason: "Allow " + request.host + " to unlock its Atem credentials?")) == true
-                return allowed && current() && !Task.isCancelled
-              } onCancel: { context.invalidate() }
+              return await self.confirmManagerAction("Allow " + request.host + " to unlock its Atem credentials?", current: current)
             })
           } catch {
             guard current(), !Task.isCancelled else { return }
@@ -203,6 +201,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
     } catch { notice = error.localizedDescription }
+  }
+
+  private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
+    guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return false }
+    let context = LAContext()
+    managerPrompt = context
+    defer { if managerPrompt === context { managerPrompt = nil } }
+    return await withTaskCancellationHandler {
+      let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+      return allowed && current() && !Task.isCancelled
+    } onCancel: { context.invalidate() }
   }
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
@@ -272,6 +281,30 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "enrollDevice": presentEnrollment(reply, destination: .setup)
     case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
+    case "changeHomeEncryption":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let text = args["from"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: text),
+            mode == .off || mode == .on, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to review encryption.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { currentLogin in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
+            && currentLogin === login && login.subject == owner && self.enrollment == nil
+            && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let applicant = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let reason = mode == .off ? "Turn on encryption for account \(owner)'s stored Atem data?"
+          : "Turn off encryption and decrypt account \(owner)'s stored Atem data?"
+        try await applicant.changeHomeEncryption(from: mode, current: current) {
+          await self.confirmManagerAction(reason, current: current)
+        }
+        return nil
+      }
     case "pairHost":
       guard args["context"] as? String == contextID else {
         reply(FlutterError(code: "context_changed", message: "Refresh the account before pairing.", details: nil))

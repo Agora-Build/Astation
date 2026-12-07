@@ -192,6 +192,28 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> changeHomeEncryption(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final mode = reviewed.encryptionMode;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        state.context != reviewed.context ||
+        account == null ||
+        state.account?.id != account ||
+        mode == null ||
+        state.encryptionMode != mode ||
+        (mode != AccountEncryptionMode.off &&
+            mode != AccountEncryptionMode.on)) {
+      return;
+    }
+    await _perform(
+      () => gateway.changeHomeEncryption(state.context, account, mode),
+    );
+  }
+
   Future<void> selectHost(HostSummary machine) async {
     final id = machine.id;
     final state = snapshot;

@@ -69,6 +69,11 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+  Future<void> changeHomeEncryption(
+    String context,
+    String account,
+    AccountEncryptionMode from,
+  );
   Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
@@ -156,6 +161,16 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
+  @override
+  Future<void> changeHomeEncryption(
+    String context,
+    String account,
+    AccountEncryptionMode from,
+  ) => _invoke<void>('changeHomeEncryption', {
+    'context': context,
+    'account': account,
+    'from': from.name,
+  });
   @override
   Future<void> connectHost(String context, String host, int trustGeneration) =>
       _invoke<void>('connectHost', {

@@ -23,24 +23,32 @@ final class RemotePhoneHomeLink {
     private let managerID: String
     private let current: () -> Bool
     private let send: (Data, Peer) async throws -> Void
+    private let station: (String) async throws -> Void
+    private let encryptionChanged: () -> Void
     private let confirm: (RemotePhoneUnlockRequest) async -> Bool
     private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
     private var links: [String: Link] = [:]
+    private var replicaRetry: Task<Void, Never>?
     private var approval: (id: UUID, host: String, task: Task<Void, Never>)?
 
     init(authority: RemotePhoneHostAuthority, managerID: String, current: @escaping () -> Bool,
-        send: @escaping (Data, Peer) async throws -> Void, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
+        send: @escaping (Data, Peer) async throws -> Void, station: @escaping (String) async throws -> Void,
+        encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
         changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void) {
         self.authority = authority
         self.managerID = managerID
         self.current = current
         self.send = send
+        self.station = station
+        self.encryptionChanged = encryptionChanged
         self.confirm = confirm
         self.changed = changed
     }
 
     func close() {
         links.removeAll()
+        replicaRetry?.cancel()
+        replicaRetry = nil
         approval?.task.cancel()
         approval = nil
     }
@@ -96,6 +104,65 @@ final class RemotePhoneHomeLink {
         let response = try JSONSerialization.data(withJSONObject: ["type": "statusUpdate", "data": [
             "status": "authenticated", "data": ["method": "session_proof", "session_id": id, "protocol": "2"]]])
         try await send(response, route)
+        try await sendEncryptionState(route, link: link.id)
+    }
+
+    private struct Frame<Body: Encodable>: Encodable {
+        let type: String
+        let data: Body
+    }
+
+    private static func frame<T: Encodable>(_ type: String, _ data: T) throws -> Data {
+        try JSONEncoder().encode(Frame(type: type, data: data))
+    }
+
+    private func sendEncryptionState(_ peer: Peer, link: UUID) async throws {
+        let valid = { self.current() && self.links[peer.device]?.id == link && self.links[peer.device]?.session == peer.session }
+        guard valid(), let signed = try await authority.hostState(host: peer.device, current: valid), valid() else { return }
+        try await send(Self.frame("encryptionMode", ["account_state": signed]), peer)
+    }
+
+    func synchronizeEncryption() async throws {
+        guard current() else { return }
+        retryReplicaUntilConfirmed()
+        try await station(#"{"type":"relayEncryptionGet"}"#)
+        for (host, link) in links {
+            guard let session = link.session else { continue }
+            try await sendEncryptionState(Peer(device: host, session: session, connection: link.connection), link: link.id)
+        }
+    }
+
+    // Station may lose a reply or defer a final transition while a store still has records to migrate.
+    private func retryReplicaUntilConfirmed() {
+        guard replicaRetry == nil else { return }
+        replicaRetry = Task { [weak self] in
+            var seconds = 2
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                guard let self, current(), !Task.isCancelled else { return }
+                try? await station(#"{"type":"relayEncryptionGet"}"#)
+                seconds = min(seconds * 2, 30)
+            }
+        }
+    }
+
+    func receiveStation(_ frame: RawFields) async throws {
+        guard current(), frame.values["atem_id"] == nil, frame.values["connection_id"] == nil,
+              frame.values["payload"] == nil, authority.hasEncryptionOperation else { return }
+        if frame.string("type") == "relayEncryptionChanged" {
+            retryReplicaUntilConfirmed()
+            try await station(#"{"type":"relayEncryptionGet"}"#)
+        } else if frame.string("type") == "relayEncryptionState", authority.isReplicaState(frame) {
+            let update = try await authority.stationUpdate(frame, current: current)
+            guard current() else { return }
+            if let update {
+                retryReplicaUntilConfirmed()
+                try await station(update)
+            } else {
+                replicaRetry?.cancel()
+                replicaRetry = nil
+            }
+        }
     }
 
     private func challenge(host: String) async throws {
@@ -123,6 +190,23 @@ final class RemotePhoneHomeLink {
         let frame = try RawFields.read(payload)
         guard let type = frame.string("type"), let data = frame.values["data"] else { return }
         switch type {
+        case "keyRequest":
+            guard let fields = try? RawFields.read(data), let text = fields.string("public_key"),
+                  let key = Data(base64Encoded: text), key.count == 32, key.base64EncodedString() == text,
+                  let grant = try? await authority.keyGrant(host: peer.device, publicKey: key, current: current),
+                  current() else { return }
+            try await send(Self.frame("keyGrant", ["grant": grant]), peer)
+        case "encryptionMigrationComplete":
+            guard let fields = try? RawFields.read(data), let mode = fields.string("mode"), let kid = fields.string("kid"),
+                  let bytes = fields.values["completion"], let signed = try? JSONDecoder().decode(AtemSignedWire.self, from: bytes)
+            else { return }
+            guard current() else { return }
+            do { try authority.acceptEncryption(signed, host: peer.device, mode: mode, kid: kid) }
+            catch is AtemMigrationError { return }
+            catch is AtemStorageKeyError { return }
+            if try await authority.finishAcceptedEncryption(current: self.current) { encryptionChanged() }
+            guard self.current() else { return }
+            try await synchronizeEncryption()
         case "unlockRequest":
             guard approval == nil else {
                 try await deny("Another unlock request is being reviewed.", peer)

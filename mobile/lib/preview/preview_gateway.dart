@@ -249,6 +249,15 @@ class PreviewGateway implements AstationGateway {
   Future<void> pairHost(String context) async =>
       throw const GatewayFailure('preview', 'Pairing requires the native app.');
   @override
+  Future<void> changeHomeEncryption(
+    String context,
+    String account,
+    AccountEncryptionMode from,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Encryption changes require the home manager.',
+  );
+  @override
   Future<void> openDeviceTasks() async => throw const GatewayFailure(
     'native_unavailable',
     'Open tasks on the enrolled phone.',

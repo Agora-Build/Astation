@@ -1114,6 +1114,31 @@ class AccountHome extends StatelessWidget {
             ],
           ]),
         ),
+        if (state.encryptionMode case final mode?)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('Account data encryption'),
+            subtitle: Text(switch (mode) {
+              AccountEncryptionMode.off => 'Off',
+              AccountEncryptionMode.on => 'On',
+              AccountEncryptionMode.enabling =>
+                'Turning on · Waiting for a verified Atem',
+              AccountEncryptionMode.disabling =>
+                'Turning off · Waiting for a verified Atem',
+            }),
+            trailing:
+                mode == AccountEncryptionMode.off ||
+                    mode == AccountEncryptionMode.on
+                ? const Icon(Icons.chevron_right)
+                : null,
+            onTap:
+                controller.busy ||
+                    mode == AccountEncryptionMode.enabling ||
+                    mode == AccountEncryptionMode.disabling
+                ? null
+                : () => controller.changeHomeEncryption(state),
+          ),
         const SectionLabel('Preferences'),
         _setting(
           'Notifications',

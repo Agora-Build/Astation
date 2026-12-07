@@ -35,6 +35,8 @@ public final class RemotePhoneEnrollment {
     private var busy = false
     private weak var activeHostPairing: RemotePhonePairing?
     private var hostAuthority: RemotePhoneHostAuthority?
+    private var homeEncryptionChanged: (() async -> Void)?
+    private var homeConnectionID: UUID?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
         guard PortalIntegrationRecord.validOrigin(issuer), PortalIntegrationRecord.validOrigin(station),
@@ -123,15 +125,29 @@ public final class RemotePhoneEnrollment {
     public func canPairHost() throws -> Bool {
         guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()
-        return try canSignOffState(for: log)
+        if let backup = home.offBackup { return backup.matches(log) }
+        return log.kBackup() == nil
     }
 
-    private func canSignOffState(for log: MembershipLog) throws -> Bool {
+    private func pairingAccountKey(for log: MembershipLog) throws -> AccountKey? {
         guard case .home(let home) = try saved(), home.kitSaved, home.account == log.accountId(),
-              try homeBootstrap(home).genesisHash == log.genesisHash() else { return false }
-        if let backup = home.offBackup { return backup.matches(log) }
-        // Existing phone-created lists could pair before recovery backup was introduced.
-        return log.kBackup() == nil
+              try homeBootstrap(home).genesisHash == log.genesisHash() else { throw RemoteDeviceEnrollmentError.wrongContext }
+        if let backup = home.offBackup, backup.matches(log) { return backup.accountKey }
+        if home.offBackup == nil, log.kBackup() == nil { return nil }
+        throw RemotePhonePairingError.encryptionStateRequired
+    }
+
+    public func homeEncryptionMode() throws -> RemoteAccountEncryptionMode? {
+        guard try hasHomeSetup() else { return nil }
+        let log = try localMembership()
+        return try authority(for: log).encryptionMode(in: log)
+    }
+
+    public func changeHomeEncryption(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws {
+        let log = try localMembership()
+        try await authority(for: log).setEncryption(from: mode, current: current, confirm: confirm)
+        await homeEncryptionChanged?()
     }
 
     private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
@@ -296,7 +312,10 @@ public final class RemotePhoneEnrollment {
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
         let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
             append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
-            canSignOffState: { [weak self] log in try self?.canSignOffState(for: log) == true }, refresh: { [weak self] current in
+            accountKey: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.pairingAccountKey(for: log)
+            }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
             })
@@ -313,7 +332,7 @@ public final class RemotePhoneEnrollment {
         guard current() else { throw AccountLoginError.changed }
         let pinned = try localMembership()
         try requireHomeManager(in: pinned)
-        guard try canSignOffState(for: pinned) else { throw RemotePhonePairingError.encryptionStateRequired }
+        _ = try pairingAccountKey(for: pinned)
         activeHostPairing?.cancel()
         let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
             station: station, astationID: identity.publicIdentity.deviceID)
@@ -341,12 +360,13 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
-    public func serveHome(label: String, current: @escaping () -> Bool,
+    public func serveHome(label: String, current: @escaping () -> Bool, encryptionChanged: @escaping () -> Void = {},
         confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
         guard try hasHomeSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
         let authority = try authority(for: membership)
+        if try await authority.finishAcceptedEncryption(current: current) { encryptionChanged() }
         let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label, knownHost: authority.hasPin(host:)) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
@@ -357,17 +377,30 @@ public final class RemotePhoneEnrollment {
             guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
             let wrapped = try RemoteRelayEnvelope.wrap(bytes, host: peer.device, connection: peer.connection)
             try await socket.send(.string(String(decoding: wrapped, as: UTF8.self)))
-        }, confirm: confirm, changed: { _, _ in })
-        defer { link.close() }
+        }, station: { text in
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            try await socket.send(.string(text))
+        }, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
+        let connectionID = UUID()
+        homeConnectionID = connectionID
+        homeEncryptionChanged = {
+            do { try await link.synchronizeEncryption() }
+            catch { socket.cancel(with: .goingAway, reason: nil) }
+        }
+        defer {
+            if homeConnectionID == connectionID { homeEncryptionChanged = nil; homeConnectionID = nil }
+            link.close()
+        }
         func receive(_ text: String) async throws {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
             let frame = try RawFields.read(Data(text.utf8))
             if let host = frame.string("atem_id"), let connection = frame.string("connection_id") {
                 try await link.receive(frame, host: host, connection: connection)
-            }
+            } else { try await link.receiveStation(frame) }
         }
         try await withTaskCancellationHandler {
+            if authority.hasEncryptionOperation { try await link.synchronizeEncryption() }
             for frame in waiting { try await receive(frame) }
             while !Task.isCancelled {
                 guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }

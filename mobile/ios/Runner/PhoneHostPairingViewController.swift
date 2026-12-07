@@ -146,6 +146,8 @@ final class PhoneHostPairingViewController: UIViewController {
           }, compare: { [weak self] safety in
             guard let self, valid(id) else { return }
             message.text = "Compare this code with the one displayed by " + safety.host + ". Confirm on both devices if they match."
+            message.text?.append(safety.includesAccountKey ? " Approving shares the account data key with this host."
+              : " This pairing uses the account’s encryption-off setting.")
             code.text = safety.code
             code.accessibilityValue = safety.code
             code.isHidden = false

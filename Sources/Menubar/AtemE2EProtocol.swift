@@ -3,16 +3,7 @@ import AstationRemote
 
 typealias AtemSignedWire = AstationRemote.AtemSignedWire
 
-struct AtemGrantWire: Codable, Equatable {
-    let signed: AtemSignedWire
-    let encappedKey: Data
-    let ciphertext: Data
-
-    enum CodingKeys: String, CodingKey {
-        case signed, ciphertext
-        case encappedKey = "encapped_key"
-    }
-}
+typealias AtemGrantWire = AstationRemote.AtemGrantWire
 
 struct AtemVerifyCommit: Codable, Equatable {
     let deviceId: String
@@ -180,21 +171,5 @@ extension AtemStatements {
     ) throws -> Data {
         try RemotePairingStatements.deviceVerified(account: account, device: deviceId, deviceKey: reveal.devicePub,
             signingKey: reveal.deviceSignPub, unlockKey: reveal.unlockAuthPub, transcript: transcript, epoch: epoch)
-    }
-
-    static func grantInfo(account: String, deviceId: String, devicePub: Data, kid: String) throws -> Data {
-        try AtemE2ECrypto.encode([
-            Data("atem-grant-info-v1".utf8), Data(account.utf8), Data("K".utf8),
-            Data(deviceId.utf8), devicePub, Data(kid.utf8), Data(),
-        ])
-    }
-
-    static func grant(
-        account: String, deviceId: String, devicePub: Data, kid: String, sealedHash: Data
-    ) throws -> Data {
-        try AtemE2ECrypto.encode([
-            Data("atem-grant-v1".utf8), Data(account.utf8), number(1), Data("K".utf8),
-            Data(deviceId.utf8), devicePub, Data(kid.utf8), Data(), sealedHash,
-        ])
     }
 }

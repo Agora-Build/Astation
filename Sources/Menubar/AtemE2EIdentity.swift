@@ -804,14 +804,10 @@ final class AtemE2EIdentity {
 
     private func grant(account: String, deviceId: String, publicKey: Data, key: AccountDataKey, record: inout Stored) throws -> AtemGrantWire {
         guard Self.validState("on", key.kid) else { throw AtemIdentityError.invalidState }
-        let sealed = try AtemE2ECrypto.sealKey(key.key, to: publicKey, info: AtemStatements.grantInfo(
-            account: account, deviceId: deviceId, devicePub: publicKey, kid: key.kid
-        ))
-        let signed = try sign(AtemStatements.grant(
-            account: account, deviceId: deviceId, devicePub: publicKey, kid: key.kid, sealedHash: AtemE2ECrypto.sealedKeyDigest(sealed)
-        ), record: record)
+        let grant = try AtemGrantWire.seal(account: account, device: deviceId, recipient: publicKey,
+            kid: key.kid, key: key.key) { try sign($0, record: record) }
         _ = try record.advance()
-        return AtemGrantWire(signed: signed, encappedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext)
+        return grant
     }
 
     private static func validState(_ mode: String, _ kid: String?) -> Bool {

@@ -322,8 +322,30 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
+    func accountState(account: String, mode: RemoteAccountEncryptionMode, kid: String?, epoch: UInt64) throws -> AtemSignedWire {
+        try checkStorage()
+        guard (mode == .off && kid == nil) || (mode != .off && kid.map(AtemStatementReader.validKid) == true) else {
+            throw RemotePhonePairingError.encryptionStateRequired
+        }
+        let bytes = try RemotePairingStatements.accountState(account: account, mode: mode.rawValue, kid: kid, epoch: epoch)
+        return try signedStatement(bytes)
+    }
+
+    private func signedStatement(_ bytes: Data) throws -> AtemSignedWire {
+        let signature = try RemoteP256Signature.normalize(crypto.sign(bytes, material: material))
+        return AtemSignedWire(statement: bytes, signature: signature)
+    }
+
+    func accountGrant(account: String, host: String, publicKey: Data, kid: String, key: Data) throws -> AtemGrantWire {
+        try checkStorage()
+        guard key.count == 32, SHA256.hash(data: key).prefix(4).map({ String(format: "%02x", $0) }).joined() == kid else {
+            throw RemotePhonePairingError.encryptionStateRequired
+        }
+        return try AtemGrantWire.seal(account: account, device: host, recipient: publicKey, kid: kid, key: key, sign: signedStatement)
+    }
+
     func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
-        entries: [String], epoch: UInt64) throws -> Data {
+        entries: [String], epoch: UInt64, state: AtemSignedWire, grants: [AtemGrantWire]) throws -> Data {
         try checkStorage()
         try reveal.verifyHostKey(commit: commit, keys: keys)
         guard epoch < UInt64.max, keys.signingPublicKey == publicIdentity.authKey.raw,
@@ -331,16 +353,13 @@ public final class RemoteAppleDeviceIdentity {
         let certificate = try RemotePairingStatements.deviceVerified(account: keys.accountID, device: commit.context.hostID,
             deviceKey: reveal.devicePublicKey, signingKey: reveal.deviceSigningPublicKey, unlockKey: reveal.unlockAuthPublicKey,
             transcript: reveal.transcript(keys: keys), epoch: epoch)
-        let initialState = try RemotePairingStatements.accountState(account: keys.accountID, mode: "off", kid: nil, epoch: epoch + 1)
-        func signed(_ bytes: Data) throws -> [String: String] {
-            let signature = try RemoteP256Signature.normalize(crypto.sign(bytes, material: material))
-            return ["statement": bytes.base64EncodedString(), "signature": signature.base64EncodedString()]
-        }
         // Embed the SDK-verified entries verbatim. Foundation object keys can normalize Unicode.
-        let cert = try RemoteEnrollmentCoding.json(signed(certificate))
-        let state = try RemoteEnrollmentCoding.json(signed(initialState))
+        let encoder = JSONEncoder()
+        let cert = try String(decoding: encoder.encode(signedStatement(certificate)), as: UTF8.self)
+        let signedState = try String(decoding: encoder.encode(state), as: UTF8.self)
+        let keyGrants = try String(decoding: encoder.encode(grants), as: UTF8.self)
         let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert +
-            #","account_state":"# + state + #","grants":[],"membership":{"entries":["# +
+            #","account_state":"# + signedState + #","grants":"# + keyGrants + #","membership":{"entries":["# +
             entries.joined(separator: ",") + "]}}}").utf8)
         try checkStorage()
         return result
