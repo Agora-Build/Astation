@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'chat.dart';
@@ -1297,7 +1296,7 @@ class AccountHome extends StatelessWidget {
               StationServersTile(controller: controller, reviewed: state),
           ]),
         ),
-        if (kDebugMode) ...[
+        if (state.canChangeEnvironment) ...[
           const SectionLabel('Development'),
           const Text(
             'Changing servers signs out and closes this device’s connections.',

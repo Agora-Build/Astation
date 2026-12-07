@@ -30,8 +30,11 @@ PKCE S256, state/nonce and exact registered callbacks, serialize refresh rotatio
 persist a pending marker before consuming a refresh token, and fence late replies
 after sign-out/environment changes. Access tokens remain in native memory.
 
-**Dev builds** expose first-manager setup on Android and on iOS when launched
-with `--astation-dev-phone-enrollment`. Sign in, open **Set up access**, and
+**Dev builds** expose first-manager setup on Android and iOS. On a physical
+iPhone, build with `flutter build ios --profile`, install the provisioned
+`build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
+The Profile build compiles Dart ahead of time for a standalone launch.
+Select the development environment, sign in, open **Set up access**, and
 choose to create a device list on the phone. Station verifies the phone's room
 key and returns its data account. Confirm the signed device list, then approve
 the encrypted backup of its account data key. The phone reads the backup from
@@ -159,11 +162,12 @@ flutter build ios --simulator --debug --no-codesign
 cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
-On this workspace Flutter is at `../.build/flutter-sdk/bin/flutter`. Use JDK 21
+On Truck, Flutter is at `/Users/brent/Dev/flutter/bin/flutter`. Use JDK 21
 for the Android build. The debug APK is
 `build/app/outputs/flutter-apk/app-debug.apk`; the simulator app is
-`build/ios/iphonesimulator/Runner.app`. Neither is a distribution build.
-Release signing, mobile provisioning and physical hardware acceptance remain.
+`build/ios/iphonesimulator/Runner.app`. The iPhone Profile build uses Apple
+Development signing and a provisioning profile covering the test device.
+Public distribution and physical home-manager acceptance are pending.
 
 Builds and tests verified locally on 2026-11-03:
 

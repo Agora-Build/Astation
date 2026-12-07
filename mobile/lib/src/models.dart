@@ -505,6 +505,7 @@ class WorkspaceSnapshot {
     required this.context,
     required this.revision,
     required this.environment,
+    this.canChangeEnvironment = false,
     this.account,
     this.access = DeviceAccess.notEnrolled,
     this.deviceName = 'This device',
@@ -532,6 +533,7 @@ class WorkspaceSnapshot {
   final String context;
   final int revision;
   final ServerEnvironment environment;
+  final bool canChangeEnvironment;
   final AccountSummary? account;
   final DeviceAccess access;
   final String deviceName;
@@ -580,6 +582,7 @@ class WorkspaceSnapshot {
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
       revision: _integer(json, 'revision'),
       environment: _enum(json, 'environment', ServerEnvironment.values),
+      canChangeEnvironment: json['canChangeEnvironment'] == true,
       account: json['account'] == null
           ? null
           : AccountSummary.fromJson(_object(json['account'])),

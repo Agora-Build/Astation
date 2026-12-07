@@ -92,6 +92,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun snapshot(): Map<String, Any?> = mapOf(
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
+        "canChangeEnvironment" to developmentBuild,
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,

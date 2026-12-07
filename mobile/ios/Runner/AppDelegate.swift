@@ -48,11 +48,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private var enrollmentAvailable: Bool {
     developmentBuild && environment == "development" && accountLogin?.subject != nil
-      && ProcessInfo.processInfo.arguments.contains("--astation-dev-phone-enrollment")
   }
 
   init(messenger: FlutterBinaryMessenger) {
-    #if DEBUG
+    #if DEBUG || ASTATION_DEV_PHONE_MANAGER
     developmentBuild = true
     environment = UserDefaults.standard.string(forKey: "mobile.environment") ?? "development"
     #else
@@ -143,6 +142,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     return ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "environment": environment,
+     "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),

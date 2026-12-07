@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 
 import 'adaptive.dart';
 import 'controller.dart';
@@ -196,7 +195,7 @@ class _WelcomeCopy extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (kDebugMode && controller.snapshot != null) ...[
+                if (controller.snapshot?.canChangeEnvironment == true) ...[
                   const SizedBox(height: 20),
                   Wrap(
                     spacing: 8,

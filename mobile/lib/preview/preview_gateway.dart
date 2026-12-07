@@ -46,6 +46,7 @@ class PreviewGateway implements AstationGateway {
     context: 'preview-$generation',
     revision: revision,
     environment: environment,
+    canChangeEnvironment: true,
     account: signedIn
         ? const AccountSummary(id: 'preview-account', name: 'Brent Guo')
         : null,
