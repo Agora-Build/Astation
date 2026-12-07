@@ -721,6 +721,15 @@ class DeviceRecoveryRequest {
   }
 }
 
+enum IntegrationChange {
+  approve('Review access'),
+  renew('Renew access'),
+  restrictSessions('Restrict sessions');
+
+  const IntegrationChange(this.label);
+  final String label;
+}
+
 @immutable
 class PhoneIntegration {
   const PhoneIntegration(
@@ -730,6 +739,10 @@ class PhoneIntegration {
     this.scopes,
     this.expiresAt, {
     this.canReview = false,
+    this.canRenew = false,
+    this.canRestrictSessions = false,
+    this.changeHead,
+    this.pendingChange = IntegrationChange.approve,
     this.pendingApproval,
     this.approvedAccess,
     this.removal,
@@ -741,6 +754,9 @@ class PhoneIntegration {
   final List<String> scopes;
   final DateTime expiresAt;
   final bool canReview;
+  final bool canRenew, canRestrictSessions;
+  final String? changeHead;
+  final IntegrationChange pendingChange;
   final String? pendingApproval;
   final ApprovedIntegrationAccess? approvedAccess;
   final IntegrationRemoval? removal;
@@ -754,6 +770,12 @@ class PhoneIntegration {
         List<String>.unmodifiable(json['scopes'] as List),
         DateTime.parse(_string(json, 'expiresAt')),
         canReview: json['canReview'] == true,
+        canRenew: json['canRenew'] == true,
+        canRestrictSessions: json['canRestrictSessions'] == true,
+        changeHead: json['changeHead'] as String?,
+        pendingChange: IntegrationChange.values.byName(
+          json['pendingChange'] as String? ?? 'approve',
+        ),
         pendingApproval: json['pendingApproval'] as String?,
         approvedAccess: json['approvedAccess'] == null
             ? null
@@ -795,7 +817,16 @@ class IntegrationRemoval {
 
 class IntegrationAccessReview {
   IntegrationAccessReview.fromJson(Map<String, Object?> json)
-    : integration = _string(json, 'integration'),
+    : change = IntegrationChange.values.byName(
+        json['change'] as String? ?? 'approve',
+      ),
+      previousExpiry = json['previousExpiryMs'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              _integer(json, 'previousExpiryMs'),
+              isUtc: true,
+            ),
+      integration = _string(json, 'integration'),
       name = _string(json, 'name'),
       head = _string(json, 'head'),
       service = _string(json, 'service'),
@@ -811,6 +842,8 @@ class IntegrationAccessReview {
       approvalId = json['approvalId'] as String?;
 
   final String? approvalId;
+  final IntegrationChange change;
+  final DateTime? previousExpiry;
 
   final String integration, name, head, service, fingerprint;
   final List<String> hosts, sessions, projects, operations;

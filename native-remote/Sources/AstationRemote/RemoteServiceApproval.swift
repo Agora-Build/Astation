@@ -7,9 +7,17 @@ public enum RemoteServiceKeyFingerprint {
     }
 }
 
+public enum RemoteIntegrationChange: String {
+    case approve, renew, restrictSessions
+}
+
 /// Application consent context; only the existing R9 body is signed.
 /// Persist it beside the publisher in the caller's protected checkpoint.
 public struct RemoteServiceApproval: Codable, Equatable, Sendable {
+    public var change: RemoteIntegrationChange {
+        if restrictedSessions != nil { return .restrictSessions }
+        return previousExpiry == nil ? .approve : .renew
+    }
     public let operationID: String
     public let integrationID: String
     public let issuer: String

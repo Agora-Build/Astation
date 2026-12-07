@@ -153,7 +153,10 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
       bool headChanged() =>
           result?.any((record) {
-            final head = record.removal?.head ?? record.approvedAccess?.head;
+            final head =
+                record.changeHead ??
+                record.removal?.head ??
+                record.approvedAccess?.head;
             return head != null &&
                 head != widget.controller.snapshot?.deviceListHead;
           }) ??
@@ -287,9 +290,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                                 'Access removed from this device list',
                               ),
                             ),
-                          if (record.pendingApproval != null ||
-                              (record.canReview &&
-                                  record.expiresAt.isAfter(DateTime.now())))
+                          for (final change in changesFor(record))
                             TextButton(
                               onPressed: () async {
                                 final state = widget.controller.snapshot;
@@ -302,6 +303,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                                       controller: widget.controller,
                                       reviewed: state!,
                                       record: record,
+                                      change: change,
                                     ),
                                   ),
                                 );
@@ -309,8 +311,10 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                               },
                               child: Text(
                                 record.pendingApproval == null
-                                    ? 'Review access'
-                                    : 'Continue saved approval',
+                                    ? change.label
+                                    : change == IntegrationChange.approve
+                                    ? 'Continue saved approval'
+                                    : 'Finish signed change',
                               ),
                             ),
                         ],
@@ -323,6 +327,25 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     },
   );
+
+  Iterable<IntegrationChange> changesFor(PhoneIntegration record) sync* {
+    if (record.pendingApproval != null) {
+      yield record.pendingChange;
+      return;
+    }
+    final now = DateTime.now();
+    if (!record.expiresAt.isAfter(now)) return;
+    if (record.canReview) yield IntegrationChange.approve;
+    if (record.changeHead != widget.controller.snapshot?.deviceListHead) return;
+    if (record.canRenew) yield IntegrationChange.renew;
+    final access = record.approvedAccess;
+    if (access == null ||
+        access.head != widget.controller.snapshot?.deviceListHead ||
+        !access.expires.isAfter(now)) {
+      return;
+    }
+    if (record.canRestrictSessions) yield IntegrationChange.restrictSessions;
+  }
 }
 
 class _ApprovedAccessDetails extends StatelessWidget {
@@ -366,10 +389,12 @@ class _IntegrationAccessPage extends StatefulWidget {
     required this.controller,
     required this.reviewed,
     required this.record,
+    required this.change,
   });
   final WorkspaceController controller;
   final WorkspaceSnapshot reviewed;
   final PhoneIntegration record;
+  final IntegrationChange change;
 
   @override
   State<_IntegrationAccessPage> createState() => _IntegrationAccessPageState();
@@ -402,6 +427,9 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.change == IntegrationChange.restrictSessions) {
+      sessions.text = widget.record.approvedAccess?.sessions.join('\n') ?? '';
+    }
     widget.controller.addListener(onContextChange);
   }
 
@@ -452,8 +480,12 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
       if (latest?.context == widget.reviewed.context &&
           latest?.account?.id == widget.reviewed.account?.id) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Portal confirmed the integration approval.'),
+          SnackBar(
+            content: Text(
+              widget.change == IntegrationChange.approve
+                  ? 'Portal confirmed the integration approval.'
+                  : 'The signed access change was recorded.',
+            ),
           ),
         );
       }
@@ -486,7 +518,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
         ..sort();
 
   Future<void> prepare() async {
-    if (busy || retired || !current || hosts.isEmpty) return;
+    if (busy || retired || !current || !canPrepare) return;
     FocusScope.of(context).unfocus();
     final picked = hosts.toList()..sort();
     final selectedSessions = restriction(sessions.text),
@@ -507,6 +539,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
       final candidate = await widget.controller.gateway.reviewIntegrationAccess(
         widget.reviewed,
         widget.record.id,
+        change: widget.change,
         hosts: picked,
         sessions: selectedSessions,
         projects: selectedProjects,
@@ -514,6 +547,7 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
       );
       if (!mounted || retired || !current) return;
       if (candidate.integration != widget.record.id ||
+          candidate.change != widget.change ||
           candidate.head != widget.reviewed.deviceListHead ||
           !candidate.expires.isAfter(DateTime.now())) {
         throw const GatewayFailure(
@@ -535,16 +569,36 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     }
   }
 
+  bool get canPrepare {
+    switch (widget.change) {
+      case IntegrationChange.approve:
+        return hosts.isNotEmpty;
+      case IntegrationChange.renew:
+        return true;
+      case IntegrationChange.restrictSessions:
+        final selected = restriction(sessions.text);
+        final previous = widget.record.approvedAccess!.sessions;
+        return selected.isNotEmpty &&
+            (previous.isEmpty ||
+                (selected.length < previous.length &&
+                    selected.every(previous.contains)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final result = review;
     final available = widget.reviewed.hosts.where(
       (host) => host.trustGeneration != null,
     );
-    final local = result?.expires.toLocal();
     final dates = MaterialLocalizations.of(context);
+    String dateTime(DateTime date) {
+      final local = date.toLocal();
+      return '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+    }
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Review access')),
+      appBar: AppBar(title: Text(widget.change.label)),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
@@ -569,72 +623,90 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                 if (error != null) Text(error!),
                 FilledButton(
                   onPressed: busy ? null : () => approve(saved, resume: true),
-                  child: const Text('Finish approval'),
+                  child: Text(
+                    widget.change == IntegrationChange.approve
+                        ? 'Finish approval'
+                        : 'Finish change',
+                  ),
                 ),
               ] else if (result == null) ...[
-                Text(
-                  'Allowed Atem hosts',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (available.isEmpty)
-                  const Text('Pair an Atem host to review access.'),
-                for (final host in available)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(host.displayName),
-                    value: hosts.contains(host.id),
-                    onChanged: busy
-                        ? null
-                        : (on) => setState(() {
-                            if (on == true) {
-                              hosts.add(host.id);
-                            } else {
-                              hosts.remove(host.id);
-                            }
-                          }),
+                if (widget.record.approvedAccess case final grant?
+                    when widget.change == IntegrationChange.renew)
+                  _ApprovedAccessDetails(grant),
+                if (widget.change == IntegrationChange.approve) ...[
+                  Text(
+                    'Allowed Atem hosts',
+                    style: Theme.of(context).textTheme.titleMedium,
                   ),
-                TextField(
-                  controller: sessions,
-                  enabled: !busy,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Allowed session IDs',
-                    helperText:
-                        'Leave empty for all sessions on the selected hosts.',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: projects,
-                  enabled: !busy,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Allowed project hashes',
-                    helperText:
-                        'Leave empty for all projects on the selected hosts.',
-                  ),
-                ),
-                if (widget.record.scopes.contains('agent.prompt'))
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Allow annotated mark tasks'),
-                    subtitle: const Text(
-                      'Send annotated screenshots to agents on the selected hosts.',
+                  if (available.isEmpty)
+                    const Text('Pair an Atem host to review access.'),
+                  for (final host in available)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(host.displayName),
+                      value: hosts.contains(host.id),
+                      onChanged: busy
+                          ? null
+                          : (on) => setState(() {
+                              if (on == true) {
+                                hosts.add(host.id);
+                              } else {
+                                hosts.remove(host.id);
+                              }
+                            }),
                     ),
-                    value: marks,
-                    onChanged: busy
-                        ? null
-                        : (on) => setState(() => marks = on == true),
+                ],
+                if (widget.change != IntegrationChange.renew)
+                  TextField(
+                    controller: sessions,
+                    onChanged: (_) => setState(() {}),
+                    enabled: !busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText:
+                          widget.change == IntegrationChange.restrictSessions
+                          ? 'Session IDs to keep'
+                          : 'Allowed session IDs',
+                      helperText:
+                          widget.change == IntegrationChange.restrictSessions
+                          ? 'Keep at least one session.'
+                          : 'Leave empty for all sessions on the selected hosts.',
+                    ),
                   ),
+                if (widget.change == IntegrationChange.approve) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: projects,
+                    enabled: !busy,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Allowed project hashes',
+                      helperText:
+                          'Leave empty for all projects on the selected hosts.',
+                    ),
+                  ),
+                  if (widget.record.scopes.contains('agent.prompt'))
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Allow annotated mark tasks'),
+                      subtitle: const Text(
+                        'Send annotated screenshots to agents on the selected hosts.',
+                      ),
+                      value: marks,
+                      onChanged: busy
+                          ? null
+                          : (on) => setState(() => marks = on == true),
+                    ),
+                ],
                 const SizedBox(height: 16),
                 if (error != null) Text(error!),
                 if (busy)
                   const LinearProgressIndicator()
                 else
                   FilledButton(
-                    onPressed: hosts.isEmpty ? null : prepare,
+                    onPressed: canPrepare ? prepare : null,
                     child: const Text('Review proposed access'),
                   ),
               ] else ...[
@@ -656,10 +728,10 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
                         ? 'All on selected hosts'
                         : result.projects.join('\n'),
                   ),
-                  (
-                    'Expires',
-                    '${dates.formatFullDate(local!)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}',
-                  ),
+                  if (result.previousExpiry case final previous?
+                      when result.change == IntegrationChange.renew)
+                    ('Previous expiration', dateTime(previous)),
+                  ('Expires', dateTime(result.expires)),
                   ('Service', result.service),
                   ('Key fingerprint (SHA-256)', result.fingerprint),
                 ])

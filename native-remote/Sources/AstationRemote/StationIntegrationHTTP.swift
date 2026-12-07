@@ -149,6 +149,18 @@ extension PortalIntegrationRecord {
         let proposed = min(UInt64(expiry.timeIntervalSince1970) * 1_000, signedAt + 90 * 86_400_000)
         return proposed > current && proposed > signedAt
     }
+
+    @MainActor
+    public func canRestrictSessions(in log: MembershipLog, at signedAt: UInt64) throws -> Bool {
+        let service = "svc-" + id
+        guard renewableService, log.frozen() == nil, let member = log.member(deviceId: service),
+              member.kind == "service", member.status == .active,
+              try RemoteServiceKeyFingerprint.compute(member.authKey) == r9Svc,
+              let grant = log.serviceGrant(deviceId: service), grant.expiresAt > signedAt,
+              let expiry, Date(timeIntervalSince1970: Double(grant.expiresAt) / 1_000) <= expiry
+        else { return false }
+        return grant.scope.sessions.map { $0.count > 1 } ?? true
+    }
 }
 
 public struct RemoteServiceReview: Equatable, Sendable {

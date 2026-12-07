@@ -181,6 +181,7 @@ abstract class AstationGateway {
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,
     String integration, {
+    required IntegrationChange change,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,
@@ -374,6 +375,7 @@ class NativeGateway implements AstationGateway {
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,
     String integration, {
+    required IntegrationChange change,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,
@@ -385,6 +387,7 @@ class NativeGateway implements AstationGateway {
       'genesis': state.deviceListGenesis!,
       'head': state.deviceListHead!,
       'integration': integration,
+      'change': change.name,
       'hosts': hosts,
       'sessions': sessions,
       'projects': projects,

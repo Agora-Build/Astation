@@ -230,8 +230,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val pending = pendingIntegration(state, log, records)
             mapOf("records" to records.map { row ->
                 row.toMutableMap().apply {
-                    if (pending != null && pending.choice.integration == row["id"]) put("pendingApproval", pending.id)
+                    val changes = serviceChangesFor(row, log, now().wallMs)
+                    put("changeHead", head.hash)
+                    put("canRenew", MobileIntegrationChange.renew in changes)
+                    if (pending != null && pending.choice.integration == row["id"]) {
+                        put("pendingApproval", pending.id)
+                        put("pendingChange", pending.choice.change.name)
+                    }
                     grants[row["id"]]?.let { grant ->
+                        put("canRestrictSessions", MobileIntegrationChange.restrictSessions in changes)
                         put("approvedAccess", mapOf("hosts" to grant.scope.hosts, "operations" to grant.scope.ops,
                             "sessions" to grant.scope.sessions.orEmpty(), "projects" to grant.scope.projects.orEmpty(),
                             "expiresAtMs" to grant.expiresAt.toLong(), "head" to head.hash))
@@ -254,10 +261,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 if (!included) return null
             }
             val record = records.singleOrNull { it["id"] == approval.choice.integration }
-            val live = log.member(approval.service)
             if (record == null || record["state"] in listOf("revoked", "expired") || record["stationRemoved"] == true ||
-                live?.status != MemberStatusKind.ACTIVE || live.memberJson != canonicalJson(approval.member.toString()) ||
-                (live.expiresAt ?: 0uL) <= now().wallMs) {
+                !approval.isCommitted(log, identity.deviceId, now().wallMs.toLong())) {
                 state.remove("integration_approval")
                 identity.homeCheckpoint(station, state)
                 return null
@@ -281,13 +286,26 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Pair<MobileIntegrationApproval, Map<String, Any>> {
         require(auth.hasIntegrationAccess)
-        val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration && it["canReview"] == true }
+        val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration }
         require(MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) > System.currentTimeMillis())
         val (stamp, draft) = withList(current) { state, log ->
             if (MobileIntegrationApproval.saved(state) != null) throw MobileDeviceIdentityFailure("integration_pending")
             val stamp = now().wallMs
-            val request = choice.request(log, identity.deviceId, stamp)
-            stamp to auth.provisionIntegration(owner, choice, request, current)
+            if (choice.change == MobileIntegrationChange.approve) require(record["canReview"] == true)
+            else {
+                require(choice.change in serviceChangesFor(record, log, stamp))
+                if (choice.change == MobileIntegrationChange.restrictSessions)
+                    require(choice.integration in approvedServiceGrants(listOf(record), log, now()))
+            }
+            val draft = if (choice.change == MobileIntegrationChange.restrictSessions) {
+                require(log.genesisHash() == choice.genesis && log.head().hash == choice.head)
+                val scope = requireNotNull(log.serviceGrant(choice.service)).scope.copy(sessions = choice.sessions.sorted())
+                val action = log.serviceNarrowingAction(choice.service, scope, null, stamp)
+                JSONObject().put("bodyJSON", log.draftEntry(identity.deviceId, stamp, action))
+                    .put("issuer", auth.config.issuer).put("ownerAccount", owner).put("stationOrigin", station)
+                    .put("genesisHash", choice.genesis).put("integrationId", choice.integration).put("fingerprint", record.getValue("r9Svc"))
+            } else auth.provisionIntegration(owner, choice, choice.request(log, identity.deviceId, stamp), current)
+            stamp to draft
         }
         require(record in auth.ownedIntegrations(owner, current))
         return withList(current) { _, log ->
@@ -328,7 +346,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             approval.checkPolicy(currentRecord())
             decideMembership(approval, true, current, confirmConnections, validateService = { approval.checkPolicy(currentRecord()) },
                 reviewParticipants = reviewParticipants) {
-                confirm("Allow " + approval.name + " on " + station + " to use the reviewed hosts and permissions?")
+                val action = when (approval.choice.change) {
+                    MobileIntegrationChange.approve -> "Approve the reviewed hosts and permissions"
+                    MobileIntegrationChange.renew -> "Renew the reviewed grant until " + java.util.Date(approval.expiresAt.toLong())
+                    MobileIntegrationChange.restrictSessions -> "Restrict access to these sessions: " + approval.choice.sessions.joinToString()
+                }
+                confirm(action + "\n" + approval.name + " on " + station)
             }
         }
         approval.finish(currentRecord(), checkMembership = {

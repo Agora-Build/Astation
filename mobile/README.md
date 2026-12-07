@@ -60,6 +60,13 @@ it to the selected Station, verifies its inclusion in the device list, and sends
 the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
 **Continue saved approval** to finish the same grant.
 
+When Portal extends an integration, tap **Renew access** to compare the old and
+new expiration. The hosts, sessions, projects and operations come from the
+existing signed grant. To narrow access, tap **Restrict sessions** and enter
+the session IDs to keep. Review the change and confirm it on the phone. If
+the Station reply is lost, **Finish signed change** resumes the original
+signature. Both changes take effect on the account's signed device list.
+
 After Portal marks an integration as revoking or revoked, open it under
 **Account → Integrations**. Tap **Remove revoked access** and confirm on the
 phone. Astation matches the service key to the signed device list before

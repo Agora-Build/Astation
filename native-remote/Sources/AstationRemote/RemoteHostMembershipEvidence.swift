@@ -17,8 +17,8 @@ public struct RemoteHostMembershipEvidence {
             (custody: [String: Set<String>], evidence: [RemoteManagedServiceVerifierEvidence])) async throws -> Self {
         let head = log.head(), account = log.accountId(), genesis = log.genesisHash()
         let enrollmentID = enrollment.map { "svc-" + $0.integrationID }
-        let supported = enrollment.map { $0.previousExpiry == nil && $0.sdkPublicKeyJSON == nil &&
-            $0.genesisHash == genesis && $0.bodyJSON == request.bodyJson && request.purpose == .enroll } ??
+        let supported = enrollment.map { $0.sdkPublicKeyJSON == nil && $0.genesisHash == genesis &&
+            $0.bodyJSON == request.bodyJson && request.purpose == ($0.previousExpiry == nil ? .enroll : .roles) } ??
             [.hostEncKey, .project, .hostSender].contains(request.purpose)
         guard let body = request.bodyJson, supported,
               request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager)),
@@ -71,7 +71,7 @@ public struct RemoteHostMembershipEvidence {
                 try stationCheck(verified)
                 for source in servicesToCheck {
                     if let enrollment, let enrollmentID {
-                        try source.requireProspective(exact, service: enrollmentID, origin: enrollment.stationOrigin, log: verified)
+                        try source.requireServiceChange(exact, service: enrollmentID, origin: enrollment.stationOrigin, log: verified)
                     } else { try source.requireEnrollment(log: verified) }
                 }
             }

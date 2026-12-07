@@ -811,7 +811,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("genesis")),
                               requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
                               requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("projects")),
-                              requireNotNull(call.argument<Boolean>("markTasks"))), ::current).let { (approval, data) ->
+                              requireNotNull(call.argument<Boolean>("markTasks")),
+                              MobileIntegrationChange.valueOf(call.argument<String>("change") ?: "approve")), ::current).let { (approval, data) ->
                               require(current() && foreground)
                               integrationReview = approval
                               data
@@ -901,6 +902,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val message = when {
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
                     reason == "integration_pending" -> "Finish the saved integration approval first."
+                    reason == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
                     reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
                     reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
                     reason == "process_conflict" ->

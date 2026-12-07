@@ -177,7 +177,7 @@ internal object MobileDecisionJournal {
             satisfied = member?.kind == "service" && member.status == MemberStatusKind.REMOVED &&
                 uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == removal.fingerprint
         }
-        if (action == "add" && !included) state.remove("integration_approval")
+        if (!included && MobileIntegrationApproval.saved(state)?.matches(fields, true) == true) state.remove("integration_approval")
         if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key", "project_set", "project_remove")) {
             val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
             state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
@@ -226,7 +226,10 @@ internal object MobileDecisionJournal {
                 (body.getString("action") != "host_sender_revoke" || body.get("interrupt_running") is Boolean))
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
-                require(MobileDeviceEnrollment.id(body.getString("device_id")) && roles == roles.distinct().sorted() &&
+                if (roles == listOf("service")) {
+                    val approval = requireNotNull(MobileIntegrationApproval.saved(state))
+                    require(approval.genesis == log.genesisHash() && approval.purpose == SigningPurpose.ROLES && approval.matches(body, true))
+                } else require(MobileDeviceEnrollment.id(body.getString("device_id")) && roles == roles.distinct().sorted() &&
                     "view" in roles && roles.all { it in setOf("view", "manage", "control") })
             }
             else -> throw MobileDeviceIdentityFailure("invalid_decision")

@@ -53,7 +53,13 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
     }
 
     init {
-        if (service != null) require(service.exact == body && service.station == station && log.member(service.service) == null)
+        if (service != null) {
+            require(service.exact == body && service.station == station)
+            val existing = log.member(service.service)
+            if (service.choice.change == MobileIntegrationChange.approve) require(existing == null)
+            else require(existing?.kind == "service" && existing.status == MemberStatusKind.ACTIVE &&
+                uniffi.atem_client_ffi.serviceKeyFingerprint(existing.authKey) == service.fingerprint)
+        }
         // This login holds a resource-bound token for one Station.
         if (origins != setOf(station)) throw MobileDeviceIdentityFailure("station_sign_in_required")
         var answersLocally = false
@@ -119,7 +125,7 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
     private suspend fun readServices(): Set<String> {
         val held = mutableSetOf<String>()
         // Each enrollment page must attest the proposed key on the same replica generations.
-        val pages = if (service == null) services.chunked(64) else services.chunked(63)
+        val pages = if (service == null) services.chunked(64) else services.filter { it != service.service }.chunked(63)
             .ifEmpty { listOf(emptyList()) }.map { (it + service.service).sorted() }
         for (page in pages) {
             val expected = JSONObject().put("seq", head.seq.toLong()).put("hash", head.hash)
@@ -138,8 +144,8 @@ internal class MobileHostGrantEvidence(private val station: String, private val 
                 require(row.keys().asSequence().toSet() == setOf("id", "auth_key"))
                 val key = row.getJSONObject("auth_key")
                 require(key.keys().asSequence().toSet() == setOf("alg", "pub") && key.get("alg") == "p256")
-                if (service != null && id == service.service) {
-                    require(canonicalJson(key.toString()) == canonicalJson(service.member.getJSONObject("auth_key").toString()))
+                if (service != null && id == service.service && service.choice.change == MobileIntegrationChange.approve) {
+                    require(canonicalJson(key.toString()) == canonicalJson(service.subject.getJSONObject("auth_key").toString()))
                 } else {
                     val signed = requireNotNull(log.member(id)).authKey
                     require(signed.alg == KeyAlg.P256 && MobileDeviceEnrollment.bytes(key.getString("pub"), 65).contentEquals(signed.raw))

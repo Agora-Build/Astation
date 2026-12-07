@@ -119,13 +119,17 @@ enum RemotePhoneMemberDecision: Equatable {
         switch self {
         case .service(let grant):
             let approval = grant.approval
-            guard approval.previousExpiry == nil, approval.sdkPublicKeyJSON == nil, log.genesisHash() == approval.genesisHash,
-                  grant.record.canReviewAccess, grant.record.id == approval.integrationID,
+            guard approval.sdkPublicKeyJSON == nil, log.genesisHash() == approval.genesisHash,
+                  grant.record.id == approval.integrationID,
                   grant.record.stationOrigin == approval.stationOrigin else { throw AccountLoginError.changed }
-            let review = try RemoteServiceReview(approval: approval)
-            let marks = !grant.record.serviceOperations.isSuperset(of: review.operations)
-            try review.check(record: grant.record, hosts: review.hosts, sessions: review.sessions, projects: review.projects,
-                now: Date(timeIntervalSince1970: Double(now.wallMs) / 1000), markTasks: marks)
+            if approval.previousExpiry != nil { try approval.checkExistingGrant(record: grant.record, now: now.wallMs) }
+            else {
+                guard grant.record.canReviewAccess else { throw AccountLoginError.changed }
+                let review = try RemoteServiceReview(approval: approval)
+                let marks = !grant.record.serviceOperations.isSuperset(of: review.operations)
+                try review.check(record: grant.record, hosts: review.hosts, sessions: review.sessions, projects: review.projects,
+                    now: Date(timeIntervalSince1970: Double(now.wallMs) / 1000), markTasks: marks)
+            }
             _ = try approval.checkedAction(log: log, managerID: manager, now: now)
             return approval.bodyJSON
         case .project(let change):
@@ -198,9 +202,22 @@ struct RemotePhoneIntegrationGrant: Codable, Equatable {
     let record: PortalIntegrationRecord
 
     @MainActor
+    func checkCommitted(in log: MembershipLog, now: Date) throws {
+        if approval.previousExpiry == nil {
+            try PortalIntegrationHTTP.checkCommitted(approval, in: log, now: now)
+            return
+        }
+        // A later owner decision may have changed access again. The receipt proves this change was recorded.
+        guard log.frozen() == nil, log.genesisHash() == approval.genesisHash,
+              try log.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON })
+        else { throw AccountLoginError.changed }
+    }
+
+    @MainActor
     func finish(_ latest: PortalIntegrationRecord, in log: MembershipLog, now: Date,
         acknowledge: () async throws -> Void) async throws {
-        try PortalIntegrationHTTP.checkCommitted(approval, in: log, now: now)
+        try checkCommitted(in: log, now: now)
+        guard approval.previousExpiry == nil else { return }
         guard latest.id == approval.integrationID, latest.role == "owner", latest.stationOrigin == approval.stationOrigin,
               latest.stationRemoved != true, latest.pendingHostRevocation != true else { throw AccountLoginError.changed }
         if latest == record && latest.canReviewAccess { try await acknowledge() }

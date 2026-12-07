@@ -454,31 +454,41 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if reviewingAccess {
           guard let id = args["integration"] as? String, let head = args["head"] as? String,
                 let hosts = args["hosts"] as? [String], let marks = args["markTasks"] as? Bool,
-                let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String]
+                let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String],
+                let change = RemoteIntegrationChange(rawValue: args["change"] as? String ?? "approve")
           else { throw AccountLoginError.changed }
           let (record, approval) = try await device.reviewIntegration(id, genesis: genesis, head: head, hosts: hosts,
             sessions: sessions.isEmpty ? nil : sessions, projects: projects.isEmpty ? nil : projects, markTasks: marks,
-            on: login.integrationStation(for: owner), current: current)
+            change: change, on: login.integrationStation(for: owner), current: current)
           let review = try RemoteServiceReview(approval: approval)
           guard current() else { throw AccountLoginError.changed }
           self.integrationReview = (record, approval)
-          return ["approvalId": approval.operationID, "integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
+          var fields: [String: Any] = ["approvalId": approval.operationID, "change": approval.change.rawValue,
+                  "integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
                   "hosts": review.hosts, "sessions": review.sessions ?? [], "projects": review.projects ?? [],
                   "operations": review.operations, "expiresAtMs": Int64((review.expiresAt.timeIntervalSince1970 * 1000).rounded()),
-                  "fingerprint": approval.fingerprint] as [String: Any]
+                  "fingerprint": approval.fingerprint]
+          if let previous = approval.previousExpiry { fields["previousExpiryMs"] = Int64(previous) }
+          return fields
         }
         let records = try await device.ownedIntegrations(current: current)
         let log = try device.localMembership()
         guard current(), log.genesisHash() == genesis else { throw AccountLoginError.changed }
         let pending = try device.pendingIntegration(in: records)
-        let grants = try PortalIntegrationRecord.approvedGrants(for: records, in: log, now: RemoteSystemClock.now())
+        let now = RemoteSystemClock.now()
+        let grants = try PortalIntegrationRecord.approvedGrants(for: records, in: log, now: now)
         let removals = try RemoteServiceRemoval.reviews(records, in: log)
         let completed = try RemoteServiceRemoval.completed(records, in: log)
-        return ["records": records.map { record in
+        return ["records": try records.map { record in
           var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
-            "expiresAt": record.expiresAt, "canReview": record.canReviewAccess]
-          if let pending, pending.id == record.id { row["pendingApproval"] = pending.operation }
+            "expiresAt": record.expiresAt, "canReview": record.canReviewAccess, "changeHead": log.head().hash,
+            "canRenew": try record.extendsSignedService(in: log, at: now.wallMs)]
+          if let pending, pending.id == record.id {
+            row["pendingApproval"] = pending.operation
+            row["pendingChange"] = pending.change.rawValue
+          }
           if let grant = grants[record.id] {
+            row["canRestrictSessions"] = try record.canRestrictSessions(in: log, at: now.wallMs)
             row["approvedAccess"] = ["hosts": grant.scope.hosts, "operations": grant.scope.ops,
               "sessions": grant.scope.sessions ?? [], "projects": grant.scope.projects ?? [],
               "expiresAtMs": Int64(grant.expiresAt), "head": log.head().hash] as [String: Any]

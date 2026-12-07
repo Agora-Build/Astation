@@ -31,6 +31,7 @@ class PreviewGateway implements AstationGateway {
   Future<IntegrationAccessReview> reviewIntegrationAccess(
     WorkspaceSnapshot state,
     String integration, {
+    required IntegrationChange change,
     required List<String> hosts,
     required List<String> sessions,
     required List<String> projects,
