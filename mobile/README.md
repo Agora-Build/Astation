@@ -164,9 +164,12 @@ control permission and leave the current chat controller in place. If the
 connection drops after a decision, the phone checks its saved receipt on reconnect.
 
 Open **Agents → New agent** to see the profiles that Atem approves for this
-phone. Refresh the list after changing the host configuration. The mobile
-preview also lets you choose a recorded workspace. Launching in a workspace on
-a real host still needs the Stage 1 workspace SDK integration.
+phone. Refresh the list after changing the host configuration. In the mobile
+preview, choose a profile and workspace and tap **Create agent**. The sheet opens
+chat when the launch receipt and the current agent list identify the same running
+process. A pending launch is checked by its original request ID. Closing the
+sheet leaves the agent accessible from **Agents** once it starts. Live workspace
+launch requires the Stage 1 Atem SDK on the phone and a compatible host.
 
 An enrolled iPhone can also connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for

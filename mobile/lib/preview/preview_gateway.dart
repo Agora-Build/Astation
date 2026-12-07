@@ -68,6 +68,7 @@ class PreviewGateway implements AstationGateway {
   final Set<String> answered = {};
   final List<SessionRule> rules = [];
   final Map<AgentTarget, List<ChatMessage>> sent = {};
+  final Map<String, AgentSummary> _launches = {};
   ControllerReference? holder;
   ControllerReference? lastTakeover;
   String? lastDecision;
@@ -146,6 +147,7 @@ class PreviewGateway implements AstationGateway {
               connected: true,
               canControl: true,
             ),
+            ..._launches.values,
           ],
     profiles: !signedIn
         ? const []
@@ -256,6 +258,11 @@ class PreviewGateway implements AstationGateway {
                 ...?sent[claude],
               ],
             ),
+            for (final agent in _launches.values)
+              Conversation(
+                target: agent.target,
+                messages: sent[agent.target] ?? const [],
+              ),
           ],
     rules: signedIn ? List.unmodifiable(rules) : const [],
   );
@@ -281,6 +288,7 @@ class PreviewGateway implements AstationGateway {
   Future<void> signOut() async {
     signedIn = false;
     sent.clear();
+    _launches.clear();
     generation++;
     emit();
   }
@@ -554,17 +562,54 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<CommandResult> launchAgent(
+  Future<LaunchReceipt> launchAgent(
     String context,
     int trust,
     LaunchProfile profile,
     LaunchWorkspace workspace,
   ) async {
-    commandCount++;
-    return const CommandResult(
-      requestId: 'preview-launch',
-      status: 'completed',
-      detail: 'Preview only; no agent was started.',
+    final id = 'preview-launch-${++commandCount}';
+    final target = AgentTarget(
+      account: codex.account,
+      host: profile.host,
+      trustGeneration: trust,
+      session: 'preview-session-$commandCount',
+      processGeneration: 'preview-process-$commandCount',
+    );
+    _launches[id] = AgentSummary(
+      target: target,
+      name: workspace.path.isEmpty ? workspace.root : workspace.path,
+      provider: profile.provider,
+      activity: AgentActivity.ready,
+      lifecycle: AgentLifecycle.running,
+      updatedAt: clock,
+      connected: true,
+      canControl: true,
+    );
+    emit();
+    return LaunchReceipt(requestId: id, status: 'started', target: target);
+  }
+
+  @override
+  Future<LaunchReceipt> queryLaunch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) async {
+    final target = _launches[requestId]?.target;
+    if (target == null ||
+        target.host != host ||
+        target.trustGeneration != trust) {
+      throw const GatewayFailure(
+        'unknown_launch',
+        'The launch is unavailable.',
+      );
+    }
+    return LaunchReceipt(
+      requestId: requestId,
+      status: 'started',
+      target: target,
     );
   }
 

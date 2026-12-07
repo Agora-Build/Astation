@@ -865,12 +865,41 @@ Future<void> showLaunchAgent(
 ) async {
   LaunchProfile? selected;
   LaunchWorkspace? workspace;
-  final accountContext = controller.snapshot?.context;
+  final reviewed = controller.snapshot;
+  if (reviewed == null) return;
+  bool sameManager() {
+    final current = controller.snapshot;
+    return current != null &&
+        current.context == reviewed.context &&
+        current.account?.id == reviewed.account?.id &&
+        current.deviceId == reviewed.deviceId &&
+        current.deviceListGenesis == reviewed.deviceListGenesis &&
+        controller.host(host.id)?.trustGeneration == host.trustGeneration &&
+        current.enrolled;
+  }
+
+  bool ready(AgentTarget target) {
+    final agent = controller.agent(target);
+    return sameManager() &&
+        controller.foreground &&
+        controller.host(host.id)?.online == true &&
+        target.account == reviewed.account?.id &&
+        target.host == host.id &&
+        target.trustGeneration == host.trustGeneration &&
+        agent?.connected == true &&
+        agent?.chatAvailable == true &&
+        agent?.lifecycle == AgentLifecycle.running;
+  }
+
   if (host.online != true && !host.connecting) {
     unawaited(controller.selectHost(host));
   }
-  String? status;
-  await showModalBottomSheet<void>(
+  LaunchReceipt? receipt;
+  bool submitted = false;
+  bool opening = false;
+  Timer? poll;
+  int automaticChecks = 0;
+  final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -881,10 +910,7 @@ Future<void> showLaunchAgent(
           final state = controller.snapshot;
           final machine = controller.host(host.id);
           final connected =
-              state != null &&
-              state.context == accountContext &&
-              machine?.trustGeneration == host.trustGeneration &&
-              machine?.online == true;
+              state != null && sameManager() && machine?.online == true;
           final profiles = connected
               ? state.profiles.where((p) => p.host == host.id).toList()
               : <LaunchProfile>[];
@@ -904,6 +930,63 @@ Future<void> showLaunchAgent(
               connected &&
               trust != null &&
               machine?.workspaceLaunchAvailable == true;
+          final target = receipt?.target;
+          final session = target == null
+              ? null
+              : state?.agents
+                    .where(
+                      (agent) =>
+                          agent.target.host == target.host &&
+                          agent.target.session == target.session,
+                    )
+                    .firstOrNull;
+          bool sheetActive() =>
+              context.mounted &&
+              ModalRoute.of(context)?.isCurrent == true &&
+              sameManager() &&
+              controller.foreground;
+          if (!opening &&
+              receipt?.status == 'started' &&
+              target != null &&
+              ready(target) &&
+              sheetActive()) {
+            opening = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              opening = false;
+              if (sheetActive() && ready(target)) {
+                Navigator.of(context).pop(target);
+              }
+            });
+          }
+          Future<void> check() async {
+            final saved = receipt;
+            if (trust == null ||
+                saved == null ||
+                !sheetActive() ||
+                controller.busy) {
+              return;
+            }
+            final next = await controller.queryLaunch(
+              reviewed.context,
+              host.id,
+              trust,
+              saved,
+            );
+            if (sheetActive() && next != null) setState(() => receipt = next);
+          }
+
+          if (receipt?.pending == true &&
+              connected &&
+              sheetActive() &&
+              !controller.busy &&
+              automaticChecks < 6) {
+            poll ??= Timer(const Duration(seconds: 2), () {
+              poll = null;
+              if (!sheetActive()) return;
+              automaticChecks++;
+              unawaited(check());
+            });
+          }
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
               22,
@@ -942,13 +1025,11 @@ Future<void> showLaunchAgent(
                     connected
                         ? (machine?.profileNotice ??
                               'No agent profiles are approved for this phone on Atem.')
-                        : (state?.context == accountContext
-                                  ? machine?.connectionNotice
-                                  : null) ??
+                        : (sameManager() ? machine?.connectionNotice : null) ??
                               'Reconnect to this Atem to choose an agent.',
                     style: const TextStyle(color: AppColors.muted, height: 1.6),
                   ),
-                if (state?.context == accountContext &&
+                if (sameManager() &&
                     machine != null &&
                     machine.trustGeneration == host.trustGeneration &&
                     !machine.connecting &&
@@ -974,7 +1055,9 @@ Future<void> showLaunchAgent(
                           : Icons.radio_button_off,
                       color: AppColors.olive,
                     ),
-                    onTap: () => setState(() => selected = profile),
+                    onTap: submitted
+                        ? null
+                        : () => setState(() => selected = profile),
                   ),
                 const SizedBox(height: 20),
                 if (profile != null) ...[
@@ -998,57 +1081,81 @@ Future<void> showLaunchAgent(
                             : Icons.radio_button_off,
                         color: AppColors.olive,
                       ),
-                      onTap: () => setState(() => workspace = entry),
+                      onTap: submitted
+                          ? null
+                          : () => setState(() => workspace = entry),
                     ),
                   const SizedBox(height: 16),
                 ],
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed:
-                        profile == null ||
-                            choice == null ||
-                            !supportsWorkspaces ||
-                            !controller.foreground ||
-                            state.access != DeviceAccess.control ||
-                            controller.busy ||
-                            status != null
-                        ? null
-                        : () async {
-                            final result = await controller.launch(
-                              profile,
-                              choice,
-                              context: state.context,
-                              trust: trust,
-                            );
-                            if (context.mounted &&
-                                result != null &&
-                                controller.snapshot?.context ==
-                                    accountContext &&
-                                controller.host(host.id)?.trustGeneration ==
-                                    host.trustGeneration) {
-                              setState(
-                                () => status =
-                                    '${result.status}: ${result.detail ?? 'Checking the original launch. Do not resubmit.'}',
+                if (!submitted)
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed:
+                          profile == null ||
+                              choice == null ||
+                              !supportsWorkspaces ||
+                              !controller.foreground ||
+                              state.access != DeviceAccess.control ||
+                              controller.busy
+                          ? null
+                          : () async {
+                              if (submitted) return;
+                              setState(() => submitted = true);
+                              final result = await controller.launch(
+                                profile,
+                                choice,
+                                context: state.context,
+                                trust: trust,
                               );
-                            }
-                          },
-                    child: Text(
-                      controller.busy ? 'Creating agent…' : 'Create agent',
+                              if (sheetActive()) {
+                                setState(() => receipt = result);
+                              }
+                            },
+                      child: Text(
+                        controller.busy ? 'Creating agent…' : 'Create agent',
+                      ),
                     ),
                   ),
-                ),
-                if (status != null && connected)
+                if (submitted && sameManager())
                   Padding(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(
-                      status!,
+                      switch (receipt?.status) {
+                        'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
+                        'started'
+                            when session != null &&
+                                (target != session.target ||
+                                    session.lifecycle !=
+                                        AgentLifecycle.running) =>
+                          'The original agent process has ended. Open Agents to see what is running.',
+                        'started' when session?.chatAvailable == false =>
+                          'Agent started. This session does not support chat.',
+                        'started' =>
+                          'Agent started. Waiting for its chat on this host.',
+                        'failed' => 'The agent failed to start.',
+                        'refused' => 'The host refused this launch.',
+                        'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
+                        _ when receipt?.pending == true =>
+                          'Checking the original launch…',
+                        _ when controller.busy => 'Starting agent…',
+                        _ => 'Could not confirm this launch. Check the host’s agents before starting another.',
+                      },
                       style: const TextStyle(
                         fontSize: 12,
                         height: 1.6,
                         color: AppColors.muted,
                       ),
                     ),
+                  ),
+                if (connected &&
+                    receipt?.pending == true &&
+                    automaticChecks >= 6)
+                  TextButton(
+                    onPressed: controller.busy || !controller.foreground
+                        ? null
+                        : check,
+                    child: const Text('Check launch'),
                   ),
                 if (controller.error != null)
                   Padding(
@@ -1062,6 +1169,10 @@ Future<void> showLaunchAgent(
       ),
     ),
   );
+  poll?.cancel();
+  if (context.mounted && opened != null && ready(opened)) {
+    await controller.selectConversation(opened);
+  }
 }
 
 class _RecoveryRequests extends StatelessWidget {

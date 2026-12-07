@@ -267,11 +267,17 @@ abstract class AstationGateway {
     String? message,
   });
   Future<CommandResult> revokeRule(String context, SessionRule rule);
-  Future<CommandResult> launchAgent(
+  Future<LaunchReceipt> launchAgent(
     String context,
     int trust,
     LaunchProfile profile,
     LaunchWorkspace workspace,
+  );
+  Future<LaunchReceipt> queryLaunch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
   );
   Future<CommandResult> lookupReceipt(
     String context,
@@ -799,12 +805,12 @@ class NativeGateway implements AstationGateway {
         'reviewId': rule.reviewId,
       });
   @override
-  Future<CommandResult> launchAgent(
+  Future<LaunchReceipt> launchAgent(
     String context,
     int trust,
     LaunchProfile profile,
     LaunchWorkspace workspace,
-  ) => _command('launchAgent', {
+  ) => _launchReceipt('launchAgent', {
     'context': context,
     'host': profile.host,
     'trustGeneration': trust,
@@ -812,6 +818,25 @@ class NativeGateway implements AstationGateway {
     'profileRevision': profile.revision,
     'workspace': {'id': workspace.id},
   });
+  @override
+  Future<LaunchReceipt> queryLaunch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) => _launchReceipt('queryLaunch', {
+    'context': context,
+    'host': host,
+    'trustGeneration': trust,
+    'requestId': requestId,
+  });
+
+  Future<LaunchReceipt> _launchReceipt(
+    String method,
+    Map<String, Object?> args,
+  ) async => LaunchReceipt.fromJson(
+    Map<String, Object?>.from((await _invoke<Map>(method, args))!),
+  );
   @override
   Future<CommandResult> lookupReceipt(
     String context,

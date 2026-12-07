@@ -408,6 +408,43 @@ class Conversation {
 }
 
 @immutable
+class LaunchReceipt {
+  const LaunchReceipt({
+    required this.requestId,
+    required this.status,
+    this.target,
+  });
+  final String requestId;
+  final String status;
+  final AgentTarget? target;
+
+  bool get pending => status == 'pending' || status == 'starting';
+
+  factory LaunchReceipt.fromJson(Map<String, Object?> json) {
+    final status = _string(json, 'status');
+    final target = json['target'] == null
+        ? null
+        : AgentTarget.fromJson(_object(json['target']));
+    if (!const {
+          'pending',
+          'starting',
+          'started',
+          'failed',
+          'outcome_unknown',
+          'refused',
+        }.contains(status) ||
+        (status == 'started' && target == null)) {
+      throw const FormatException('Invalid host launch receipt.');
+    }
+    return LaunchReceipt(
+      requestId: _string(json, 'requestId'),
+      status: status,
+      target: target,
+    );
+  }
+}
+
+@immutable
 class LaunchProfile {
   const LaunchProfile({
     required this.host,

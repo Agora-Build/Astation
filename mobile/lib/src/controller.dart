@@ -681,7 +681,7 @@ class WorkspaceController extends ChangeNotifier {
     return _result(() => gateway.revokeRule(snapshot!.context, rule));
   }
 
-  Future<CommandResult?> launch(
+  Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace, {
     required String context,
@@ -709,9 +709,63 @@ class WorkspaceController extends ChangeNotifier {
             false)) {
       return null;
     }
-    return _result(
-      () => gateway.launchAgent(context, trust, profile, workspace),
-    );
+    return _result(() async {
+      final receipt = await gateway.launchAgent(
+        context,
+        trust,
+        profile,
+        workspace,
+      );
+      _checkLaunchTarget(receipt, profile.host, trust);
+      return receipt;
+    });
+  }
+
+  Future<LaunchReceipt?> queryLaunch(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+  ) async {
+    if (!foreground ||
+        busy ||
+        snapshot?.context != context ||
+        snapshot?.enrolled != true ||
+        host(hostId)?.trustGeneration != trust ||
+        host(hostId)?.online != true ||
+        !original.pending) {
+      return null;
+    }
+    return _result(() async {
+      final receipt = await gateway.queryLaunch(
+        context,
+        hostId,
+        trust,
+        original.requestId,
+      );
+      if (receipt.requestId != original.requestId ||
+          (original.target != null && original.target != receipt.target)) {
+        throw const GatewayFailure(
+          'launch_changed',
+          'The host answered for a different launch.',
+        );
+      }
+      _checkLaunchTarget(receipt, hostId, trust);
+      return receipt;
+    });
+  }
+
+  void _checkLaunchTarget(LaunchReceipt receipt, String hostId, int trust) {
+    final target = receipt.target;
+    if (target != null &&
+        (target.account != snapshot?.account?.id ||
+            target.host != hostId ||
+            target.trustGeneration != trust)) {
+      throw const GatewayFailure(
+        'launch_changed',
+        'The launch belongs to a different host or account.',
+      );
+    }
   }
 
   Future<CommandResult?> lookup(AgentTarget target, String requestId) =>
@@ -745,11 +799,9 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<CommandResult?> _result(
-    Future<CommandResult> Function() operation,
-  ) async {
+  Future<T?> _result<T>(Future<T> Function() operation) async {
     final generation = _generation;
-    CommandResult? result;
+    T? result;
     await _perform(() async {
       result = await operation();
     });

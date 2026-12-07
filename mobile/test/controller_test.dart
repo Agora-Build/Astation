@@ -224,15 +224,15 @@ void main() {
       isNull,
     );
     expect(gateway.commandCount, 0);
-    expect(
-      (await controller.launch(
-        controller.snapshot!.profiles.first,
-        workspace,
-        context: controller.snapshot!.context,
-        trust: 1,
-      ))?.status,
-      'completed',
+    final receipt = await controller.launch(
+      controller.snapshot!.profiles.first,
+      workspace,
+      context: controller.snapshot!.context,
+      trust: 1,
     );
+    expect(receipt?.status, 'started');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.agent(receipt?.target)?.name, workspace.path);
     expect(gateway.commandCount, 1);
   });
 
