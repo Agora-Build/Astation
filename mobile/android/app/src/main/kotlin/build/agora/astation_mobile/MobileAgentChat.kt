@@ -1,0 +1,161 @@
+package build.agora.astation_mobile
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import org.json.JSONObject
+
+/** A single ordered chat subscription, scoped to one session and process on the verified channel. */
+internal class MobileAgentChat(val session: String, val process: String, private val binding: JSONObject,
+    private val send: (String) -> Unit, private val now: () -> Long) {
+    private var conversation = UUID.randomUUID().toString()
+    private var sequence = -1L
+    private var loaded = false
+    private var ended = false
+    private var truncated = false
+    private var notice: String? = null
+    private var page: String? = null
+    private var next: String? = null
+    private val pageIDs = mutableListOf<String>()
+    private val order = mutableListOf<String>()
+    private data class Row(val value: Map<String, Any>, val bytes: Int)
+    private val messages = mutableMapOf<String, Row>()
+    private var total = 0
+    private var received = 0
+    private var pageBytes = 0
+    private var deadline = 0L
+    private var reopens = 0
+
+    companion object {
+        private val dates = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        fun date(value: Long): String = synchronized(dates) { dates.format(Date(value)) }
+    }
+    private fun packet(op: String) = JSONObject().put("v", 1).put("op", op).put("agentId", session)
+        .put("conversationId", conversation).put("binding", binding)
+    private fun emit(data: JSONObject) = send(JSONObject().put("type", "agentChat").put("data", data).toString())
+    fun open() { emit(packet("open")); deadline = now() + 10_000 }
+    fun close() = emit(packet("close"))
+    val canLoadEarlier get() = loaded && !ended && !truncated && notice == null && page == null && order.isNotEmpty() && messages.size < 500
+    fun earlier() {
+        check(canLoadEarlier)
+        val id = UUID.randomUUID().toString()
+        val command = packet("history").put("page_id", id).put("generation", process)
+        if (next == null) command.put("before", order.first()) else command.put("next", next)
+        emit(command)
+        page = id; pageIDs.clear(); pageBytes = 0; received = 0; deadline = now() + 10_000
+    }
+    private fun finishWithNotice() {
+        deadline = 0; notice = "Chat history could not be confirmed. Reopen this conversation to retry."
+    }
+    fun tick(): Boolean {
+        if (deadline == 0L || now() < deadline) return false
+        finishWithNotice()
+        return true
+    }
+    private fun reopen() {
+        close()
+        if (++reopens > 2) { finishWithNotice(); return }
+        conversation = UUID.randomUUID().toString()
+        messages.clear(); order.clear(); pageIDs.clear()
+        sequence = -1; total = 0; received = 0; pageBytes = 0; loaded = false; ended = false; truncated = false
+        page = null; next = null; open()
+    }
+    fun receive(json: String): Boolean {
+        val data = JSONObject(json).getJSONObject("data")
+        if (data.opt("agentId") != session || data.opt("conversationId") != conversation || notice != null) return false
+        try {
+            require(data.getInt("v") == 1 && json.toByteArray().size <= 1_048_576)
+            val op = data.getString("op")
+            if (op == "close") {
+                if (data.opt("reason") in listOf("switched", "withdrawn", "restarted", "evicted", "fenced", "reset")) reopen()
+                else finishWithNotice()
+                return true
+            }
+            if (op == "error" && !data.has("sequence")) { finishWithNotice(); return true }
+            if (data.opt("generation") != process) return false
+            val incoming = MobileDeviceEnrollment.number(data, "sequence")
+            if (incoming <= sequence) return false
+            if (incoming != sequence + 1) { reopen(); return true }
+            require((op == "opened") == (sequence == -1L))
+            sequence = incoming
+            val pageID = data.opt("page_id") as? String
+            if (pageID != null && pageID != page) return false
+            when (op) {
+                "message" -> {
+                    val id = data.getString("messageId")
+                    val size = json.toByteArray().size
+                    require(id.toByteArray().size in 1..128)
+                    if (pageID != null || (!loaded && data.opt("history") == true && !data.has("after_message_id"))) {
+                        received++; pageBytes += size; require(received <= 50 && pageBytes <= 1_048_576)
+                    }
+                    val row = Row(presentMessage(id, data), size)
+                    val old = messages.put(id, row)
+                    total += size - (old?.bytes ?: 0)
+                    if (pageID != null) pageIDs.add(id)
+                    if (old == null && pageID == null) {
+                        if (data.has("after_message_id")) order.add(order.indexOf(data.opt("after_message_id")) + 1, id) else order.add(id)
+                    }
+                    while ((messages.size > 500 || total > 8_388_608) && order.isNotEmpty()) {
+                        total -= messages.remove(order.removeAt(0))?.bytes ?: 0
+                        truncated = true
+                    }
+                }
+                "history_end" -> {
+                    val end = data.getJSONObject("page")
+                    require(end.getString("selector") == (if (pageID == null) "newest" else "before") &&
+                        end.getInt("count") == received && pageBytes + json.toByteArray().size <= 1_048_576)
+                    if (pageID == null) require(!loaded) else {
+                        var position = 0
+                        for (id in pageIDs) {
+                            val existing = order.indexOf(id)
+                            if (existing >= 0) position = existing + 1
+                            else if (messages.containsKey(id)) order.add(position++, id)
+                        }
+                    }
+                    loaded = true; deadline = 0; ended = end.getBoolean("end")
+                    val cursor = end.opt("next") as? String
+                    require(ended == (cursor == null) && (cursor == null || Regex("[A-Za-z0-9_-]{1,512}").matches(cursor)))
+                    if (pageID != null) next = cursor
+                    page = null; pageIDs.clear(); received = 0; pageBytes = 0
+                }
+                "error" -> finishWithNotice()
+                "opened", "coverage", "status", "rules", "complete", "heartbeat" -> Unit
+                else -> finishWithNotice()
+            }
+        } catch (_: Exception) { finishWithNotice() }
+        return true
+    }
+
+    private fun presentMessage(id: String, data: JSONObject): Map<String, Any> {
+        val role = data.getString("role")
+        require(role == "user" || role == "assistant")
+        val created = when (val value = data.get("createdAt")) {
+            is Number -> date(value.toLong())
+            is String -> value.also { require(androidDate.matches(it)) }
+            else -> throw IllegalArgumentException("invalid chat date")
+        }
+        val parts = data.getJSONArray("parts")
+        require(parts.length() <= 2048)
+        val text = mutableListOf<String>()
+        val tools = mutableListOf<Map<String, String>>()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            when (part.getString("kind")) {
+                "text" -> text.add(part.getString("markdown"))
+                "tool", "approval" -> if (tools.size < 64) tools.add(mapOf(
+                    "title" to ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096),
+                    "detail" to part.getString("summary").take(4096)))
+            }
+        }
+        val markdown = text.joinToString("\n\n")
+        require(markdown.toByteArray().size <= 262144)
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools)
+    }
+
+    fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,
+        "messages" to order.mapNotNull { messages[it]?.value }, "loading" to (!loaded && notice == null),
+        "canLoadEarlier" to (history && canLoadEarlier), "notice" to notice)
+}
+private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

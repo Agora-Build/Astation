@@ -47,7 +47,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var credentialApproved = false
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
-    private var hostDirectory = emptyList<Map<String, String>>()
+    private var hostDirectory = emptyMap<String, Long>()
+    private var agentWorkspace: MobileAgentWorkspace? = null
+    private var agentJob: Job? = null
+    private var agentConfirming = false
     private var hostPairingAvailable = false
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
@@ -79,12 +82,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun snapshot(): Map<String, Any?> = mapOf(
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
-        "access" to managerAccess,
+        "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable,
-        "hosts" to hostDirectory, "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
-        "approvals" to emptyList<Any>(), "conversations" to emptyList<Any>(), "rules" to emptyList<Any>(),
+        "hosts" to hostDirectory.map { (id, trust) ->
+            val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
+            mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
+                "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
+                "connectionNotice" to workspace?.notice)
+        },
+        "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to emptyList<Any>(),
+        "approvals" to emptyList<Any>(), "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to emptyList<Any>(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
 
@@ -94,10 +103,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
+            disconnectAgents()
             directoryJob?.cancel()
             homeJob?.cancel()
             homeHosts = emptySet()
-            hostDirectory = emptyList()
+            hostDirectory = emptyMap()
             hostPairingAvailable = false
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -134,7 +144,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
                 if (current()) {
-                    hostDirectory = directory.hosts.map { mapOf("id" to it, "name" to it, "platform" to "Atem host") }
+                    hostDirectory = directory.hosts
+                    agentWorkspace?.let {
+                        if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
+                    }
                     hostPairingAvailable = directory.canPair
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -143,7 +156,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
                 if (current()) {
-                    hostDirectory = emptyList()
+                    disconnectAgents()
+                    hostDirectory = emptyMap()
                     hostPairingAvailable = false
                     notice = directoryUnavailable
                     publish()
@@ -250,8 +264,86 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
+            "connectHost" -> connectAgents(call, result)
+            "watchConversation", "loadEarlier", "leaveConversation" -> {
+                try {
+                    require(call.argument<String>("context") == contextId && foreground)
+                    val target = requireNotNull(call.argument<Map<*, *>>("target"))
+                    if (call.method == "leaveConversation") agentWorkspace?.leave(target)
+                    else requireNotNull(agentWorkspace).watch(target, call.method == "loadEarlier")
+                    result.success(null)
+                } catch (_: Exception) { result.error("chat_unavailable", "Refresh the agent list and reopen the chat.", null) }
+            }
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
+    }
+
+    private fun disconnectAgents() {
+        agentWorkspace = null
+        agentConfirming = false
+        agentJob?.cancel(); agentJob = null
+    }
+
+    private fun connectAgents(call: MethodCall, result: MethodChannel.Result) {
+        val context = call.argument<String>("context")
+        val host = call.argument<String>("host")
+        val generation = call.argument<Any>("trustGeneration")
+        val trust = when (generation) { is Int -> generation.toLong(); is Long -> generation; else -> null }
+        val active = account
+        val owner = active?.subject
+        if (context != contextId || active == null || owner == null || host == null || trust == null || hostDirectory[host] != trust ||
+            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("host_changed", "Refresh Agents and choose the host again.", null); return
+        }
+        if (agentWorkspace?.let { it.host == host && it.trust == trust && (it.online || it.connecting) } == true) {
+            result.success(null); return
+        }
+        disconnectAgents()
+        lateinit var workspace: MobileAgentWorkspace
+        fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
+            foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+        workspace = MobileAgentWorkspace(owner, host, trust, ::current) { publish() }
+        agentWorkspace = workspace
+        publish()
+        agentJob = accountScope.launch {
+            var failure = "The host disconnected. Select the host to reconnect."
+            try {
+                agentConfirming = true
+                val approved = try { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") }
+                    finally { if (agentWorkspace === workspace) agentConfirming = false }
+                if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
+                val approvedAt = android.os.SystemClock.elapsedRealtime()
+                val (device, log) = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        identity.deviceId to MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
+                    }
+                }
+                log.use {
+                    check(current())
+                    active.memberRelay(owner, log.genesisHash(), host).use { relay ->
+                        workspace.serve(relay, log, device) { request ->
+                            identityLock.withLock {
+                                check(current())
+                                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                    require(identity.deviceId == device)
+                                    val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) {
+                                        android.os.SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+                                    }
+                                    try { signer.sign(request, ::current) } finally { signer.invalidate() }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                failure = "The host did not answer in time. Select the host to reconnect."
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { failure = "Could not confirm the host connection. Refresh Agents to reconnect." }
+            finally {
+                if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }
+            }
+        }
+        result.success(null)
     }
 
     private fun startHostPairing(context: String?, result: MethodChannel.Result) {
@@ -264,6 +356,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
+        disconnectAgents()
         managerJob = accountScope.launch {
             var waiting: AlertDialog? = null
             var paired: MobileHomeRelay.Connection? = null
@@ -321,6 +414,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             result.error("setup_unavailable", "Return to your signed-in account to set up this phone.", null)
             return
         }
+        disconnectAgents()
         fun current() = foreground && account === active && active.subject == owner && !isFinishing && !isDestroyed
         managerJob = accountScope.launch {
             try {
@@ -401,6 +495,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onStop() {
         foreground = false
+        if (!agentConfirming || credential == null) { disconnectAgents(); publish() }
         directoryJob?.cancel()
         if (credential == null) { homeJob?.cancel(); managerJob?.cancel() }
         super.onStop()

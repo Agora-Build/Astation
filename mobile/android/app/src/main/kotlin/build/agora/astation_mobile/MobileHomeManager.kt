@@ -129,7 +129,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    data class Directory(val hosts: List<String>, val canPair: Boolean, val homeHosts: Set<String>)
+    data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean, val homeHosts: Set<String>)
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
@@ -137,7 +137,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val host = body.optJSONObject("host")?.getString("host_id")
             host?.let { log.host(it)?.hostId }
         }.distinct().sorted()
-        Directory(hosts, log.kBackup() == null, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
+        Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
+            log.kBackup() == null, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
+    }
+
+    /** The caller owns this verified snapshot after the identity file lock is released. */
+    suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current) { _, log ->
+        require(trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
+        MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())
     }
 
     suspend fun <T> storage(host: String, current: () -> Boolean, action: (MobileHostStorage) -> T): T =

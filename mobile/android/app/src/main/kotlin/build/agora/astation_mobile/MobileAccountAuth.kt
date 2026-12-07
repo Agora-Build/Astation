@@ -235,6 +235,15 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     }
     suspend fun refresh() { accessToken() }
 
+    suspend fun memberRelay(owner: String, genesis: String, host: String): MobileMemberRelay {
+        val epoch = generation
+        require(subject == owner)
+        val token = accessToken()
+        checked(epoch)
+        require(subject == owner)
+        return MobileMemberRelay(config.station, genesis, host, token)
+    }
+
     suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean,
         room: MobileStationRoom? = null): String {
         val epoch = generation

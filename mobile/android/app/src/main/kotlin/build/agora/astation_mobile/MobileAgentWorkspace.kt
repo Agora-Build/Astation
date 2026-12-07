@@ -1,0 +1,165 @@
+package build.agora.astation_mobile
+
+import android.os.SystemClock
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import uniffi.atem_client_ffi.ClientConnection
+import uniffi.atem_client_ffi.ClientEvent
+import uniffi.atem_client_ffi.ClientIdentity
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.PrincipalKind
+import uniffi.atem_client_ffi.SessionInfo
+import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.WelcomeInfo
+
+/** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
+internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
+    private val current: () -> Boolean, private val changed: () -> Unit) {
+    var head: String? = null
+        private set
+    var notice: String? = "Connecting to host..."
+        private set
+    private var core: ClientConnection? = null
+    private var socket: MobileMemberRelay? = null
+    private var welcome: WelcomeInfo? = null
+    private var sessions = emptyMap<String, SessionInfo>()
+    private var listRequest: String? = null
+    private var listDeadline = 0L
+    private var authorizedUntil = 0L
+    private var ready = false
+    private var finished = false
+    private var chat: MobileAgentChat? = null
+    val online get() = current() && ready && !finished && now() < authorizedUntil
+    val connecting get() = !finished && !ready
+    val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
+    private fun now() = SystemClock.elapsedRealtime()
+
+    suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, sign: suspend (SignRequest) -> ByteArray) {
+        require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
+        head = log.head().hash
+        socket = relay
+        val client = ClientConnection(host, ClientIdentity(PrincipalKind.NATIVE, device, device, null), null)
+        client.use {
+            core = client
+            try {
+                relay.open()
+                relay.frame(client.start(log, now().toULong()))
+                val accept = withTimeout((requireNotNull(client.acceptDeadlineMs()).toLong() - now()).coerceAtLeast(1)) { relay.receive() }
+                require(current())
+                val signature = withTimeout(10_000) { sign(client.onAcceptDeferred(accept, log, now().toULong())) }
+                require(current())
+                relay.frame(client.finishWithSignature(signature, now().toULong()))
+                val response = withTimeout(10_000) { relay.receive() }
+                require(current())
+                val info = client.onWelcome(response, log, now().toULong())
+                require(info.clientKind == "native" && info.principal == "member:" + device && info.accountId == log.accountId() &&
+                    info.atemDeviceId == host && info.hostTrustGen == trust.toULong() && info.head == log.head() &&
+                    "view" in info.permissions && info.authorizationMsLeft in 1uL..9_007_199_254_740_991uL)
+                authorizedUntil = now() + info.authorizationMsLeft.toLong()
+                welcome = info
+                requestList()
+                changed()
+                coroutineScope {
+                    launch {
+                        while (true) {
+                            delay(250)
+                            check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
+                            if (chat?.tick() == true) changed()
+                        }
+                    }
+                    while (true) {
+                        val frame = relay.receive()
+                        check(current() && now() < authorizedUntil)
+                        val events = client.onFrame(frame, now().toULong())
+                        check(events.none { it is ClientEvent.Fenced || (it is ClientEvent.MembershipHead && it.head != info.head) })
+                        if (apply(events, client)) changed()
+                    }
+                }
+            } finally { core = null; socket = null; client.disconnect() }
+        }
+    }
+
+    fun disconnected(description: String) {
+        finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
+    }
+
+    private fun requestList() {
+        ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."
+        val request = requireNotNull(core).list(now().toULong())
+        listRequest = request.id; listDeadline = now() + 15_000
+        requireNotNull(socket).frame(request.frame)
+    }
+
+    private fun apply(events: List<ClientEvent>, client: ClientConnection): Boolean {
+        var update = false
+        val registry = events.filterIsInstance<ClientEvent.Registry>().lastOrNull()
+        check(registry?.outcome !in setOf("runtime_gen_mismatch", "resurrection"))
+        if (registry?.outcome == "buffered" && listRequest == null) { requestList(); update = true }
+        if (registry?.outcome == "applied" && (ready || events.any { it is ClientEvent.Session && it.op == "sessions" })) {
+            sessions = client.sessions().filter { it.state == "running" }.associateBy { it.sessionId }
+            if (chat?.let { sessions[it.session]?.processGen != it.process } == true) chat = null
+            listRequest = null; notice = null; ready = true; update = true
+        }
+        for (event in events) when (event) {
+            is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
+            is ClientEvent.Error -> check(listRequest == null || event.re != listRequest)
+            is ClientEvent.Family -> if (event.family == "agentChat" && chat?.receive(event.json) == true) update = true
+            else -> Unit
+        }
+        return update
+    }
+
+    private fun target(session: SessionInfo): Map<String, Any> = mapOf("account" to owner, "host" to host,
+        "trustGeneration" to trust, "session" to session.sessionId, "processGeneration" to session.processGen)
+
+    private fun checkTarget(input: Map<*, *>): SessionInfo {
+        check(online)
+        val row = requireNotNull(sessions[input["session"]])
+        require(input["account"] == owner && input["host"] == host && input["processGeneration"] == row.processGen &&
+            (input["trustGeneration"] == trust || (input["trustGeneration"] as? Int)?.toLong() == trust))
+        return row
+    }
+
+    fun watch(input: Map<*, *>, earlier: Boolean) {
+        val item = checkTarget(input)
+        require("chat-v1" in item.capabilities && welcome?.features?.contains("chat.history_end") == true)
+        if (earlier) {
+            val active = requireNotNull(chat)
+            require(active.session == item.sessionId && active.process == item.processGen && welcome?.features?.contains("chat.history") == true)
+            active.earlier()
+        } else {
+            chat?.close()
+            val connection = requireNotNull(core)
+            val binding = JSONObject(requireNotNull(connection.bindingJson(item.sessionId, false, now().toULong())))
+            val active = MobileAgentChat(item.sessionId, item.processGen, binding,
+                { json -> check(online); requireNotNull(socket).frame(connection.sendJson(json, now().toULong())) }, ::now)
+            chat = active
+            active.open()
+        }
+        changed()
+    }
+    fun leave(input: Map<*, *>) {
+        if (!online) return
+        val active = chat ?: return
+        val row = sessions[active.session] ?: return
+        if (input["session"] == active.session && runCatching { checkTarget(input) }.getOrNull() == row) {
+            chat = null; active.close(); changed()
+        }
+    }
+    fun agents(): List<Map<String, Any>> = if (!online) emptyList() else sessions.values.map { row ->
+        val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
+        mapOf("target" to target(row), "name" to row.cwdLabel.ifEmpty { row.sessionId }, "provider" to row.provider,
+            "activity" to row.activity, "lifecycle" to "running", "updatedAt" to MobileAgentChat.date(since),
+            "preview" to "", "connected" to true, "canControl" to false,
+            "chatAvailable" to ("chat-v1" in row.capabilities && welcome?.features?.contains("chat.history_end") == true))
+    }
+    fun conversations(): List<Map<String, Any?>> {
+        val active = chat ?: return emptyList()
+        val row = sessions[active.session] ?: return emptyList()
+        if (!online || row.processGen != active.process) return emptyList()
+        return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true))
+    }
+}
