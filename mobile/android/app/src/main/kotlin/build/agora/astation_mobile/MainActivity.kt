@@ -52,6 +52,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentJob: Job? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
+    private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
@@ -95,7 +96,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },
         "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
-        "approvals" to emptyList<Any>(), "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to emptyList<Any>(),
+        "approvals" to emptyList<Any>(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
+        "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to emptyList<Any>(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
 
@@ -110,6 +112,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeJob?.cancel()
             homeHosts = emptySet()
             hostDirectory = emptyMap()
+            recoveryRequests = emptyList()
             hostPairingAvailable = false
             encryptionMode = null
         }
@@ -153,6 +156,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 if (current()) {
                     hostDirectory = directory.hosts
+                    recoveryRequests = directory.recoveryRequests
                     agentWorkspace?.let {
                         if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
                         else if (refreshProfiles) it.refreshProfiles()
@@ -168,6 +172,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     disconnectAgents()
                     hostDirectory = emptyMap()
+                    recoveryRequests = emptyList()
                     hostPairingAvailable = false
                     encryptionMode = null
                     notice = directoryUnavailable
@@ -276,6 +281,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "decideRecovery" -> decideRecovery(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
                 val workspace = agentWorkspace
@@ -421,6 +427,49 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun decideRecovery(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val allow = call.argument<Boolean>("allow")
+        val row = recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
+            it.head == call.argument<String>("head") && it.genesis == call.argument<String>("genesis") }
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Refresh the recovery request and review it again.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).decideRecovery(row, allow, ::current) {
+                            val message = if (allow) "Grant ${row.roles.joinToString(", ")} access to ${row.device}?"
+                                else "Decline recovery for ${row.device}?"
+                            current() && foreground && confirmOwner("Review device recovery", message)
+                        }
+                    }
+                }
+                if (current()) recoveryRequests = recoveryRequests.filterNot { it == row }
+                result.success(null)
+            } catch (failure: Exception) {
+                val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
+                    "confirmation_required" -> "Recovery decision cancelled."
+                    "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    else -> "Refresh the signed device list and check the request before retrying."
+                }
+                result.error("recovery_decision", message, null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
     private fun startHostPairing(context: String?, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -525,10 +574,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             dialog("Waiting for an Atem host", "Turn on a host in this device list to confirm its signed history.", "Retry"))
                         notice = when (status) {
                             MobileReplacementRecovery.Status.ACTIVE -> "Account restored. Open Agents to choose an Atem host."
-                            MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested. A trusted manager can approve now. Otherwise each host waits 24 hours. Open device setup to check approval."
+                            MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested for ${identity.deviceId}. Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours."
                             MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of the Atem hosts in this device list, then retry recovery."
                             MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "The device list changed. Continue recovery to check its latest version."
                         }
+                        if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
+                            dialog("Waiting for device approval", requireNotNull(notice), "Done")
                     } else if (restore == false && dialog("Set up this phone as a manager?",
                         "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
                         val kit = manager.prepare(::current, ::confirmOwner) {

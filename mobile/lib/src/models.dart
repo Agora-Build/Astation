@@ -378,6 +378,44 @@ class LaunchWorkspace {
 }
 
 @immutable
+class DeviceRecoveryRequest {
+  const DeviceRecoveryRequest(
+    this.genesis,
+    this.head,
+    this.target,
+    this.device,
+    this.roles,
+  );
+  final String genesis, head, target, device;
+  final List<String> roles;
+
+  factory DeviceRecoveryRequest.fromJson(Map<String, Object?> json) {
+    final hashes = [
+      'genesis',
+      'head',
+      'target',
+    ].map((key) => _string(json, key)).toList();
+    final roles = json['roles'];
+    if (hashes.any((hash) => !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) ||
+        roles is! List ||
+        roles.isEmpty ||
+        roles.length > 3 ||
+        roles.any(
+          (role) => !const {'control', 'manage', 'view'}.contains(role),
+        )) {
+      throw const FormatException('Invalid device recovery request.');
+    }
+    return DeviceRecoveryRequest(
+      hashes[0],
+      hashes[1],
+      hashes[2],
+      _string(json, 'device'),
+      List<String>.from(roles),
+    );
+  }
+}
+
+@immutable
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
     required this.context,
@@ -395,6 +433,7 @@ class WorkspaceSnapshot {
     this.hosts = const [],
     this.agents = const [],
     this.approvals = const [],
+    this.recoveryRequests = const [],
     this.profiles = const [],
     this.workspaces = const [],
     this.conversations = const [],
@@ -417,6 +456,7 @@ class WorkspaceSnapshot {
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<ApprovalRequest> approvals;
+  final List<DeviceRecoveryRequest> recoveryRequests;
   final List<LaunchProfile> profiles;
   final List<LaunchWorkspace> workspaces;
   final List<Conversation> conversations;
@@ -455,6 +495,11 @@ class WorkspaceSnapshot {
           ? _bool(json, 'deviceTasksAvailable')
           : true,
       hosts: _list(json['hosts'], HostSummary.fromJson, maximum: 256),
+      recoveryRequests: _list(
+        json['recoveryRequests'] ?? [],
+        DeviceRecoveryRequest.fromJson,
+        maximum: 256,
+      ),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
       approvals: _list(
         json['approvals'],
@@ -478,7 +523,10 @@ class WorkspaceSnapshot {
     final account = result.account?.id;
     final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
-    if (hosts.length != result.hosts.length ||
+    if ((!result.enrolled && result.recoveryRequests.isNotEmpty) ||
+        result.recoveryRequests.map((row) => row.target).toSet().length !=
+            result.recoveryRequests.length ||
+        hosts.length != result.hosts.length ||
         targets.length != result.agents.length ||
         result.agents.any(
           (agent) =>

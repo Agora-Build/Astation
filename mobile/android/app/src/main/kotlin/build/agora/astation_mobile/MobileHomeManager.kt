@@ -167,7 +167,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
-        val homeHosts: Set<String>, val encryptionMode: String?)
+        val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>)
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
@@ -179,7 +179,62 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val policy = if (matches) identity.encryption(state, log).policy() else null
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
             matches, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet(),
-            policy?.mode?.takeIf { policy.signed != null })
+            policy?.mode?.takeIf { policy.signed != null }, MobileRecoveryRequest.pending(log, now()))
+    }
+
+    suspend fun decideRecovery(review: MobileRecoveryRequest, allow: Boolean, current: () -> Boolean,
+        confirm: suspend () -> Boolean) {
+        val stamp = now().wallMs
+        var body: String? = null
+        var request: uniffi.atem_client_ffi.AppendRequest? = null
+        val delivered = withList(current) { state, log ->
+            require(log.genesisHash() == review.genesis)
+            val saved = MobileRecoveryRequest.saved(state, log, identity.deviceId)
+            if (saved != null) {
+                val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
+                val same = fields.get("target") == review.target && fields.get("action") == MobileRecoveryRequest.action(allow)
+                if (saved.expected == log.head()) {
+                    if (!same) throw MobileDeviceIdentityFailure("decision_pending")
+                    request = saved
+                } else {
+                    val included = MobileRecoveryRequest.contains(log, saved)
+                    state.remove("recovery_decision")
+                    identity.homeCheckpoint(station, state)
+                    if (included && same) return@withList true
+                }
+            }
+            body = review.body(log, identity.deviceId, allow, stamp)
+            false
+        }
+        if (delivered) return
+        if (request == null) {
+            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+            val confirmed = now()
+            request = withList(current) { state, log ->
+                val time = now()
+                require(time.bootId == confirmed.bootId && time.monoMs >= confirmed.monoMs &&
+                    time.monoMs - confirmed.monoMs < 30_000uL && !state.has("recovery_decision"))
+                val exact = requireNotNull(body)
+                EntryPublisher().use { publisher ->
+                    publisher.prepare(log, exact)
+                    val signer = identity.recoverySigner(review, allow, stamp, log, exact)
+                    publisher.sign(signer, identity.deviceId, null).also {
+                        identity.homeCheckpoint(station, state.put("recovery_decision", it.entryJson))
+                    }
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        val signed = requireNotNull(request)
+        auth.appendManagerEntry(owner, review.genesis, signed)
+        withList(current) { state, log ->
+            require(MobileRecoveryRequest.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)
+            val stored = MobileRecoveryRequest.contains(log, signed)
+            state.remove("recovery_decision")
+            identity.homeCheckpoint(station, state)
+            require(stored)
+        }
     }
 
     suspend fun changeEncryption(from: String, current: () -> Boolean, confirm: suspend () -> Boolean) {

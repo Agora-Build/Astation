@@ -44,8 +44,12 @@ On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed
 head. Approve adding the phone to the original list with your device credentials.
-Use **Continue setup** to check for a trusted manager's approval or the SDK's
-24-hour recovery decision. After activation, open **Agents** to reach hosts on
+On an existing phone manager, open **Chats** or **Account** and refresh the
+device list. Under **Device recovery request**, compare the device ID with the
+one on the replacement and review the requested roles. Choose **Approve** or
+**Decline** and confirm with the device credential. If the connection drops,
+retry the same decision. On the replacement, use **Continue setup** to check
+for approval or the SDK's 24-hour recovery decision. After activation, open **Agents** to reach hosts on
 that list. Pairing additional hosts from a recovered phone still requires
 reconciliation with the account's signed encryption policy.
 

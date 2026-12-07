@@ -69,6 +69,12 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+  Future<void> decideRecovery(
+    String context,
+    String account,
+    DeviceRecoveryRequest request,
+    bool allow,
+  );
   Future<void> changeHomeEncryption(
     String context,
     String account,
@@ -161,6 +167,20 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
+  @override
+  Future<void> decideRecovery(
+    String context,
+    String account,
+    DeviceRecoveryRequest request,
+    bool allow,
+  ) => _invoke<void>('decideRecovery', {
+    'context': context,
+    'account': account,
+    'genesis': request.genesis,
+    'head': request.head,
+    'target': request.target,
+    'allow': allow,
+  });
   @override
   Future<void> changeHomeEncryption(
     String context,

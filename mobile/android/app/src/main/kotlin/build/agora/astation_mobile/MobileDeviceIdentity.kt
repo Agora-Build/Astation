@@ -244,6 +244,16 @@ internal class MobileDeviceIdentity private constructor(
         return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
     }
 
+    @Synchronized
+    fun recoverySigner(review: MobileRecoveryRequest, allow: Boolean, stamp: ULong, log: MembershipLog,
+        expected: String): AppKeyProvider {
+        checkStorage()
+        val member = requireNotNull(log.member(deviceId))
+        require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
+            member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
+        return reviewedSigner(expected, SigningPurpose.RECOVERY)
+    }
+
     private fun reviewedSigner(body: String, purpose: SigningPurpose): AppKeyProvider {
         val envelope = JSONObject().put("body", JSONObject(body)).put("sig", b64(ByteArray(64)))
         val info = signedObjectInfo(envelope.toString())

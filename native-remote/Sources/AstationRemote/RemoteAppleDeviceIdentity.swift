@@ -322,6 +322,18 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
+    func signRecoveryDecision(_ review: RemotePhoneRecoveryRequest, allow: Bool, signedAt: UInt64,
+        log: MembershipLog, expected: String) throws -> AppKeyProvider {
+        try checkStorage()
+        let manager = publicIdentity
+        let body = try review.body(in: log, manager: manager.deviceID, allow: allow, signedAt: signedAt)
+        guard expected == body, let member = log.member(deviceId: manager.deviceID),
+              member.authKey == manager.authKey, member.encKey == manager.encryptionKey else { throw RemoteRecoveryError.requiresReview }
+        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager.deviceID)
+        let signature = try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+        return ReviewedMembershipSignature(request: request, key: manager.authKey, signature: signature)
+    }
+
     func accountState(account: String, mode: RemoteAccountEncryptionMode, kid: String?, epoch: UInt64) throws -> AtemSignedWire {
         try checkStorage()
         guard (mode == .off && kid == nil) || (mode != .off && kid.map(AtemStatementReader.validKid) == true) else {

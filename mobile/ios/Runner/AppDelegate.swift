@@ -77,6 +77,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var canPair = false
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
+    var recoveries: [[String: Any]] = []
     var live: PhoneAgentWorkspace?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
@@ -89,6 +90,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if state == .enrolled {
           let device = try applicant ?? login.phoneEnrollment()
           canPair = try device.canPairHost()
+          recoveries = try device.recoveryRequests().map {
+            ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
+          }
           encryptionMode = try? device.homeEncryptionMode()
           if let agents, agents.owner == owner {
             if agents.matches(try device.localMembership()) {
@@ -113,6 +117,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         disconnectAgents()
         live = nil
         access = "unavailable"
+        recoveries = []
         status = error.localizedDescription
       }
     }
@@ -124,7 +129,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
-     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [],
+     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "conversations": live?.conversations ?? [], "rules": [],
      "notice": status as Any? ?? NSNull()]
   }
@@ -281,6 +286,30 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "enrollDevice": presentEnrollment(reply, destination: .setup)
     case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
+    case "decideRecovery":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+            let target = args["target"] as? String, let allow = args["allow"] as? Bool,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the recovery request and review it again.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login && selected === login
+            && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
+          let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
+            : "Decline recovery for \(row.device)?"
+          return await self.confirmManagerAction(reason, current: current)
+        }
+        return nil
+      }
     case "changeHomeEncryption":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,

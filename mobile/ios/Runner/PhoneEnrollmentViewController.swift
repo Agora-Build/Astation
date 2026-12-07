@@ -184,7 +184,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         switch result {
         case .active: resume()
         case .awaitingApproval:
-          show("Recovery requested. A trusted manager can approve this phone now. Otherwise, each host waits 24 hours before granting access.")
+          show("Recovery requested for \(applicant.deviceID). Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours before granting access.")
           showRestore("Check approval")
         case .waitingForHost:
           show("Turn on one of the Atem hosts in this device list, then retry.")

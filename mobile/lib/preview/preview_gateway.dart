@@ -249,6 +249,16 @@ class PreviewGateway implements AstationGateway {
   Future<void> pairHost(String context) async =>
       throw const GatewayFailure('preview', 'Pairing requires the native app.');
   @override
+  Future<void> decideRecovery(
+    String context,
+    String account,
+    DeviceRecoveryRequest request,
+    bool allow,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Recovery decisions require the enrolled manager.',
+  );
+  @override
   Future<void> changeHomeEncryption(
     String context,
     String account,

@@ -389,6 +389,10 @@ public final class RemotePhoneEnrollment {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
+        return try await refreshMembership(current: current)
+    }
+
+    private func refreshMembership(current: () -> Bool) async throws -> MembershipLog {
         let checkpoint = try saved()
         if case .replacement(let recovery) = checkpoint {
             let log = try await refreshReplacement(recovery) {
@@ -415,6 +419,37 @@ public final class RemotePhoneEnrollment {
     public func enrolledHosts(current: () -> Bool) async throws -> [RemoteWorkHost] {
         let log = try await currentMembership(current: current)
         return try Self.hosts(in: log)
+    }
+
+    public func recoveryRequests() throws -> [RemotePhoneRecoveryRequest] {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return [] }
+        return try RemotePhoneRecoveryRequest.pending(in: log, now: now())
+    }
+
+    public func decideRecovery(genesis: String, head: String, target: String, allow: Bool,
+        current: () -> Bool, confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        func verified() async throws -> MembershipLog {
+            try check()
+            let log = try await refreshMembership(current: current)
+            try check()
+            try requireHomeManager(in: log)
+            guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+            return log
+        }
+        let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "recovery-decisions"].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
+        let decision = RemotePhoneRecoveryDecision(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
+            read: store.read, write: store.write)
+        try await decision.publish(head: head, target: target, allow: allow,
+            verified: verified, check: check, confirm: confirm)
     }
 
     public func savedHosts() throws -> [RemoteWorkHost] {

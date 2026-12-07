@@ -111,6 +111,7 @@ class ChatsHome extends StatelessWidget {
   Widget build(BuildContext context) => RefreshIndicator(
     onRefresh: controller.refresh,
     child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(22),
       children: [
         Row(
@@ -144,9 +145,11 @@ class ChatsHome extends StatelessWidget {
           const SizedBox(height: 20),
           _EnrollmentCard(controller: controller),
         ],
+        if (controller.snapshot!.recoveryRequests.isNotEmpty)
+          _RecoveryRequests(controller: controller),
         if (controller.pendingApprovals.isNotEmpty)
           ApprovalDeck(controller: controller)
-        else
+        else if (controller.snapshot!.recoveryRequests.isEmpty)
           const Padding(
             padding: EdgeInsets.only(top: 26, bottom: 8),
             child: Row(
@@ -1033,6 +1036,62 @@ Future<void> showLaunchAgent(
   );
 }
 
+class _RecoveryRequests extends StatelessWidget {
+  const _RecoveryRequests({required this.controller});
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = controller.snapshot!;
+    return Card(
+      child: ExpansionTile(
+        initiallyExpanded: state.recoveryRequests.length == 1,
+        leading: const Icon(Icons.phonelink_lock_outlined),
+        title: Text(
+          state.recoveryRequests.length == 1
+              ? 'Device recovery request'
+              : 'Device recovery requests (${state.recoveryRequests.length})',
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        children: [
+          const Text(
+            'Compare the device ID with the one shown on the replacement phone.',
+          ),
+          for (final row in state.recoveryRequests)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: SelectableText(row.device),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Requested access: ${row.roles.join(', ')}'),
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      TextButton(
+                        onPressed: controller.busy
+                            ? null
+                            : () =>
+                                  controller.decideRecovery(state, row, false),
+                        child: const Text('Decline'),
+                      ),
+                      FilledButton(
+                        onPressed: controller.busy
+                            ? null
+                            : () => controller.decideRecovery(state, row, true),
+                        child: const Text('Approve'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class AccountHome extends StatelessWidget {
   const AccountHome({super.key, required this.controller});
   final WorkspaceController controller;
@@ -1042,9 +1101,20 @@ class AccountHome extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
-        const Text(
-          'Account',
-          style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Account',
+              style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+            ),
+            if (state.enrolled)
+              IconButton(
+                tooltip: 'Refresh device list',
+                onPressed: controller.busy ? null : controller.refresh,
+                icon: const Icon(Icons.refresh),
+              ),
+          ],
         ),
         const SizedBox(height: 28),
         Text(
@@ -1057,6 +1127,8 @@ class AccountHome extends StatelessWidget {
           style: TextStyle(fontSize: 12, color: AppColors.muted),
         ),
         const SectionLabel('Your account'),
+        if (state.recoveryRequests.isNotEmpty)
+          _RecoveryRequests(controller: controller),
         _setting(
           'Agora.Build account',
           Icons.open_in_new,

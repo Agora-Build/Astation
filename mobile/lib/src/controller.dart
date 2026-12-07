@@ -214,6 +214,36 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  Future<void> decideRecovery(
+    WorkspaceSnapshot reviewed,
+    DeviceRecoveryRequest request,
+    bool allow,
+  ) async {
+    final current = snapshot;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        account == null ||
+        current == null ||
+        !current.enrolled ||
+        current.context != reviewed.context ||
+        current.account?.id != account ||
+        !current.recoveryRequests.any(
+          (row) =>
+              row.genesis == request.genesis &&
+              row.head == request.head &&
+              row.target == request.target &&
+              row.device == request.device &&
+              listEquals(row.roles, request.roles),
+        )) {
+      return;
+    }
+    await _perform(() async {
+      await gateway.decideRecovery(current.context, account, request, allow);
+      _accept(await gateway.readState());
+    });
+  }
+
   Future<void> selectHost(HostSummary machine) async {
     final id = machine.id;
     final state = snapshot;
