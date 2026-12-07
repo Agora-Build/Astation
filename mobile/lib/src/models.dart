@@ -527,10 +527,12 @@ class WorkspaceCatalog {
     this.roots,
     this.workspaces, {
     this.more = false,
+    this.unavailableIds = const {},
   });
   final WorkspaceBrowseScope scope;
   final List<String> roots;
   final List<LaunchWorkspace> workspaces;
+  final Set<String> unavailableIds;
   final bool more;
 
   factory WorkspaceCatalog.fromJson(
@@ -546,20 +548,32 @@ class WorkspaceCatalog {
       throw const FormatException('Invalid workspace list.');
     }
     final rows = _list(json['workspaces'], (row) => row, maximum: 256);
+    // The wire list is sorted by ID. Present recently used workspaces first.
+    final ready = rows.where((row) => row['state'] == 'ready').toList()
+      ..sort((a, b) {
+        final lastUsed = _integer(a, 'last_used');
+        final byRecency = _integer(b, 'last_used').compareTo(lastUsed);
+        return byRecency != 0
+            ? byRecency
+            : _string(a, 'id').compareTo(_string(b, 'id'));
+      });
     final choices = [
-      for (final row in rows)
-        if (row['state'] == 'ready')
-          LaunchWorkspace(
-            host: scope.host,
-            id: _string(row, 'id'),
-            root: _string(row, 'root'),
-            path: _string(row, 'path', empty: true),
-          ),
+      for (final row in ready)
+        LaunchWorkspace(
+          host: scope.host,
+          id: _string(row, 'id'),
+          root: _string(row, 'root'),
+          path: _string(row, 'path', empty: true),
+        ),
     ];
     return WorkspaceCatalog(
       scope,
       List.unmodifiable(roots.cast<String>()),
       List.unmodifiable(choices),
+      unavailableIds: Set.unmodifiable({
+        for (final row in rows)
+          if (row['state'] != 'ready') _string(row, 'id'),
+      }),
       more: _bool(json, 'more'),
     );
   }
@@ -602,6 +616,14 @@ class WorkspaceDirectory {
   final LaunchWorkspace workspace;
   final List<WorkspaceFolder> folders;
   final bool more;
+
+  LaunchWorkspace child(WorkspaceFolder folder) => LaunchWorkspace._folder(
+    workspace.browseScope!,
+    workspace.root,
+    workspace.path.isEmpty ? folder.name : '${workspace.path}/${folder.name}',
+    folder.workspaceId,
+  );
+
   factory WorkspaceDirectory.fromJson(
     WorkspaceBrowseScope scope,
     Map<String, Object?> json,

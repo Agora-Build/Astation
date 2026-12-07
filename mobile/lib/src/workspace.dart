@@ -1185,7 +1185,9 @@ Future<void> showLaunchAgent(
                     ),
                   for (final entry in [
                     ...choices,
-                    if (choice != null && choice.id == null) choice,
+                    if (choice != null &&
+                        !choices.any((entry) => entry.id == choice.id))
+                      choice,
                   ])
                     ListTile(
                       contentPadding: EdgeInsets.zero,

@@ -186,16 +186,21 @@ Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. On a host and
 phone SDK that support `host.workspaces`, choose a profile and a ready recorded workspace, or tap **Browse folders**
 to choose an existing directory on the host. Open a root, navigate to the
-directory and tap **Use this folder**, then **Create agent**. Keep the sheet open
-to enter chat when Atem confirms the launch. If the receipt arrives before the
+directory and tap **Use this folder**, then **Create agent**. The list shows
+ready workspaces by last use. When browsing identifies a saved workspace, the
+phone launches it by its host-issued ID even if it fell outside the recent list.
+Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the
 same session and process. If the host reconnects or the signed device list changes before launch,
 choose the profile and workspace again. A pending launch is checked by its
 original request ID. Closing the sheet leaves the agent accessible from
 **Agents** once it starts. Both native clients correlate listings and folder
 replies with the original request on the authenticated host connection.
-The design preview supplies sample folders in memory. Live discovery and launch
-still require the Stage 1 SDK pin and a compatible host.
+The iPhone simulator and Android emulator exercised the Stage 1 candidate
+at `a7d6eacf` with the real Swift and Kotlin bindings and workspace fixtures.
+Physical discovery, launch and chat with the Mac offline still need the
+published Stage 1 SDK and a compatible host. The design preview supplies
+sample folders in memory.
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original

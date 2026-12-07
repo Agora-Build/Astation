@@ -19,7 +19,8 @@ class WorkspaceBrowser extends StatefulWidget {
 
 class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
   String? root;
-  String path = '';
+  List<LaunchWorkspace> trail = [];
+  String get path => trail.lastOrNull?.path ?? '';
   Future<WorkspaceDirectory?>? listing;
   bool retired = false;
 
@@ -46,12 +47,12 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
     super.dispose();
   }
 
-  void open(String? nextRoot, String nextPath) {
+  void open(String? nextRoot, List<LaunchWorkspace> nextTrail) {
     if (retired || !current) return;
     setState(() {
       root = nextRoot;
-      path = nextPath;
-      listing = nextRoot == null ? null : read(nextRoot, nextPath);
+      trail = nextTrail;
+      listing = nextRoot == null ? null : read(nextRoot, path);
     });
   }
 
@@ -70,11 +71,10 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
   }
 
   void up() {
-    if (path.isEmpty) {
-      open(null, '');
+    if (trail.isEmpty) {
+      open(null, []);
     } else {
-      final separator = path.lastIndexOf('/');
-      open(root, separator < 0 ? '' : path.substring(0, separator));
+      open(root, trail.sublist(0, trail.length - 1));
     }
   }
 
@@ -91,6 +91,10 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
           final page = loaded && !retired && root != null
               ? snapshot.data
               : null;
+          final selected = page == null
+              ? null
+              : (trail.lastOrNull ?? page.workspace);
+          final choice = widget.controller.currentWorkspace(selected);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -139,7 +143,7 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                             leading: const Icon(Icons.folder_outlined),
                             title: Text(item),
                             trailing: const Icon(Icons.chevron_right),
-                            onTap: () => open(item, ''),
+                            onTap: () => open(item, []),
                           );
                         },
                       )
@@ -166,7 +170,7 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                             children: [
                               const Text('Could not read this folder.'),
                               TextButton(
-                                onPressed: () => open(root, path),
+                                onPressed: () => open(root, trail),
                                 child: const Text('Try again'),
                               ),
                             ],
@@ -189,12 +193,8 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                               title: Text(folder.name),
                               subtitle: details.isEmpty ? null : Text(details),
                               trailing: const Icon(Icons.chevron_right),
-                              onTap: () => open(
-                                root,
-                                path.isEmpty
-                                    ? folder.name
-                                    : '$path/${folder.name}',
-                              ),
+                              onTap: () =>
+                                  open(root, [...trail, page.child(folder)]),
                             );
                           },
                         ),
@@ -208,17 +208,25 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                   ],
                 ),
               ),
+              if (page != null && choice == null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    trail.isEmpty ? 'Choose a subfolder to launch an agent.' : 'This workspace is unavailable. Refresh the workspace list.',
+                  ),
+                ),
               if (page != null)
                 FilledButton(
-                  onPressed:
-                      widget.controller.currentWorkspace(page.workspace) == null
+                  onPressed: choice == null
                       ? null
                       : () {
                           if (!retired &&
                               current &&
-                              page.workspace.root == root &&
-                              page.workspace.path == path) {
-                            Navigator.pop(context, page.workspace);
+                              choice.root == root &&
+                              choice.path == path &&
+                              widget.controller.currentWorkspace(choice) !=
+                                  null) {
+                            Navigator.pop(context, choice);
                           }
                         },
                   child: const Text('Use this folder'),

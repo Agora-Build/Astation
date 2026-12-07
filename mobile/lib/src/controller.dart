@@ -871,24 +871,37 @@ class WorkspaceController extends ChangeNotifier {
     if (choice == null) return null;
     final catalog = catalogFor(workspaceBrowseScope(choice.host));
     if (catalog == null) return null;
-    final recorded = catalog.workspaces
-        .where(
-          (item) =>
-              item.host == choice.host &&
-              item.root == choice.root &&
-              item.path == choice.path &&
-              (choice.id == null || choice.id == item.id),
-        )
-        .firstOrNull;
+    final atPath = catalog.workspaces.where(
+      (item) => item.root == choice.root && item.path == choice.path,
+    );
     final scope = choice.browseScope;
-    if (scope == null) return recorded;
+    if (scope == null) {
+      return atPath.where((item) => item.id == choice.id).firstOrNull;
+    }
     if (workspaceBrowseScope(choice.host) != scope ||
         !catalog.roots.contains(choice.root) ||
         !_folderPath(choice.path)) {
       return null;
     }
-    if (recorded?.id case final id?) return choice.withRecordedId(id);
-    return choice.id == null && choice.path.isNotEmpty ? choice : null;
+    final id = choice.id;
+    if (id != null) {
+      if (catalog.unavailableIds.contains(id) ||
+          atPath.any((item) => item.id != id) ||
+          catalog.workspaces.any(
+            (item) =>
+                item.id == id &&
+                (item.root != choice.root || item.path != choice.path),
+          )) {
+        return null;
+      }
+      // A directory can identify a saved workspace outside the recent list.
+      return choice;
+    }
+    if (choice.path.isEmpty) {
+      final recorded = atPath.singleOrNull;
+      return recorded == null ? null : choice.withRecordedId(recorded.id!);
+    }
+    return atPath.isEmpty ? choice : null;
   }
 
   Future<LaunchReceipt?> launch(

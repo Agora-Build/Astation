@@ -625,10 +625,15 @@ class PreviewGateway implements AstationGateway {
       ('Dev', 'Agora.Build'): [
         WorkspaceFolder(
           'Astation',
+          workspaceId: 'ws-aaaaaaaaaaaa',
           project: 'agora-build/astation',
           inUse: true,
         ),
-        WorkspaceFolder('Atem', project: 'agora-build/atem'),
+        WorkspaceFolder(
+          'Atem',
+          workspaceId: 'ws-bbbbbbbbbbbb',
+          project: 'agora-build/atem',
+        ),
       ],
       ('Dev', 'Agora.Build/Astation'): <WorkspaceFolder>[],
       ('Dev', 'Agora.Build/Atem'): <WorkspaceFolder>[],
