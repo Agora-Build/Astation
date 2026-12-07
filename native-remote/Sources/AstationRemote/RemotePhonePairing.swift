@@ -41,15 +41,10 @@ public final class RemotePhonePairing {
     private let compare: (SafetyCode) -> Void
     private let storageChanged: (StorageStatus) -> Void
     private let confirmUnlock: (RemotePhoneUnlockRequest) async -> Bool
-    private lazy var home = RemotePhoneHomeLink(authority: authority, managerID: context.astationID,
+    private lazy var home = RemotePhoneHomeLink(authority: authority, context: context,
         current: { [weak self] in self?.current() == true && self?.owner != nil },
-        send: { [weak self] data, peer in
-            guard let self, let socket = self.owner else { throw RemoteChannelError.staleLink }
-            try await self.send(data, peer: peer, socket: socket)
-        }, station: { [weak self] text in
-            guard let self, self.current(), let owner = self.owner else { throw RemoteChannelError.staleLink }
-            try await owner.send(.string(text))
-        }, confirm: confirmUnlock, changed: { [weak self] _, state in self?.storageChanged(state) })
+        room: { [weak self] in self?.owner }, confirm: confirmUnlock,
+        changed: { [weak self] _, state in self?.storageChanged(state) })
     private var owner: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var challengedConnection: String?

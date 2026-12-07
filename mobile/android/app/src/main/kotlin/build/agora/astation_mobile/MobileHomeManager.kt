@@ -829,20 +829,33 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun <T> storage(host: String, current: () -> Boolean, action: (MobileHostStorage) -> T): T =
         withList(current) { state, log -> action(identity.storage(station, host, log, state)) }
 
+    private fun hostSession(state: JSONObject, host: String, sessionID: String): JSONObject? {
+        val session = state.optJSONObject("host_sessions")?.optJSONObject(host) ?: return null
+        val time = System.currentTimeMillis()
+        val used = session.getLong("last_used")
+        return session.takeIf { it.get("session") == sessionID && used in 0..time && time - used < 7L * 24 * 60 * 60 * 1000 }
+    }
+
+    suspend fun stationRoute(host: String, sessionID: String, current: () -> Boolean,
+        use: (MobileStationRoute.Scope, String) -> Unit) = withList(current, refresh = false) { state, log ->
+        val pin = MobileHostStorage.verifiedPin(host, state, log) ?: return@withList
+        val session = hostSession(state, host, sessionID) ?: return@withList
+        val scope = MobileStationRoute.Scope(station, identity.deviceId, host, sessionID, log.accountId(), log.genesisHash(),
+            pin.getLong("generation"), relayOnly = false)
+        use(scope, session.getString("token"))
+    }
+
     suspend fun authenticateHost(host: String, sessionID: String, challenge: String, proof: String, current: () -> Boolean): Boolean =
         withList(current) { state, log ->
             if (MobileHostStorage.verifiedPin(host, state, log) == null) return@withList false
-            val session = state.optJSONObject("host_sessions")?.optJSONObject(host) ?: return@withList false
-            val time = System.currentTimeMillis()
-            val used = session.getLong("last_used")
-            if (session.get("session") != sessionID || used !in 0..time || time - used >= 7L * 24 * 60 * 60 * 1000 ||
-                !MobileDeviceEnrollment.hash(challenge) || !Regex("[0-9a-fA-F]{64}").matches(proof)) return@withList false
+            val session = hostSession(state, host, sessionID) ?: return@withList false
+            if (!MobileDeviceEnrollment.hash(challenge) || !Regex("[0-9a-fA-F]{64}").matches(proof)) return@withList false
             val message = listOf("astation-auth-v2", challenge, identity.deviceId, host, sessionID).joinToString("\n")
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(session.getString("token").toByteArray(), "HmacSHA256"))
             val supplied = proof.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
             if (!MessageDigest.isEqual(mac.doFinal(message.toByteArray()), supplied)) return@withList false
-            session.put("last_used", time)
+            session.put("last_used", System.currentTimeMillis())
             identity.homeCheckpoint(station, state)
             true
         }

@@ -206,6 +206,10 @@ devices and approve on the phone. Agents reads paired hosts from the verified
 device list. Keep the managing phone's app open to receive the host's storage
 key. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.
+While the app is open, a verified host can ask it for the selected Station,
+including a custom Station. The phone checks its saved pairing and signed
+device list, sends the endpoint on that connection, and verifies the host's
+receipt. A host with relay-only access keeps that restriction.
 
 On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
 and choose a running agent to read its chat. You can load older messages

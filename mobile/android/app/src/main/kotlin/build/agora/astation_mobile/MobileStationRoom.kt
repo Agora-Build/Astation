@@ -73,8 +73,12 @@ internal class MobileStationRoom(station: String, code: String, private val intr
     }
 
     suspend fun receive(): String = frames.receive()
-    fun send(frame: JSONObject) {
-        val text = frame.toString()
+    fun send(frame: JSONObject) = sendText(frame.toString())
+
+    fun sendRouteOffer(host: String, connection: String, offer: String) =
+        sendText("""{"atem_id":${JSONObject.quote(host)},"connection_id":${JSONObject.quote(connection)},"payload":$offer}""")
+
+    private fun sendText(text: String) {
         if (text.toByteArray().size > 262_144 || !socket.send(text)) throw IOException("Station connection closed")
     }
 

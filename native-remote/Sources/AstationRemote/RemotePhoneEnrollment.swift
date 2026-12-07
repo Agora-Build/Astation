@@ -1353,6 +1353,9 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
+            }, localMembership: { [weak self] in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.localMembership()
             }, refresh: { [weak self] current in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.currentMembership(current: current)
@@ -1411,16 +1414,12 @@ public final class RemotePhoneEnrollment {
         }
         defer { socket.cancel(with: .goingAway, reason: nil) }
         guard account == membership.accountId() else { throw RemoteDeviceEnrollmentError.wrongContext }
-        let link = RemotePhoneHomeLink(authority: authority, managerID: deviceID, current: current, send: { bytes, peer in
-            guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
-            let wrapped = try RemoteRelayEnvelope.wrap(bytes, host: peer.device, connection: peer.connection)
-            try await socket.send(.string(String(decoding: wrapped, as: UTF8.self)))
-        }, station: { text in
-            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-            try await socket.send(.string(text))
-        }, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
         let connectionID = UUID()
         homeConnectionID = connectionID
+        let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
+        let link = RemotePhoneHomeLink(authority: authority, context: context,
+            current: { current() && self.homeConnectionID == connectionID }, room: { socket },
+            encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
         homeEncryptionChanged = {
             do { try await link.synchronizeEncryption() }
             catch { socket.cancel(with: .goingAway, reason: nil) }

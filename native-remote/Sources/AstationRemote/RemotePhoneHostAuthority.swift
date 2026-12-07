@@ -56,6 +56,7 @@ final class RemotePhoneHostAuthority {
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void
     private let append: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
+    private let localMembership: () throws -> MembershipLog
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
     private let accountKey: (MembershipLog) throws -> AccountKey?
     private let canSignMembership: (MembershipLog) throws -> Void
@@ -66,10 +67,12 @@ final class RemotePhoneHostAuthority {
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         accountKey: @escaping (MembershipLog) throws -> AccountKey?,
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
+        localMembership: @escaping () throws -> MembershipLog,
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
+        self.localMembership = localMembership
         self.append = append
         self.now = now
         self.read = read
@@ -122,10 +125,21 @@ final class RemotePhoneHostAuthority {
     func hasPin(host: String) throws -> Bool { try load().pins[host] != nil }
     var hasEncryptionOperation: Bool { (try? load().encryption) != nil }
 
+    func session(host: String, id: String) throws -> Session? {
+        guard let session = try load().sessions[host], session.host == host, session.id == id,
+              Self.valid(session, at: now().wallMs) else { return nil }
+        return session
+    }
+
+    func stationRouteAnchor(host: String) throws -> RemoteStationRoute.Anchor {
+        let membership = try localMembership()
+        try requireManager(in: membership)
+        let pin = try verifiedPin(in: membership, host: host)
+        return .init(account: account, genesis: genesis, host: host, trust: pin.generation)
+    }
+
     func authenticate(host: String, id: String, proof: String, challenge: String) throws -> Session? {
-        let time = now().wallMs
-        guard var session = try load().sessions[host], session.host == host, session.id == id,
-              Self.valid(session, at: time), proof.utf8.count == 64,
+        guard var session = try session(host: host, id: id), proof.utf8.count == 64,
               RemoteRecoveryKit.validHash(challenge) else { return nil }
         let message = ["astation-auth-v2", challenge, identity.publicIdentity.deviceID, host, id].joined(separator: "\n")
         let octets = Array(proof.utf8)
@@ -138,7 +152,7 @@ final class RemotePhoneHostAuthority {
         }
         guard HMAC<SHA256>.isValidAuthenticationCode(value, authenticating: Data(message.utf8),
             using: SymmetricKey(data: Data(session.token.utf8))) else { return nil }
-        session.lastUsed = time
+        session.lastUsed = now().wallMs
         try update { $0.sessions[host] = session }
         return session
     }
@@ -149,14 +163,19 @@ final class RemotePhoneHostAuthority {
 
     private func log(_ current: @escaping () -> Bool) async throws -> MembershipLog {
         let log = try await refresh(current)
+        guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
+        try requireManager(in: log)
+        return log
+    }
+
+    private func requireManager(in log: MembershipLog) throws {
         let device = identity.publicIdentity
-        guard current(), !Task.isCancelled, log.accountId() == account, log.genesisHash() == genesis,
+        guard log.accountId() == account, log.genesisHash() == genesis,
               log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
               member.kind == "native", member.status == .active, member.roles.contains("manage"),
               member.authKey == device.authKey, member.encKey == device.encryptionKey else {
             throw RemoteChannelError.staleLink
         }
-        return log
     }
 
     func keys(for commit: RemotePairingCommit, current: @escaping () -> Bool) async throws -> RemotePairingKeys {

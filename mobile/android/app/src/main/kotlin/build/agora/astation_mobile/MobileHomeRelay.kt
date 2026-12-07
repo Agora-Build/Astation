@@ -21,6 +21,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
     private val encryptionChanged: () -> Unit, private val notice: (String) -> Unit) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
+    private class HostFrame(val body: JSONObject, val routeWire: String?)
 
     private suspend fun <T> withManager(operation: suspend (MobileHomeManager, MobileDeviceIdentity) -> T): T = keyLock.withLock {
         currentCoroutineContext().ensureActive()
@@ -66,7 +67,12 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                 val link = Link(host, id, session, room, connection.manager)
                 links[host] = link
                 link.worker = launch {
-                    for (body in link.inbox) {
+                    for (frame in link.inbox) {
+                        val body = frame.body
+                        if (frame.routeWire != null) {
+                            link.stationRoute(frame.routeWire, body.optJSONObject("data")?.opt("op"))
+                            continue
+                        }
                         if (body.opt("type") == "unlockRequest" && link.session != null) {
                             val request = body.optJSONObject("data") ?: continue
                             if (approval?.isActive == true) link.deny("Another unlock request is being reviewed.")
@@ -87,7 +93,8 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                 if (hasPolicy) checkReplica()
                 ready()
                 while (current()) {
-                    val frame = JSONObject(canonicalJson(room.receive()))
+                    val wire = room.receive()
+                    val frame = JSONObject(canonicalJson(wire))
                     val host = frame.opt("atem_id") as? String
                     if (host == null) {
                         if (!hasPolicy || frame.has("atem_id") || frame.has("payload") || frame.has("connection_id")) continue
@@ -127,9 +134,15 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                                 }
                                 continue
                             }
-                            if (type !in setOf("statusUpdate", "unlockRequest", "keyRequest", "storageKeyRotate", "storageKeyConfirm", "storageKeyAbandon")) continue
+                            if (type !in setOf("stationRoute", "statusUpdate", "unlockRequest", "keyRequest", "storageKeyRotate", "storageKeyConfirm", "storageKeyAbandon")) continue
+                            val routeWire = if (type == "stationRoute") {
+                                if (link?.id != id) continue
+                                val raw = MobileHostPairing.rawPayload(wire)
+                                if (raw.toByteArray().size > MobileStationRoute.MAX_BYTES) continue
+                                raw
+                            } else null
                             val peer = link ?: connect(host, id)
-                            if (peer.id == id && !peer.inbox.trySend(body).isSuccess) {
+                            if (peer.id == id && !peer.inbox.trySend(HostFrame(body, routeWire)).isSuccess) {
                                 links.remove(host)?.close()
                             }
                         }
@@ -141,11 +154,12 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
 
     private inner class Link(val host: String, val id: String, var session: String?, private val room: MobileStationRoom,
         private val managerID: String) {
-        val inbox = Channel<JSONObject>(8)
+        val inbox = Channel<HostFrame>(8)
         var worker: Job? = null
         var approval: Job? = null
         private var active = true
         private var nonce: String? = null
+        private val routes = MobileStationRoute()
         private fun live() = active && current()
         fun close() { active = false; approval?.cancel(); worker?.cancel(); inbox.cancel() }
         private fun send(body: JSONObject) {
@@ -182,6 +196,20 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
 
         private suspend fun <T> storage(action: (MobileHostStorage) -> T) =
             withManager { manager, _ -> manager.storage(host, ::live, action) }
+
+        suspend fun stationRoute(raw: String, op: Any?) {
+            val sessionID = session ?: return
+            if (!live() || (op != "request" && op != "accepted")) return
+            try {
+                withManager { manager, _ -> manager.stationRoute(host, sessionID, ::live) handle@{ scope, token ->
+                    if (!live() || scope.manager != managerID) return@handle
+                    if (op == "accepted") routes.accept(raw, scope, token)
+                    else routes.offer(raw, scope, token)?.let { room.sendRouteOffer(host, id, it) }
+                } }
+            } catch (error: CancellationException) { throw error }
+            catch (error: java.io.IOException) { throw error }
+            catch (_: Exception) { /* Invalid frames and expired or superseded pairings have no routing effect. */ }
+        }
 
         suspend fun sendEncryption() {
             if (session == null || !live()) return

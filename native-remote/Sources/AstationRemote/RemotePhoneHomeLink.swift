@@ -20,10 +20,9 @@ final class RemotePhoneHomeLink {
     }
 
     private let authority: RemotePhoneHostAuthority
-    private let managerID: String
+    private let context: NativePairingContext
     private let current: () -> Bool
-    private let send: (Data, Peer) async throws -> Void
-    private let station: (String) async throws -> Void
+    private let room: () -> URLSessionWebSocketTask?
     private let encryptionChanged: () -> Void
     private let confirm: (RemotePhoneUnlockRequest) async -> Bool
     private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
@@ -31,15 +30,14 @@ final class RemotePhoneHomeLink {
     private var replicaRetry: Task<Void, Never>?
     private var approval: (id: UUID, host: String, task: Task<Void, Never>)?
 
-    init(authority: RemotePhoneHostAuthority, managerID: String, current: @escaping () -> Bool,
-        send: @escaping (Data, Peer) async throws -> Void, station: @escaping (String) async throws -> Void,
+    init(authority: RemotePhoneHostAuthority, context: NativePairingContext, current: @escaping () -> Bool,
+        room: @escaping () -> URLSessionWebSocketTask?,
         encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
         changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void) {
         self.authority = authority
-        self.managerID = managerID
+        self.context = context
         self.current = current
-        self.send = send
-        self.station = station
+        self.room = room
         self.encryptionChanged = encryptionChanged
         self.confirm = confirm
         self.changed = changed
@@ -47,6 +45,7 @@ final class RemotePhoneHomeLink {
 
     func close() {
         links.removeAll()
+        routes.invalidate()
         replicaRetry?.cancel()
         replicaRetry = nil
         approval?.task.cancel()
@@ -55,6 +54,7 @@ final class RemotePhoneHomeLink {
 
     private func remove(_ host: String) {
         links.removeValue(forKey: host)
+        routes.disconnected(client: host)
         if approval?.host == host { approval?.task.cancel(); approval = nil }
     }
 
@@ -81,7 +81,7 @@ final class RemotePhoneHomeLink {
         if links[host] == nil { links[host] = Link(connection: connection) }
         guard let link = links[host], link.connection == connection else { return }
         if let session = link.session {
-            try await storage(bytes, peer: Peer(device: host, session: session, connection: connection), link: link.id)
+            try await receiveAuthenticated(bytes, peer: Peer(device: host, session: session, connection: connection), link: link.id)
             return
         }
         let envelope = try RawFields.read(bytes)
@@ -170,7 +170,7 @@ final class RemotePhoneHomeLink {
         let nonce = try link.challenge ?? RemotePhoneHostAuthority.nonce().map { String(format: "%02x", $0) }.joined()
         link.challenge = nonce
         links[host] = link
-        try await send(Self.challengeFrame(nonce: nonce, managerID: managerID),
+        try await send(Self.challengeFrame(nonce: nonce, managerID: context.astationID),
             Peer(device: host, session: "", connection: link.connection))
     }
 
@@ -185,11 +185,52 @@ final class RemotePhoneHomeLink {
         try await send(reply, peer)
     }
 
-    private func storage(_ payload: Data, peer: NativePairingSession.Peer, link: UUID) async throws {
+    private func send(_ bytes: Data, _ peer: Peer) async throws {
+        let wrapped = try RemoteRelayEnvelope.wrap(bytes, host: peer.device, connection: peer.connection)
+        try await station(String(decoding: wrapped, as: UTF8.self))
+    }
+
+    private func station(_ text: String) async throws {
+        guard current(), !Task.isCancelled, let socket = room() else { throw RemoteChannelError.staleLink }
+        try await socket.send(.string(text))
+    }
+
+    private func currentRoute(_ route: RemoteStationRoute.Context) -> Bool {
+        guard current(), let link = links[route.atem] else { return false }
+        return link.id.uuidString == route.transport && link.connection == route.connection && link.session == route.session
+    }
+
+    private lazy var routes = RemoteStationRouteController(codec: .shared, current: { [weak self] in
+        self?.currentRoute($0) == true
+    }, token: { [weak self] route in
+        try? self?.authority.session(host: route.atem, id: route.session)?.token
+    }, send: { [weak self] bytes, route in
+        guard let self, currentRoute(route), let socket = room(),
+              let message = try? RemoteRelayEnvelope.wrap(bytes, host: route.atem, connection: route.connection) else { return }
+        socket.send(.string(String(decoding: message, as: UTF8.self))) { error in
+            if error != nil { socket.cancel(with: .goingAway, reason: nil) }
+        }
+    }, accepted: { _, _ in })
+
+    static func stationRouteContext(home: NativePairingContext, peer: Peer, link: UUID,
+        anchor: RemoteStationRoute.Anchor) -> RemoteStationRoute.Context? {
+        guard anchor.account == home.account, anchor.host == peer.device else { return nil }
+        // Stage the endpoint. Only an encrypted host-policy mutation can clear an existing direct block.
+        return .init(client: peer.device, connection: peer.connection, transport: link.uuidString,
+            accountGeneration: home.accountGeneration, account: home.account, astation: home.astationID,
+            atem: peer.device, session: peer.session, station: home.station, relayOnly: false, direct: false, anchor: anchor)
+    }
+
+    private func receiveAuthenticated(_ payload: Data, peer: NativePairingSession.Peer, link: UUID) async throws {
         let current = { self.current() && self.links[peer.device]?.id == link && self.links[peer.device]?.session == peer.session }
         let frame = try RawFields.read(payload)
         guard let type = frame.string("type"), let data = frame.values["data"] else { return }
         switch type {
+        case "stationRoute":
+            guard payload.count <= RemoteStationRoute.maximumBytes,
+                  let anchor = try? authority.stationRouteAnchor(host: peer.device),
+                  let route = Self.stationRouteContext(home: context, peer: peer, link: link, anchor: anchor) else { return }
+            routes.receive(payload, context: route)
         case "keyRequest":
             guard let fields = try? RawFields.read(data), let text = fields.string("public_key"),
                   let key = Data(base64Encoded: text), key.count == 32, key.base64EncodedString() == text,
