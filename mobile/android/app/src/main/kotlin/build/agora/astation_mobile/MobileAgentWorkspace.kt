@@ -2,6 +2,8 @@ package build.agora.astation_mobile
 
 import android.os.SystemClock
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -13,6 +15,10 @@ import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
+import uniffi.atem_client_ffi.hostWorkResultAnswers
+import java.util.UUID
+
+internal class WorkspaceReadRefused(val reason: String) : Exception()
 
 internal data class MobileLastChat(val host: String, val trust: Long, val session: String, val process: String) {
     fun presentation(owner: String) = mapOf("account" to owner, "host" to host, "trustGeneration" to trust,
@@ -49,6 +55,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
+    private data class WorkspaceRead(val wire: String, val answer: CompletableDeferred<String>)
+    private val workspaceReads = mutableMapOf<String, WorkspaceRead>()
+    val supportsWorkspaces get() = online && !profileReconnectRequired && access == "control" &&
+        welcome?.features?.containsAll(listOf("host.workspaces", "host.launch")) == true
     val lastLaunch get() = launches?.last?.presentation(owner, host, trust)
     val profiles get() = if (online) launchProfiles?.rows.orEmpty() else emptyList()
     val profileNotice get() = if (online) launches?.notice ?: launchProfiles?.notice else null
@@ -103,6 +113,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 }
             } finally {
                 ready = false
+                for (read in workspaceReads.values) read.answer.completeExceptionally(WorkspaceReadRefused("disconnected"))
+                workspaceReads.clear()
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
@@ -130,6 +142,30 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     fun checkLaunch(id: String): Map<String, Any> =
         requireNotNull(launches).check(id, now()).presentation(owner, host, trust)
+
+    suspend fun readWorkspaces(folder: Pair<String, String>?): String {
+        check(supportsWorkspaces && profiles.isNotEmpty() && workspaceReads.size < 4)
+        val id = UUID.randomUUID().toString()
+        val fields = JSONObject()
+        if (folder != null) fields.put("root", folder.first).put("path", folder.second)
+        val wire = requireNotNull(welcome).launchRequest(if (folder == null) "workspace_list" else "workspace_browse", id, fields = fields)
+        val read = WorkspaceRead(wire, CompletableDeferred())
+        workspaceReads[id] = read
+        try {
+            requireNotNull(socket).frame(requireNotNull(core).sendJson(wire, now().toULong()))
+            return withTimeout(15_000) { read.answer.await() }
+        } finally { workspaceReads.remove(id) }
+    }
+
+    private fun receiveWorkspace(json: String): Boolean {
+        if (workspaceReads.isEmpty()) return false
+        val data = JSONObject(json).getJSONObject("data")
+        val read = workspaceReads[data.opt("re")] ?: return false
+        if (data.opt("attachment_gen") == attachment && data.opt("channel_id") == welcome?.channelId &&
+            hostWorkResultAnswers(read.wire, data.toString())) read.answer.complete(data.getJSONObject("result").toString())
+        else read.answer.completeExceptionally(WorkspaceReadRefused("changed"))
+        return true
+    }
 
     fun launch(profile: String, revision: Long, workspace: Map<*, *>): Map<String, Any> {
         require(online && !profileReconnectRequired &&
@@ -165,6 +201,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         for (event in events) when (event) {
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
             is ClientEvent.Error -> {
+                workspaceReads[event.re]?.answer?.completeExceptionally(WorkspaceReadRefused(event.code))
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
@@ -177,7 +214,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op == "host_work_result" &&
-                    (launchProfiles?.receive(event.json) == true || launches?.receive(event.json, now()) == true) -> update = true
+                    (receiveWorkspace(event.json) || launchProfiles?.receive(event.json) == true || launches?.receive(event.json, now()) == true) -> update = true
             }
             else -> Unit
         }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 
 import 'models.dart';
@@ -276,6 +278,7 @@ abstract class AstationGateway {
     String? message,
   });
   Future<CommandResult> revokeRule(String context, SessionRule rule);
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope);
   Future<WorkspaceDirectory> browseWorkspace(
     WorkspaceBrowseScope scope,
     String root,
@@ -837,29 +840,44 @@ class NativeGateway implements AstationGateway {
         'ruleId': rule.rule.id,
         'reviewId': rule.reviewId,
       });
-  @override
-  Future<WorkspaceDirectory> browseWorkspace(
-    WorkspaceBrowseScope scope,
-    String root,
-    String path,
-  ) async {
-    final page = await _invoke<Map>('browseWorkspace', {
-      'context': scope.context,
-      'host': scope.host,
-      'trustGeneration': scope.trust,
-      'attachment': scope.attachment,
-      'deviceListHead': scope.head,
-      'root': root,
-      'path': path,
-    });
+  Future<Map<String, Object?>> _workspaceRead(
+    WorkspaceBrowseScope scope, {
+    String? root,
+    String? path,
+  }) async {
+    final page = await _invoke<String>(
+      root == null ? 'listWorkspaces' : 'browseWorkspace',
+      {
+        'context': scope.context,
+        'host': scope.host,
+        'trustGeneration': scope.trust,
+        'attachment': scope.attachment,
+        'deviceListHead': scope.head,
+        'root': ?root,
+        'path': ?path,
+      },
+    );
     if (page == null) {
       throw const GatewayFailure(
         'browse_failed',
         'The host did not return this folder.',
       );
     }
-    return WorkspaceDirectory.fromJson(scope, Map<String, Object?>.from(page));
+    return jsonDecode(page) as Map<String, Object?>;
   }
+
+  @override
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) async =>
+      WorkspaceCatalog.fromJson(scope, await _workspaceRead(scope));
+  @override
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  ) async => WorkspaceDirectory.fromJson(
+    scope,
+    await _workspaceRead(scope, root: root, path: path),
+  );
 
   @override
   Future<LaunchReceipt> launchAgent(

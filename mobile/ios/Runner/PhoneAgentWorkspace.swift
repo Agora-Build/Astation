@@ -160,6 +160,8 @@ final class PhoneAgentWorkspace {
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
     sessionClient = nil
+    hostWork?.onChange = nil
+    hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
     hostWork = nil
     earlierPage = nil
   }
@@ -315,6 +317,16 @@ final class PhoneAgentWorkspace {
     return nil
   }
   var profileReconnectRequired: Bool { hostWork?.needsReconnect == true || hostWork?.storageFailed == true }
+
+  var supportsWorkspaces: Bool {
+    online && welcome?.features.contains("host.workspaces") == true && hostWork?.available == true && !profileReconnectRequired
+  }
+
+  func readWorkspaces(folder: (root: String, path: String)?,
+      completion: @escaping (Result<[String: Any], RemoteHostRouteError>) -> Void) {
+    guard supportsWorkspaces, let hostWork else { completion(.failure(.unavailable)); return }
+    hostWork.readWorkspaces(folder: folder, completion: completion)
+  }
 
   private func presentLaunch(_ record: RemoteLaunchRecord) -> [String: Any]? {
     var row: [String: Any] = ["requestId": record.requestID,

@@ -176,16 +176,18 @@ control permission and leave the current chat controller in place. If the
 connection drops after a decision, the phone checks its saved receipt on reconnect.
 
 Open **Agents → New agent** to see the profiles that Atem approves for this
-phone. Refresh the list after changing the host configuration. In the mobile
-preview, choose a profile and a recorded workspace, or tap **Browse folders**
+phone. Refresh the list after changing the host configuration. On a host and
+phone SDK that support `host.workspaces`, choose a profile and a ready recorded workspace, or tap **Browse folders**
 to choose an existing directory on the host. Open a root, navigate to the
 directory and tap **Use this folder**, then **Create agent**. The sheet opens
 chat when the launch receipt and the current agent list identify the same running
 process. If the host reconnects or the signed device list changes before launch,
 choose the profile and workspace again. A pending launch is checked by its
 original request ID. Closing the sheet leaves the agent accessible from
-**Agents** once it starts. Live workspace
-launch requires the Stage 1 Atem SDK on the phone and a compatible host.
+**Agents** once it starts. Both native clients correlate listings and folder
+replies with the original request on the authenticated host connection.
+The design preview supplies sample folders in memory. Live discovery and launch
+still require the Stage 1 SDK pin and a compatible host.
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original

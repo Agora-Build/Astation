@@ -153,7 +153,7 @@ public final class RemoteHostWork {
         let identity: String?
         let sent: UInt64
         let checkedRequest: String?
-        let onRoutes: ((Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void)?
+        let onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)?
     }
     private var host: RemoteWorkHost?
     private var attachment: String?
@@ -213,7 +213,7 @@ public final class RemoteHostWork {
         self.host = host; self.attachment = attachment; self.features = features
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
-        let retiredRoutes = pending.values.compactMap(\.onRoutes)
+        let retiredReads = pending.values.compactMap(\.onRead)
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
         trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
@@ -222,7 +222,7 @@ public final class RemoteHostWork {
         else if available { status = "Choose a launch profile approved on this host." }
         else if host != nil { status = "Remote launch is unavailable. Enable hosting and approve a profile on Atem." }
         else { status = "Reconnect to check saved launches. Unconfirmed launches are never replayed." }
-        for complete in retiredRoutes { complete(.failure(.disconnected)) }
+        for complete in retiredReads { complete(.failure(.disconnected)) }
         onChange?()
         if available { refreshProfiles() }
         if host != nil { refresh() }
@@ -242,9 +242,24 @@ public final class RemoteHostWork {
         completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
         guard canDiscoverTaskRoutes, session.state == "running",
               request("host_routes", fields: ["session_id": session.sessionId, "process_gen": session.processGen],
-                      onRoutes: completion) else {
+                      onRead: { reply in
+                          completion(reply.flatMap { result in
+                              guard let rows = result["routes"], let routes = try? Self.decode([RemoteHostRoute].self, rows) else {
+                                  return .failure(.unavailable)
+                              }
+                              return .success(routes)
+                          })
+                      }) else {
             completion(.failure(.unavailable))
             return
+        }
+    }
+    public func readWorkspaces(folder: (root: String, path: String)?,
+        completion: @escaping (Result<[String: Any], RemoteHostRouteError>) -> Void) {
+        guard available, features.contains("host.workspaces"), !loadingProfiles, !profiles.isEmpty, !storageFailed,
+              request(folder == nil ? "workspace_list" : "workspace_browse",
+                  fields: folder.map { ["root": $0.root, "path": $0.path] } ?? [:], onRead: completion) else {
+            completion(.failure(.unavailable)); return
         }
     }
     public var canReviewOutcomes: Bool { canQueryReceipts && hasControl && features.contains("host.alerts") }
@@ -394,7 +409,7 @@ public final class RemoteHostWork {
         }
         if !expired.isEmpty {
             needsReconnect = true
-            for exchange in expired.values { exchange.onRoutes?(.failure(.timedOut)) }
+            for exchange in expired.values { exchange.onRead?(.failure(.timedOut)) }
             status = "Response delayed. Reconnect to check the original request. No launch is replayed."
             if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
                 trackingStatus = "Receipt response delayed. Reconnect to check again."
@@ -422,7 +437,7 @@ public final class RemoteHostWork {
             pending.removeValue(forKey: re)
             if exchange.op == "host_profiles" { loadingProfiles = false }
             let code = data["code"] as? String ?? "unknown_error"
-            if let complete = exchange.onRoutes {
+            if let complete = exchange.onRead {
                 complete(.failure(.refused(code)))
                 return true
             }
@@ -459,13 +474,12 @@ public final class RemoteHostWork {
                !hostWorkResultAnswers(requestJson: wire, resultJson: String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self)) {
                 return false
             }
-            switch result["kind"] as? String {
-            case "routes" where exchange.op == "host_routes":
-                guard let complete = exchange.onRoutes, let rows = result["routes"] else { return false }
-                let choices = try Self.decode([RemoteHostRoute].self, rows)
+            if let complete = exchange.onRead {
                 pending.removeValue(forKey: re)
-                complete(.success(choices))
+                complete(.success(result))
                 return true
+            }
+            switch result["kind"] as? String {
             case "reply" where exchange.op == "reply_query":
                 guard let taskID = exchange.identity, let value = result["reply"] else { return false }
                 if value is NSNull {
@@ -616,7 +630,7 @@ public final class RemoteHostWork {
     }
 
     private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:],
-        onRoutes: ((Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void)? = nil,
+        onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)? = nil,
         beforeSend: () -> Bool = { true }) -> Bool {
         guard let host, attachment != nil, !needsReconnect, pending.count < 32 else { return false }
         let id = makeID()
@@ -625,18 +639,27 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        let checkResult = ["host_launch", "host_launch_query", "host_routes"].contains(op)
+        let checkResult = onRead != nil || ["host_launch", "host_launch_query"].contains(op)
         if (checkResult || op == "reply_query" || op == "work_enqueue"), !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
-            checkedRequest: checkResult ? json : nil, onRoutes: onRoutes)
+            checkedRequest: checkResult ? json : nil, onRead: onRead)
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
     }
 
     private func persist(_ records: [RemoteLaunchRecord]) -> Bool {
         do { try save(records); launches = records; return true }
-        catch { storageFailed = true; status = "Could not save launch recovery data. New launches are disabled."; onChange?(); return false }
+        catch {
+            storageFailed = true
+            status = "Could not save launch recovery data. New launches are disabled."
+            let reads = pending.filter { $0.value.onRead != nil }
+            for (id, read) in reads {
+                pending.removeValue(forKey: id)
+                read.onRead?(.failure(.unavailable))
+            }
+            onChange?(); return false
+        }
     }
 
     private static func uuid(_ value: String) -> Bool {

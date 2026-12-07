@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'chat.dart';
 import 'controller.dart';
+import 'gateway.dart' show GatewayFailure;
 import 'device_access.dart';
 import 'device_verifier_check.dart';
 import 'station_servers.dart';
@@ -868,6 +869,9 @@ Future<void> showLaunchAgent(
   LaunchProfile? selected;
   LaunchWorkspace? workspace;
   WorkspaceBrowseScope? selectionScope;
+  String? listError;
+  bool loadingList = false;
+  var listGeneration = 0;
   final reviewed = controller.snapshot;
   if (reviewed == null) return;
   bool sameManager() {
@@ -921,15 +925,49 @@ Future<void> showLaunchAgent(
           final profiles = connected
               ? state.profiles.where((p) => p.host == host.id).toList()
               : <LaunchProfile>[];
-          final choices = connected
-              ? state.workspaces.where((w) => w.host == host.id).toList()
-              : <LaunchWorkspace>[];
           final scope = controller.workspaceBrowseScope(host.id);
+          Future<void> load(WorkspaceBrowseScope reviewedScope) async {
+            if (!context.mounted || selectionScope != reviewedScope) return;
+            final generation = ++listGeneration;
+            setState(() {
+              loadingList = true;
+              listError = null;
+              workspace = null;
+            });
+            String? failure;
+            try {
+              await controller.listWorkspaces(reviewedScope);
+            } catch (error) {
+              failure = error is GatewayFailure
+                  ? error.message
+                  : 'Could not read the workspaces.';
+            }
+            if (context.mounted &&
+                selectionScope == reviewedScope &&
+                generation == listGeneration) {
+              setState(() {
+                loadingList = false;
+                listError = failure;
+              });
+            }
+          }
+
           if (scope != selectionScope) {
+            listGeneration++;
+            controller.closeWorkspaceList();
             selected = null;
             workspace = null;
             selectionScope = scope;
+            loadingList = scope != null;
+            listError = null;
+            if (scope != null) {
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => unawaited(load(scope)),
+              );
+            }
           }
+          final catalog = controller.catalogFor(scope);
+          final choices = catalog?.workspaces ?? const <LaunchWorkspace>[];
           final profile = profiles
               .where(
                 (p) => p.id == selected?.id && p.revision == selected?.revision,
@@ -1021,7 +1059,19 @@ Future<void> showLaunchAgent(
                     ),
                     if (connected && machine?.profileReconnectRequired != true)
                       IconButton(
-                        onPressed: controller.busy ? null : controller.refresh,
+                        onPressed: controller.busy || loadingList
+                            ? null
+                            : () async {
+                                final generation = listGeneration;
+                                await controller.refresh();
+                                if (context.mounted &&
+                                    scope != null &&
+                                    generation == listGeneration &&
+                                    controller.workspaceBrowseScope(host.id) ==
+                                        scope) {
+                                  await load(scope);
+                                }
+                              },
                         icon: const Icon(Icons.refresh),
                         tooltip: 'Refresh profiles and workspaces',
                       ),
@@ -1101,9 +1151,17 @@ Future<void> showLaunchAgent(
                 const SizedBox(height: 20),
                 if (profile != null) ...[
                   const SectionLabel('Workspace'),
-                  if (choices.isEmpty &&
+                  if (loadingList)
+                    const LinearProgressIndicator()
+                  else if (listError != null && scope != null) ...[
+                    Text(listError!),
+                    TextButton(
+                      onPressed: () => load(scope),
+                      child: const Text('Retry workspace list'),
+                    ),
+                  ] else if (choices.isEmpty &&
                       choice == null &&
-                      (scope == null || machine!.workspaceRoots.isEmpty))
+                      (catalog?.roots.isEmpty ?? true))
                     Text(
                       supportsWorkspaces
                           ? 'No recorded workspaces on this Atem.'
@@ -1129,7 +1187,11 @@ Future<void> showLaunchAgent(
                           ? null
                           : () => setState(() => workspace = entry),
                     ),
-                  if (scope != null && machine!.workspaceRoots.isNotEmpty)
+                  if (catalog?.more == true)
+                    const Text(
+                      'Atem returned its 256 most recently used workspaces. Browse folders to find others.',
+                    ),
+                  if (scope != null && catalog?.roots.isNotEmpty == true)
                     Builder(
                       builder: (buttonContext) => TextButton.icon(
                         icon: const Icon(Icons.folder_open_outlined),
@@ -1248,6 +1310,9 @@ Future<void> showLaunchAgent(
     ),
   );
   poll?.cancel();
+  listGeneration++;
+  selectionScope = null;
+  controller.closeWorkspaceList();
   if (context.mounted && opened != null && ready(opened)) {
     await controller.selectConversation(opened);
   }

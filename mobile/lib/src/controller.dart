@@ -14,6 +14,8 @@ class WorkspaceController extends ChangeNotifier {
   final AstationGateway gateway;
   final DateTime Function() now;
   WorkspaceSnapshot? snapshot;
+  WorkspaceCatalog? _catalog;
+  int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
   AgentTarget? selected;
   String? selectedHost;
@@ -762,21 +764,86 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  WorkspaceCatalog? catalogFor(WorkspaceBrowseScope? scope) =>
+      scope != null &&
+          _catalog?.scope == scope &&
+          workspaceBrowseScope(scope.host) == scope
+      ? _catalog
+      : null;
+
+  Future<T> _readWorkspace<T>(
+    bool Function() current,
+    Future<T> Function() read,
+  ) async {
+    final elapsed = Stopwatch()..start();
+    var delay = const Duration(milliseconds: 300);
+    while (current()) {
+      try {
+        final value = await read();
+        if (current()) return value;
+        break;
+      } on GatewayFailure catch (failure) {
+        if (failure.code != 'workspace_busy' ||
+            elapsed.elapsed >= const Duration(seconds: 45)) {
+          rethrow;
+        }
+        await Future<void>.delayed(delay);
+        delay = const Duration(seconds: 1);
+      }
+    }
+    throw const GatewayFailure(
+      'workspace_changed',
+      'Reconnect to the host and choose a workspace again.',
+    );
+  }
+
+  void closeWorkspaceList() {
+    _catalog = null;
+    _catalogGeneration++;
+  }
+
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) async {
+    closeWorkspaceList();
+    final generation = _catalogGeneration;
+    final page = await _readWorkspace(
+      () =>
+          generation == _catalogGeneration &&
+          workspaceBrowseScope(scope.host) == scope,
+      () => gateway.listWorkspaces(scope),
+    );
+    if (generation != _catalogGeneration ||
+        workspaceBrowseScope(scope.host) != scope ||
+        page.scope != scope) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'Refresh the workspace list.',
+      );
+    }
+    _catalog = page;
+    return page;
+  }
+
   Future<WorkspaceDirectory> browseWorkspace(
     WorkspaceBrowseScope scope,
     String root,
-    String path,
-  ) async {
+    String path, {
+    bool Function()? active,
+  }) async {
+    final generation = _catalogGeneration;
     bool current() =>
-        workspaceBrowseScope(scope.host) == scope &&
-        host(scope.host)!.workspaceRoots.contains(root);
+        generation == _catalogGeneration &&
+        (active?.call() ?? true) &&
+        catalogFor(scope)?.roots.contains(root) == true;
     if (!current() || !_folderPath(path)) {
       throw const GatewayFailure(
         'workspace_changed',
         'Reconnect to the host and choose a folder again.',
       );
     }
-    final page = await gateway.browseWorkspace(scope, root, path);
+    final page = await _readWorkspace(
+      current,
+      () => gateway.browseWorkspace(scope, root, path),
+    );
     if (!current() ||
         page.workspace.browseScope != scope ||
         page.workspace.root != root ||
@@ -802,7 +869,9 @@ class WorkspaceController extends ChangeNotifier {
 
   LaunchWorkspace? currentWorkspace(LaunchWorkspace? choice) {
     if (choice == null) return null;
-    final recorded = snapshot?.workspaces
+    final catalog = catalogFor(workspaceBrowseScope(choice.host));
+    if (catalog == null) return null;
+    final recorded = catalog.workspaces
         .where(
           (item) =>
               item.host == choice.host &&
@@ -814,12 +883,12 @@ class WorkspaceController extends ChangeNotifier {
     final scope = choice.browseScope;
     if (scope == null) return recorded;
     if (workspaceBrowseScope(choice.host) != scope ||
-        host(choice.host)?.workspaceRoots.contains(choice.root) != true ||
+        !catalog.roots.contains(choice.root) ||
         !_folderPath(choice.path)) {
       return null;
     }
     if (recorded?.id case final id?) return choice.withRecordedId(id);
-    return choice.id == null ? choice : null;
+    return choice.id == null && choice.path.isNotEmpty ? choice : null;
   }
 
   Future<LaunchReceipt?> launch(

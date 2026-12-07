@@ -119,7 +119,6 @@ class PreviewGateway implements AstationGateway {
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
-              workspaceRoots: const ['Dev', 'Projects'],
               lastLaunch: access == DeviceAccess.control && _launches.isNotEmpty
                   ? LaunchReceipt(
                       requestId: _launches.keys.last,
@@ -171,22 +170,6 @@ class PreviewGateway implements AstationGateway {
               name: 'Codex',
               provider: 'Codex',
               revision: 1,
-            ),
-          ],
-    workspaces: !signedIn
-        ? const []
-        : const [
-            LaunchWorkspace(
-              host: 'genie-preview',
-              id: 'ws-aaaaaaaaaaaa',
-              root: 'Dev',
-              path: 'Agora.Build/Astation',
-            ),
-            LaunchWorkspace(
-              host: 'genie-preview',
-              id: 'ws-bbbbbbbbbbbb',
-              root: 'Dev',
-              path: 'Agora.Build/Atem',
             ),
           ],
     approvals: !signedIn
@@ -590,6 +573,34 @@ class PreviewGateway implements AstationGateway {
     return const CommandResult(
       requestId: 'preview-revoke',
       status: 'completed',
+    );
+  }
+
+  @override
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) async {
+    if (!signedIn ||
+        scope.context != state().context ||
+        scope.host != codex.host ||
+        access != DeviceAccess.control) {
+      throw const GatewayFailure('workspace_changed', 'Reconnect to the host.');
+    }
+    return WorkspaceCatalog(
+      scope,
+      const ['Dev', 'Projects'],
+      [
+        LaunchWorkspace(
+          host: scope.host,
+          id: 'ws-aaaaaaaaaaaa',
+          root: 'Dev',
+          path: 'Agora.Build/Astation',
+        ),
+        LaunchWorkspace(
+          host: scope.host,
+          id: 'ws-bbbbbbbbbbbb',
+          root: 'Dev',
+          path: 'Agora.Build/Atem',
+        ),
+      ],
     );
   }
 

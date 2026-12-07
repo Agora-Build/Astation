@@ -162,7 +162,6 @@ class HostSummary {
     this.workspaceLaunchAvailable = false,
     this.lastLaunch,
     this.attachment,
-    this.workspaceRoots = const [],
   });
   final String id;
   final String name;
@@ -177,7 +176,6 @@ class HostSummary {
   final bool workspaceLaunchAvailable;
   final LaunchReceipt? lastLaunch;
   final String? attachment;
-  final List<String> workspaceRoots;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
@@ -198,7 +196,6 @@ class HostSummary {
         ? null
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
-    workspaceRoots: _workspaceRoots(json['workspaceRoots']),
     connecting: json['connecting'] == true,
   );
 }
@@ -502,13 +499,6 @@ class LaunchWorkspace {
       LaunchWorkspace._folder(browseScope!, root, path, recordedId);
   Map<String, String> get selection =>
       id == null ? {'root': root, 'path': path} : {'id': id!};
-  factory LaunchWorkspace.fromJson(Map<String, Object?> json) =>
-      LaunchWorkspace(
-        host: _string(json, 'host'),
-        id: _string(json, 'id'),
-        root: _string(json, 'root'),
-        path: _string(json, 'path', empty: true),
-      );
 }
 
 typedef WorkspaceBrowseScope = ({
@@ -520,22 +510,60 @@ typedef WorkspaceBrowseScope = ({
   String head,
 });
 
-List<String> _workspaceRoots(Object? value) {
-  if (value == null) return const [];
-  if (value is! List ||
-      value.any(
-        (root) => root is! String || root.isEmpty || root.contains('\u0000'),
-      ) ||
-      value.toSet().length != value.length) {
-    throw const FormatException('Invalid workspace roots.');
+class WorkspaceCatalog {
+  const WorkspaceCatalog(
+    this.scope,
+    this.roots,
+    this.workspaces, {
+    this.more = false,
+  });
+  final WorkspaceBrowseScope scope;
+  final List<String> roots;
+  final List<LaunchWorkspace> workspaces;
+  final bool more;
+
+  factory WorkspaceCatalog.fromJson(
+    WorkspaceBrowseScope scope,
+    Map<String, Object?> json,
+  ) {
+    final roots = json['roots'];
+    if (json['kind'] != 'workspaces' ||
+        roots is! List ||
+        roots.length > 64 ||
+        roots.any((item) => item is! String || item.isEmpty) ||
+        roots.toSet().length != roots.length) {
+      throw const FormatException('Invalid workspace list.');
+    }
+    final rows = _list(json['workspaces'], (row) => row, maximum: 256);
+    final choices = [
+      for (final row in rows)
+        if (row['state'] == 'ready')
+          LaunchWorkspace(
+            host: scope.host,
+            id: _string(row, 'id'),
+            root: _string(row, 'root'),
+            path: _string(row, 'path', empty: true),
+          ),
+    ];
+    return WorkspaceCatalog(
+      scope,
+      List.unmodifiable(roots.cast<String>()),
+      List.unmodifiable(choices),
+      more: _bool(json, 'more'),
+    );
   }
-  return List.unmodifiable(value.cast<String>());
 }
 
 class WorkspaceFolder {
-  const WorkspaceFolder(this.name, {this.project, this.inUse = false});
+  const WorkspaceFolder(
+    this.name, {
+    this.project,
+    this.workspaceId,
+    this.inUse = false,
+  });
   final String name;
   final String? project;
+  final String? workspaceId;
   final bool inUse;
 
   factory WorkspaceFolder.fromJson(Map<String, Object?> json) {
@@ -546,7 +574,8 @@ class WorkspaceFolder {
     return WorkspaceFolder(
       name,
       project: json['project'] == null ? null : _string(json, 'project'),
-      inUse: _bool(json, 'inUse'),
+      workspaceId: json['workspace_id'] as String?,
+      inUse: _bool(json, 'in_use'),
     );
   }
 }
@@ -556,20 +585,23 @@ class WorkspaceDirectory {
     WorkspaceBrowseScope scope,
     String root,
     String path,
-    this.folders,
-  ) : workspace = LaunchWorkspace._folder(scope, root, path);
+    this.folders, {
+    this.more = false,
+  }) : workspace = LaunchWorkspace._folder(scope, root, path);
   final LaunchWorkspace workspace;
   final List<WorkspaceFolder> folders;
+  final bool more;
   factory WorkspaceDirectory.fromJson(
     WorkspaceBrowseScope scope,
     Map<String, Object?> json,
   ) {
     final folders = _list(
-      json['folders'],
+      json['entries'],
       WorkspaceFolder.fromJson,
       maximum: 256,
     );
-    if (folders.map((folder) => folder.name).toSet().length != folders.length) {
+    if (json['kind'] != 'browse' ||
+        folders.map((folder) => folder.name).toSet().length != folders.length) {
       throw const FormatException('The host returned duplicate folders.');
     }
     return WorkspaceDirectory(
@@ -577,6 +609,7 @@ class WorkspaceDirectory {
       _string(json, 'root'),
       _string(json, 'path', empty: true),
       folders,
+      more: _bool(json, 'more'),
     );
   }
 }
@@ -679,7 +712,6 @@ class WorkspaceSnapshot {
     this.approvals = const [],
     this.recoveryRequests = const [],
     this.profiles = const [],
-    this.workspaces = const [],
     this.conversations = const [],
     this.rules = const [],
     this.notice,
@@ -711,7 +743,6 @@ class WorkspaceSnapshot {
   final List<ApprovalRequest> approvals;
   final List<DeviceRecoveryRequest> recoveryRequests;
   final List<LaunchProfile> profiles;
-  final List<LaunchWorkspace> workspaces;
   final List<Conversation> conversations;
   final List<SessionRule> rules;
   final String? notice;
@@ -777,11 +808,6 @@ class WorkspaceSnapshot {
         maximum: 1024,
       ),
       profiles: _list(json['profiles'], LaunchProfile.fromJson, maximum: 1024),
-      workspaces: _list(
-        json['workspaces'] ?? [],
-        LaunchWorkspace.fromJson,
-        maximum: 1024,
-      ),
       conversations: _list(
         json['conversations'],
         Conversation.fromJson,
@@ -845,11 +871,6 @@ class WorkspaceSnapshot {
         result.profiles.any((profile) => !hosts.containsKey(profile.host)) ||
         result.profiles.map((p) => (p.host, p.id)).toSet().length !=
             result.profiles.length ||
-        result.workspaces.any(
-          (workspace) => !hosts.containsKey(workspace.host),
-        ) ||
-        result.workspaces.map((w) => (w.host, w.id)).toSet().length !=
-            result.workspaces.length ||
         (account == null &&
             (result.hosts.isNotEmpty ||
                 result.access != DeviceAccess.notEnrolled))) {

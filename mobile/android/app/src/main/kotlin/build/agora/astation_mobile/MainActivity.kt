@@ -155,6 +155,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,
+                "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                 "lastLaunch" to workspace?.lastLaunch,
                 "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
@@ -430,6 +431,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
+            "listWorkspaces", "browseWorkspace" -> accountScope.launch {
+                try {
+                    val workspace = requireNotNull(agentWorkspace)
+                    val trust = call.argument<Number>("trustGeneration")?.toLong()
+                    fun current() = foreground && agentWorkspace === workspace && workspace.supportsWorkspaces &&
+                        contextId == call.argument<String>("context") && account?.subject == workspace.owner &&
+                        workspace.host == call.argument<String>("host") && workspace.trust == trust &&
+                        hostDirectory[workspace.host] == trust && workspace.attachment == call.argument<String>("attachment") &&
+                        workspace.head == deviceListHead && workspace.head == call.argument<String>("deviceListHead")
+                    require(current())
+                    val folder = if (call.method == "browseWorkspace") requireNotNull(call.argument<String>("root")) to
+                        requireNotNull(call.argument<String>("path")) else null
+                    val page = workspace.readWorkspaces(folder)
+                    require(current())
+                    result.success(page)
+                } catch (error: Exception) {
+                    if ((error as? WorkspaceReadRefused)?.reason == "busy") result.error("workspace_busy", "Atem is reading its folders.", null)
+                    else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
+                }
+            }
             "launchAgent", "queryLaunch" -> {
                 val workspace = agentWorkspace
                 val trust = call.argument<Any>("trustGeneration")

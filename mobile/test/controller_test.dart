@@ -112,6 +112,7 @@ void main() {
 
   test('login alone cannot operate, view permission cannot mutate', () async {
     final review = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+    final catalog = await controller.listWorkspaces(review);
     for (final access in [
       DeviceAccess.notEnrolled,
       DeviceAccess.view,
@@ -125,7 +126,7 @@ void main() {
       expect(
         await controller.launch(
           controller.snapshot!.profiles.first,
-          controller.snapshot!.workspaces.first,
+          catalog.workspaces.first,
           review,
         ),
         isNull,
@@ -213,8 +214,10 @@ void main() {
       provider: 'shell',
       revision: 1,
     );
-    final workspace = controller.snapshot!.workspaces.first;
-    final review = controller.workspaceBrowseScope(workspace.host)!;
+    final review = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+    final workspace = (await controller.listWorkspaces(review))
+        .workspaces
+        .first;
     expect(await controller.launch(arbitrary, workspace, review), isNull);
     expect(gateway.commandCount, 0);
     final receipt = await controller.launch(

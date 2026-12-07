@@ -24,7 +24,7 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
   bool retired = false;
 
   List<String> get roots =>
-      widget.controller.host(widget.scope.host)?.workspaceRoots ?? const [];
+      widget.controller.catalogFor(widget.scope)?.roots ?? const [];
 
   bool get current =>
       widget.controller.workspaceBrowseScope(widget.scope.host) ==
@@ -57,7 +57,13 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
 
   Future<WorkspaceDirectory?> read(String root, String path) async {
     try {
-      return await widget.controller.browseWorkspace(widget.scope, root, path);
+      return await widget.controller.browseWorkspace(
+        widget.scope,
+        root,
+        path,
+        active: () =>
+            mounted && this.root == root && this.path == path && !retired,
+      );
     } on Exception {
       return null;
     }
@@ -175,6 +181,7 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                             final folder = page.folders[index];
                             final details = [
                               ?folder.project,
+                              if (folder.workspaceId != null) 'Saved workspace',
                               if (folder.inUse) 'Agent running',
                             ].join(' · ');
                             return ListTile(
@@ -191,20 +198,29 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                             );
                           },
                         ),
+                      if (page?.more == true)
+                        const SliverToBoxAdapter(
+                          child: Text(
+                            'Atem returned the first 256 matching subfolders.',
+                          ),
+                        ),
                     ],
                   ],
                 ),
               ),
               if (page != null)
                 FilledButton(
-                  onPressed: () {
-                    if (!retired &&
-                        current &&
-                        page.workspace.root == root &&
-                        page.workspace.path == path) {
-                      Navigator.pop(context, page.workspace);
-                    }
-                  },
+                  onPressed:
+                      widget.controller.currentWorkspace(page.workspace) == null
+                      ? null
+                      : () {
+                          if (!retired &&
+                              current &&
+                              page.workspace.root == root &&
+                              page.workspace.path == path) {
+                            Navigator.pop(context, page.workspace);
+                          }
+                        },
                   child: const Text('Use this folder'),
                 ),
             ],

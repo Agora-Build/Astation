@@ -185,6 +185,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if live.online {
                 row["online"] = true
                 row["attachment"] = live.welcome?.attachmentGen
+                row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["lastLaunch"] = live.lastLaunch
               }
               row["connectionNotice"] = live.notice
@@ -835,7 +836,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
-    case "launchAgent", "queryLaunch":
+    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch":
       guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
             args["host"] as? String == agents.host.atem_device_id,
             PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
@@ -843,6 +844,35 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
             let log = try? applicant.localMembership(), agents.matches(log) else {
         reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host.", details: nil)); return
+      }
+      if call.method == "listWorkspaces" || call.method == "browseWorkspace" {
+        let head = log.head().hash
+        guard let welcome = agents.welcome, args["attachment"] as? String == welcome.attachmentGen,
+              args["deviceListHead"] as? String == head else {
+          reply(FlutterError(code: "workspace_changed", message: "Reconnect to the host.", details: nil)); return
+        }
+        var folder: (root: String, path: String)?
+        if call.method == "browseWorkspace" {
+          guard let root = args["root"] as? String, let path = args["path"] as? String else {
+            reply(FlutterError(code: "invalid_folder", message: "Choose a host folder.", details: nil)); return
+          }
+          folder = (root, path)
+        }
+        agents.readWorkspaces(folder: folder) { [weak self, weak agents] answer in
+          guard let self, let agents, self.agents === agents, agents.online, self.contextID == args["context"] as? String,
+                agents.owner == self.accountLogin?.subject, agents.welcome?.attachmentGen == welcome.attachmentGen,
+                let current = try? applicant.localMembership(), agents.matches(current), current.head().hash == head else {
+            reply(FlutterError(code: "workspace_changed", message: "Reconnect to the host.", details: nil)); return
+          }
+          switch answer {
+          case .success(let result):
+            if let bytes = try? JSONSerialization.data(withJSONObject: result) { reply(String(decoding: bytes, as: UTF8.self)) }
+            else { reply(FlutterError(code: "workspace_unavailable", message: "Could not read the host reply.", details: nil)) }
+          case .failure(.refused("busy")): reply(FlutterError(code: "workspace_busy", message: "Atem is reading its folders.", details: nil))
+          case .failure: reply(FlutterError(code: "workspace_unavailable", message: "Could not read workspaces on this connection.", details: nil))
+          }
+        }
+        return
       }
       if call.method == "launchAgent" {
         guard let welcome = agents.welcome,
