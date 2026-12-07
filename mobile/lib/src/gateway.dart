@@ -79,6 +79,12 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<void> inviteDevice(String context, String account);
+  Future<void> changeManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+    bool allow,
+  );
   Future<void> decideRecovery(
     String context,
     String account,
@@ -218,6 +224,20 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> inviteDevice(String context, String account) =>
       _invoke<void>('inviteDevice', {'context': context, 'account': account});
+  @override
+  Future<void> changeManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+    bool allow,
+  ) => _invoke<void>('changeManagerAccess', {
+    'context': context,
+    'account': account,
+    'genesis': device.genesis,
+    'head': device.head,
+    'device': device.device,
+    'allow': allow,
+  });
   @override
   Future<void> decideRecovery(
     String context,

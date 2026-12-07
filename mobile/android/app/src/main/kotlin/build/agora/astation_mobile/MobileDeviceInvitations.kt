@@ -64,7 +64,7 @@ internal class MobileDeviceInvitations(
                 val device = member.getString("device_id")
                 if (entry.expected == list.head()) return Step.ExpiredPending(entry.entryHash, device,
                     MobileDeviceEnrollment.strings(member.getJSONArray("roles")))
-                if (MobileRecoveryRequest.contains(list, entry)) return Step.ExpiredRecorded(device)
+                if (MobileDecisionJournal.contains(list, entry)) return Step.ExpiredRecorded(device)
             }
             save(null)
             return Step.Choose
@@ -88,7 +88,7 @@ internal class MobileDeviceInvitations(
             check()
             invite.requireManager(list)
             val pending = signed(journal, identity.deviceId)
-            if (pending != null && (pending.expected == list.head() || MobileRecoveryRequest.contains(list, pending))) {
+            if (pending != null && (pending.expected == list.head() || MobileDecisionJournal.contains(list, pending))) {
                 return@use Step.Review(request, journal.getString("body"))
             }
             val draft = MobileDeviceEnrollment.addBody(invite, request, list, clock())
@@ -130,18 +130,18 @@ internal class MobileDeviceInvitations(
             invite.requireManager(list)
             invite.validate(issuer, owner, station, clock())
             if (list.head() == approval.expected) append(list.genesisHash(), approval)
-            else require(MobileRecoveryRequest.contains(list, approval))
+            else require(MobileDecisionJournal.contains(list, approval))
         }
         val response = verified().use { list ->
             check()
-            require(MobileRecoveryRequest.contains(list, approval))
+            require(MobileDecisionJournal.contains(list, approval))
             val keys = accountKeys(list)
             try {
                 verified().use { latest ->
                     check()
                     invite.validate(issuer, owner, station, clock())
                     invite.requireManager(latest)
-                    require(latest.kBackup()?.backupHash == list.kBackup()?.backupHash && MobileRecoveryRequest.contains(latest, approval))
+                    require(latest.kBackup()?.backupHash == list.kBackup()?.backupHash && MobileDecisionJournal.contains(latest, approval))
                     if (journal.has("response")) {
                         val existing = journal.getString("response")
                         val envelope = MobileDeviceEnrollment.validateHandoff(existing, invite, review.request, clock())
@@ -174,7 +174,7 @@ internal class MobileDeviceInvitations(
             val time = now()
             require(confirmed.bootId == time.bootId && time.monoMs >= confirmed.monoMs && time.monoMs - confirmed.monoMs < 30_000uL)
             invite.requireManager(list)
-            if (entry.expected == list.head()) append(list.genesisHash(), entry) else MobileRecoveryRequest.contains(list, entry)
+            if (entry.expected == list.head()) append(list.genesisHash(), entry) else MobileDecisionJournal.contains(list, entry)
         }
     }
 
@@ -184,7 +184,7 @@ internal class MobileDeviceInvitations(
         val invite = invitation(journal)
         signed(journal, identity.deviceId)?.let { entry -> verified().use { list ->
             if (list.head() == entry.expected) throw MobileDeviceIdentityFailure("approval_pending")
-            MobileRecoveryRequest.contains(list, entry)
+            MobileDecisionJournal.contains(list, entry)
         } }
         check()
         if (!journal.has("response") && clock() < invite.value().getLong("expires")) {
@@ -210,10 +210,10 @@ internal class MobileDeviceInvitations(
             fun check(entry: AppendRequest?) {
                 if (entry == null) return
                 if (entry.expected == log.head()) throw MobileDeviceIdentityFailure("approval_pending")
-                MobileRecoveryRequest.contains(log, entry)
+                MobileDecisionJournal.contains(log, entry)
             }
             if (operation != "device_invitation") check(signed(state.optJSONObject("device_invitation"), manager))
-            if (operation != "recovery_decision") check(MobileRecoveryRequest.saved(state, log, manager))
+            if (operation != "recovery_decision") check(MobileDecisionJournal.saved(state, log, manager))
             if (operation != "host_publication") state.optJSONObject("host_publication")?.let { pending ->
                 EntryPublisher.resume(pending.getString("prepared")).use { check(it.outstanding()) }
             }

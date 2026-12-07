@@ -274,13 +274,13 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun recoverySigner(review: MobileRecoveryRequest, allow: Boolean, stamp: ULong, log: MembershipLog,
+    fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
         expected: String): AppKeyProvider {
         checkStorage()
         val member = requireNotNull(log.member(deviceId))
         require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
             member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
-        return reviewedSigner(expected, SigningPurpose.RECOVERY)
+        return reviewedSigner(expected, review.purpose)
     }
 
     private fun reviewedSigner(body: String, purpose: SigningPurpose): AppKeyProvider {

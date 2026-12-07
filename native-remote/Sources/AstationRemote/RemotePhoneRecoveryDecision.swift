@@ -40,10 +40,68 @@ public struct RemotePhoneRecoveryRequest: Equatable, Sendable {
     }
 }
 
-private struct RemoteSignedRecoveryDecision {
+/// A role change is reviewed separately from the QR invitation that enrolled the device.
+public struct RemotePhoneTrustedDevice: Sendable {
+    public let device: String
+    public let roles: [String]
+    public let genesis: String
+    public let head: String
+
+    static func active(in log: MembershipLog, excluding manager: String) -> [Self] {
+        guard log.frozen() == nil else { return [] }
+        return log.members().filter { $0.kind == "native" && $0.status == .active && $0.deviceId != manager }
+            .map { Self(device: $0.deviceId, roles: $0.roles.sorted(), genesis: log.genesisHash(), head: log.head().hash) }
+            .sorted { $0.device < $1.device }
+    }
+}
+
+enum RemotePhoneMemberDecision: Equatable {
+    case recovery(target: String, allow: Bool)
+    case setRoles(device: String, roles: [String])
+
+    init(fields: [String: Any]) throws {
+        switch fields["action"] as? String {
+        case "recovery_approve", "recovery_veto":
+            guard let target = fields["target"] as? String, RemoteRecoveryKit.validHash(target) else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            self = .recovery(target: target, allow: fields["action"] as? String == "recovery_approve")
+        case "set_roles":
+            guard let device = fields["device_id"] as? String, RemoteRecoveryKit.validID(device),
+                  let roles = fields["roles"] as? [String], roles == Array(Set(roles)).sorted(),
+                  roles.contains("view"), Set(roles).isSubset(of: ["view", "control", "manage"]) else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            self = .setRoles(device: device, roles: roles)
+        default: throw RemoteRecoveryError.invalidCheckpoint
+        }
+    }
+
+    func body(in log: MembershipLog, manager: String, signedAt: UInt64, now: HostClock) throws -> String {
+        switch self {
+        case .recovery(let target, let allow):
+            guard let row = try RemotePhoneRecoveryRequest.pending(in: log, now: now).first(where: { $0.target == target }) else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            return try row.body(in: log, manager: manager, allow: allow, signedAt: signedAt)
+        case .setRoles(let device, let roles):
+            guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
+                  signer.roles.contains("manage"), let member = log.member(deviceId: device), member.status == .active,
+                  member.kind == "native", device != manager, log.frozen() == nil,
+                  Set(member.roles).symmetricDifference(roles) == ["manage"],
+                  roles == Array(Set(roles)).sorted() else { throw RemoteRecoveryError.requiresReview }
+            let action: [String: Any] = ["action": "set_roles", "device_id": device, "roles": roles]
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: action), as: UTF8.self)
+            let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: json)
+            guard try membershipRequiredVersion(bodyJson: body) == nil else { throw RemoteRecoveryError.requiresReview }
+            return body
+        }
+    }
+}
+
+private struct RemoteSignedMemberDecision {
     let request: AppendRequest
-    let target: String
-    let approved: Bool
+    let decision: RemotePhoneMemberDecision
 
     init(_ data: Data, in log: MembershipLog, managerID: String) throws {
         guard let entry = String(data: data, encoding: .utf8) else { throw RemoteRecoveryError.invalidCheckpoint }
@@ -52,22 +110,19 @@ private struct RemoteSignedRecoveryDecision {
         guard let hash = info.entryHash, let body, let sequence = body["seq"] as? UInt64,
               (2...9_007_199_254_740_991).contains(sequence),
               log.genesisHash() == body["genesis_hash"] as? String, log.accountId() == body["account_id"] as? String,
-              body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous),
-              let action = body["action"] as? String, ["recovery_approve", "recovery_veto"].contains(action),
-              let target = body["target"] as? String, RemoteRecoveryKit.validHash(target) else { throw RemoteRecoveryError.invalidCheckpoint }
+              body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous) else { throw RemoteRecoveryError.invalidCheckpoint }
         request = AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence - 1, hash: previous))
-        self.target = target
-        approved = action == "recovery_approve"
+        decision = try RemotePhoneMemberDecision(fields: body)
     }
 }
 
 private enum RemotePhoneDecisionError: LocalizedError {
     case previousDecisionPending
-    var errorDescription: String? { "Retry your previously confirmed recovery decision before choosing another." }
+    var errorDescription: String? { "Retry your previously confirmed device decision before choosing another." }
 }
 
 @MainActor
-struct RemotePhoneRecoveryDecision {
+struct RemotePhoneDecisionPublisher {
     let identity: RemoteAppleDeviceIdentity
     let appendEntry: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
     let now: () -> HostClock
@@ -76,22 +131,22 @@ struct RemotePhoneRecoveryDecision {
 
     func hasOutstanding(in log: MembershipLog) throws -> Bool {
         guard let data = try read(), !data.isEmpty else { return false }
-        let signed = try RemoteSignedRecoveryDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        let signed = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
         if signed.request.expected == log.head() { return true }
         _ = try Self.contains(signed.request, in: log)
         return false
     }
 
-    func publish(head: String, target: String, allow: Bool,
+    func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
-        confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
+        confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
         var request: AppendRequest?
         if let data = try read(), !data.isEmpty {
-            let saved = try RemoteSignedRecoveryDecision(data, in: log, managerID: deviceID)
+            let saved = try RemoteSignedMemberDecision(data, in: log, managerID: deviceID)
             let pending = saved.request
-            let same = saved.target == target && saved.approved == allow
+            let same = saved.decision == decision && pending.expected.hash == head
             if log.head() == pending.expected {
                 guard same, log.head().hash == head else { throw RemotePhoneDecisionError.previousDecisionPending }
                 request = pending
@@ -101,15 +156,15 @@ struct RemotePhoneRecoveryDecision {
                 if committed && same { return }
             }
         }
-        guard log.head().hash == head, let review = try RemotePhoneRecoveryRequest.pending(in: log, now: now()).first(where: { $0.target == target }) else {
+        guard log.head().hash == head else {
             throw RemoteRecoveryError.requiresReview
         }
         let append: AppendRequest
         if let request { append = request }
         else {
             let stamp = now().wallMs
-            let body = try review.body(in: log, manager: deviceID, allow: allow, signedAt: stamp)
-            guard await confirm(review) else { throw RemoteRecoveryError.confirmationRequired }
+            let body = try decision.body(in: log, manager: deviceID, signedAt: stamp, now: now())
+            guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
             let confirmed = now()
             log = try await verified()
             let time = now()
@@ -117,7 +172,7 @@ struct RemotePhoneRecoveryDecision {
                   time.monoMs - confirmed.monoMs < 30_000 else { throw RemoteRecoveryError.confirmationRequired }
             let publisher = EntryPublisher()
             try publisher.prepare(log: log, bodyJson: body)
-            let signer = try identity.signRecoveryDecision(review, allow: allow, signedAt: stamp, log: log, expected: body)
+            let signer = try identity.signMemberDecision(decision, signedAt: stamp, now: time, log: log, expected: body)
             append = try publisher.sign(provider: signer, keyId: deviceID, cosignKit: nil)
             try write(Data(append.entryJson.utf8))
         }

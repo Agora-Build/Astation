@@ -76,7 +76,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var access = "notEnrolled"
     var canPair = false
     var canInvite = false
-    var managesList = false
+    var localDeviceID = ""
+    var trustedDevices: [[String: Any]]?
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
@@ -91,9 +92,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         access = state.rawValue
         if state == .enrolled {
           let device = try applicant ?? login.phoneEnrollment()
+          localDeviceID = device.deviceID
           canPair = try device.canPairHost()
           canInvite = try device.canInviteDevice()
-          managesList = try device.managesDeviceList()
+          trustedDevices = try device.trustedDevices()?.map {
+            ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
+          }
           recoveries = try device.recoveryRequests().map {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
           }
@@ -122,6 +126,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         live = nil
         access = "unavailable"
         recoveries = []
+        localDeviceID = ""
+        trustedDevices = nil
         status = error.localizedDescription
       }
     }
@@ -130,9 +136,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "environment": environment,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
-     "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
+     "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
-     "deviceInvitationAvailable": canInvite, "managesDeviceList": managesList,
+     "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "conversations": live?.conversations ?? [], "rules": [],
@@ -325,13 +331,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
       }
-    case "decideRecovery":
+    case "decideRecovery", "changeManagerAccess":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, let head = args["head"] as? String,
-            let target = args["target"] as? String, let allow = args["allow"] as? Bool,
+            let allow = args["allow"] as? Bool,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Refresh the recovery request and review it again.", details: nil)); return
+        reply(FlutterError(code: "context_changed", message: "Refresh the device list and review the change again.", details: nil)); return
       }
       let generation = homeGeneration
       accountOperation(reply: reply) { selected in
@@ -342,10 +348,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
-          let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
-            : "Decline recovery for \(row.device)?"
-          return await self.confirmManagerAction(reason, current: current)
+        if call.method == "changeManagerAccess" {
+          guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
+            $0.device == id && $0.genesis == genesis && $0.head == head && $0.roles.contains("manage") != allow
+          }) else { throw RemoteRecoveryError.requiresReview }
+          let roles = allow ? (row.roles + ["manage"]).sorted() : row.roles.filter { $0 != "manage" }
+          try await device.changeManagerAccess(genesis: genesis, head: head, device: id, roles: roles, current: current) {
+            let reason = allow ? "Allow \(id) to manage devices and account access?" : "Remove manager access from \(id)?"
+            return await self.confirmManagerAction(reason, current: current)
+          }
+        } else {
+          guard let target = args["target"] as? String else { throw RemoteRecoveryError.requiresReview }
+          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
+            let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
+              : "Decline recovery for \(row.device)?"
+            return await self.confirmManagerAction(reason, current: current)
+          }
         }
         return nil
       }

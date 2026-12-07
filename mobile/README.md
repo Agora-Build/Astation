@@ -50,6 +50,12 @@ expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
+To give an enrolled native device manager access, open **Account → Trusted
+devices**, match its ID to the one on the other phone's Account screen, and turn on **Can manage devices and account
+access**. Confirm on the managing phone. Turn the same switch off to remove
+manager access. Each change preserves the device's existing view and control
+permissions. Refresh Account on the other device to read its new permissions.
+
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed

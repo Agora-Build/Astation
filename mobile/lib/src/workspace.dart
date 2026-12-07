@@ -1139,6 +1139,29 @@ class AccountHome extends StatelessWidget {
                 ? null
                 : () => controller.inviteDevice(state),
           ),
+        if (state.enrolled &&
+            state.managesDeviceList &&
+            state.trustedDevices.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            leading: const Icon(Icons.devices_rounded),
+            title: const Text('Trusted devices'),
+            children: [
+              for (final device in state.trustedDevices)
+                SwitchListTile(
+                  title: Text(device.device),
+                  subtitle: const Text('Can manage devices and account access'),
+                  value: device.isManager,
+                  onChanged: controller.busy
+                      ? null
+                      : (allow) => controller.changeManagerAccess(
+                          state,
+                          device,
+                          allow,
+                        ),
+                ),
+            ],
+          ),
         _setting(
           'Agora.Build account',
           Icons.open_in_new,

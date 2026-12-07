@@ -176,7 +176,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
-        val canInvite: Boolean, val managesList: Boolean)
+        val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String)
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
@@ -190,7 +190,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
             matches, if (manages) hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
-            manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages)
+            manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,
+            if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId)
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -289,22 +290,22 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    suspend fun decideRecovery(review: MobileRecoveryRequest, allow: Boolean, current: () -> Boolean,
+    suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean,
         confirm: suspend () -> Boolean) {
         val stamp = now().wallMs
         var body: String? = null
         var request: uniffi.atem_client_ffi.AppendRequest? = null
         val delivered = withList(current) { state, log ->
             require(log.genesisHash() == review.genesis)
-            val saved = MobileRecoveryRequest.saved(state, log, identity.deviceId)
+            val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
             if (saved != null) {
                 val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
-                val same = fields.get("target") == review.target && fields.get("action") == MobileRecoveryRequest.action(allow)
+                val same = saved.expected.hash == review.head && review.matches(fields, allow)
                 if (saved.expected == log.head()) {
                     if (!same) throw MobileDeviceIdentityFailure("decision_pending")
                     request = saved
                 } else {
-                    val included = MobileRecoveryRequest.contains(log, saved)
+                    val included = MobileDecisionJournal.contains(log, saved)
                     state.remove("recovery_decision")
                     identity.homeCheckpoint(station, state)
                     if (included && same) return@withList true
@@ -325,7 +326,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
                 EntryPublisher().use { publisher ->
                     publisher.prepare(log, exact)
-                    val signer = identity.recoverySigner(review, allow, stamp, log, exact)
+                    val signer = identity.memberDecisionSigner(review, allow, stamp, log, exact)
                     publisher.sign(signer, identity.deviceId, null).also {
                         identity.homeCheckpoint(station, state.put("recovery_decision", it.entryJson))
                     }
@@ -337,8 +338,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val signed = requireNotNull(request)
         auth.appendManagerEntry(owner, review.genesis, signed)
         withList(current) { state, log ->
-            require(MobileRecoveryRequest.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)
-            val stored = MobileRecoveryRequest.contains(log, signed)
+            require(MobileDecisionJournal.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)
+            val stored = MobileDecisionJournal.contains(log, signed)
             state.remove("recovery_decision")
             identity.homeCheckpoint(station, state)
             require(stored)

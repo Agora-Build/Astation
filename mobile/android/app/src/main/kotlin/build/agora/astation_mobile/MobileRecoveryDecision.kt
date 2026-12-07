@@ -1,20 +1,64 @@
 package build.agora.astation_mobile
 
+import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.LogHead
+import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.signedObjectInfo
 
-internal data class MobileRecoveryRequest(val genesis: String, val head: String, val target: String,
-    val device: String, val roles: List<String>) {
+internal sealed interface MobileMemberReview {
+    val genesis: String
+    val head: String
+    val device: String
+    val roles: List<String>
+    val purpose: SigningPurpose
+    fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String
+    fun matches(fields: JSONObject, allow: Boolean): Boolean
+}
+
+internal data class MobileTrustedDevice(override val genesis: String, override val head: String,
+    override val device: String, override val roles: List<String>) : MobileMemberReview {
+    override val purpose = SigningPurpose.ROLES
+
+    fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles)
+
+    private fun changedRoles(allow: Boolean) = if (allow) (roles + "manage").distinct().sorted() else roles - "manage"
+
+    override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == "set_roles" &&
+        fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == changedRoles(allow)
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        val signer = requireNotNull(list.member(manager))
+        val member = requireNotNull(list.member(device))
+        require(list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
+            manager != device && signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
+            member.kind == "native" && member.status == MemberStatusKind.ACTIVE && member.roles.sorted() == roles &&
+            ("manage" in roles) != allow)
+        val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(changedRoles(allow)))
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
+    }
+
+    companion object {
+        fun active(log: MembershipLog, manager: String) = log.members()
+            .filter { it.kind == "native" && it.status == MemberStatusKind.ACTIVE && it.deviceId != manager }
+            .map { MobileTrustedDevice(log.genesisHash(), log.head().hash, it.deviceId, it.roles.sorted()) }.sortedBy { it.device }
+    }
+}
+
+internal data class MobileRecoveryRequest(override val genesis: String, override val head: String, val target: String,
+    override val device: String, override val roles: List<String>) : MobileMemberReview {
+    override val purpose = SigningPurpose.RECOVERY
+    override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == action(allow) && fields.optString("target") == target
+
     fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "target" to target,
         "device" to device, "roles" to roles)
 
-    fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         val signer = requireNotNull(list.member(manager))
         require(this == request(device, list) && device != manager && signer.kind == "native" &&
             signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles && MobileDeviceEnrollment.hash(target))
@@ -40,25 +84,38 @@ internal data class MobileRecoveryRequest(val genesis: String, val head: String,
             }.sortedBy { it.device }
         }
 
-        fun contains(log: MembershipLog, request: AppendRequest): Boolean {
-            val entries = log.entries()
-            val seq = request.expected.seq
-            require(seq > 0uL && seq < entries.size.toULong() &&
-                signedObjectInfo(entries[seq.toInt() - 1]).entryHash == request.expected.hash)
-            return signedObjectInfo(entries[seq.toInt()]).entryHash == request.entryHash
-        }
+    }
+}
 
-        fun saved(state: JSONObject, log: MembershipLog, manager: String): AppendRequest? {
-            if (!state.has("recovery_decision")) return null
-            val signed = state.getString("recovery_decision")
-            val info = signedObjectInfo(signed)
-            val body = JSONObject(info.bodyJcs)
-            require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
-                body.get("signer") == manager && body.get("action") in setOf(action(true), action(false)) &&
-                MobileDeviceEnrollment.hash(body.getString("target")))
-            val seq = MobileDeviceEnrollment.number(body, "seq")
-            require(seq in 2..9_007_199_254_740_991L)
-            return AppendRequest(signed, requireNotNull(info.entryHash), LogHead((seq - 1).toULong(), body.getString("prev_hash")))
+internal object MobileDecisionJournal {
+    // Both operations use the existing slot so a lost append cannot produce a sibling signature.
+    fun contains(log: MembershipLog, request: AppendRequest): Boolean {
+        val entries = log.entries()
+        val seq = request.expected.seq
+        require(seq > 0uL && seq < entries.size.toULong() &&
+            signedObjectInfo(entries[seq.toInt() - 1]).entryHash == request.expected.hash)
+        return signedObjectInfo(entries[seq.toInt()]).entryHash == request.entryHash
+    }
+
+    fun saved(state: JSONObject, log: MembershipLog, manager: String): AppendRequest? {
+        if (!state.has("recovery_decision")) return null
+        val signed = state.getString("recovery_decision")
+        val info = signedObjectInfo(signed)
+        val body = JSONObject(info.bodyJcs)
+        require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
+            body.get("signer") == manager)
+        when (body.get("action")) {
+            MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
+                require(MobileDeviceEnrollment.hash(body.getString("target")))
+            "set_roles" -> {
+                val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
+                require(MobileDeviceEnrollment.id(body.getString("device_id")) && roles == roles.distinct().sorted() &&
+                    "view" in roles && roles.all { it in setOf("view", "manage", "control") })
+            }
+            else -> throw MobileDeviceIdentityFailure("invalid_decision")
         }
+        val seq = MobileDeviceEnrollment.number(body, "seq")
+        require(seq in 2..9_007_199_254_740_991L)
+        return AppendRequest(signed, requireNotNull(info.entryHash), LogHead((seq - 1).toULong(), body.getString("prev_hash")))
     }
 }

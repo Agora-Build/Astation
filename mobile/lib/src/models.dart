@@ -431,6 +431,37 @@ class LaunchWorkspace {
 }
 
 @immutable
+class TrustedDevice {
+  const TrustedDevice(this.genesis, this.head, this.device, this.roles);
+  final String genesis, head, device;
+  final List<String> roles;
+  bool get isManager => roles.contains('manage');
+
+  factory TrustedDevice.fromJson(Map<String, Object?> json) {
+    final genesis = _string(json, 'genesis');
+    final head = _string(json, 'head');
+    final roles = json['roles'];
+    final hash = RegExp(r'^[0-9a-f]{64}$');
+    if (!hash.hasMatch(genesis) ||
+        !hash.hasMatch(head) ||
+        roles is! List ||
+        !roles.contains('view') ||
+        roles.toSet().length != roles.length ||
+        roles.any(
+          (role) => !const {'view', 'control', 'manage'}.contains(role),
+        )) {
+      throw const FormatException('Invalid trusted device.');
+    }
+    return TrustedDevice(
+      genesis,
+      head,
+      _string(json, 'device'),
+      List.unmodifiable(roles.cast<String>()),
+    );
+  }
+}
+
+@immutable
 class DeviceRecoveryRequest {
   const DeviceRecoveryRequest(
     this.genesis,
@@ -484,6 +515,7 @@ class WorkspaceSnapshot {
     this.hostPairingAvailable = false,
     this.deviceInvitationAvailable = false,
     this.managesDeviceList = false,
+    this.trustedDevices = const [],
     this.encryptionMode,
     this.hosts = const [],
     this.agents = const [],
@@ -509,6 +541,7 @@ class WorkspaceSnapshot {
   final bool hostPairingAvailable;
   final bool deviceInvitationAvailable;
   final bool managesDeviceList;
+  final List<TrustedDevice> trustedDevices;
   final AccountEncryptionMode? encryptionMode;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
@@ -535,6 +568,11 @@ class WorkspaceSnapshot {
       hostPairingAvailable: json['hostPairingAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
+      trustedDevices: _list(
+        json['trustedDevices'] ?? [],
+        TrustedDevice.fromJson,
+        maximum: 256,
+      ),
       encryptionMode: json['encryptionMode'] == null
           ? null
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
@@ -614,6 +652,11 @@ class WorkspaceSnapshot {
       throw const FormatException(
         'The workspace security context changed. Reconnect.',
       );
+    }
+    if (result.trustedDevices.map((row) => row.device).toSet().length !=
+            result.trustedDevices.length ||
+        (!result.managesDeviceList && result.trustedDevices.isNotEmpty)) {
+      throw const FormatException('Invalid trusted device list.');
     }
     return result;
   }

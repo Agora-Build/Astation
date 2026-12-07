@@ -357,11 +357,11 @@ public final class RemoteAppleDeviceIdentity {
         return signature
     }
 
-    func signRecoveryDecision(_ review: RemotePhoneRecoveryRequest, allow: Bool, signedAt: UInt64,
+    func signMemberDecision(_ decision: RemotePhoneMemberDecision, signedAt: UInt64, now: HostClock,
         log: MembershipLog, expected: String) throws -> AppKeyProvider {
         try checkStorage()
         let manager = publicIdentity
-        let body = try review.body(in: log, manager: manager.deviceID, allow: allow, signedAt: signedAt)
+        let body = try decision.body(in: log, manager: manager.deviceID, signedAt: signedAt, now: now)
         guard expected == body, let member = log.member(deviceId: manager.deviceID),
               member.authKey == manager.authKey, member.encKey == manager.encryptionKey else { throw RemoteRecoveryError.requiresReview }
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager.deviceID)

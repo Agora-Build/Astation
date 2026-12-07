@@ -201,6 +201,37 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.inviteDevice(state.context, owner));
   }
 
+  Future<void> changeManagerAccess(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+    bool allow,
+  ) async {
+    final state = snapshot;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        account == null ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        state.context != reviewed.context ||
+        state.account?.id != account ||
+        device.isManager == allow ||
+        !state.trustedDevices.any(
+          (row) =>
+              row.device == device.device &&
+              row.genesis == device.genesis &&
+              row.head == device.head &&
+              listEquals(row.roles, device.roles),
+        )) {
+      return;
+    }
+    await _perform(() async {
+      await gateway.changeManagerAccess(state.context, account, device, allow);
+      _accept(await gateway.readState());
+    });
+  }
+
   void selectTab(WorkspaceTab value) {
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;

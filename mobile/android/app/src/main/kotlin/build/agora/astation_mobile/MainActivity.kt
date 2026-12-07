@@ -55,6 +55,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
     private var managesList = false
+    private var localDeviceID = ""
+    private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
     private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
@@ -88,11 +90,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
         "access" to (agentWorkspace?.access ?: managerAccess),
-        "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
+        "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
-        "managesDeviceList" to managesList,
+        "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
@@ -118,6 +120,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeHosts = emptySet()
             hostDirectory = emptyMap()
             recoveryRequests = emptyList()
+            trustedDevices = emptyList()
+            localDeviceID = ""
             hostPairingAvailable = false
             deviceInvitationAvailable = false
             managesList = false
@@ -168,6 +172,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 if (current()) {
                     hostDirectory = directory.hosts
+                    localDeviceID = directory.localDevice
+                    trustedDevices = directory.trustedDevices
                     recoveryRequests = directory.recoveryRequests
                     agentWorkspace?.let {
                         if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
@@ -187,6 +193,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     disconnectAgents()
                     hostDirectory = emptyMap()
                     recoveryRequests = emptyList()
+                    trustedDevices = emptyList()
+                    localDeviceID = ""
                     hostPairingAvailable = false
                     deviceInvitationAvailable = false
                     managesList = false
@@ -298,7 +306,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
-            "decideRecovery" -> decideRecovery(call, result)
+            "decideRecovery", "changeManagerAccess" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
@@ -533,16 +541,21 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun decideRecovery(call: MethodCall, result: MethodChannel.Result) {
+    private fun decideMembership(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
         val allow = call.argument<Boolean>("allow")
-        val row = recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
-            it.head == call.argument<String>("head") && it.genesis == call.argument<String>("genesis") }
+        val row: MobileMemberReview? = if (call.method == "decideRecovery") {
+            recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
+                it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
+        } else {
+            trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
+                it.head == call.argument<String>("head") && ("manage" in it.roles) != allow }
+        }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
-            result.error("context_changed", "Refresh the recovery request and review it again.", null); return
+            result.error("context_changed", "Refresh the device list and review the change again.", null); return
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
@@ -552,22 +565,27 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 directoryJob?.cancelAndJoin()
                 identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        MobileHomeManager(this@MainActivity, active, owner, identity).decideRecovery(row, allow, ::current) {
-                            val message = if (allow) "Grant ${row.roles.joinToString(", ")} access to ${row.device}?"
-                                else "Decline recovery for ${row.device}?"
-                            current() && foreground && confirmOwner("Review device recovery", message)
+                        MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current) {
+                            val message = when (row) {
+                                is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?" else "Decline recovery for ${row.device}?"
+                                is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?" else "Remove manager access from ${row.device}?"
+                            }
+                            current() && foreground && confirmOwner("Review device access", message)
                         }
                     }
                 }
-                if (current()) recoveryRequests = recoveryRequests.filterNot { it == row }
+                if (current()) {
+                    if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }
+                    if (row is MobileTrustedDevice) trustedDevices = trustedDevices.filterNot { it == row }
+                }
                 result.success(null)
             } catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
-                    "confirmation_required" -> "Recovery decision cancelled."
+                    "confirmation_required" -> "Device access change cancelled."
                     "decision_pending" -> "Retry your previously confirmed decision before choosing another."
                     else -> "Refresh the signed device list and check the request before retrying."
                 }
-                result.error("recovery_decision", message, null)
+                result.error("device_decision", message, null)
             } finally {
                 managerJob = null
                 publish()
