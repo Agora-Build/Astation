@@ -8,7 +8,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../tool/preview/preview_gateway.dart';
+import 'support/preview_gateway.dart';
 
 class EnrollmentGateway extends PreviewGateway {
   EnrollmentGateway({this.available = false}) : super(signedIn: true);

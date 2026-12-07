@@ -5,7 +5,7 @@ import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../tool/preview/preview_gateway.dart';
+import 'support/preview_gateway.dart';
 
 void main() {
   final clock = DateTime.utc(2026, 11, 3, 12);

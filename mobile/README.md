@@ -290,7 +290,9 @@ flutter run -t tool/preview/main_preview.dart
 flutter test tool/capture_previews_test.dart
 ```
 
-The preview sign-in enters **sample data only**, with a persistent banner. It
+The preview and Flutter tests share the in-memory gateway in
+`test/support/preview_gateway.dart`. Preview sign-in enters **sample data only**,
+with a persistent banner. It
 does not send a prompt, launch an agent, enroll a device or open real approvals.
 `lib/main.dart` imports only `NativeGateway`. Captured PNGs go to the ignored
 repository `.build/mobile-preview/` directory. The HTML prototype remains useful
