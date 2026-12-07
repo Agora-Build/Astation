@@ -220,10 +220,13 @@ room or account owner can sign in and open **Account → Station → Review
 ownership request**. Check the proposed owner, device list and Station, then
 confirm on the phone. Station reports when it has recorded consent.
 
-On a new phone-managed list with account encryption off, open **Agents → Pair
-an Atem** and enter the code from `atem pair`. Compare the safety code on both
-devices and approve on the phone. Agents reads paired hosts from the verified
-device list. Keep the managing phone's app open to receive the host's storage
+On a new phone-managed list, open **Agents → Pair an Atem**. If the host uses
+a different Station, run the `atem config set astation_relay_url` command
+shown on the phone. It includes the selected Station's exact URL, including
+any custom port. Run `atem pair` on the host and enter its pairing code on
+the phone. Compare the separate safety code on both devices and confirm on
+each. Agents reads paired hosts from the verified device list. Keep the
+managing phone's app open to receive the host's storage
 key. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.
 While the app is open, a verified host can ask it for the selected Station,

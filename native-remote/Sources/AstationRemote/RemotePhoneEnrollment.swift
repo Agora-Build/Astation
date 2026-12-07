@@ -44,7 +44,7 @@ public final class RemotePhoneEnrollment {
 
     private let issuer: String
     private let owner: String
-    private let station: String
+    public let station: String
     private let identity: RemoteAppleDeviceIdentity
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void

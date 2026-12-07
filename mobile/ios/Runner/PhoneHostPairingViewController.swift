@@ -65,11 +65,19 @@ final class PhoneHostPairingViewController: UIViewController {
     center.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(background), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(activate), name: UIApplication.didBecomeActiveNotification, object: nil)
-    entry("Run atem pair on the host and enter its pairing code.")
+    entry()
   }
 
-  private func entry(_ text: String) {
-    message.text = text
+  private func entry(_ error: String? = nil) {
+    let station = applicant.station.replacingOccurrences(of: "'", with: "'\\''")
+    let instructions = """
+      If Atem uses a different Station, set it on the host first.
+
+      atem config set astation_relay_url '\(station)'
+
+      Run atem pair on the host and enter its pairing code here.
+      """
+    message.text = error.map { $0 + "\n\n" + instructions } ?? instructions
     input.isHidden = false
     code.isHidden = true
     code.text = nil
@@ -108,7 +116,7 @@ final class PhoneHostPairingViewController: UIViewController {
     guard !foreground, UIApplication.shared.isProtectedDataAvailable else { return }
     foreground = true
     view.isHidden = false
-    entry("Enter the current pairing code from Atem.")
+    entry()
   }
 
   @objc private func advance() {
@@ -185,7 +193,7 @@ final class PhoneHostPairingViewController: UIViewController {
     action.isHidden = true
     code.isHidden = true
     switch state {
-    case .idle, .cancelled: entry("Enter the current pairing code from Atem.")
+    case .idle, .cancelled: entry()
     case .preparing, .connecting: message.text = "Connecting to Station..."
     case .waitingForHost, .waitingForVerification: message.text = "Waiting for Atem..."
     case .confirmingPairing: message.text = "Checking the pairing request..."

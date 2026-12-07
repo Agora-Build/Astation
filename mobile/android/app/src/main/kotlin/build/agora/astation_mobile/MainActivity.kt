@@ -1247,7 +1247,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hint = "ABCD-2345"
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 }
-                if (dialog("Pair an Atem", "Run atem pair on the host and enter its pairing code.", "Continue", field)) {
+                val instructions = """
+                    If Atem uses a different Station, set it on the host first.
+
+                    atem config set astation_relay_url '${active.config.station}'
+
+                    Run atem pair on the host and enter its pairing code here.
+                """.trimIndent()
+                if (dialog("Pair an Atem", instructions, "Continue", field)) {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair an Atem")
                         .setMessage("Waiting for Atem on the selected Station…")
