@@ -4,7 +4,6 @@ import android.os.SystemClock
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
@@ -51,20 +50,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         client.use {
             core = client
             try {
-                relay.open()
-                relay.frame(client.start(log, now().toULong()))
-                val accept = withTimeout((requireNotNull(client.acceptDeadlineMs()).toLong() - now()).coerceAtLeast(1)) { relay.receive() }
-                require(current())
-                val signature = withTimeout(10_000) { sign(client.onAcceptDeferred(accept, log, now().toULong())) }
-                require(current())
-                relay.frame(client.finishWithSignature(signature, now().toULong()))
-                val response = withTimeout(10_000) { relay.receive() }
-                require(current())
-                val info = client.onWelcome(response, log, now().toULong())
-                require(info.clientKind == "native" && info.principal == "member:" + device && info.accountId == log.accountId() &&
-                    info.atemDeviceId == host && info.hostTrustGen == trust.toULong() && info.head == log.head() &&
-                    "view" in info.permissions && info.authorizationMsLeft in 1uL..9_007_199_254_740_991uL)
-                authorizedUntil = now() + info.authorizationMsLeft.toLong()
+                val (info, receivedAt) = relay.authenticate(client, log, device, host, trust.toULong(), current, sign)
+                require("view" in info.permissions)
+                authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 requestList()

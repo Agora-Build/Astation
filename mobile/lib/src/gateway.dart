@@ -86,6 +86,13 @@ class StationServerReview {
   final bool accepted;
 }
 
+class HostVerifierReport {
+  const HostVerifierReport(this.host, this.version, this.actions);
+  final String host;
+  final int? version;
+  final List<String> actions;
+}
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
@@ -112,6 +119,10 @@ abstract class AstationGateway {
   );
   Future<int> pollVerifierCheck(String context, String account, String id);
   Future<void> endVerifierCheck(String id);
+  Future<List<HostVerifierReport>> inspectHostVerifiers(
+    String context,
+    String account,
+  );
   Future<StationServerReview> reviewStationServers(
     String context,
     String account,
@@ -297,6 +308,30 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> endVerifierCheck(String id) =>
       _invoke<void>('endVerifierCheck', {'id': id});
+  @override
+  Future<List<HostVerifierReport>> inspectHostVerifiers(
+    String context,
+    String account,
+  ) async {
+    final rows = await _invoke<List>('inspectHostVerifiers', {
+      'context': context,
+      'account': account,
+    });
+    if (rows == null) {
+      throw const GatewayFailure('host_check', 'Reopen the paired host check.');
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) => HostVerifierReport(
+            row['host'] as String,
+            row['version'] as int?,
+            List<String>.from(row['actions'] as List),
+          ),
+        )
+        .toList();
+  }
+
   @override
   Future<StationServerReview> reviewStationServers(
     String context,

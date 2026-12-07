@@ -20,6 +20,7 @@ class StationServersTile extends StatefulWidget {
 class _StationServersTileState extends State<StationServersTile> {
   bool busy = false;
   String? message;
+  String? hostMessage;
 
   bool get current {
     if (!mounted) return false;
@@ -124,12 +125,112 @@ class _StationServersTileState extends State<StationServersTile> {
     }
   }
 
+  Future<void> checkHosts() async {
+    if (busy || !current) return;
+    final controller = widget.controller;
+    final reviewed = widget.reviewed;
+    bool sameAccount() =>
+        current &&
+        controller.snapshot?.context == reviewed.context &&
+        controller.snapshot?.account?.id == reviewed.account?.id &&
+        controller.snapshot?.deviceId == reviewed.deviceId;
+    setState(() {
+      busy = true;
+      hostMessage = 'Checking paired hosts...';
+    });
+    try {
+      final reports = await controller.gateway.inspectHostVerifiers(
+        reviewed.context,
+        reviewed.account!.id,
+      );
+      if (!mounted || !sameAccount()) return;
+      setState(() => hostMessage = null);
+      await showDialog<void>(
+        context: context,
+        builder: (context) => ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) => AlertDialog(
+            title: const Text('Paired host compatibility'),
+            scrollable: true,
+            content: !sameAccount()
+                ? const Text('Reopen the check on the managing account.')
+                : reports.isEmpty
+                ? const Text(
+                    'There are no paired Atem hosts on this device list.',
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${reports.where((row) => row.version != null).length} of ${reports.length} hosts returned a compatibility report.',
+                      ),
+                      const SizedBox(height: 12),
+                      for (final row in reports)
+                        if (row.version == null)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(row.host),
+                            subtitle: const Text('No current report'),
+                          )
+                        else
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: Text(row.host),
+                            subtitle: Text('Verifier v${row.version}'),
+                            children: [
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: SelectableText(row.actions.join(', ')),
+                              ),
+                            ],
+                          ),
+                    ],
+                  ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (error) {
+      if (sameAccount()) {
+        setState(
+          () => hostMessage = error is GatewayFailure
+              ? error.message
+              : 'Reopen the paired host check.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          if (!sameAccount()) hostMessage = null;
+        });
+      }
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    title: const Text('Review Station servers'),
-    subtitle: message == null ? null : Text(message!),
-    trailing: const Icon(Icons.chevron_right),
-    onTap: busy ? null : review,
+  Widget build(BuildContext context) => Column(
+    children: [
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Review Station servers'),
+        subtitle: message == null ? null : Text(message!),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: busy ? null : review,
+      ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Check paired hosts'),
+        subtitle: hostMessage == null ? null : Text(hostMessage!),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: busy ? null : checkHosts,
+      ),
+    ],
   );
 }

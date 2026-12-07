@@ -194,6 +194,17 @@ public final class RemoteAgentChannel {
     }
 
     /// Read the current channel without changing its verifier connection or renewing its welcome.
+    func hostVerifierInventory(hostID: String, member: String, log: MembershipLog) -> VerifierInventory? {
+        let now = clock()
+        guard phase == .ready, let (welcome, receivedAt) = verifierWelcome, log.frozen() == nil,
+              welcome.clientKind == "native", welcome.principal == "member:" + member,
+              let deadline = RemoteVerifierSigningGate.hostDeadline(welcome, id: hostID, account: log.accountId(),
+                head: log.head(), trust: log.host(hostId: hostID)?.hostTrustGen, receivedAt: receivedAt, current: now),
+              now < deadline, let inventory = welcome.verifier,
+              (try? RemoteVerifierSigningGate.validateInventory(inventory)) != nil else { return nil }
+        return inventory
+    }
+
     public func hasLiveVerifierReport(hostID: String, in gate: RemoteVerifierSigningGate,
                                       requirement: VerifierRequirement? = nil) -> Bool {
         guard phase == .ready, let verifierWelcome else { return false }

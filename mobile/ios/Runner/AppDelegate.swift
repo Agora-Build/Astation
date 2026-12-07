@@ -35,6 +35,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var verifierGeneration = UUID()
   private var stationServerReview: RemotePhoneStationServers?
   private var stationReviewGeneration = UUID()
+  private var hostInspection: Task<Void, Never>?
   private var homeOwner: String?
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
@@ -162,6 +163,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    hostInspection?.cancel()
+    hostInspection = nil
     stationServerReview = nil
     stationReviewGeneration = UUID()
     verifierGeneration = UUID()
@@ -338,6 +341,35 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
                 "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
+      }
+    case "inspectHostVerifiers":
+      guard enrollmentAvailable, enrollment == nil, hostInspection == nil, let login = accountLogin,
+            let owner = login.subject, owner == args["account"] as? String, let epoch = args["context"] as? String,
+            contextID == epoch, UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the paired host check.", details: nil)); return
+      }
+      let generation = homeGeneration
+      hostInspection = Task { @MainActor in
+        defer { if homeGeneration == generation { hostInspection = nil } }
+        let current = {
+          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.enrollment == nil &&
+            self.accountLogin === login && login.subject == owner && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        do {
+          guard current() else { throw AccountLoginError.changed }
+          let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          let rows = try await device.inspectHostVerifiers(current: current) {
+            await self.confirmManagerAction("Connect to your paired Atem hosts to check compatibility.", current: current)
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(rows.map { row in
+            ["host": row.host, "version": row.inventory.map { Int($0.version) } as Any? ?? NSNull(),
+             "actions": row.inventory?.actions ?? []] as [String: Any]
+          })
+        } catch {
+          reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
+        }
       }
     case "reviewStationServers", "acceptStationServers":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,

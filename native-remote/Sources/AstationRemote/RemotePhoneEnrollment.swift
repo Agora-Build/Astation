@@ -424,6 +424,69 @@ public final class RemotePhoneEnrollment {
         return try Self.hosts(in: log)
     }
 
+    /// The result describes this inspection. Every member channel is closed before it returns.
+    public func inspectHostVerifiers(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws
+        -> [RemotePhoneHostVerifier] {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let hosts = try Self.hosts(in: log).map(\.atem_device_id).sorted()
+        guard !hosts.isEmpty else { return [] }
+        let head = log.head(), genesis = log.genesisHash()
+        func check(_ latest: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: latest)
+            guard current(), latest.accountId() == log.accountId(), latest.genesisHash() == genesis,
+                  latest.head() == head else { throw RemoteVerifierGateError.staleMembership }
+        }
+        let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
+            active: current, confirm: confirm)
+        defer { signer.invalidate() }
+        try await signer.prepare(isCurrent: current)
+        try check(try await currentMembership(current: current))
+        let open = try await transport.memberRelayFactory(genesis: genesis)
+        try check(localMembership())
+        let member = deviceID
+        let (events, continuation) = AsyncStream<String>.makeStream()
+        var links: [String: RemoteRelayClient] = [:]
+        defer {
+            continuation.finish()
+            for link in links.values { link.disconnect() }
+        }
+        for host in hosts {
+            do {
+                let link = try open(host) { event in
+                    switch event {
+                    case .ready, .closed: continuation.yield(host)
+                    default: break
+                    }
+                }
+                links[host] = link
+                try link.connect(identity: ClientIdentity(kind: .native, deviceId: member, keyId: member, grantJson: nil),
+                    log: log) { request in
+                        try check(self.localMembership())
+                        return try await signer.sign(request, isCurrent: current)
+                    }
+            } catch { links[host]?.disconnect(); continuation.yield(host) }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(15))
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+        var waiting = Set(hosts)
+        for await host in events {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            waiting.remove(host)
+            if waiting.isEmpty { break }
+        }
+        let latest = try await currentMembership(current: current)
+        try check(latest)
+        return hosts.map { id in
+            RemotePhoneHostVerifier(host: id, inventory: links[id]?.hostVerifierInventory(member: member, log: latest))
+        }
+    }
+
     private func binding(log: MembershipLog) throws -> RemotePhoneStationOwnership {
         let fields = [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID]
         let store = try RemoteRecoveryStore(accountID: hashFields(fields: fields.map { Data($0.utf8) }), operation: "phone-station-binding")

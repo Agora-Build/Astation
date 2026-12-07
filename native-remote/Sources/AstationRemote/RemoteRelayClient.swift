@@ -92,6 +92,11 @@ public final class RemoteRelayClient {
         return try channel.perform(operation)
     }
 
+    func hostVerifierInventory(member: String, log: MembershipLog) -> VerifierInventory? {
+        guard connected else { return nil }
+        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log)
+    }
+
     public func disconnect() {
         guard connected else { return }
         connected = false

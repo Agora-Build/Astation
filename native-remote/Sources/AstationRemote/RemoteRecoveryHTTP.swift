@@ -177,9 +177,18 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     @MainActor func memberRelay(genesis: String, host: String,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        let open = try await memberRelayFactory(genesis: genesis)
+        return try open(host, observe)
+    }
+
+    @MainActor func memberRelayFactory(genesis: String) async throws
+        -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
-        return try await RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host,
-            accessToken: accessToken(), session: session, observe: observe)
+        let token = try await accessToken()
+        return { [session] host, observe in
+            try RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host, accessToken: token,
+                session: session, observe: observe)
+        }
     }
     private let session: URLSession
     private let accessToken: @Sendable () async throws -> String

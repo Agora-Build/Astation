@@ -69,6 +69,11 @@ Check the server names and any removals, then approve the list with your
 device credential. The phone checks the selected Station and the signed
 device list again before saving. An offline server stays in the review.
 
+In the same Station settings, **Check paired hosts** opens a temporary
+authenticated channel to each Atem on your signed device list. After device
+confirmation, the phone shows the verifier version and supported actions
+each host reported. Hosts without a current report remain in the list.
+
 On a replacement iPhone or Android, sign in to the account that saved the list.
 Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
 Keep an Atem host from that list online so it can confirm the current signed

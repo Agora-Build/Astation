@@ -312,7 +312,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers" -> stationServers(call, result)
+            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers" -> stationCompatibility(call, result)
             "endVerifierCheck" -> {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
@@ -552,18 +552,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun stationServers(call: MethodCall, result: MethodChannel.Result) {
+    private fun stationCompatibility(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
         val epoch = call.argument<String>("context")
-        val starting = call.method == "reviewStationServers"
+        val inspectingHosts = call.method == "inspectHostVerifiers"
+        val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob?.isActive == true || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
-            (!starting && (reviewed == null || reviewed.id != call.argument<String>("id")))) {
+            (accepting && (reviewed == null || reviewed.id != call.argument<String>("id")))) {
             result.error("context_changed", "Reopen the Station server review.", null); return
         }
-        stationServerReview = null
+        if (!inspectingHosts) stationServerReview = null
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
@@ -573,7 +574,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        if (starting) {
+                        if (inspectingHosts) {
+                            manager.inspectHostVerifiers(::current) {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }
+                        } else if (!accepting) {
                             val review = manager.reviewStationServers(::current)
                             if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
                             stationServerReview = review
@@ -589,7 +594,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.success(answer)
             } catch (error: Exception) {
                 val cancelled = (error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required"
-                result.error("server_review", if (cancelled) "Approval cancelled." else "Reopen the review to check the current Station servers.", null)
+                val message = when {
+                    cancelled -> "Confirmation cancelled."
+                    inspectingHosts -> "The host check did not finish. Reopen it to try again."
+                    else -> "Reopen the review to check the current Station servers."
+                }
+                result.error("server_review", message, null)
             } finally {
                 managerJob = null
                 refreshHosts()

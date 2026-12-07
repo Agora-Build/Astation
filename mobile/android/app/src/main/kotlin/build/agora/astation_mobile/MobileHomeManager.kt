@@ -179,17 +179,20 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String)
 
-    suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
-        val hosts = log.entries().mapNotNull { entry ->
+    private fun hosts(log: MembershipLog): Map<String, Long> =
+        log.entries().mapNotNull { entry ->
             val body = JSONObject(signedObjectInfo(entry).bodyJcs)
             val host = body.optJSONObject("host")?.getString("host_id")
             host?.let { log.host(it)?.hostId }
-        }.distinct().sorted()
+        }.distinct().sorted().associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }
+
+    suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
+        val hosts = hosts(log)
         val manages = isActiveManager(log)
         val matches = manages && MobileAccountBackup.matchesKey(state, log)
         val policy = if (matches) identity.encryption(state, log).policy() else null
-        Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
-            matches, if (manages) hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
+        Directory(hosts, log.head().hash,
+            matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,
             if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId)
@@ -388,6 +391,31 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
             MobileStationServers.snapshot(snapshot, station, log))
     }
+
+    suspend fun inspectHostVerifiers(current: () -> Boolean, confirm: suspend () -> Boolean): List<Map<String, Any?>> =
+        withList(current) { _, log ->
+            val hosts = hosts(log)
+            if (hosts.isEmpty()) return@withList emptyList()
+            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+            val approvedAt = SystemClock.elapsedRealtime()
+            suspend fun refresh() {
+                withList(current) { _, latest ->
+                    require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == log.head())
+                }
+            }
+            refresh()
+            val signer = identity.channelSigner(SystemClock::elapsedRealtime, current) {
+                current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+            }
+            try {
+                MobileHostVerifierInspection.inspect(hosts, log, identity.deviceId, current, ::refresh,
+                    open = { host -> auth.memberRelay(owner, log.genesisHash(), host) },
+                    sign = { request ->
+                        check(current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000)
+                        signer.sign(request, current)
+                    })
+            } finally { signer.invalidate() }
+        }
 
     suspend fun acceptStationServers(review: MobileStationServerReview, current: () -> Boolean,
         confirm: suspend () -> Boolean) {

@@ -1,6 +1,11 @@
 import AtemClient
 import Foundation
 
+public struct RemotePhoneHostVerifier {
+    public let host: String
+    public let inventory: VerifierInventory?
+}
+
 /// A phone answers for its own SDK process. The manager separately reviews the full verifier roster.
 @MainActor
 public final class RemotePhoneVerifierCheck {
