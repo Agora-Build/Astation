@@ -326,7 +326,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
             }
-            "decideRecovery", "changeManagerAccess" -> decideMembership(call, result)
+            "decideRecovery", "changeManagerAccess", "removeTrustedDevice" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
@@ -723,13 +723,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val active = account
         val owner = active?.subject
         val context = call.argument<String>("context")
-        val allow = call.argument<Boolean>("allow")
+        val removing = call.method == "removeTrustedDevice"
+        val allow = if (removing) true else call.argument<Boolean>("allow")
         val row: MobileMemberReview? = if (call.method == "decideRecovery") {
             recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
                 it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
         } else {
-            trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
-                it.head == call.argument<String>("head") && ("manage" in it.roles) != allow }
+            val trusted = trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
+                it.head == call.argument<String>("head") && (removing || ("manage" in it.roles) != allow) }
+            if (removing) trusted?.let(::MobileDeviceRemoval) else trusted
         }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
@@ -745,6 +747,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current) {
                             val message = when (row) {
+                                is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
                                 is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?" else "Decline recovery for ${row.device}?"
                                 is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?" else "Remove manager access from ${row.device}?"
                             }
@@ -754,7 +757,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 if (current()) {
                     if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }
-                    if (row is MobileTrustedDevice) trustedDevices = trustedDevices.filterNot { it == row }
+                    if (row is MobileTrustedDevice || row is MobileDeviceRemoval) trustedDevices = trustedDevices.filterNot { it.device == row.device }
                 }
                 result.success(null)
             } catch (failure: Exception) {

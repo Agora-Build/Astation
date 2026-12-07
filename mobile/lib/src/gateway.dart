@@ -168,6 +168,11 @@ abstract class AstationGateway {
     TrustedDevice device,
     bool allow,
   );
+  Future<void> removeTrustedDevice(
+    String context,
+    String account,
+    TrustedDevice device,
+  );
   Future<void> decideRecovery(
     String context,
     String account,
@@ -481,6 +486,18 @@ class NativeGateway implements AstationGateway {
     'head': device.head,
     'device': device.device,
     'allow': allow,
+  });
+  @override
+  Future<void> removeTrustedDevice(
+    String context,
+    String account,
+    TrustedDevice device,
+  ) => _invoke<void>('removeTrustedDevice', {
+    'context': context,
+    'account': account,
+    'genesis': device.genesis,
+    'head': device.head,
+    'device': device.device,
   });
   @override
   Future<void> decideRecovery(

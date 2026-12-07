@@ -32,13 +32,17 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
     override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == "set_roles" &&
         fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == changedRoles(allow)
 
-    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+    fun requireCurrent(list: MembershipLog, manager: String) {
         val signer = requireNotNull(list.member(manager))
         val member = requireNotNull(list.member(device))
         require(list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
             manager != device && signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles &&
-            member.kind == "native" && member.status == MemberStatusKind.ACTIVE && member.roles.sorted() == roles &&
-            ("manage" in roles) != allow)
+            member.kind == "native" && member.status == MemberStatusKind.ACTIVE && member.roles.sorted() == roles)
+    }
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        requireCurrent(list, manager)
+        require(("manage" in roles) != allow)
         val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(changedRoles(allow)))
         return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }
@@ -47,6 +51,20 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
         fun active(log: MembershipLog, manager: String) = log.members()
             .filter { it.kind == "native" && it.status == MemberStatusKind.ACTIVE && it.deviceId != manager }
             .map { MobileTrustedDevice(log.genesisHash(), log.head().hash, it.deviceId, it.roles.sorted()) }.sortedBy { it.device }
+    }
+}
+
+internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileMemberReview by reviewed {
+    override val purpose = SigningPurpose.REMOVE
+
+    override fun matches(fields: JSONObject, allow: Boolean) =
+        allow && fields.optString("action") == "remove" && fields.optString("device_id") == device
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        require(allow)
+        reviewed.requireCurrent(list, manager)
+        val action = JSONObject().put("action", "remove").put("device_id", device)
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }
 }
 
@@ -107,6 +125,7 @@ internal object MobileDecisionJournal {
         when (body.get("action")) {
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
+            "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
                 require(MobileDeviceEnrollment.id(body.getString("device_id")) && roles == roles.distinct().sorted() &&

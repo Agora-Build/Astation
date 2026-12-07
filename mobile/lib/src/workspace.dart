@@ -1165,7 +1165,7 @@ class AccountHome extends StatelessWidget {
             leading: const Icon(Icons.devices_rounded),
             title: const Text('Trusted devices'),
             children: [
-              for (final device in state.trustedDevices)
+              for (final device in state.trustedDevices) ...[
                 SwitchListTile(
                   title: Text(device.device),
                   subtitle: const Text('Can manage devices and account access'),
@@ -1178,6 +1178,16 @@ class AccountHome extends StatelessWidget {
                           allow,
                         ),
                 ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: controller.busy || !controller.foreground
+                        ? null
+                        : () => controller.removeTrustedDevice(state, device),
+                    child: const Text('Remove device'),
+                  ),
+                ),
+              ],
             ],
           ),
         _setting(

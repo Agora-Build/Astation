@@ -251,6 +251,29 @@ class WorkspaceController extends ChangeNotifier {
     TrustedDevice device,
     bool allow,
   ) async {
+    if (device.isManager == allow) return;
+    await _changeTrustedDevice(
+      reviewed,
+      device,
+      (context, account) =>
+          gateway.changeManagerAccess(context, account, device, allow),
+    );
+  }
+
+  Future<void> removeTrustedDevice(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+  ) => _changeTrustedDevice(
+    reviewed,
+    device,
+    (context, account) => gateway.removeTrustedDevice(context, account, device),
+  );
+
+  Future<void> _changeTrustedDevice(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+    Future<void> Function(String, String) change,
+  ) async {
     final state = snapshot;
     final account = reviewed.account?.id;
     if (!foreground ||
@@ -261,7 +284,8 @@ class WorkspaceController extends ChangeNotifier {
         !state.managesDeviceList ||
         state.context != reviewed.context ||
         state.account?.id != account ||
-        device.isManager == allow ||
+        device.device == state.deviceId ||
+        state.deviceListGenesis != device.genesis ||
         !state.trustedDevices.any(
           (row) =>
               row.device == device.device &&
@@ -272,7 +296,7 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     await _perform(() async {
-      await gateway.changeManagerAccess(state.context, account, device, allow);
+      await change(state.context, account);
       _accept(await gateway.readState());
     });
   }

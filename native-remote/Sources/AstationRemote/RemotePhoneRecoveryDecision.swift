@@ -58,6 +58,7 @@ public struct RemotePhoneTrustedDevice: Sendable {
 enum RemotePhoneMemberDecision: Equatable {
     case recovery(target: String, allow: Bool)
     case setRoles(device: String, roles: [String])
+    case removeDevice(String)
 
     init(fields: [String: Any]) throws {
         switch fields["action"] as? String {
@@ -73,6 +74,11 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.invalidCheckpoint
             }
             self = .setRoles(device: device, roles: roles)
+        case "remove":
+            guard let device = fields["device_id"] as? String, RemoteRecoveryKit.validID(device) else {
+                throw RemoteRecoveryError.invalidCheckpoint
+            }
+            self = .removeDevice(device)
         default: throw RemoteRecoveryError.invalidCheckpoint
         }
     }
@@ -85,17 +91,24 @@ enum RemotePhoneMemberDecision: Equatable {
             }
             return try row.body(in: log, manager: manager, allow: allow, signedAt: signedAt)
         case .setRoles(let device, let roles):
-            guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
-                  signer.roles.contains("manage"), let member = log.member(deviceId: device), member.status == .active,
-                  member.kind == "native", device != manager, log.frozen() == nil,
-                  Set(member.roles).symmetricDifference(roles) == ["manage"],
+            guard let member = log.member(deviceId: device), Set(member.roles).symmetricDifference(roles) == ["manage"],
                   roles == Array(Set(roles)).sorted() else { throw RemoteRecoveryError.requiresReview }
-            let action: [String: Any] = ["action": "set_roles", "device_id": device, "roles": roles]
-            let json = String(decoding: try JSONSerialization.data(withJSONObject: action), as: UTF8.self)
-            let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: json)
-            guard try membershipRequiredVersion(bodyJson: body) == nil else { throw RemoteRecoveryError.requiresReview }
-            return body
+            return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
+        case .removeDevice(let device):
+            return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
         }
+    }
+
+    private func deviceBody(_ fields: [String: Any], for device: String, manager: String, log: MembershipLog, signedAt: UInt64) throws -> String {
+        guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
+              signer.roles.contains("manage"), let member = log.member(deviceId: device), member.status == .active,
+              member.kind == "native", device != manager, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+        var action = fields
+        action["device_id"] = device
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: action), as: UTF8.self)
+        let body = try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: json)
+        guard try membershipRequiredVersion(bodyJson: body) == nil else { throw RemoteRecoveryError.requiresReview }
+        return body
     }
 }
 

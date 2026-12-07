@@ -514,11 +514,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
         }
       }
-    case "decideRecovery", "changeManagerAccess":
+    case "decideRecovery", "changeManagerAccess", "removeTrustedDevice":
+      let removing = call.method == "removeTrustedDevice"
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, let head = args["head"] as? String,
-            let allow = args["allow"] as? Bool,
+            let allow = removing ? true : args["allow"] as? Bool,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Refresh the device list and review the change again.", details: nil)); return
       }
@@ -531,7 +532,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        if call.method == "changeManagerAccess" {
+        if removing {
+          guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
+            $0.device == id && $0.genesis == genesis && $0.head == head
+          }) == true else { throw RemoteRecoveryError.requiresReview }
+          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
+            await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
+          }
+        } else if call.method == "changeManagerAccess" {
           guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head && $0.roles.contains("manage") != allow
           }) else { throw RemoteRecoveryError.requiresReview }

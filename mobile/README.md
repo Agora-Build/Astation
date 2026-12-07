@@ -58,6 +58,9 @@ devices**, match its ID to the one on the other phone's Account screen, and turn
 access**. Confirm on the managing phone. Turn the same switch off to remove
 manager access. Each change preserves the device's existing view and control
 permissions. Refresh Account on the other device to read its new permissions.
+To revoke the device's access entirely, choose **Remove device** under its
+ID and confirm on the managing phone. Each Atem enforces removal when it
+receives the updated signed list.
 
 During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID

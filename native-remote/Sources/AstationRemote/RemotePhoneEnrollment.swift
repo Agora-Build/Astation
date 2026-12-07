@@ -757,6 +757,12 @@ public final class RemotePhoneEnrollment {
             current: current) { _ in await confirm() }
     }
 
+    public func removeTrustedDevice(genesis: String, head: String, device: String,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
+            current: current) { _ in await confirm() }
+    }
+
     private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
         current: () -> Bool, confirm: (MembershipLog) async throws -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
