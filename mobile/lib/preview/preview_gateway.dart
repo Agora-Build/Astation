@@ -241,6 +241,9 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> refresh() async => emit();
   @override
+  Future<String> reviewStationOwnership(String context, String account) async =>
+      'none';
+  @override
   Future<void> setForeground(bool value) async {
     foreground = value;
   }

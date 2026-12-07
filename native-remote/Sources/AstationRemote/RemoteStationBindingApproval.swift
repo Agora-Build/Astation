@@ -86,6 +86,11 @@ public struct RemoteStationBindingApproval {
         self.http = http
     }
 
+    private func accepts(_ config: AccountOIDCConfiguration) -> Bool {
+        config.resource == origin && config.apiScopes.contains("astation.remote") &&
+            (config.clientID == "astation" || config.mobileRedirectURI != nil)
+    }
+
     public func prove(action: BindingAction, previous: ExpectedBinding, session: AccountLoginSession,
         managerID: String, membership: () throws -> MembershipLog, now: () -> UInt64,
         current: () -> Bool, confirm: (Review) async -> Bool,
@@ -93,7 +98,7 @@ public struct RemoteStationBindingApproval {
         let manager = "member:" + managerID
         let config = session.configuration
         guard session.expiresAt.timeIntervalSince1970 * 1000 > Double(now()),
-              config.resource == origin, config.clientID == "astation", config.apiScopes.contains("astation.remote"),
+              accepts(config),
               !session.accessToken.isEmpty, let seconds = session.authenticatedAt, seconds >= 0 else {
             throw AccountLoginError.freshProofUnavailable
         }
@@ -153,8 +158,7 @@ public struct RemoteStationBindingApproval {
                               confirm: (StationBindingChallenge) async -> Bool) async throws -> ConsentOutcome {
         func checkLogin() throws {
             let clock = now()
-            guard current(), !Task.isCancelled, session.configuration.resource == origin,
-                  session.configuration.clientID == "astation", session.configuration.apiScopes.contains("astation.remote"),
+            guard current(), !Task.isCancelled, accepts(session.configuration),
                   !session.accessToken.isEmpty, !session.subject.isEmpty, let authTime = session.authenticatedAt,
                   let seconds = UInt64(exactly: authTime), seconds <= clock / 1000,
                   session.expiresAt.timeIntervalSince1970 * 1000 > Double(clock) else { throw AccountLoginError.changed }
@@ -218,8 +222,7 @@ public struct RemoteStationBindingApproval {
                        now: () -> UInt64, current: () -> Bool,
                        awaitingConsent: () -> Void = {}) async throws -> RemoteStationBindingReceipt {
         guard proof.utf8.count <= 16_384, current(), !Task.isCancelled,
-              session.configuration.resource == origin, session.configuration.clientID == "astation",
-              session.configuration.apiScopes.contains("astation.remote"), !session.accessToken.isEmpty,
+              accepts(session.configuration), !session.accessToken.isEmpty,
               session.expiresAt.timeIntervalSince1970 * 1000 > Double(now()) else { throw AccountLoginError.changed }
         let object = try JSONSerialization.jsonObject(with: Data(canonicalJson(json: proof).utf8)) as? [String: Any]
         guard let body = object?["body"] as? [String: Any] else { throw AccountLoginError.invalidResponse }

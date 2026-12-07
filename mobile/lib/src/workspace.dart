@@ -1239,6 +1239,8 @@ class AccountHome extends StatelessWidget {
               'This device connects to the Station independently of your Mac.',
               style: TextStyle(color: AppColors.muted, height: 1.7),
             ),
+            if (state.loginAvailable && !state.preview)
+              _StationOwnershipReview(controller: controller, reviewed: state),
           ]),
         ),
         if (kDebugMode) ...[
@@ -1316,6 +1318,62 @@ class AccountHome extends StatelessWidget {
     title: Text(title, style: const TextStyle(fontSize: 13)),
     trailing: const Icon(Icons.chevron_right, size: 17),
     onTap: onTap,
+  );
+}
+
+class _StationOwnershipReview extends StatefulWidget {
+  const _StationOwnershipReview({
+    required this.controller,
+    required this.reviewed,
+  });
+  final WorkspaceController controller;
+  final WorkspaceSnapshot reviewed;
+
+  @override
+  State<_StationOwnershipReview> createState() =>
+      _StationOwnershipReviewState();
+}
+
+class _StationOwnershipReviewState extends State<_StationOwnershipReview> {
+  String? status;
+  bool checking = false;
+
+  Future<void> review() async {
+    setState(() {
+      checking = true;
+      status = null;
+    });
+    final result = await widget.controller.reviewStationOwnership(
+      widget.reviewed,
+    );
+    if (!mounted) return;
+    setState(() {
+      status = result;
+      checking = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller,
+    builder: (_, _) {
+      if (widget.controller.snapshot?.context != widget.reviewed.context ||
+          widget.controller.snapshot?.account?.id !=
+              widget.reviewed.account?.id) {
+        return const SizedBox.shrink();
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 16),
+          OutlinedButton(
+            onPressed: checking || widget.controller.busy ? null : review,
+            child: Text(checking ? 'Checking…' : 'Review ownership request'),
+          ),
+          if (status != null) Text(status!),
+        ],
+      );
+    },
   );
 }
 

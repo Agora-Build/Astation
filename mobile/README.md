@@ -53,6 +53,11 @@ for approval or the SDK's 24-hour recovery decision. After activation, open **Ag
 that list. Pairing additional hosts from a recovered phone still requires
 reconciliation with the account's signed encryption policy.
 
+If a manager requests consent to bind or transfer a device list, its current
+room or account owner can sign in and open **Account → Station → Review
+ownership request**. Check the proposed owner, device list and Station, then
+confirm on the phone. Station reports when it has recorded consent.
+
 On a new phone-managed list with account encryption off, open **Agents → Pair
 an Atem** and enter the code from `atem pair`. Compare the safety code on both
 devices and approve on the phone. Agents reads paired hosts from the verified

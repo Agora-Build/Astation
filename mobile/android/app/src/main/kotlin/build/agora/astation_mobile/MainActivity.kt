@@ -282,6 +282,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "decideRecovery" -> decideRecovery(call, result)
+            "reviewStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
                 val workspace = agentWorkspace
@@ -422,6 +423,32 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } finally {
                 managerJob = null
                 publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun reviewStationOwnership(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
+            !foreground || managerJob != null) {
+            result.error("context_changed", "Open Account again to review ownership.", null); return
+        }
+        fun current() = account === active && active.subject == owner && context == contextId &&
+            (foreground || credential != null) && !isDestroyed && !isFinishing
+        managerJob = accountScope.launch {
+            try {
+                val outcome = active.reviewStationOwnership(owner, ::current) { message ->
+                    current() && foreground && confirmOwner("Review Station ownership", message)
+                }
+                if (!current()) throw MobileLoginFailure("changed")
+                result.success(outcome)
+            } catch (error: Exception) {
+                result.error("ownership_review", safeError(error), null)
+            } finally {
+                managerJob = null
                 refreshHosts()
             }
         }

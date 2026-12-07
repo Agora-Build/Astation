@@ -124,13 +124,34 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     }
 
     private func enrollmentToken(owner: String, epoch: UUID) async throws -> String {
+        try await stationSession(owner: owner, epoch: epoch).accessToken
+    }
+
+    private func stationSession(owner: String, epoch: UUID) async throws -> AccountLoginSession {
         guard generation == epoch, subject == owner else { throw AccountLoginError.changed }
         let token = try await provider.validToken()
         let session = try await provider.current()?.session
-        guard generation == epoch, subject == owner, session?.subject == owner, session?.accessToken == token else {
+        guard generation == epoch, subject == owner, let session, session.subject == owner, session.accessToken == token else {
             throw AccountLoginError.changed
         }
-        return token
+        return session
+    }
+
+    public func reviewStationOwnership(owner: String, current: () -> Bool, confirm: (String) async -> Bool) async throws -> String {
+        let epoch = generation
+        let session = try await stationSession(owner: owner, epoch: epoch)
+        let approval = try RemoteStationBindingApproval(origin: configuration.resource)
+        let outcome = try await approval.reviewConsent(session: session, now: { UInt64(Date().timeIntervalSince1970 * 1000) },
+            current: { self.generation == epoch && self.subject == owner && current() }) { challenge in
+                let reason = "Allow " + challenge.subject + " to own device list " + challenge.accountId +
+                    " on " + challenge.origin + "? This account will control whether Station serves its hosts."
+                return await confirm(reason)
+            }
+        switch outcome {
+        case .noRequest: return "none"
+        case .cancelled: return "cancelled"
+        case .recorded: return "recorded"
+        }
     }
 
     /// Redacted acceptance evidence. A missing membership log is expected before enrollment.

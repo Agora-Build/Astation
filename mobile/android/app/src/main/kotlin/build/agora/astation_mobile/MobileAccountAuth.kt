@@ -17,7 +17,10 @@ import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
 import org.json.JSONObject
+import uniffi.atem_client_ffi.BindingAction
+import uniffi.atem_client_ffi.ExpectedBinding
 import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.parseStationBindingChallenge
 import uniffi.atem_client_ffi.signedObjectInfo
 import java.net.HttpURLConnection
 import java.net.URI
@@ -38,6 +41,8 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "storage" -> "Unlock this device to access your saved sign-in."
     "busy" -> "Finish the current sign-in first."
     "station_unavailable" -> "Station could not verify this sign-in. Try again."
+    "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
+    "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
     "unavailable" -> "The account service is unavailable. Try again."
     else -> "The account service returned an invalid sign-in."
 })
@@ -236,6 +241,51 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         catch (e: Exception) { if (epoch == generation) session = null; throw e }
     }
     suspend fun refresh() { accessToken() }
+
+    suspend fun reviewStationOwnership(owner: String, current: () -> Boolean, confirm: suspend (String) -> Boolean): String {
+        val epoch = generation
+        if (subject != owner || !current()) throw MobileLoginFailure("changed")
+        val access = accessToken()
+        val login = session ?: throw MobileLoginFailure("sign_in_required")
+        fun checkLogin() {
+            checked(epoch)
+            val seconds = System.currentTimeMillis() / 1000
+            if (!current() || subject != owner || session?.authTime != login.authTime || login.access != access ||
+                login.authTime !in 0..seconds || login.expires <= seconds) throw MobileLoginFailure("changed")
+        }
+        checkLogin()
+        val (status, value) = http(config.station + "/agora-build/v1/binding/consent-request", token = access, maximumBytes = 8192)
+        checkLogin()
+        if (status != 200) throw MobileLoginFailure("ownership_unavailable")
+        if (value.length() != 1 || !value.has("request")) throw MobileLoginFailure("invalid_response")
+        if (value.isNull("request")) return "none"
+        val body = value.getJSONObject("request")
+        val challenge = parseStationBindingChallenge(body.toString())
+        val previous = challenge.expectedBinding
+        val eligible = when (challenge.action) {
+            BindingAction.BIND -> previous == ExpectedBinding.NeverBound
+            BindingAction.TRANSFER -> previous is ExpectedBinding.Bound && previous.owner == owner
+            BindingAction.UNBIND -> false
+        }
+        if (!eligible || challenge.origin != config.station || challenge.issuer != config.issuer ||
+            challenge.subject == owner) throw MobileLoginFailure("invalid_response")
+        fun checkReview() {
+            checkLogin()
+            val now = System.currentTimeMillis().toULong()
+            if (now < challenge.issuedAt || now >= challenge.expiresAt) throw MobileLoginFailure("ownership_expired")
+        }
+        checkReview()
+        val message = "Allow ${challenge.subject} to own device list ${challenge.accountId} on ${challenge.origin}? " +
+            "This account will control whether Station serves its hosts."
+        if (!confirm(message)) return "cancelled"
+        checkReview()
+        val (code, receipt) = http(config.station + "/agora-build/v1/logs/${challenge.genesisHash}/binding/transfer-consent",
+            token = access, jsonBody = body, method = "POST", maximumBytes = 4096)
+        checkLogin()
+        if (code != 200) throw MobileLoginFailure("ownership_unavailable")
+        if (receipt.length() != 1 || receipt.opt("consented") != true) throw MobileLoginFailure("invalid_response")
+        return "recorded"
+    }
 
     suspend fun memberRelay(owner: String, genesis: String, host: String): MobileMemberRelay {
         val epoch = generation

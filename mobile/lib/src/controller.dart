@@ -214,6 +214,32 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  Future<String?> reviewStationOwnership(WorkspaceSnapshot reviewed) async {
+    final account = reviewed.account?.id;
+    bool isCurrent() =>
+        !_disposed &&
+        snapshot?.context == reviewed.context &&
+        snapshot?.account?.id == account;
+    if (account == null || !isCurrent() || !foreground || busy) return null;
+    String? outcome;
+    await _perform(() async {
+      final reply = await gateway.reviewStationOwnership(
+        reviewed.context,
+        account,
+      );
+      outcome = switch (reply) {
+        'none' => 'No ownership requests are waiting for this account.',
+        'recorded' => 'Station recorded your consent.',
+        'cancelled' => 'Ownership review cancelled.',
+        _ => throw const GatewayFailure(
+          'invalid_response',
+          'Station returned an unexpected response.',
+        ),
+      };
+    });
+    return isCurrent() ? outcome ?? error : null;
+  }
+
   Future<void> decideRecovery(
     WorkspaceSnapshot reviewed,
     DeviceRecoveryRequest request,

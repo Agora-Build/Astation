@@ -286,6 +286,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "enrollDevice": presentEnrollment(reply, destination: .setup)
     case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
+    case "reviewStationOwnership":
+      guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
+            let epoch = args["context"] as? String, epoch == contextID, enrollment == nil,
+            UIApplication.shared.applicationState == .active else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to review ownership.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.contextID == epoch && self.accountLogin === login && selected === login && login.subject == owner
+            && self.homeGeneration == generation && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        return try await login.reviewStationOwnership(owner: owner, current: current) { message in
+          await self.confirmManagerAction(message, current: current)
+        }
+      }
     case "decideRecovery":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
