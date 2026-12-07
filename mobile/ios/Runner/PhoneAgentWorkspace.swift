@@ -12,6 +12,33 @@ protocol PhoneAgentLink: AnyObject {
 
 extension RemoteRelayClient: PhoneAgentLink {}
 
+/// Only the address of the last conversation is saved. The next connection
+/// supplies the live registry and chat history.
+@MainActor
+final class PhoneLastChat {
+  let scope: String
+  private let store: RemoteRecoveryStore
+  private(set) var target: AtemSessionTarget?
+
+  static func scope(issuer: String, owner: String, station: String, log: MembershipLog, device: String) -> String {
+    hashFields(fields: ["astation-phone-last-chat-v1", issuer, owner, station, log.accountId(), log.genesisHash(), device].map { Data($0.utf8) })
+  }
+
+  init(scope: String) throws {
+    self.scope = scope
+    store = try RemoteRecoveryStore(accountID: scope, operation: "phone-last-chat")
+    if let data = try store.read(), !data.isEmpty, data.count <= 2048,
+       let saved = try? JSONDecoder().decode(AtemSessionTarget.self, from: data), saved.valid { target = saved }
+  }
+
+  func save(_ next: AtemSessionTarget?) throws {
+    guard next != target else { return }
+    guard next?.valid != false else { throw RemoteChannelError.invalidInput }
+    try store.write(try next.map { try JSONEncoder().encode($0) } ?? Data())
+    target = next
+  }
+}
+
 /// One foreground member channel. The UI names the login subject. Only the signed
 /// membership and welcome supply the protocol's account, host and attachment.
 @MainActor
@@ -282,10 +309,21 @@ final class PhoneAgentWorkspace {
     return target
   }
 
-  private func presentationTarget(_ target: AtemSessionTarget) -> [String: Any] {
+  static func presentationTarget(_ target: AtemSessionTarget, owner: String) -> [String: Any] {
     ["account": owner, "host": target.atem_device_id, "trustGeneration": target.host_trust_gen,
      "session": target.session_id, "processGeneration": target.process_gen]
   }
+
+  private func presentationTarget(_ target: AtemSessionTarget) -> [String: Any] {
+    Self.presentationTarget(target, owner: owner)
+  }
+
+  func hasRunningSession(_ target: AtemSessionTarget) -> Bool {
+    guard let row = sessionClient?.registry[target.session_id] else { return false }
+    return row.process_gen == target.process_gen && row.state == "running"
+  }
+
+  var openedConversation: AtemSessionTarget? { online ? selected : nil }
 
   func watch(_ input: [String: Any], earlier: Bool) throws {
     let target = try checkedTarget(input)

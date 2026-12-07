@@ -14,6 +14,20 @@ import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
 
+internal data class MobileLastChat(val host: String, val trust: Long, val session: String, val process: String) {
+    fun presentation(owner: String) = mapOf("account" to owner, "host" to host, "trustGeneration" to trust,
+        "session" to session, "processGeneration" to process)
+    fun json() = JSONObject().put("host", host).put("trust", trust).put("session", session).put("process", process)
+    companion object {
+        fun read(row: JSONObject): MobileLastChat {
+            val saved = MobileLastChat(row.get("host") as String, MobileDeviceEnrollment.number(row, "trust"),
+                row.get("session") as String, row.get("process") as String)
+            require(saved.host.length in 1..255 && Regex("ses-[a-z2-7]{12}").matches(saved.session) && MobileHostPairing.uuid(saved.process))
+            return saved
+        }
+    }
+}
+
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
     private val current: () -> Boolean, private val changed: () -> Unit) {
@@ -152,6 +166,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
 
     private fun target(session: SessionInfo): Map<String, Any> = mapOf("account" to owner, "host" to host,
         "trustGeneration" to trust, "session" to session.sessionId, "processGeneration" to session.processGen)
+
+    val openedConversation get() = chat?.takeIf { online }?.let { MobileLastChat(host, trust, it.session, it.process) }
+
+    fun hasRunningSession(saved: MobileLastChat) = sessions[saved.session]?.processGen == saved.process
 
     private fun checkTarget(input: Map<*, *>): SessionInfo {
         check(online)

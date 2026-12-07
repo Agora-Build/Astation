@@ -346,6 +346,16 @@ internal class MobileDeviceIdentity private constructor(
             hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
     }
 
+    private fun lastChatSlot(station: String, genesis: String) =
+        hashFields(listOf("astation-phone-last-chat-v1", scope, deviceId, station, genesis).map { it.toByteArray() })
+
+    fun lastChat(station: String, genesis: String): MobileLastChat? =
+        checkpoint(lastChatSlot(station, genesis), null)?.takeIf { it.length() > 0 }?.let(MobileLastChat::read)
+
+    fun saveLastChat(station: String, genesis: String, next: MobileLastChat?) {
+        checkpoint(lastChatSlot(station, genesis), next?.json() ?: JSONObject())
+    }
+
     // The identity file lock serializes processes. Bind the separate manager
     // checkpoint to this account, device key and selected Station.
     private fun homeSlot(station: String): String {

@@ -195,7 +195,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
-        val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String)
+        val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
+        val lastChat: MobileLastChat?)
 
     private fun historicalHosts(log: MembershipLog): List<String> =
         log.entries().mapNotNull { entry ->
@@ -249,7 +250,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,
-            if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId)
+            if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
+            runCatching { identity.lastChat(station, log.genesisHash()) }.getOrNull()?.takeIf { hosts[it.host] == it.trust })
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {

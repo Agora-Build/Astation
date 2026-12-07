@@ -170,7 +170,7 @@ class ChatsHome extends StatelessWidget {
         SectionLabel(
           'Latest chats',
           trailing: Text(
-            '${controller.recentAgents.length}',
+            '${controller.recentAgents.length + (controller.lastOfflineChat == null ? 0 : 1)}',
             style: const TextStyle(
               fontFamily: 'PlexMono',
               fontSize: 10,
@@ -178,7 +178,21 @@ class ChatsHome extends StatelessWidget {
             ),
           ),
         ),
-        if (controller.recentAgents.isEmpty)
+        if (controller.lastOfflineChat case final saved?)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.chat_bubble_outline),
+            title: const Text('Reopen last chat'),
+            subtitle: Text(
+              controller.host(saved.host)?.displayName ?? saved.host,
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: controller.busy || !controller.foreground
+                ? null
+                : () => controller.reopenLastChat(saved),
+          ),
+        if (controller.recentAgents.isEmpty &&
+            controller.lastOfflineChat == null)
           QuietCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

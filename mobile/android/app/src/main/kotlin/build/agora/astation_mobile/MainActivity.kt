@@ -51,6 +51,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var hostDirectory = emptyMap<String, Long>()
     private var deviceListGenesis: String? = null
     private var agentWorkspace: MobileAgentWorkspace? = null
+    private var lastChat: MobileLastChat? = null
+    private var lastChatChange = 0L
     private var agentJob: Job? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
@@ -113,6 +115,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },
         "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
+        "lastChat" to account?.subject?.takeIf { managerAccess == "enrolled" }?.let { owner ->
+            lastChat?.takeIf { hostDirectory[it.host] == it.trust }?.presentation(owner)
+        },
         "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
         "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
@@ -128,6 +133,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             processReview = null
             retireVerifierCheck()
             disconnectAgents()
+            lastChat = null
             directoryJob?.cancel()
             homeJob?.cancel()
             homeHosts = emptySet()
@@ -165,6 +171,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (_: Exception) { "unavailable" }
             managerContext = if (managerAccess == "unavailable") null else active to owner
         }
+        val saved = lastChat
+        val workspace = agentWorkspace
+        if (saved != null && workspace?.online == true && workspace.host == saved.host && !workspace.hasRunningSession(saved)) {
+            updateLastChat(null)
+        }
         revision++
         events?.success(snapshot())
         if (changed) refreshHosts()
@@ -177,6 +188,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (!foreground || (managerAccess != "enrolled" && !pending) || managerJob?.isActive == true) return
         val context = contextId
         directoryJob?.cancel()
+        val chatChange = lastChatChange
         directoryJob = accountScope.launch {
             fun current() = foreground && contextId == context && account === active && active.subject == owner
             try {
@@ -192,6 +204,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (current()) {
                     managerAccess = "enrolled"
                     hostDirectory = directory.hosts
+                    if (chatChange == lastChatChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
+                        lastChat = directory.lastChat
                     deviceListGenesis = directory.genesis
                     localDeviceID = directory.localDevice
                     trustedDevices = directory.trustedDevices
@@ -213,6 +227,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (pending && failure is MobileDeviceIdentityFailure && failure.reason == "recovery_pending") return@launch
                 if (current()) {
                     disconnectAgents()
+                    lastChat = null
                     hostDirectory = emptyMap()
                     deviceListGenesis = null
                     recoveryRequests = emptyList()
@@ -371,12 +386,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("request_unavailable", message, null)
                 }
             }
-            "watchConversation", "loadEarlier", "leaveConversation" -> {
+            "watchConversation", "loadEarlier", "leaveConversation" -> accountScope.launch {
                 try {
                     require(call.argument<String>("context") == contextId && foreground)
                     val target = requireNotNull(call.argument<Map<*, *>>("target"))
                     if (call.method == "leaveConversation") agentWorkspace?.leave(target)
-                    else requireNotNull(agentWorkspace).watch(target, call.method == "loadEarlier")
+                    else {
+                        val workspace = requireNotNull(agentWorkspace)
+                        workspace.watch(target, call.method == "loadEarlier")
+                        if (call.method == "watchConversation") workspace.openedConversation?.let { opened ->
+                            if (lastChat != opened) {
+                                val write = updateLastChat(opened)
+                                publish()
+                                write?.join()
+                            }
+                        }
+                    }
                     result.success(null)
                 } catch (_: Exception) { result.error("chat_unavailable", "Refresh the agent list and reopen the chat.", null) }
             }
@@ -388,6 +413,36 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         agentWorkspace = null
         agentConfirming = false
         agentJob?.cancel()
+    }
+
+    private fun updateLastChat(next: MobileLastChat?): Job? {
+        val active = account ?: return null
+        val owner = active.subject ?: return null
+        val context = contextId
+        val genesis = deviceListGenesis ?: return null
+        val device = localDeviceID
+        val change = ++lastChatChange
+        val previous = lastChat
+        lastChat = next
+        return accountScope.launch {
+            try {
+                identityLock.withLock {
+                    if (contextId != context || account !== active || active.subject != owner ||
+                        deviceListGenesis != genesis || lastChatChange != change) return@withLock
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        if (identity.deviceId == device && (next != null || identity.lastChat(active.config.station, genesis) == previous))
+                            identity.saveLastChat(active.config.station, genesis, next)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (next != null && contextId == context && lastChatChange == change && lastChat == next) {
+                    lastChat = null
+                    notice = "Chat opened. This phone could not save it for next time."
+                    publish()
+                }
+            }
+        }
     }
 
     private fun connectAgents(call: MethodCall, result: MethodChannel.Result) {

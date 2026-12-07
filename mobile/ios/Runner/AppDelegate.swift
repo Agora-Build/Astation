@@ -46,6 +46,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeGeneration = UUID()
   private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
+  private var lastChat: PhoneLastChat?
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
@@ -80,6 +81,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  private func chatStore(login: MobileAccountLogin, owner: String, log: MembershipLog, device: String) throws -> PhoneLastChat {
+    let scope = PhoneLastChat.scope(issuer: login.configuration.issuer, owner: owner,
+      station: login.configuration.resource, log: log, device: device)
+    if let lastChat, lastChat.scope == scope { return lastChat }
+    lastChat = nil
+    let store = try PhoneLastChat(scope: scope)
+    lastChat = store
+    return store
+  }
+
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
     var canPair = false
@@ -89,6 +100,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var trustedDevices: [[String: Any]]?
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
+    var savedChat: [String: Any]?
     var recoveries: [[String: Any]] = []
     var live: PhoneAgentWorkspace?
     var status = notice
@@ -131,6 +143,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             }
             return row
           }
+          if UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable,
+             let store = try? chatStore(login: login, owner: owner, log: membership, device: localDeviceID),
+             let saved = store.target {
+            if saved.account_id != membership.accountId() || membership.host(hostId: saved.atem_device_id)?.hostTrustGen != saved.host_trust_gen ||
+                (live?.online == true && live?.host.atem_device_id == saved.atem_device_id && live?.hasRunningSession(saved) == false) {
+              do { try store.save(nil) } catch { lastChat = nil }
+            } else {
+              savedChat = PhoneAgentWorkspace.presentationTarget(saved, owner: owner)
+            }
+          }
         } else if agents != nil { disconnectAgents() }
       } catch {
         disconnectAgents()
@@ -156,6 +178,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
+     "lastChat": savedChat as Any? ?? NSNull(),
      "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
      "notice": status as Any? ?? NSNull()]
   }
@@ -173,6 +196,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    lastChat = nil
     hostSendingAction?.task.cancel()
     hostSendingAction = nil
     processInspection?.task.cancel()
@@ -745,6 +769,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       do {
         try agents.watch(target, earlier: call.method == "loadEarlier")
+        if call.method == "watchConversation", let opened = agents.openedConversation, let login = accountLogin,
+           let applicant = agentApplicant, let log = try? applicant.localMembership(), agents.matches(log) {
+          do { try chatStore(login: login, owner: agents.owner, log: log, device: applicant.deviceID).save(opened) }
+          catch { lastChat = nil; notice = "Chat opened. This phone could not save it for next time." }
+        }
         reply(nil)
       } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
     case "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule":

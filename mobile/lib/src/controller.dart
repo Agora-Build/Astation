@@ -56,6 +56,11 @@ class WorkspaceController extends ChangeNotifier {
     return null;
   }
 
+  AgentTarget? get lastOfflineChat {
+    final saved = snapshot?.lastChat;
+    return saved != null && host(saved.host)?.online != true ? saved : null;
+  }
+
   Conversation? conversation(AgentTarget target) {
     for (final item in snapshot?.conversations ?? <Conversation>[]) {
       if (item.target == target) return item;
@@ -501,6 +506,31 @@ class WorkspaceController extends ChangeNotifier {
         target.trustGeneration,
       ),
     );
+  }
+
+  Future<void> reopenLastChat(AgentTarget target) async {
+    final state = snapshot;
+    final machine = host(target.host);
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        state.lastChat != target ||
+        state.account?.id != target.account ||
+        state.deviceListGenesis == null ||
+        machine?.trustGeneration != target.trustGeneration) {
+      return;
+    }
+    if (machine!.online == true) {
+      await selectConversation(target);
+      return;
+    }
+    _leaveSelected();
+    selected = target;
+    selectedHost = target.host;
+    _reopenChat = true;
+    notifyListeners();
+    await reconnectConversation(target);
   }
 
   void closeConversation() {

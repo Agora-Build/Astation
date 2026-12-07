@@ -543,6 +543,7 @@ class WorkspaceSnapshot {
     this.encryptionMode,
     this.hosts = const [],
     this.agents = const [],
+    this.lastChat,
     this.approvals = const [],
     this.recoveryRequests = const [],
     this.profiles = const [],
@@ -572,6 +573,7 @@ class WorkspaceSnapshot {
   final AccountEncryptionMode? encryptionMode;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
+  final AgentTarget? lastChat;
   final List<ApprovalRequest> approvals;
   final List<DeviceRecoveryRequest> recoveryRequests;
   final List<LaunchProfile> profiles;
@@ -629,6 +631,9 @@ class WorkspaceSnapshot {
         maximum: 256,
       ),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
+      lastChat: json['lastChat'] == null
+          ? null
+          : AgentTarget.fromJson(_object(json['lastChat'])),
       approvals: _list(
         json['approvals'],
         ApprovalRequest.fromJson,
@@ -651,6 +656,17 @@ class WorkspaceSnapshot {
     final account = result.account?.id;
     final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
+    final saved = result.lastChat;
+    if (saved != null &&
+        (!result.enrolled ||
+            result.deviceListGenesis == null ||
+            result.deviceId.isEmpty ||
+            saved.account != account ||
+            hosts[saved.host]?.trustGeneration != saved.trustGeneration)) {
+      throw const FormatException(
+        'The saved conversation belongs to a different device list or host.',
+      );
+    }
     if ((result.deviceListGenesis != null &&
             !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListGenesis!)) ||
         (!result.enrolled && result.recoveryRequests.isNotEmpty) ||
