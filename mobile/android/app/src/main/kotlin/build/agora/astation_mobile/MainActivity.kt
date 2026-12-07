@@ -113,8 +113,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
         },
         "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
-        "approvals" to emptyList<Any>(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
-        "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to emptyList<Any>(),
+        "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
+        "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
 
@@ -349,7 +349,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "decideRecovery", "changeManagerAccess", "removeTrustedDevice" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
-            "sendPrompt", "lookupReceipt" -> accountScope.launch {
+            "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
@@ -358,14 +358,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val expected = call.argument<Any>("expectedController")
                         require(expected == null || expected is Map<*, *>)
                         workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
-                    } else {
+                    } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    } else {
+                        workspace.decide(target, call.arguments as Map<*, *>, call.method == "revokeRule")
                     }
                     check(agentWorkspace === workspace && call.argument<String>("context") == contextId && foreground)
                     result.success(answer)
                 } catch (_: Exception) {
                     val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
-                        else "Could not confirm the prompt. Check the agent's activity."
+                        else "Could not confirm this request. Check the connection and the agent's activity."
                     result.error("request_unavailable", message, null)
                 }
             }

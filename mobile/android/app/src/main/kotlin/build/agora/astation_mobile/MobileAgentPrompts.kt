@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
+import uniffi.atem_client_ffi.ApprovalChoice
 import uniffi.atem_client_ffi.WelcomeInfo
 
 /** Durable prompt identity and per-attachment request correlation. All operations run on the UI thread. */
@@ -90,13 +91,13 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
             .put("payload", JSONObject().put("text", text))
         if (held == null) body.put("acquire", true)
         val record = if (expected == null) {
-            val old = journal.forTarget(session, process).lastOrNull { it.status == "pending" && it.digest == digest }
+            val old = journal.forTarget(session, process).lastOrNull { it.kind == "prompt" && it.status == "pending" && it.digest == digest }
             if (old != null) return lookup(session, process, old.id)
             journal.newRecord(session, process, digest)
         } else {
             val item = requireNotNull(journal[expected["requestId"] as? String ?: ""])
             val epoch = when (val value = expected["leaseEpoch"]) { is Long -> value; is Int -> value.toLong(); else -> null }
-            require(held == null && item.session == session && item.process == process && item.digest == digest &&
+            require(held == null && item.kind == "prompt" && item.session == session && item.process == process && item.digest == digest &&
                 item.status == "takeoverRequired" && item.epoch != null && item.epoch == epoch &&
                 item.controller != null && item.controller == expected["controllerSession"])
             body.put("takeover", true).put("expected_controller", JSONObject()
@@ -116,6 +117,33 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     private suspend fun firstAnswer(id: String): Map<String, Any?> {
         withTimeoutOrNull(8_000) { changes.first { closed || !active() || journal[id]?.status != "pending" } }
         return requireNotNull(journal[id]).result()
+    }
+
+    fun lastDecision(session: String, process: String, kind: String, subject: String) =
+        journal.forTarget(session, process).lastOrNull { it.kind == kind && it.subject == subject }
+
+    suspend fun decide(session: String, process: String, kind: String, subject: String, payload: JSONObject,
+        choice: ApprovalChoice?): Map<String, Any?> {
+        check(active() && !closed && "control" in host.permissions && calls.size < 64)
+        val target = Target(session, process)
+        binding(target) // Recheck the SDK's current process and attachment before journaling.
+        val record = journal.newRecord(session, process, MobilePromptJournal.digest(payload)).copy(kind = kind, subject = subject)
+        val outgoing = if (choice != null) {
+            core.submitApproval(session, record.id, subject, choice, payload.opt("rule_id") as? String,
+                payload.opt("message") as? String, now().toULong())
+        } else core.submitRuleRevoke(session, record.id, subject, now().toULong())
+        try {
+            journal.save(record)
+            calls[outgoing.id] = Call("submit", target, listOf(record.id), view, now(), null)
+            sendFrame(outgoing.frame)
+        } catch (failure: Exception) {
+            disconnect()
+            closeTransport()
+            if (journal[record.id] == null) throw failure
+            return record.result()
+        }
+        changed()
+        return firstAnswer(record.id)
     }
 
     suspend fun lookup(session: String, process: String, id: String): Map<String, Any?> {
@@ -171,14 +199,15 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                 if (call.op == "submit") {
                     val record = requireNotNull(journal[call.ids.single()])
                     if (record.status == "pending") {
-                        val holder = data.optJSONObject("controller")?.takeIf { code == "lease_held" }
+                        val holder = data.optJSONObject("controller")?.takeIf { record.kind == "prompt" && code == "lease_held" }
                         val controller = holder?.getString("controller_session")
                         require(controller == null || MobileHostPairing.uuid(controller))
                         journal.save(record.copy(status = if (holder == null) "refused" else "takeoverRequired",
                             detail = code.take(128), controller = controller, epoch = holder?.let { MobileDeviceEnrollment.number(it, "lease_epoch") }))
                     }
                 }
-                if (call.target == selection && call.view == view &&
+                val approvalCall = call.ids.isNotEmpty() && call.ids.all { journal[it]?.kind in setOf("approval", "approval_rule_revoke") }
+                if (!approvalCall && call.target == selection && call.view == view &&
                     (call.op == "renew" || code in setOf("stale_lease", "forbidden", "unknown_session", "session_closed", "stale_target"))) lease = null
             }
             "receipt" -> {
@@ -187,7 +216,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                 val record = journal[id] ?: return false
                 if (call != null && call.target != Target(record.session, record.process)) return false
                 accept(record, data)
-                if (call != null && call.epoch == null && "chat.send_acquire" in host.features &&
+                if (record.kind == "prompt" && call != null && call.epoch == null && "chat.send_acquire" in host.features &&
                     data.opt("state") == "accepted") data.optJSONObject("lease")?.let {
                     grant(call, MobileDeviceEnrollment.number(it, "lease_epoch"), MobileDeviceEnrollment.number(it, "ms_left"))
                 }
@@ -244,7 +273,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     }
 
     private fun accept(record: MobilePromptJournal.Record, data: JSONObject) {
-        require(data.opt("kind") == "prompt" && matches(data.getJSONObject("target"), Target(record.session, record.process)))
+        require(data.opt("kind") == record.kind && matches(data.getJSONObject("target"), Target(record.session, record.process)))
         val stamp = MobileDeviceEnrollment.number(data, "updated_at")
         val state = data.getString("state")
         require(state in listOf("accepted", "executing", "completed", "rejected", "outcome_unknown"))

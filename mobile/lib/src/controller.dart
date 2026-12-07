@@ -95,7 +95,9 @@ class WorkspaceController extends ChangeNotifier {
     loading = false;
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       if (snapshot?.approvals.any(
-            (request) => request.state == ApprovalState.pending,
+            (request) =>
+                request.state == ApprovalState.pending &&
+                request.expiresAt != null,
           ) ??
           false) {
         notifyListeners();
@@ -575,11 +577,15 @@ class WorkspaceController extends ChangeNotifier {
     ApprovalRule? rule,
     String? message,
   }) async {
-    if (!canOperate(request.target) ||
+    if (!canReview(request.target) ||
+        !request.canAnswer ||
         !request.isPending(now()) ||
         !(snapshot?.approvals.any(
               (current) =>
-                  current.key == request.key && current.isPending(now()),
+                  current.key == request.key &&
+                  current.reviewId == request.reviewId &&
+                  current.canAnswer &&
+                  current.isPending(now()),
             ) ??
             false)) {
       return null;
@@ -587,6 +593,16 @@ class WorkspaceController extends ChangeNotifier {
     final current = snapshot!.approvals.firstWhere(
       (item) => item.key == request.key,
     );
+    if (message != null &&
+        (decision != 'deny' ||
+            utf8.encode(message).length > 512 ||
+            message.runes.any(
+              (c) => (c < 32 && c != 10) || (c >= 127 && c <= 159),
+            ))) {
+      error = 'Use a denial message of up to 512 UTF-8 bytes with no control characters except line breaks.';
+      notifyListeners();
+      return null;
+    }
     if (current.command != request.command ||
         current.summary != request.summary ||
         !['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
@@ -612,15 +628,27 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  Future<CommandResult?> revokeRule(AgentTarget target, String id) async {
-    if (!canOperate(target) ||
+  bool canReview(AgentTarget target) =>
+      foreground &&
+      !busy &&
+      snapshot?.access == DeviceAccess.control &&
+      agent(target)?.connected == true &&
+      agent(target)?.lifecycle == AgentLifecycle.running;
+
+  Future<CommandResult?> revokeRule(SessionRule rule) async {
+    if (!rule.canRevoke ||
+        !canReview(rule.target) ||
         !(snapshot?.rules.any(
-              (item) => item.target == target && item.rule.id == id,
+              (item) =>
+                  item.target == rule.target &&
+                  item.rule.id == rule.rule.id &&
+                  item.reviewId == rule.reviewId &&
+                  item.canRevoke,
             ) ??
             false)) {
       return null;
     }
-    return _result(() => gateway.revokeRule(snapshot!.context, target, id));
+    return _result(() => gateway.revokeRule(snapshot!.context, rule));
   }
 
   Future<CommandResult?> launch(

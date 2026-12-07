@@ -266,11 +266,7 @@ abstract class AstationGateway {
     String? ruleId,
     String? message,
   });
-  Future<CommandResult> revokeRule(
-    String context,
-    AgentTarget target,
-    String ruleId,
-  );
+  Future<CommandResult> revokeRule(String context, SessionRule rule);
   Future<CommandResult> launchAgent(
     String context,
     int trust,
@@ -790,16 +786,18 @@ class NativeGateway implements AstationGateway {
   }) => _command('answerApproval', {
     ..._target(context, request.target),
     'approvalId': request.id,
+    'reviewId': request.reviewId,
     'decision': decision,
     'ruleId': ?ruleId,
     'message': ?message,
   });
   @override
-  Future<CommandResult> revokeRule(
-    String context,
-    AgentTarget target,
-    String ruleId,
-  ) => _command('revokeRule', {..._target(context, target), 'ruleId': ruleId});
+  Future<CommandResult> revokeRule(String context, SessionRule rule) =>
+      _command('revokeRule', {
+        ..._target(context, rule.target),
+        'ruleId': rule.rule.id,
+        'reviewId': rule.reviewId,
+      });
   @override
   Future<CommandResult> launchAgent(
     String context,

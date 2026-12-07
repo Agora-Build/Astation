@@ -47,6 +47,13 @@ final class PhoneAgentWorkspace {
     let timeout: Task<Void, Never>
   }
   private var waiters: [UUID: ReceiptWaiter] = [:]
+  private struct Review<Value: Equatable> {
+    let value: Value
+    let enabled: Bool
+    let id = UUID().uuidString
+  }
+  private var requests: [String: Review<AtemApprovalRequest>] = [:]
+  private var reviewedRules: [AtemSessionTarget: [String: Review<AtemApprovalRule>]] = [:]
 
   static func protectedJournal(_ log: MembershipLog, _ deviceID: String) throws -> AtemSessionJournal {
     let store = try RemoteRecoveryStore(chatReceiptsAccount: log.accountId(), genesisHash: log.genesisHash(), deviceID: deviceID)
@@ -117,6 +124,8 @@ final class PhoneAgentWorkspace {
     relay?.disconnect()
     relay = nil
     welcome = nil
+    requests.removeAll()
+    reviewedRules.removeAll()
     selected = nil
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
@@ -192,6 +201,7 @@ final class PhoneAgentWorkspace {
     client.onChange = { [weak self, weak client] in
       guard let self, isCurrent, let client, sessionClient === client else { return }
       if client.phase == .failed { fail(client.status); return }
+      updateReviews(client)
       if let selected, client.target(sessionId: selected.session_id, process: selected.process_gen) != selected {
         self.selected = nil
         earlierPage = nil
@@ -319,7 +329,7 @@ final class PhoneAgentWorkspace {
         return result
       }
       if let refusal = item.refusal {
-        if refusal.code == "lease_held", let holder = refusal.controller {
+        if item.kind == "prompt", refusal.code == "lease_held", let holder = refusal.controller {
           return ["requestId":requestID, "status":"takeoverRequired",
             "controller":["controllerSession":holder.controller_session, "leaseEpoch":holder.lease_epoch,
                           "label":"Another controller"], "detail":"Another controller holds this session."]
@@ -382,6 +392,86 @@ final class PhoneAgentWorkspace {
       throw RemoteChannelError.invalidInput
     }
     sessionClient?.refreshReceipt(requestID, target: target)
+    return await firstAnswer(requestID)
+  }
+
+  private func updateReviews(_ client: AtemSessionClient) {
+    guard client.canReviewApprovals else { requests = [:]; reviewedRules = [:]; return }
+    requests = client.approvals.mapValues { value in
+      let enabled = client.canAnswer(value)
+      if let previous = requests[value.approval_id], previous.value == value, previous.enabled == enabled { return previous }
+      return Review(value: value, enabled: enabled)
+    }
+    var next: [AtemSessionTarget: [String: Review<AtemApprovalRule>]] = [:]
+    for (session, rules) in client.approvalRules {
+      guard let process = client.registry[session]?.process_gen,
+            let target = client.target(sessionId: session, process: process) else { continue }
+      for rule in rules {
+        let previous = reviewedRules[target]?[rule.rule_id]
+        let enabled = client.canRevoke(rule, target: target)
+        next[target, default: [:]][rule.rule_id] = previous.flatMap { $0.value == rule && $0.enabled == enabled ? $0 : nil }
+          ?? Review(value: rule, enabled: enabled)
+      }
+    }
+    reviewedRules = next
+  }
+
+  private func present(_ rule: AtemApprovalRule) -> [String: String] {
+    ["id": rule.rule_id, "label": rule.label, "scope": rule.scope]
+  }
+
+  var approvals: [[String: Any]] {
+    guard online, let client = sessionClient, client.canReviewApprovals else { return [] }
+    return requests.values.sorted { ($0.value.created_at, $0.value.approval_id) < ($1.value.created_at, $1.value.approval_id) }.compactMap { entry in
+      let item = entry.value
+      guard let target = client.target(sessionId: item.session_id, process: item.process_gen) else { return nil }
+      var row: [String: Any] = ["target": presentationTarget(target), "id": item.approval_id, "reviewId": entry.id,
+        "summary": item.tool, "command": item.summary, "rules": item.always_rules.map(present),
+        "state": "pending", "canAnswer": entry.enabled]
+      if let record = client.journal.snapshot.requests.last(where: { $0.target == target && $0.approvalID == item.approval_id }) {
+        row["receipt"] = result(record.requestId)
+      }
+      return row
+    }
+  }
+
+  var rules: [[String: Any]] {
+    guard online, let client = sessionClient, client.canReviewApprovals else { return [] }
+    return reviewedRules.sorted { $0.key.session_id < $1.key.session_id }.flatMap { target, rows in
+      rows.values.sorted { $0.value.rule_id < $1.value.rule_id }.map { entry in
+        ["target": presentationTarget(target), "rule": present(entry.value),
+         "reviewId": entry.id, "canRevoke": entry.enabled]
+      }
+    }
+  }
+
+  func decide(_ args: [String: Any], revoke: Bool) async throws -> [String: Any] {
+    guard let input = args["target"] as? [String: Any], let client = sessionClient,
+          let review = args["reviewId"] as? String, matches(try membership()) else { throw RemoteChannelError.staleLink }
+    let target = try checkedTarget(input)
+    let requestID: String?
+    if revoke {
+      guard let id = args["ruleId"] as? String, let entry = reviewedRules[target]?[id], entry.id == review else {
+        throw RemoteChannelError.staleLink
+      }
+      requestID = client.revokeRule(entry.value, target: target)
+    } else {
+      guard let id = args["approvalId"] as? String, let entry = requests[id], entry.id == review,
+            target.session_id == entry.value.session_id, target.process_gen == entry.value.process_gen else {
+        throw RemoteChannelError.staleLink
+      }
+      let decision: AtemApprovalAnswer.Decision
+      switch args["decision"] as? String {
+      case "allowOnce": decision = .allowOnce
+      case "allowAlways": decision = .allowAlways
+      case "deny": decision = .deny
+      default: throw RemoteChannelError.invalidInput
+      }
+      let answer = AtemApprovalAnswer(approvalID: id, decision: decision, ruleID: args["ruleId"] as? String, message: args["message"] as? String)
+      try AtemApprovalAnswer.validate(answer.payload)
+      requestID = client.answerApproval(entry.value, decision: decision, ruleID: answer.ruleID, message: answer.message)
+    }
+    guard let requestID else { throw RemoteChannelError.notReady }
     return await firstAnswer(requestID)
   }
 

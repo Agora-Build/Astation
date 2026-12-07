@@ -22,7 +22,8 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
 
     data class Record(val id: String, val session: String, val process: String, val digest: String,
         val status: String = "pending", val detail: String? = null, val updatedAt: Long? = null,
-        val controller: String? = null, val epoch: Long? = null) {
+        val controller: String? = null, val epoch: Long? = null,
+        val kind: String = "prompt", val subject: String? = null) {
         val final get() = status in setOf("completed", "outcome_unknown", "rejected", "refused", "takeoverRequired")
         fun result(): Map<String, Any?> {
             val value = mutableMapOf<String, Any?>("requestId" to id, "status" to if (status == "refused") "rejected" else status,
@@ -33,6 +34,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         }
         fun json() = JSONObject().put("id", id).put("session", session).put("process", process).put("digest", digest)
             .put("status", status).put("detail", detail).put("updated", updatedAt).put("controller", controller).put("epoch", epoch)
+            .put("kind", kind).put("subject", subject)
     }
 
     private var records = linkedMapOf<String, Record>()
@@ -54,8 +56,9 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
                 return journal
             } catch (failure: Exception) { lock.close(); throw failure }
         }
-        fun digest(text: String): String = MessageDigest.getInstance("SHA-256")
-            .digest(canonicalJson(JSONObject().put("text", text).toString()).toByteArray())
+        fun digest(text: String) = digest(JSONObject().put("text", text))
+        fun digest(payload: JSONObject): String = MessageDigest.getInstance("SHA-256")
+            .digest(canonicalJson(payload.toString()).toByteArray())
             .joinToString("") { "%02x".format(it) }
     }
 
@@ -78,9 +81,15 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
                 val row = rows.getJSONObject(i)
                 val record = Record(row.getString("id"), row.getString("session"), row.getString("process"),
                     row.getString("digest"), row.getString("status"), row.opt("detail") as? String,
-                    (row.opt("updated") as? Number)?.toLong(), row.opt("controller") as? String, (row.opt("epoch") as? Number)?.toLong())
+                    (row.opt("updated") as? Number)?.toLong(), row.opt("controller") as? String, (row.opt("epoch") as? Number)?.toLong(),
+                    if (row.has("kind")) row.getString("kind") else "prompt", row.opt("subject") as? String)
                 require(MobileHostPairing.uuid(record.id) && MobileHostPairing.uuid(record.process) && MobileDeviceEnrollment.hash(record.digest)
                     && record.session.isNotEmpty() && (record.final || record.status in listOf("pending","accepted","executing"))
+                    && when (record.kind) {
+                        "prompt" -> record.subject == null
+                        "approval", "approval_rule_revoke" -> !record.subject.isNullOrEmpty() && record.status != "takeoverRequired"
+                        else -> false
+                    }
                     && (record.status != "takeoverRequired" || (record.controller != null && record.epoch != null))
                     && records.put(record.id, record) == null)
             }

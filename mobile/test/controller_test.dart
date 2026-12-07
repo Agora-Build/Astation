@@ -182,7 +182,7 @@ void main() {
       expect(await controller.answer(request, 'allowOnce'), isNull);
       expect(gateway.commandCount, 1);
       final before = gateway.holder;
-      await controller.revokeRule(request.target, 'rule-test');
+      await controller.revokeRule(controller.snapshot!.rules.single);
       expect(gateway.holder, before);
       expect(gateway.rules, isEmpty);
     },
@@ -196,6 +196,8 @@ void main() {
       summary: request.summary,
       command: request.command,
       expiresAt: clock,
+      reviewId: request.reviewId,
+      canAnswer: true,
       state: ApprovalState.pending,
       rules: request.rules,
     );

@@ -153,6 +153,12 @@ The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
 status** to see recent receipts from this phone.
 
+With a host connected, open **Chats → Needs your approval → Review request**.
+Choose **Allow once**, **Deny**, or an exact **Always allow** rule offered by the
+agent. Open the agent's details to revoke a session rule. Decisions require
+control permission and leave the current chat controller in place. If the
+connection drops after a decision, the phone checks its saved receipt on reconnect.
+
 Open **Agents → New agent** to see the profiles that Atem approves for this
 phone. Refresh the list after changing the host configuration. The mobile
 preview also lets you choose a recorded workspace. Launching in a workspace on

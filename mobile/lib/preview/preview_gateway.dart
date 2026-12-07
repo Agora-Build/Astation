@@ -179,6 +179,8 @@ class PreviewGateway implements AstationGateway {
         : [
             ApprovalRequest(
               id: 'approval-test',
+              reviewId: 'preview-test',
+              canAnswer: true,
               target: claude,
               summary: 'Run the relay test suite',
               command: 'cargo test --bin station-relay-server',
@@ -199,6 +201,8 @@ class PreviewGateway implements AstationGateway {
             ),
             ApprovalRequest(
               id: 'approval-docs',
+              reviewId: 'preview-docs',
+              canAnswer: true,
               target: codex,
               summary: 'Read the project documentation',
               command: 'cat README.md',
@@ -523,6 +527,8 @@ class PreviewGateway implements AstationGateway {
       rules.add(
         SessionRule(
           target: request.target,
+          reviewId: 'preview-rule-$commandCount',
+          canRevoke: true,
           rule: request.rules.firstWhere((rule) => rule.id == ruleId),
         ),
       );
@@ -535,14 +541,10 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<CommandResult> revokeRule(
-    String context,
-    AgentTarget target,
-    String ruleId,
-  ) async {
+  Future<CommandResult> revokeRule(String context, SessionRule rule) async {
     commandCount++;
     rules.removeWhere(
-      (item) => item.target == target && item.rule.id == ruleId,
+      (item) => item.target == rule.target && item.reviewId == rule.reviewId,
     );
     emit();
     return const CommandResult(

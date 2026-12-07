@@ -139,7 +139,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                 ),
                 IconButton(
                   tooltip: 'Conversation details',
-                  onPressed: () => _details(context, controller, agent),
+                  onPressed: () => showAgentDetails(context, controller, agent),
                   icon: const Icon(Icons.more_horiz),
                 ),
               ],
@@ -538,7 +538,8 @@ class ApprovalCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pending = request.isPending(controller.now());
-    final enabled = pending && controller.canOperate(request.target);
+    final enabled =
+        pending && request.canAnswer && controller.canReview(request.target);
     return QuietCard(
       color: pending ? const Color(0xFFFBF8EF) : AppColors.sage,
       child: Column(
@@ -557,7 +558,7 @@ class ApprovalCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   pending
-                      ? 'Needs your approval'
+                      ? request.receipt?.label ?? 'Needs your approval'
                       : request.state == ApprovalState.autoAllowed
                       ? 'Allowed by a session rule'
                       : request.closeReason ??
@@ -660,7 +661,7 @@ class ApprovalCard extends StatelessWidget {
           controller: message,
           minLines: 2,
           maxLines: 4,
-          maxLength: 4096,
+          maxLength: 512,
           decoration: const InputDecoration(
             labelText: 'Message to the agent (optional)',
           ),
@@ -758,7 +759,7 @@ Future<void> showConversationSwitcher(
   );
 }
 
-Future<void> _details(
+Future<void> showAgentDetails(
   BuildContext context,
   WorkspaceController controller,
   AgentSummary agent,
@@ -766,95 +767,103 @@ Future<void> _details(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (sheetContext) => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Conversation',
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-        ),
-        const SizedBox(height: 20),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: ProviderSymbol(provider: agent.provider),
-          title: Text(agent.name),
-          subtitle: Text(
-            controller.host(agent.target.host)?.displayName ??
-                agent.target.host,
+  builder: (sheetContext) => ListenableBuilder(
+    listenable: controller,
+    builder: (_, _) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            agent.chatAvailable ? 'Conversation' : 'Agent access',
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
           ),
-          trailing: const Icon(Icons.swap_horiz),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            showConversationSwitcher(context, controller);
-          },
-          onLongPress: () {
-            Navigator.pop(sheetContext);
-            showConversationSwitcher(context, controller);
-          },
-        ),
-        const Text(
-          'Touch and hold to switch conversations',
-          style: TextStyle(fontSize: 10, color: AppColors.muted),
-        ),
-        const SectionLabel('Approval rules'),
-        for (final item
-            in controller.snapshot?.rules.where(
-                  (item) => item.target == agent.target,
-                ) ??
-                <SessionRule>[])
+          const SizedBox(height: 20),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(
-              item.rule.label,
-              style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
+            leading: ProviderSymbol(provider: agent.provider),
+            title: Text(agent.name),
+            subtitle: Text(
+              controller.host(agent.target.host)?.displayName ??
+                  agent.target.host,
             ),
-            subtitle: Text('Scope: ${item.rule.scope}'),
-            trailing: TextButton(
-              onPressed: controller.canOperate(agent.target)
-                  ? () => controller.revokeRule(agent.target, item.rule.id)
-                  : null,
-              child: const Text('Revoke'),
-            ),
+            trailing: const Icon(Icons.swap_horiz),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              showConversationSwitcher(context, controller);
+            },
+            onLongPress: () {
+              Navigator.pop(sheetContext);
+              showConversationSwitcher(context, controller);
+            },
           ),
-        if (!(controller.snapshot?.rules.any(
-              (item) => item.target == agent.target,
-            ) ??
-            false))
           const Text(
-            'No always-allow rules are active.',
-            style: TextStyle(fontSize: 12, color: AppColors.muted),
+            'Touch and hold to switch conversations',
+            style: TextStyle(fontSize: 10, color: AppColors.muted),
           ),
-        const SizedBox(height: 14),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.history, size: 20),
-          title: const Text(
-            'Activity & request status',
-            style: TextStyle(fontSize: 13),
-          ),
-          trailing: const Icon(Icons.chevron_right, size: 18),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            _activity(context, controller, agent);
-          },
-        ),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: const Text(
-            'Connection details',
-            style: TextStyle(fontSize: 12),
-          ),
-          children: [
-            SelectableText(
-              '${agent.target.host}\nSession: ${agent.target.session}\nProcess: ${agent.target.processGeneration}',
-              style: const TextStyle(fontFamily: 'PlexMono', fontSize: 10),
+          if (!agent.chatAvailable)
+            for (final request in controller.pendingApprovals.where(
+              (row) => row.target == agent.target,
+            ))
+              ApprovalCard(request: request, controller: controller),
+          const SectionLabel('Approval rules'),
+          for (final item
+              in controller.snapshot?.rules.where(
+                    (item) => item.target == agent.target,
+                  ) ??
+                  <SessionRule>[])
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                item.rule.label,
+                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
+              ),
+              subtitle: Text('Scope: ${item.rule.scope}'),
+              trailing: TextButton(
+                onPressed: item.canRevoke && controller.canReview(agent.target)
+                    ? () => controller.revokeRule(item)
+                    : null,
+                child: const Text('Revoke'),
+              ),
             ),
-          ],
-        ),
-      ],
+          if (!(controller.snapshot?.rules.any(
+                (item) => item.target == agent.target,
+              ) ??
+              false))
+            const Text(
+              'No always-allow rules are active.',
+              style: TextStyle(fontSize: 12, color: AppColors.muted),
+            ),
+          const SizedBox(height: 14),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history, size: 20),
+            title: const Text(
+              'Activity & request status',
+              style: TextStyle(fontSize: 13),
+            ),
+            trailing: const Icon(Icons.chevron_right, size: 18),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _activity(context, controller, agent);
+            },
+          ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text(
+              'Connection details',
+              style: TextStyle(fontSize: 12),
+            ),
+            children: [
+              SelectableText(
+                '${agent.target.host}\nSession: ${agent.target.session}\nProcess: ${agent.target.processGeneration}',
+                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 10),
+              ),
+            ],
+          ),
+        ],
+      ),
     ),
   ),
 );

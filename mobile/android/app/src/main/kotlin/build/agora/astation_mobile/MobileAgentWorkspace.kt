@@ -32,6 +32,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var finished = false
     private var chat: MobileAgentChat? = null
     private var prompts: MobileAgentPrompts? = null
+    private var reviews: MobileAgentApprovals? = null
     private var launchProfiles: MobileLaunchProfiles? = null
     val profiles get() = if (online) launchProfiles?.rows.orEmpty() else emptyList()
     val profileNotice get() = if (online) launchProfiles?.notice else null
@@ -55,6 +56,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 authorizedUntil = receivedAt + info.authorizationMsLeft.toLong()
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
+                reviews = MobileAgentApprovals(info, requireNotNull(prompts))
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
                     profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }
@@ -82,6 +84,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 ready = false
                 prompts?.disconnect()
                 prompts = null
+                reviews = null
                 launchProfiles = null
                 core = null
                 socket = null
@@ -106,6 +109,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun requestList() {
         prompts?.select(null, null)
         ready = false; sessions = emptyMap(); chat = null; notice = "Loading agents..."
+        reviews?.sync(sessions)
         val request = requireNotNull(core).list(now().toULong())
         listRequest = request.id; listDeadline = now() + 15_000
         requireNotNull(socket).frame(request.frame)
@@ -118,6 +122,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         if (registry?.outcome == "buffered" && listRequest == null) { requestList(); update = true }
         if (registry?.outcome == "applied" && (ready || events.any { it is ClientEvent.Session && it.op == "sessions" })) {
             sessions = client.sessions().filter { it.state == "running" }.associateBy { it.sessionId }
+            reviews?.sync(sessions)
             if (chat?.let { sessions[it.session]?.processGen != it.process } == true) {
                 prompts?.select(null, null)
                 chat = null
@@ -131,7 +136,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
             }
-            is ClientEvent.Session -> if (prompts?.receive(event.op, event.re, event.json) == true) update = true
+            is ClientEvent.Session -> {
+                if (prompts?.receive(event.op, event.re, event.json) == true ||
+                    reviews?.receive(event.op, event.json, sessions) == true) update = true
+            }
             is ClientEvent.Family -> when {
                 event.family == "agentChat" && chat?.receive(event.json) == true -> update = true
                 event.family == "session" && event.op == "host_work_result" &&
@@ -192,6 +200,10 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         require(MobileHostPairing.uuid(id))
         return requireNotNull(prompts).lookup(row.sessionId, row.processGen, id)
     }
+    fun approvals() = if (online) reviews?.approvals { target(sessions.getValue(it)) }.orEmpty() else emptyList()
+    fun rules() = if (online) reviews?.rules { target(sessions.getValue(it)) }.orEmpty() else emptyList()
+    suspend fun decide(input: Map<*, *>, args: Map<*, *>, revoke: Boolean) =
+        requireNotNull(reviews).decide(checkTarget(input), args, revoke)
     fun agents(): List<Map<String, Any>> = if (!online) emptyList() else sessions.values.map { row ->
         val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
         mapOf("target" to target(row), "name" to row.cwdLabel.ifEmpty { row.sessionId }, "provider" to row.provider,

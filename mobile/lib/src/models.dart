@@ -251,12 +251,21 @@ class ApprovalRule {
 
 @immutable
 class SessionRule {
-  const SessionRule({required this.target, required this.rule});
+  const SessionRule({
+    required this.target,
+    required this.rule,
+    required this.reviewId,
+    required this.canRevoke,
+  });
   final AgentTarget target;
   final ApprovalRule rule;
+  final String reviewId;
+  final bool canRevoke;
   factory SessionRule.fromJson(Map<String, Object?> json) => SessionRule(
     target: AgentTarget.fromJson(_object(json['target'])),
     rule: ApprovalRule.fromJson(_object(json['rule'])),
+    reviewId: _string(json, 'reviewId'),
+    canRevoke: _bool(json, 'canRevoke'),
   );
 }
 
@@ -267,7 +276,10 @@ class ApprovalRequest {
     required this.target,
     required this.summary,
     required this.command,
-    required this.expiresAt,
+    this.expiresAt,
+    required this.reviewId,
+    required this.canAnswer,
+    this.receipt,
     required this.state,
     this.rules = const [],
     this.closeReason,
@@ -276,12 +288,16 @@ class ApprovalRequest {
   final AgentTarget target;
   final String summary;
   final String command;
-  final DateTime expiresAt;
+  final DateTime? expiresAt;
+  final String reviewId;
+  final bool canAnswer;
+  final ChatRequestStatus? receipt;
   final ApprovalState state;
   final List<ApprovalRule> rules;
   final String? closeReason;
   bool isPending(DateTime now) =>
-      state == ApprovalState.pending && now.isBefore(expiresAt);
+      state == ApprovalState.pending &&
+      (expiresAt == null || now.isBefore(expiresAt!));
   String get key => '${target.key}:$id';
   factory ApprovalRequest.fromJson(Map<String, Object?> json) =>
       ApprovalRequest(
@@ -289,7 +305,12 @@ class ApprovalRequest {
         target: AgentTarget.fromJson(_object(json['target'])),
         summary: _string(json, 'summary'),
         command: _string(json, 'command', empty: true),
-        expiresAt: _date(json['expiresAt']),
+        expiresAt: _optionalDate(json['expiresAt']),
+        reviewId: _string(json, 'reviewId'),
+        canAnswer: _bool(json, 'canAnswer'),
+        receipt: json['receipt'] == null
+            ? null
+            : ChatRequestStatus.fromJson(_object(json['receipt'])),
         state: _enum(json, 'state', ApprovalState.values),
         rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
         closeReason: json['closeReason'] as String?,
@@ -624,7 +645,7 @@ class WorkspaceSnapshot {
         Conversation.fromJson,
         maximum: 8,
       ),
-      rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024),
+      rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
       notice: json['notice'] as String?,
     );
     final account = result.account?.id;

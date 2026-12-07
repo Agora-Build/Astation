@@ -466,8 +466,13 @@ class ApprovalPreview extends StatelessWidget {
           const SizedBox(height: 12),
           FilledButton.icon(
             onPressed: () {
+              final navigator = Navigator.of(context);
               beforeOpen?.call();
-              controller.selectConversation(request.target);
+              if (agent?.chatAvailable == true) {
+                controller.selectConversation(request.target);
+              } else if (agent != null) {
+                showAgentDetails(navigator.context, controller, agent);
+              }
             },
             label: const Text('Review request'),
             icon: const Icon(Icons.chevron_right, size: 17),
@@ -595,6 +600,13 @@ class AgentListTile extends StatelessWidget {
           : const Icon(Icons.chevron_right, size: 17),
       onTap: agent.chatAvailable
           ? () => controller.selectConversation(agent.target)
+          : controller.snapshot!.rules.any(
+                  (row) => row.target == agent.target,
+                ) ||
+                controller.pendingApprovals.any(
+                  (row) => row.target == agent.target,
+                )
+          ? () => showAgentDetails(context, controller, agent)
           : null,
       onLongPress: () => showConversationSwitcher(context, controller),
     ),

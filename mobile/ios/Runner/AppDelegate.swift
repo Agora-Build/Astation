@@ -155,8 +155,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "hostSendingManagementAvailable": trustedDevices != nil,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
-     "hosts": hosts, "agents": live?.agents ?? [], "approvals": [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
-     "conversations": live?.conversations ?? [], "rules": [],
+     "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
+     "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
      "notice": status as Any? ?? NSNull()]
   }
 
@@ -747,7 +747,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try agents.watch(target, earlier: call.method == "loadEarlier")
         reply(nil)
       } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
-    case "sendPrompt", "lookupReceipt":
+    case "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -761,10 +761,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.send(target, text: text, expected: args["expectedController"] as? [String: Any]))
           } else if call.method == "lookupReceipt", let id = args["requestId"] as? String {
             reply(try await agents.lookup(target, requestID: id))
+          } else if call.method == "answerApproval" || call.method == "revokeRule" {
+            reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
           } else { throw RemoteChannelError.invalidInput }
         } catch {
           let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
-            : "Could not submit this prompt. Check the connection and the agent's activity."
+            : "Could not confirm this request. Check the connection and the agent's activity."
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }
