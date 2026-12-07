@@ -74,7 +74,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     require(kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
                     MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, confirmBackup)
                     refreshMembership(state, log, ::check)
-                    require(MobileAccountBackup.canSignOff(state, log))
+                    require(MobileAccountBackup.matchesKey(state, log))
                     reviewedMembership = state.getString("membership")
                     listOf("Astation Recovery Kit v2", "Account ID: $account", "Relay: $station",
                         "Recovery Secret: " + MobileDeviceEnrollment.text(secret), "Genesis Fingerprint: $genesis",
@@ -133,7 +133,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean, val homeHosts: Set<String>)
+    data class Directory(val hosts: Map<String, Long>, val head: String, val canPair: Boolean,
+        val homeHosts: Set<String>, val encryptionMode: String?)
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current) { state, log ->
         val hosts = log.entries().mapNotNull { entry ->
@@ -141,8 +142,47 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val host = body.optJSONObject("host")?.getString("host_id")
             host?.let { log.host(it)?.hostId }
         }.distinct().sorted()
+        val matches = MobileAccountBackup.matchesKey(state, log)
+        val policy = if (matches) identity.encryption(state, log).policy() else null
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
-            MobileAccountBackup.canSignOff(state, log), hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet())
+            matches, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet(),
+            policy?.mode?.takeIf { policy.signed != null })
+    }
+
+    suspend fun changeEncryption(from: String, current: () -> Boolean, confirm: suspend () -> Boolean) {
+        val (head, reviewed) = withList(current) { state, log -> log.head() to identity.encryption(state, log).policy() }
+        require(from in setOf("off", "on") && from == reviewed.mode && reviewed.signed != null)
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        withList(current) { state, log ->
+            require(log.head() == head)
+            identity.encryption(state, log).beginChange(reviewed)
+            identity.homeCheckpoint(station, state)
+        }
+    }
+
+    suspend fun <T> encryption(current: () -> Boolean, action: (MobileAccountEncryption) -> T): T =
+        withList(current) { state, log -> action(identity.encryption(state, log)) }
+
+    // Capture the authenticated socket's report before waiting on a Station fetch. A fresh list gates the final signature.
+    fun acceptEncryption(host: String, data: JSONObject, current: () -> Boolean): Boolean {
+        require(current() && auth.subject == owner)
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
+        val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
+            val capture = identity.encryption(state, log).accept(host, data)
+            if (capture) identity.homeCheckpoint(station, state)
+            capture
+        }
+    }
+
+    suspend fun finishEncryption(current: () -> Boolean): Boolean {
+        if (identity.homeCheckpoint(station)?.has("encryption_completion") != true) return false
+        return withList(current) { state, log ->
+            val finished = identity.encryption(state, log).finishAccepted()
+            identity.homeCheckpoint(station, state)
+            finished
+        }
     }
 
     /** The caller owns this verified snapshot after the identity file lock is released. */
@@ -174,23 +214,23 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     suspend fun verification(commit: String, host: String, roomAccount: String, current: () -> Boolean) =
         withList(current) { state, log ->
-            require(roomAccount == log.accountId() && MobileAccountBackup.canSignOff(state, log))
+            require(roomAccount == log.accountId() && MobileAccountBackup.matchesKey(state, log))
             MobileHostVerification(commit, host, roomAccount, log.genesisHash(), identity.authPublicKey,
                 identity.encryptionPublicKey, log.recoveryKey().raw)
         }
 
     suspend fun completeHost(host: String, review: MobileHostVerification.Reveal, current: () -> Boolean,
-        compare: suspend (String) -> Boolean): JSONObject {
-        val (reviewedHead, body) = withList(current) { state, log ->
-            require(MobileAccountBackup.canSignOff(state, log))
+        compare: suspend (String, Boolean) -> Boolean): JSONObject {
+        val (reviewedHead, policy, body) = withList(current) { state, log ->
+            val policy = identity.encryption(state, log).policy()
             val head = log.head()
             val action = review.addHost()
             val target = action.getJSONObject("host")
             require(target.get("host_id") == host)
             val prior = log.host(host)
             if (prior != null && prior.hostTrustGen >= target.getLong("host_trust_gen").toULong()) {
-                review.requireHostEntry(JSONObject(signedObjectInfo(log.entries().last()).bodyJcs), identity.deviceId)
-                return@withList head to null
+                review.requirePublishedHost(log.entries(), identity.deviceId)
+                return@withList Triple(head, policy, null)
             }
             val saved = state.optJSONObject("host_publication")
             // An unsigned draft can be replaced. An uncertain signed append retains its exact bytes.
@@ -200,13 +240,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val draft = pending?.let { signedObjectInfo(it.entryJson).bodyJcs }
                 ?: log.draftEntry(identity.deviceId, now().wallMs, action.toString())
             review.requireHostEntry(JSONObject(draft), identity.deviceId)
-            head to draft
+            Triple(head, policy, draft)
         }
-        if (!compare(review.safetyCode())) throw MobileDeviceIdentityFailure("confirmation_required")
+        if (!compare(review.safetyCode(), policy.grantsKey)) throw MobileDeviceIdentityFailure("confirmation_required")
         val confirmed = SystemClock.elapsedRealtime()
         fun authorized() = current() && SystemClock.elapsedRealtime() - confirmed in 0 until 30_000
         withList(::authorized) { state, log ->
-            require(log.head() == reviewedHead && MobileAccountBackup.canSignOff(state, log))
+            require(log.head() == reviewedHead && identity.encryption(state, log).policy() == policy)
             if (body == null) return@withList
             val saved = state.optJSONObject("host_publication")
             val resume = saved != null && saved.getString("head") == reviewedHead.hash && saved.getString("body") == body
@@ -228,9 +268,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return withList(::authorized) { state, log ->
             val lastEpoch = state.optLong("host_epoch", 0)
             require(lastEpoch in 0 until Long.MAX_VALUE - 1 && authorized())
-            val certificate = identity.hostCertificate(review, log, state, lastEpoch + 1)
+            val certificate = identity.hostCertificate(review, log, state, lastEpoch + 1, policy)
             val pins = state.optJSONObject("host_pins") ?: JSONObject()
-            state.put("host_pins", pins.put(host, review.pin())).put("host_epoch", lastEpoch + 2)
+            state.put("host_pins", pins.put(host, review.pin().put("verified_at", lastEpoch + 1))).put("host_epoch", lastEpoch + 2)
+            if (state.optJSONObject("encryption_completion")?.opt("host") == host) state.remove("encryption_completion")
             state.remove("host_publication")
             require(authorized())
             identity.homeCheckpoint(station, state)

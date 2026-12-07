@@ -315,6 +315,10 @@ final class RemotePhoneHostAuthority {
             let mode: RemoteAccountEncryptionMode = expected == .off ? .enabling : .disabling
             let next = state.epoch + 1
             let signed = try identity.accountState(account: account, mode: mode, kid: key.kid, epoch: next)
+            // The current high-water mark bounds every host verified before pin epochs were recorded.
+            for host in state.pins.keys where state.pins[host]?.verifiedAt == nil {
+                state.pins[host]?.verifiedAt = state.epoch
+            }
             state.encryption = RemotePhoneEncryptionRecord(mode: mode, operationKid: key.kid, started: next, epoch: next, signed: signed)
             state.epoch = next
         }

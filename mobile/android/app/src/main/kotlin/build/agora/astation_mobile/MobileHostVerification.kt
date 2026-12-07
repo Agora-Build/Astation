@@ -46,6 +46,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
         private val signing: ByteArray
         private val unlock: ByteArray
         private val channel: ByteArray
+        private val binding: JSONObject
         private val hostNonce: ByteArray
 
         init {
@@ -64,7 +65,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             try { X25519.computeSharedSecret(ephemeral, device).fill(0) } finally { ephemeral.fill(0) }
             for (key in listOf(signing, unlock, channel)) checkPublicKey(PublicKeyData(KeyAlg.ED25519, key))
             require(digest("atem-verify-commit-v1", device, signing, unlock, channel, hostNonce).contentEquals(commitment))
-            val binding = data.getJSONObject("host_enc_key")
+            binding = data.getJSONObject("host_enc_key")
             val key = binding.getJSONObject("enc_key")
             require(binding.namesSet() == setOf("host_id", "host_trust_gen", "enc_key", "enc_sig") &&
                 binding.get("host_id") == host && MobileDeviceEnrollment.number(binding, "host_trust_gen").toULong() == generation &&
@@ -108,7 +109,22 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
                 canonicalJson(body.getJSONObject("host").toString()) == canonicalJson(addHost().getJSONObject("host").toString()))
         }
 
-        fun certificate(log: MembershipLog, manager: String, epoch: Long, sign: (ByteArray) -> ByteArray): JSONObject {
+        fun requirePublishedHost(entries: List<String>, manager: String) {
+            fun body(index: Int) = JSONObject(signedObjectInfo(entries[index]).bodyJcs)
+            var index = entries.lastIndex
+            val last = body(index)
+            if (last.get("action") == "host_enc_key") {
+                require(last.get("signer") == manager && last.get("host_id") == host &&
+                    MobileDeviceEnrollment.number(last, "host_trust_gen").toULong() == generation &&
+                    last.get("enc_sig") == binding.get("enc_sig") &&
+                    canonicalJson(last.getJSONObject("enc_key").toString()) == canonicalJson(binding.getJSONObject("enc_key").toString()))
+                index--
+            }
+            requireHostEntry(body(index), manager)
+        }
+
+        fun certificate(log: MembershipLog, manager: String, epoch: Long, encryption: MobileAccountEncryption,
+            reviewed: MobileAccountEncryption.Policy, sign: (ByteArray) -> ByteArray): JSONObject {
             require(epoch in 1 until Long.MAX_VALUE && log.accountId() == account && log.genesisHash() == genesis &&
                 log.frozen() == null && log.recoveryKey().raw.contentEquals(recoveryKey))
             val member = requireNotNull(log.member(manager))
@@ -118,7 +134,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             require(registered.hostTrustGen == generation && registered.hostKey.alg == KeyAlg.ED25519 &&
                 registered.hostKey.raw.contentEquals(channel))
             val entries = log.entries()
-            requireHostEntry(JSONObject(signedObjectInfo(entries.last()).bodyJcs), manager)
+            requirePublishedHost(entries, manager)
             val transcript = digest("atem-verify-transcript-v1", commitment, hostNonce, nonce)
             fun signed(vararg fields: ByteArray): JSONObject {
                 val statement = encodeFields(fields.toList())
@@ -126,10 +142,11 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             }
             val certificate = signed("atem-device-verified-v1".toByteArray(), account.toByteArray(), number(1), host.toByteArray(),
                 device, signing, unlock, transcript, number(epoch))
-            val state = signed("atem-account-state-v1".toByteArray(), account.toByteArray(), number(1),
-                "off".toByteArray(), byteArrayOf(), number(epoch + 1))
+            val state = encryption.pairingState(reviewed, epoch + 1)
+            val grants = JSONArray()
+            if (reviewed.grantsKey) grants.put(encryption.grant(reviewed, host, device))
             return frame("deviceVerified", JSONObject().put("device_verified", certificate).put("account_state", state)
-                .put("grants", JSONArray()).put("membership", JSONObject().put("entries", JSONArray(entries.map(::JSONObject)))))
+                .put("grants", grants).put("membership", JSONObject().put("entries", JSONArray(entries.map(::JSONObject)))))
         }
     }
 

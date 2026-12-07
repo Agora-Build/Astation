@@ -19,7 +19,7 @@ internal object MobileAccountBackup {
     private fun keyId(key: ByteArray) = MessageDigest.getInstance("SHA-256").digest(key)
         .take(4).joinToString("") { "%02x".format(it) }
 
-    fun canSignOff(state: JSONObject, log: MembershipLog): Boolean {
+    fun matchesKey(state: JSONObject, log: MembershipLog): Boolean {
         val backup = log.kBackup()
         // Earlier phone-created lists had no backup or locally retained data key.
         if (!state.has("off_backup")) return backup == null

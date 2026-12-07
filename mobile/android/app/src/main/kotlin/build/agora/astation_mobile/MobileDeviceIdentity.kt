@@ -267,11 +267,17 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, state: JSONObject, epoch: Long): JSONObject {
+    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, state: JSONObject, epoch: Long,
+        reviewed: MobileAccountEncryption.Policy): JSONObject {
         checkStorage()
-        require(MobileAccountBackup.canSignOff(state, log))
+        require(MobileAccountBackup.matchesKey(state, log))
         review.requireSigner(authPublic, encryptionPublic)
-        return review.certificate(log, deviceId, epoch, ::sign).also { checkStorage() }
+        return review.certificate(log, deviceId, epoch, encryption(state, log), reviewed, ::sign).also { checkStorage() }
+    }
+
+    fun encryption(state: JSONObject, log: MembershipLog) = MobileAccountEncryption(state, log, authPublicKey) { bytes ->
+        checkStorage()
+        sign(bytes)
     }
 
     private fun signDER(input: ByteArray): ByteArray {

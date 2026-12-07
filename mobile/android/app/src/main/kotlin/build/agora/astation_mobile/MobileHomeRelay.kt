@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,7 +18,7 @@ import uniffi.atem_client_ffi.canonicalJson
 /** Foreground owner room. Every new host connection must prove its own saved session. */
 internal class MobileHomeRelay(private val context: Context, private val auth: MobileAccountAuth, private val owner: String,
     private val keyLock: Mutex, private val current: () -> Boolean, private val confirm: suspend (MobileHostStorage.Unlock) -> Boolean,
-    private val notice: (String) -> Unit) {
+    private val encryptionChanged: () -> Unit, private val notice: (String) -> Unit) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
 
@@ -45,6 +46,21 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
         connection.room.use { room ->
             val links = mutableMapOf<String, Link>()
             var approval: Job? = null
+            var replicaRetry: Job? = null
+            fun retryReplicaUntilConfirmed() {
+                if (replicaRetry?.isActive != true) replicaRetry = launch {
+                    var wait = 2_000L
+                    while (current()) {
+                        delay(wait)
+                        room.send(JSONObject().put("type", "relayEncryptionGet"))
+                        wait = (wait * 2).coerceAtMost(30_000)
+                    }
+                }
+            }
+            fun checkReplica() {
+                retryReplicaUntilConfirmed()
+                room.send(JSONObject().put("type", "relayEncryptionGet"))
+            }
             fun connect(host: String, id: String, session: String? = null): Link {
                 links[host]?.close()
                 val link = Link(host, id, session, room, connection.manager)
@@ -66,10 +82,28 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
             connection.paired?.let { connect(it.host, it.connection, it.session) }
             for ((host, id) in room.listen(hosts)) if (links[host]?.id != id) connect(host, id).challenge()
             try {
+                if (withManager { manager, _ -> manager.finishEncryption(current) }) encryptionChanged()
+                val hasPolicy = withManager { _, identity -> identity.homeCheckpoint(auth.config.station)?.has("account_encryption") == true }
+                if (hasPolicy) checkReplica()
                 ready()
                 while (current()) {
                     val frame = JSONObject(canonicalJson(room.receive()))
-                    val host = frame.opt("atem_id") as? String ?: continue
+                    val host = frame.opt("atem_id") as? String
+                    if (host == null) {
+                        if (!hasPolicy || frame.has("atem_id") || frame.has("payload") || frame.has("connection_id")) continue
+                        when (frame.opt("type")) {
+                            "relayEncryptionChanged" -> checkReplica()
+                            "relayEncryptionState" -> {
+                                val update = withManager { manager, _ -> manager.encryption(current) { it.replicaUpdate(frame) } }
+                                if (update == null) { replicaRetry?.cancel(); replicaRetry = null }
+                                else {
+                                    retryReplicaUntilConfirmed()
+                                    room.send(update)
+                                }
+                            }
+                        }
+                        continue
+                    }
                     val id = frame.opt("connection_id") as? String ?: continue
                     if (host !in hosts || !MobileHostPairing.uuid(id) || frame.length() != 3) continue
                     val link = links[host]
@@ -79,7 +113,21 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                         null -> {
                             val body = frame.optJSONObject("payload") ?: continue
                             val type = body.opt("type")
-                            if (type !in setOf("statusUpdate", "unlockRequest", "storageKeyRotate", "storageKeyConfirm", "storageKeyAbandon")) continue
+                            if (type == "encryptionMigrationComplete") {
+                                if (link?.id != id || link.session == null) continue
+                                val data = body.optJSONObject("data") ?: continue
+                                val accepted = try { withManager { manager, _ -> manager.acceptEncryption(host, data, current) } }
+                                    catch (error: CancellationException) { throw error }
+                                    catch (_: Exception) { continue }
+                                if (!accepted) link.sendEncryption()
+                                else if (withManager { manager, _ -> manager.finishEncryption(current) }) {
+                                    encryptionChanged()
+                                    checkReplica()
+                                    for (peer in links.values.toList()) peer.sendEncryption()
+                                }
+                                continue
+                            }
+                            if (type !in setOf("statusUpdate", "unlockRequest", "keyRequest", "storageKeyRotate", "storageKeyConfirm", "storageKeyAbandon")) continue
                             val peer = link ?: connect(host, id)
                             if (peer.id == id && !peer.inbox.trySend(body).isSuccess) {
                                 links.remove(host)?.close()
@@ -87,7 +135,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                         }
                     }
                 }
-            } finally { links.values.forEach(Link::close) }
+            } finally { replicaRetry?.cancel(); links.values.forEach(Link::close) }
         }
     }
 
@@ -128,11 +176,21 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                 session = sessionID
                 send(MobileHostPairing.status("authenticated", JSONObject().put("session_id", sessionID)
                     .put("method", "session_proof").put("protocol", "2")))
+                sendEncryption()
             } else send(MobileHostPairing.status("error", JSONObject().put("message", "Session proof invalid - pairing required")))
         }
 
         private suspend fun <T> storage(action: (MobileHostStorage) -> T) =
             withManager { manager, _ -> manager.storage(host, ::live, action) }
+
+        suspend fun sendEncryption() {
+            if (session == null || !live()) return
+            val state = withManager { manager, identity ->
+                if (identity.homeCheckpoint(auth.config.station)?.has("account_encryption") != true) null
+                else manager.encryption(::live) { it.hostState(host) }
+            } ?: return
+            send(MobileHostVerification.frame("encryptionMode", JSONObject().put("account_state", state)))
+        }
 
         suspend fun receive(body: JSONObject) {
             val data = body.optJSONObject("data") ?: return
@@ -141,6 +199,12 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                 return
             }
             when (val type = body.opt("type")) {
+                "keyRequest" -> {
+                    val grant = try { withManager { manager, _ -> manager.encryption(::live) { it.hostGrant(host, data) } } }
+                        catch (error: CancellationException) { throw error }
+                        catch (_: Exception) { return }
+                    send(MobileHostVerification.frame("keyGrant", JSONObject().put("grant", grant)))
+                }
                 "storageKeyRotate" -> {
                     val ack = try { storage { it.rotate(data) } }
                     catch (cancelled: CancellationException) { throw cancelled }

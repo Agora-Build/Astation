@@ -23,7 +23,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
     private data class Request(val connection: String, val name: String)
 
     suspend fun pair(input: String, knownHosts: Set<String>, allow: suspend (String, String) -> Boolean,
-        compare: suspend (String, String) -> Boolean): MobileHomeRelay.Connection {
+        compare: suspend (String, String, Boolean) -> Boolean): MobileHomeRelay.Connection {
         val code = input.trim().uppercase(Locale.ROOT)
         require(Regex("[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}").matches(code))
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = knownHosts)
@@ -70,7 +70,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
     }
 
     private suspend fun exchange(room: MobileStationRoom, target: Introduction, code: String, account: String,
-        allow: suspend (String, String) -> Boolean, compare: suspend (String, String) -> Boolean) = coroutineScope {
+        allow: suspend (String, String) -> Boolean, compare: suspend (String, String, Boolean) -> Boolean) = coroutineScope {
         val scope = currentCoroutineContext()
         fun check() {
             scope.ensureActive()
@@ -162,7 +162,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 expected = "verifyReveal"
                 room.send(route(target.host, request.connection, attempt.keys()))
                 val review = attempt.Reveal(verification.receive())
-                val certificate = manager.completeHost(target.host, review, current) { safety -> compare(request.name, safety) }
+                val certificate = manager.completeHost(target.host, review, current) { safety, grantsKey -> compare(request.name, safety, grantsKey) }
                 // Hand the next receive to the home manager before Atem can send its first key.
                 reader.cancelAndJoin()
                 check()

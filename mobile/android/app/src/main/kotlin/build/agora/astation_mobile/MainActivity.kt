@@ -52,6 +52,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentJob: Job? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
+    private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
     private val identityLock = Mutex()
@@ -85,7 +86,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
-        "hostPairingAvailable" to hostPairingAvailable,
+        "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
             mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
@@ -110,6 +111,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeHosts = emptySet()
             hostDirectory = emptyMap()
             hostPairingAvailable = false
+            encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
             managerContext = null
@@ -151,6 +153,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else if (refreshProfiles) it.refreshProfiles()
                     }
                     hostPairingAvailable = directory.canPair
+                    encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
                     startHome(active, owner, directory.homeHosts)
@@ -161,6 +164,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     disconnectAgents()
                     hostDirectory = emptyMap()
                     hostPairingAvailable = false
+                    encryptionMode = null
                     notice = directoryUnavailable
                     publish()
                 }
@@ -176,12 +180,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = contextId
         fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
-        if (!current() || hosts.isEmpty()) { paired?.room?.close(); return }
+        if (!current() || (hosts.isEmpty() && encryptionMode == null)) { paired?.room?.close(); return }
         val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { request ->
             val last = request.previous?.let { "\nLast approved unlock: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) }.orEmpty()
             val boot = request.boot.filterNot(Char::isISOControl).takeIf(String::isNotBlank)?.let { "\nHost boot ID: $it" }.orEmpty()
             foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
-        }, { message -> if (current()) { notice = message; publish() } })
+        }, { if (current()) refreshHosts() }, { message -> if (current()) { notice = message; publish() } })
         homeJob = accountScope.launch {
             previous?.join()
             var initial = paired
@@ -266,6 +270,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
+            "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
                 val workspace = agentWorkspace
@@ -373,6 +378,44 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         result.success(null)
     }
 
+    private fun changeHomeEncryption(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val from = call.argument<String>("from")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            from == null || from != encryptionMode || from !in setOf("off", "on") ||
+            !managerSetupAvailable || managerAccess != "enrolled" || !foreground || managerJob != null) {
+            result.error("context_changed", "Open Account again to review encryption.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).changeEncryption(from, ::current) {
+                            current() && foreground && confirmOwner(if (from == "off") "Turn on encryption?" else "Turn off encryption?",
+                                if (from == "off") "Encrypt stored Atem data for $owner." else "Decrypt stored Atem data for $owner.")
+                        }
+                    }
+                }
+                encryptionMode = if (from == "off") "enabling" else "disabling"
+                result.success(null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                result.error("cancelled", "Encryption change cancelled.", null)
+            } catch (_: Exception) {
+                result.error("encryption_unavailable", "Refresh Account and confirm the current encryption setting.", null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
     private fun startHostPairing(context: String?, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -407,8 +450,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                             waiting.setMessage("Waiting for the host's safety code…")
                             dialog("Pair with $name?", "Atem host: $id", "Continue")
-                        }, { name, code ->
-                            dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code.", "Codes match") &&
+                        }, { name, code, grantsKey ->
+                            val policy = if (grantsKey) "Approving shares the account data key with this host."
+                                else "This pairing uses the account's encryption-off setting."
+                            dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
                                 current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                         })
                         notice = "Verified ${requireNotNull(paired.paired).host}."

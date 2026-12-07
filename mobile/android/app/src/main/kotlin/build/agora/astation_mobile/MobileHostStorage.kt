@@ -171,7 +171,7 @@ internal class MobileHostStorage(private val host: String, log: MembershipLog, p
         private val kid = Regex("[a-f0-9]{8}")
         private fun text(bytes: ByteArray) = MobileTokenValidator.utf8(bytes)
         private fun base64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        private fun bytes(body: JSONObject, name: String, length: Int? = null): ByteArray {
+        fun bytes(body: JSONObject, name: String, length: Int? = null): ByteArray {
             val value = body.get(name) as String
             require(value.length <= 10_924)
             return Base64.decode(value, Base64.NO_WRAP).also {
