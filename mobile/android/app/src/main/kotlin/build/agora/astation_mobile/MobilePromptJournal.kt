@@ -120,6 +120,13 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         persist(LinkedHashMap(records), receipt, null)
     }
 
+    fun retryRefusedLaunch(id: String) {
+        check(writable)
+        val previous = requireNotNull(lastLaunch)
+        require(previous.id == id && previous.status == "refused")
+        persist(LinkedHashMap(records), MobileLaunchReceipt(id, "pending"), null)
+    }
+
     private fun persist(next: LinkedHashMap<String, Record>, launch: MobileLaunchReceipt?, changedPrompt: String?) {
         fun serialize() = JSONObject().put("version", 1)
             .put("launch", launch?.json())

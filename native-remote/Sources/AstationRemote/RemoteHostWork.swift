@@ -125,8 +125,7 @@ public struct RemoteMessageProgress: Decodable, Equatable, Identifiable, Sendabl
     public var id: String { message_id }
 }
 
-/// UI adapter for the shared SDK's host-work Family events. Only query operations
-/// are retried: a lost launch response never creates another process.
+/// UI adapter for the shared SDK's host-work Family events. Uncertain launches are queried by ID.
 @MainActor
 public final class RemoteHostWork {
     public private(set) var profiles: [RemoteLaunchProfile] = []
@@ -154,6 +153,7 @@ public final class RemoteHostWork {
         let sent: UInt64
         let checkedRequest: String?
         let onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)?
+        let workspaceRetriesLeft: Int
     }
     private var host: RemoteWorkHost?
     private var attachment: String?
@@ -165,6 +165,7 @@ public final class RemoteHostWork {
     private var lastAlertQuery: UInt64 = 0
     private var outcomeGeneration = UUID()
     private var pending: [String: Pending] = [:]
+    private var waitingForWorkspace: (id: String, fields: [String: Any], due: UInt64, retriesLeft: Int)?
     private var lastQuery: UInt64 = 0
     private var trackedTasks: [RemoteWorkHost: Set<String>] = [:]
     private var selectedTask: String?
@@ -214,6 +215,7 @@ public final class RemoteHostWork {
         hasControl = control
         available = host != nil && attachment != nil && control && features.contains("host.launch")
         let retiredReads = pending.values.compactMap(\.onRead)
+        waitingForWorkspace = nil
         pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
         trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
@@ -229,7 +231,14 @@ public final class RemoteHostWork {
         refreshAlerts()
     }
 
-    public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed() }
+    public var currentLaunches: [RemoteLaunchRecord] { launches.filter { $0.host == host }.reversed().map(presentedLaunch) }
+
+    private func presentedLaunch(_ record: RemoteLaunchRecord) -> RemoteLaunchRecord {
+        guard record.requestID == waitingForWorkspace?.id else { return record }
+        var waiting = record
+        waiting.refusal = nil
+        return waiting
+    }
     public var canTrackMessages: Bool { canQueryReceipts && features.contains("host.messages") }
     public var canTrackTasks: Bool { canQueryReceipts && features.contains("host.work") }
     public var canSubmitDelegatedTask: Bool {
@@ -320,11 +329,12 @@ public final class RemoteHostWork {
         guard available, !storageFailed, !needsReconnect,
               let record = launches.first(where: { $0.host == host && $0.requestID == requestID }) else { return nil }
         queryIfPending(record)
-        return record
+        return presentedLaunch(record)
     }
 
     private func queryIfPending(_ record: RemoteLaunchRecord) {
-        if record.awaitingResult && !pending.values.contains(where: { $0.identity == record.requestID }) {
+        if record.awaitingResult && waitingForWorkspace?.id != record.requestID &&
+            !pending.values.contains(where: { $0.identity == record.requestID }) {
             _ = request("host_launch_query", identity: record.requestID, fields: ["request_id": record.requestID])
         }
     }
@@ -409,6 +419,7 @@ public final class RemoteHostWork {
         }
         if !expired.isEmpty {
             needsReconnect = true
+            waitingForWorkspace = nil
             for exchange in expired.values { exchange.onRead?(.failure(.timedOut)) }
             status = "Response delayed. Reconnect to check the original request. No launch is replayed."
             if expired.values.contains(where: { ["message_query", "work_query"].contains($0.op) }) {
@@ -419,6 +430,17 @@ public final class RemoteHostWork {
             }
             if expired.values.contains(where: { ["alert_list", "work_resolve"].contains($0.op) }) {
                 alertStatus = "Outcome response delayed. Reconnect to check host state. A resolution is never replayed."
+            }
+            onChange?()
+        }
+        if let retry = waitingForWorkspace, time >= retry.due {
+            waitingForWorkspace = nil
+            if available, !needsReconnect, let index = launches.firstIndex(where: { $0.host == host && $0.requestID == retry.id }),
+               launches[index].refusal == "busy", time < launches[index].expiresAt {
+                var next = launches
+                next[index].refusal = nil
+                _ = request("host_launch", identity: retry.id, fields: retry.fields,
+                    workspaceRetriesLeft: retry.retriesLeft, beforeSend: { self.persist(next) })
             }
             onChange?()
         }
@@ -462,6 +484,17 @@ public final class RemoteHostWork {
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
                 var next = launches; next[index].refusal = code
                 guard persist(next) else { return true }
+                // The host reserved nothing. Keep the refusal durable until the next actual submission.
+                if code == "busy", data["detail"] as? String == "reading the workspace's project",
+                   exchange.workspaceRetriesLeft > 0, features.contains("host.workspaces"),
+                   let wire = exchange.checkedRequest,
+                   let original = try? JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any],
+                   let fields = original["data"] as? [String: Any], fields["workspace"] != nil,
+                   clock() < next[index].expiresAt {
+                    waitingForWorkspace = (next[index].requestID, fields, clock() + 1_000, exchange.workspaceRetriesLeft - 1)
+                    status = "Atem is reading the selected workspace."
+                    onChange?(); return true
+                }
             }
             status = "Atem refused \(exchange.op): \(code). Saved launches can be checked again."
             onChange?(); return true
@@ -629,7 +662,7 @@ public final class RemoteHostWork {
         onChange?()
     }
 
-    private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:],
+    private func request(_ op: String, identity: String? = nil, fields: [String: Any] = [:], workspaceRetriesLeft: Int = 45,
         onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)? = nil,
         beforeSend: () -> Bool = { true }) -> Bool {
         guard let host, attachment != nil, !needsReconnect, pending.count < 32 else { return false }
@@ -643,7 +676,7 @@ public final class RemoteHostWork {
         if (checkResult || op == "reply_query" || op == "work_enqueue"), !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
-            checkedRequest: checkResult ? json : nil, onRead: onRead)
+            checkedRequest: checkResult ? json : nil, onRead: onRead, workspaceRetriesLeft: workspaceRetriesLeft)
         if !send(json) { pending.removeValue(forKey: id); return false }
         return true
     }

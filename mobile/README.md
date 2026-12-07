@@ -209,6 +209,8 @@ to choose an existing directory on the host. Open a root, navigate to the
 directory and tap **Use this folder**, then **Create agent**. The list shows
 ready workspaces by last use. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
+The phone waits when Atem needs to read a folder's project on first use. Each
+retry keeps the selected profile, workspace, launch ID and original expiry.
 Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
 agent appears, the phone refreshes the host's agent list and waits for the
 same session and process. If the host reconnects or the signed device list changes before launch,
@@ -217,10 +219,10 @@ original request ID. Closing the sheet leaves the agent accessible from
 **Agents** once it starts. Both native clients correlate listings and folder
 replies with the original request on the authenticated host connection.
 The iPhone simulator and Android emulator exercised the Stage 1 candidate
-at `a7d6eacf` with the real Swift and Kotlin bindings and workspace fixtures.
-Physical discovery, launch and chat with the Mac offline still need the
-published Stage 1 SDK and a compatible host. The design preview supplies
-sample folders in memory.
+at `a7d6eacf` with the Swift and Kotlin bindings. Through a simulated Station,
+each launched two scripted agents on a Linux Atem host, one by folder and one
+by saved workspace ID, and opened both chats. Physical discovery, launch and
+chat with the Mac offline still need the published SDK and a compatible host.
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original

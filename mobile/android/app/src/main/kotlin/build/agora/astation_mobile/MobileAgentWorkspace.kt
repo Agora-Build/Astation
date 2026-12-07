@@ -209,7 +209,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true
                 if (launchProfiles?.refused(event.re, event.code) == true) update = true
-                if (launches?.refused(event.re) == true) update = true
+                if (launches?.refused(event.re, event.code, event.detail, now()) == true) update = true
             }
             is ClientEvent.Session -> {
                 if (prompts?.receive(event.op, event.re, event.json) == true ||
