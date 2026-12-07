@@ -288,10 +288,12 @@ request ID. Once the host confirms the session and running process, the sheet
 opens its chat. Each phone protects its launch journal with device storage and
 scopes it to the signed-in account, device list, Station and host pairing.
 
-An enrolled iPhone can also connect to a verified host and send a task or read a
-saved reply. Hosts advertising `host.routes` supply the available choices for
-the selected session and process. Workspace launch and the
-remaining manager actions are under development. The separate preview uses sample agents.
+On either enrolled phone, open **Chats → Open tasks**, choose the verified host,
+and tap **Send a task** to select a running agent. Hosts advertising
+`host.routes` supply the approved routes for that session and process. Enter a
+message and send it. To check delivery after a disconnect, reconnect to the
+same host and choose the original ID in **Recent tasks**. You can also enter
+the original task ID to read its status and saved reply.
 
 ## Toolchain and dependencies
 

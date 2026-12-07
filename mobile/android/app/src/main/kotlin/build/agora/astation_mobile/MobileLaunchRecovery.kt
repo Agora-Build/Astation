@@ -63,7 +63,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         val exchangeId = UUID.randomUUID().toString()
         val fields = JSONObject().put("profile_id", profile).put("profile_revision", revision)
             .put("workspace", selection).put("expires_at", System.currentTimeMillis() + 300_000)
-        val wire = welcome.launchRequest("host_launch", exchangeId, id, fields)
+        val wire = welcome.hostWorkRequest("host_launch", exchangeId, id, fields)
         val receipt = MobileLaunchReceipt(id, "pending")
         journal.saveLaunch(receipt)
         submit(Exchange(exchangeId, wire, isSubmit = true), now)
@@ -95,7 +95,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
             val fields = JSONObject(previous.wire).getJSONObject("data")
             if (System.currentTimeMillis() < fields.getLong("expires_at")) {
                 val id = UUID.randomUUID().toString()
-                val wire = welcome.launchRequest("host_launch", id, receipt.id, fields)
+                val wire = welcome.hostWorkRequest("host_launch", id, receipt.id, fields)
                 journal.retryRefusedLaunch(receipt.id)
                 submit(Exchange(id, wire, isSubmit = true, workspaceRetriesLeft = previous.workspaceRetriesLeft - 1), now)
             }
@@ -106,7 +106,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
             return true
         }
         val id = UUID.randomUUID().toString()
-        val wire = welcome.launchRequest("host_launch_query", id, receipt.id)
+        val wire = welcome.hostWorkRequest("host_launch_query", id, receipt.id)
         exchange = Exchange(id, wire, isSubmit = false)
         nextAt = now + 15_000
         send(wire)

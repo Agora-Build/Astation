@@ -6,7 +6,7 @@ import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkRequestValid
 import uniffi.atem_client_ffi.hostWorkResultAnswers
 
-internal fun WelcomeInfo.launchRequest(op: String, exchangeId: String, requestId: String? = null,
+internal fun WelcomeInfo.hostWorkRequest(op: String, exchangeId: String, requestId: String? = null,
     fields: JSONObject = JSONObject()): String {
     val host = JSONObject().put("account_id", accountId).put("atem_device_id", atemDeviceId)
         .put("host_trust_gen", hostTrustGen.toLong())
@@ -34,7 +34,7 @@ internal class MobileLaunchProfiles(private val welcome: WelcomeInfo) {
         if ("control" !in welcome.permissions) { notice = "Control access is required to launch an agent."; return }
         if ("host.launch" !in welcome.features) { notice = "Remote launch is disabled on this Atem."; return }
         val id = UUID.randomUUID().toString()
-        val json = welcome.launchRequest("host_profiles", id)
+        val json = welcome.hostWorkRequest("host_profiles", id)
         request = json
         requestId = id
         deadline = now + 15_000

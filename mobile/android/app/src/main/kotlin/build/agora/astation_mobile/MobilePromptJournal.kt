@@ -38,6 +38,8 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
     }
 
     private var records = linkedMapOf<String, Record>()
+    var recentTasks: List<Pair<String, String>> = emptyList()
+        private set
     var lastLaunch: MobileLaunchReceipt? = null
         private set
     private var writable = true
@@ -80,6 +82,18 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             val rows = saved.getJSONArray("requests")
             require(saved.getInt("version") == 1 && rows.length() <= 4096)
             if (saved.has("launch")) lastLaunch = MobileLaunchReceipt.read(saved.getJSONObject("launch"))
+            if (saved.has("tasks")) {
+                val tasks = saved.getJSONArray("tasks")
+                require(tasks.length() <= 128)
+                recentTasks = (0 until tasks.length()).map { i ->
+                    val row = tasks.getJSONObject(i)
+                    val id = row.getString("id")
+                    val session = row.getString("session")
+                    require(MobileHostPairing.uuid(id) && Regex("ses-[a-z2-7]{12}").matches(session))
+                    id to session
+                }
+                require(recentTasks.distinctBy { it.first }.size == recentTasks.size)
+            }
             repeat(rows.length()) { i ->
                 val row = rows.getJSONObject(i)
                 val record = Record(row.getString("id"), row.getString("session"), row.getString("process"),
@@ -128,8 +142,16 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         persist(LinkedHashMap(records), MobileLaunchReceipt(id, "pending"), null)
     }
 
-    private fun persist(next: LinkedHashMap<String, Record>, launch: MobileLaunchReceipt?, changedPrompt: String?) {
+    fun rememberTask(id: String, session: String) {
+        check(writable && recentTasks.none { it.first == id })
+        require(MobileHostPairing.uuid(id) && Regex("ses-[a-z2-7]{12}").matches(session))
+        persist(LinkedHashMap(records), lastLaunch, null, (recentTasks + (id to session)).takeLast(128))
+    }
+
+    private fun persist(next: LinkedHashMap<String, Record>, launch: MobileLaunchReceipt?, changedPrompt: String?,
+        tasks: List<Pair<String, String>> = recentTasks) {
         fun serialize() = JSONObject().put("version", 1)
+            .put("tasks", JSONArray(tasks.map { (id, session) -> JSONObject().put("id", id).put("session", session) }))
             .put("launch", launch?.json())
             .put("requests", JSONArray(next.values.map { it.json() })).toString().toByteArray()
         var bytes = serialize()
@@ -155,6 +177,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
             check(file.openRead().use { it.readBytes().contentEquals(encrypted) })
             records = next
             lastLaunch = launch
+            recentTasks = tasks
         } catch (failure: Exception) {
             writable = false
             throw failure

@@ -57,6 +57,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var lastChat: MobileLastChat? = null
     private var lastChatChange = 0L
     private var agentJob: Job? = null
+    private var tasksJob: Job? = null
+    private var tasksHost: MobileAgentWorkspace? = null
+    private var tasksHead: String? = null
     private var agentConfirming = false
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
@@ -147,7 +150,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
         "deviceListHead" to deviceListHead,
         "loginAvailable" to (account != null),
-        "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
+        "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
         "transportPolicy" to transportPolicy, "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
@@ -180,6 +183,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
         if (changed) {
+            tasksJob?.cancel()
             integrationReview = null
             stationServerReview = null
             processReview = null
@@ -230,6 +234,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (saved != null && workspace?.online == true && workspace.host == saved.host && !workspace.hasRunningSession(saved)) {
             updateLastChat(null)
         }
+        if (tasksHead != null && (managerAccess != "enrolled" || tasksHead != deviceListHead)) tasksJob?.cancel()
+        tasksHost?.let { if (it !== agentWorkspace || !it.online || hostDirectory[it.host] != it.trust) tasksJob?.cancel() }
         revision++
         events?.success(snapshot())
         if (changed) refreshHosts()
@@ -452,6 +458,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
+            "openDeviceTasks" -> openDeviceTasks(result)
             "connectHost" -> connectAgents(call, result)
             "listWorkspaces", "browseWorkspace" -> accountScope.launch {
                 try {
@@ -469,7 +476,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     require(current())
                     result.success(page)
                 } catch (error: Exception) {
-                    if ((error as? WorkspaceReadRefused)?.reason == "busy") result.error("workspace_busy", "Atem is reading its folders.", null)
+                    if ((error as? HostWorkRefused)?.reason == "busy") result.error("workspace_busy", "Atem is reading its folders.", null)
                     else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
                 }
             }
@@ -596,15 +603,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val host = call.argument<String>("host")
         val generation = call.argument<Any>("trustGeneration")
         val trust = when (generation) { is Int -> generation.toLong(); is Long -> generation; else -> null }
-        val active = account
-        val owner = active?.subject
-        if (context != contextId || active == null || owner == null || host == null || trust == null || hostDirectory[host] != trust ||
-            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
-            result.error("host_changed", "Refresh Agents and choose the host again.", null); return
-        }
-        if (agentWorkspace?.let { it.host == host && it.trust == trust && !it.profileReconnectRequired && (it.online || it.connecting) } == true) {
-            result.success(null); return
-        }
+        try {
+            connectAgents(requireNotNull(context), requireNotNull(host), requireNotNull(trust))
+            result.success(null)
+        } catch (_: Exception) { result.error("host_changed", "Refresh Agents and choose the host again.", null) }
+    }
+
+    private fun connectAgents(context: String, host: String, trust: Long): MobileAgentWorkspace {
+        val active = requireNotNull(account)
+        val owner = requireNotNull(active.subject)
+        require(context == contextId && hostDirectory[host] == trust && foreground && managerSetupAvailable &&
+            managerAccess == "enrolled" && managerJob == null)
+        agentWorkspace?.takeIf { it.host == host && it.trust == trust && !it.profileReconnectRequired &&
+            (it.online || it.connecting) }?.let { return it }
         val previous = agentJob
         disconnectAgents()
         lateinit var workspace: MobileAgentWorkspace
@@ -672,7 +683,56 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }
             }
         }
-        result.success(null)
+        return workspace
+    }
+
+    private fun openDeviceTasks(result: MethodChannel.Result) {
+        val context = contextId
+        val owner = account?.subject
+        val head = deviceListHead
+        val roster = hostDirectory.toMap()
+        fun current() = foreground && contextId == context && owner != null && account?.subject == owner &&
+            managerSetupAvailable && managerAccess == "enrolled" && head != null && deviceListHead == head
+        if (!current() || tasksJob != null || managerJob != null) {
+            result.error("tasks_unavailable", "Refresh Chats and open tasks again.", null)
+            return
+        }
+        val screen = MobileHostTasksScreen(this)
+        tasksHead = head
+        tasksJob = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                if (roster.isEmpty()) screen.message("Tasks", "Pair an Atem host to use tasks on this phone.")
+                else {
+                    val hosts = roster.keys.sorted()
+                    val index = screen.choose("Choose Atem", hosts)
+                    if (index != null) {
+                        val host = hosts[index]
+                        val trust = roster.getValue(host)
+                        check(current() && hostDirectory[host] == trust)
+                        val workspace = connectAgents(context, host, trust)
+                        kotlinx.coroutines.withTimeout(120_000) {
+                            while (agentWorkspace === workspace && workspace.connecting) kotlinx.coroutines.delay(100)
+                        }
+                        check(current() && agentWorkspace === workspace && workspace.online &&
+                            workspace.head == head && hostDirectory[host] == trust)
+                        tasksHost = workspace
+                        screen.run(requireNotNull(workspace.tasks), host)
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                result.error("tasks_timeout", "Atem did not answer in time. Reopen Tasks to check the saved task ID.", null)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("tasks_unavailable", "Check the host connection and reopen Tasks.", null)
+            } finally {
+                tasksHead = null
+                tasksHost = null
+                tasksJob = null
+            }
+        }
+        tasksJob?.start()
     }
 
     private fun changeHomeEncryption(call: MethodCall, result: MethodChannel.Result) {
@@ -1412,7 +1472,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         processReview = null
         retireVerifierCheck()
         foreground = false
-        if (!agentConfirming || credential == null) { disconnectAgents(); publish() }
+        if (!agentConfirming || credential == null) { tasksJob?.cancel(); disconnectAgents(); publish() }
         directoryJob?.cancel()
         if (credential == null) { homeJob?.cancel(); managerJob?.cancel() }
         super.onStop()
