@@ -731,6 +731,7 @@ class PhoneIntegration {
     this.expiresAt, {
     this.canReview = false,
     this.pendingApproval,
+    this.approvedAccess,
     this.removal,
     this.removalComplete = false,
   });
@@ -741,6 +742,7 @@ class PhoneIntegration {
   final DateTime expiresAt;
   final bool canReview;
   final String? pendingApproval;
+  final ApprovedIntegrationAccess? approvedAccess;
   final IntegrationRemoval? removal;
   final bool removalComplete;
 
@@ -753,11 +755,32 @@ class PhoneIntegration {
         DateTime.parse(_string(json, 'expiresAt')),
         canReview: json['canReview'] == true,
         pendingApproval: json['pendingApproval'] as String?,
+        approvedAccess: json['approvedAccess'] == null
+            ? null
+            : ApprovedIntegrationAccess.fromJson(
+                _object(json['approvedAccess']),
+              ),
         removalComplete: json['removalComplete'] == true,
         removal: json['removal'] == null
             ? null
             : IntegrationRemoval.fromJson(_object(json['removal'])),
       );
+}
+
+class ApprovedIntegrationAccess {
+  ApprovedIntegrationAccess.fromJson(Map<String, Object?> json)
+    : head = _string(json, 'head'),
+      hosts = List<String>.unmodifiable(json['hosts'] as List),
+      operations = List<String>.unmodifiable(json['operations'] as List),
+      sessions = List<String>.unmodifiable(json['sessions'] as List),
+      projects = List<String>.unmodifiable(json['projects'] as List),
+      expires = DateTime.fromMillisecondsSinceEpoch(
+        _integer(json, 'expiresAtMs'),
+        isUtc: true,
+      );
+  final String head;
+  final List<String> hosts, operations, sessions, projects;
+  final DateTime expires;
 }
 
 class IntegrationRemoval {

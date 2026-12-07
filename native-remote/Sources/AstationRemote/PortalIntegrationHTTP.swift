@@ -62,6 +62,25 @@ public struct PortalIntegrationRecord: Codable, Equatable, Sendable {
         guard self.stationOrigin == stationOrigin, let expiry, expiry > now else { throw AccountLoginError.changed }
         return self
     }
+
+    /// Match the Portal key to the current grant, including services enrolled under an older device ID.
+    public static func approvedGrants(for records: [Self], in membership: MembershipLog, now: HostClock) throws -> [String: ServiceGrantInfo] {
+        let candidates = records.filter { ["provisioning", "waiting_for_host", "ready"].contains($0.state) && $0.r9Svc != nil }
+        guard !candidates.isEmpty else { return [:] }
+        let log = membership.snapshot()
+        _ = try log.advance(now: now)
+        guard log.frozen() == nil else { return [:] }
+        var byKey: [String: [ServiceGrantInfo]] = [:]
+        for member in log.members() where member.kind == "service" && member.status == .active {
+            guard let grant = log.serviceGrant(deviceId: member.deviceId), grant.expiresAt > now.wallMs else { continue }
+            byKey[try RemoteServiceKeyFingerprint.compute(member.authKey), default: []].append(grant)
+        }
+        var granted: [String: ServiceGrantInfo] = [:]
+        for record in candidates {
+            if let key = record.r9Svc, let grants = byKey[key], grants.count == 1 { granted[record.id] = grants[0] }
+        }
+        return granted
+    }
 }
 
 /// Portal names the revoked key. Only the signed list supplies its service device ID.

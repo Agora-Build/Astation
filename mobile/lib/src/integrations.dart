@@ -25,6 +25,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   bool busy = false;
   bool needsConsent = false;
   int? removalOperation;
+  Timer? grantExpiry;
 
   bool get current {
     final state = widget.controller.snapshot;
@@ -48,6 +49,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
 
   @override
   void dispose() {
+    grantExpiry?.cancel();
     final id = removalOperation;
     if (id != null) {
       unawaited(
@@ -58,6 +60,24 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     }
     super.dispose();
+  }
+
+  void scheduleGrantExpiry() {
+    grantExpiry?.cancel();
+    final now = DateTime.now();
+    final expirations =
+        records
+            ?.map((record) => record.approvedAccess?.expires)
+            .whereType<DateTime>()
+            .where((date) => date.isAfter(now))
+            .toList() ??
+        [];
+    if (expirations.isEmpty) return;
+    expirations.sort();
+    grantExpiry = Timer(expirations.first.difference(now), () {
+      if (!mounted) return;
+      setState(scheduleGrantExpiry);
+    });
   }
 
   Future<void> remove(
@@ -117,6 +137,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
 
   Future<void> load({bool authorize = false}) async {
     if (busy || !current || !widget.controller.foreground) return;
+    grantExpiry?.cancel();
     setState(() {
       busy = true;
       error = null;
@@ -131,12 +152,11 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         authorize: authorize,
       );
       bool headChanged() =>
-          result?.any(
-            (record) =>
-                record.removal != null &&
-                record.removal!.head !=
-                    widget.controller.snapshot?.deviceListHead,
-          ) ??
+          result?.any((record) {
+            final head = record.removal?.head ?? record.approvedAccess?.head;
+            return head != null &&
+                head != widget.controller.snapshot?.deviceListHead;
+          }) ??
           false;
       if (mounted && current && headChanged()) {
         await widget.controller.refresh();
@@ -150,6 +170,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       if (mounted && current) {
         records = result;
         needsConsent = result == null;
+        scheduleGrantExpiry();
       }
     } catch (failure) {
       if (mounted && current) {
@@ -219,7 +240,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             subtitle: Text(record.scopes.join(', ')),
                           ),
                           ListTile(
-                            title: const Text('Expires'),
+                            title: const Text('Integration expires'),
                             subtitle: Text(
                               MaterialLocalizations.of(context)
                                   .formatFullDate(record.expiresAt.toLocal()),
@@ -229,6 +250,24 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             title: const Text('Integration ID'),
                             subtitle: SelectableText(record.id),
                           ),
+                          if (record.approvedAccess case final grant?
+                              when grant.head ==
+                                      widget
+                                          .controller
+                                          .snapshot
+                                          ?.deviceListHead &&
+                                  grant.expires.isAfter(DateTime.now()))
+                            _ApprovedAccessDetails(grant)
+                          else if (const {
+                            'ready',
+                            'provisioning',
+                            'waiting_for_host',
+                          }.contains(record.state))
+                            const ListTile(
+                              title: Text(
+                                'No current access verified on this device list.',
+                              ),
+                            ),
                           if (record.removal case final removal?) ...[
                             ListTile(
                               title: const Text('Service on this device list'),
@@ -284,6 +323,42 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     },
   );
+}
+
+class _ApprovedAccessDetails extends StatelessWidget {
+  const _ApprovedAccessDetails(this.grant);
+  final ApprovedIntegrationAccess grant;
+
+  @override
+  Widget build(BuildContext context) {
+    final dates = MaterialLocalizations.of(context);
+    final local = grant.expires.toLocal();
+    return Column(
+      children: [
+        for (final (label, value) in [
+          ('Approved operations', grant.operations.join(', ')),
+          ('Atem hosts', grant.hosts.join('\n')),
+          (
+            'Sessions',
+            grant.sessions.isEmpty
+                ? 'All on approved hosts'
+                : grant.sessions.join('\n'),
+          ),
+          (
+            'Projects',
+            grant.projects.isEmpty
+                ? 'All on approved hosts'
+                : grant.projects.join('\n'),
+          ),
+          (
+            'Device-list access expires',
+            '${dates.formatFullDate(local)} · ${dates.formatTimeOfDay(TimeOfDay.fromDateTime(local))}',
+          ),
+        ])
+          ListTile(title: Text(label), subtitle: SelectableText(value)),
+      ],
+    );
+  }
 }
 
 class _IntegrationAccessPage extends StatefulWidget {

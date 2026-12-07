@@ -43,6 +43,10 @@ requested permissions, expiry and integration ID. A Station-only sign-in shows
 **Continue to Agora.Build** to request Portal access for that account and the
 selected Station in one browser consent.
 
+For an approved integration, the same row shows the operations, Atem hosts,
+sessions, projects and expiration from the signed device list. These details
+appear when the phone verifies a current grant matching the integration's key.
+
 For an integration awaiting approval, tap **Review access**, choose its Atem
 hosts, and optionally restrict it to session IDs or project hashes. View and
 prompt access can also include annotated mark tasks. **Review proposed access**

@@ -471,12 +471,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let log = try device.localMembership()
         guard current(), log.genesisHash() == genesis else { throw AccountLoginError.changed }
         let pending = try device.pendingIntegration(in: records)
+        let grants = try PortalIntegrationRecord.approvedGrants(for: records, in: log, now: RemoteSystemClock.now())
         let removals = try RemoteServiceRemoval.reviews(records, in: log)
         let completed = try RemoteServiceRemoval.completed(records, in: log)
         return ["records": records.map { record in
           var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
             "expiresAt": record.expiresAt, "canReview": record.canReviewAccess]
           if let pending, pending.id == record.id { row["pendingApproval"] = pending.operation }
+          if let grant = grants[record.id] {
+            row["approvedAccess"] = ["hosts": grant.scope.hosts, "operations": grant.scope.ops,
+              "sessions": grant.scope.sessions ?? [], "projects": grant.scope.projects ?? [],
+              "expiresAtMs": Int64(grant.expiresAt), "head": log.head().hash] as [String: Any]
+          }
           if let removal = removals[record.id] {
             row["removal"] = ["service": removal.device, "fingerprint": removal.fingerprint, "head": log.head().hash]
           }

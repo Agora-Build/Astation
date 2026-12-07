@@ -4,6 +4,26 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.*
 
+internal fun approvedServiceGrants(records: List<Map<String, Any>>, membership: MembershipLog, now: HostClock): Map<String, ServiceGrantInfo> {
+    val candidates = records.filter { it["state"] in setOf("provisioning", "waiting_for_host", "ready") && it["r9Svc"] is String }
+    if (candidates.isEmpty()) return emptyMap()
+    return membership.snapshot().use { log ->
+        log.advance(now)
+        if (log.frozen() != null) return emptyMap()
+        val byKey = mutableMapOf<String, MutableList<ServiceGrantInfo>>()
+        for (member in log.members().filter { it.kind == "service" && it.status == MemberStatusKind.ACTIVE }) {
+            val grant = log.serviceGrant(member.deviceId) ?: continue
+            if (grant.expiresAt > now.wallMs) byKey.getOrPut(serviceKeyFingerprint(member.authKey)) { mutableListOf() }.add(grant)
+        }
+        buildMap {
+            for (record in candidates) {
+                val grant = byKey[record["r9Svc"]]?.singleOrNull() ?: continue
+                put(record.getValue("id") as String, grant)
+            }
+        }
+    }
+}
+
 internal data class MobileServiceRemoval(override val genesis: String, override val head: String,
     val integration: String, val device: String, val fingerprint: String) : MobileMemberReview {
     override val purpose = SigningPurpose.REMOVE

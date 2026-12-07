@@ -217,6 +217,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val records = auth.ownedIntegrations(owner, current)
         return withList(current) { state, log ->
             require(log.genesisHash() == genesis && log.head() == head)
+            val grants = approvedServiceGrants(records, log, now())
             val removals = MobileServiceRemoval.reviews(records, log)
             val completed = MobileServiceRemoval.completed(records, log)
             if (MobileServiceRemoval.saved(state) != null) {
@@ -230,6 +231,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             mapOf("records" to records.map { row ->
                 row.toMutableMap().apply {
                     if (pending != null && pending.choice.integration == row["id"]) put("pendingApproval", pending.id)
+                    grants[row["id"]]?.let { grant ->
+                        put("approvedAccess", mapOf("hosts" to grant.scope.hosts, "operations" to grant.scope.ops,
+                            "sessions" to grant.scope.sessions.orEmpty(), "projects" to grant.scope.projects.orEmpty(),
+                            "expiresAtMs" to grant.expiresAt.toLong(), "head" to head.hash))
+                    }
                     if (row["id"] in completed) put("removalComplete", true)
                     removals[row["id"]]?.let { put("removal", mapOf("service" to it.device, "fingerprint" to it.fingerprint, "head" to it.head)) }
                 }
