@@ -227,6 +227,13 @@ public final class RemoteManagedServiceVerifierEvidence {
         }
     }
 
+    func requireProspective(_ request: SignRequest, service: String, origin: String, log: MembershipLog) throws {
+        guard prospective?.request == request, prospective?.id == service, roster.origin == origin else {
+            throw RemoteVerifierGateError.staleMembership
+        }
+        try requireEnrollment(log: log)
+    }
+
     public func requireEnrollment(log: MembershipLog) throws {
         guard !retired, poll == nil, let reviewedRequest else { throw RemoteVerifierGateError.staleConnection }
         try gate.requireServiceReports(reviewedRequest, log: log,

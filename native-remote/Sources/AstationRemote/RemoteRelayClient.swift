@@ -94,9 +94,9 @@ public final class RemoteRelayClient {
         return try channel.perform(operation)
     }
 
-    func hostVerifierInventory(member: String, log: MembershipLog) -> VerifierInventory? {
+    func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
         guard connected else { return nil }
-        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log)
+        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)
     }
 
     func requireMessagingEnabled() async throws {

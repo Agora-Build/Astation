@@ -245,7 +245,7 @@ public struct RemoteServiceApproval: Codable, Equatable, Sendable {
     }
 
     @MainActor
-    private func checkedAction(log: MembershipLog, managerID: String, now: HostClock) throws -> String {
+    func checkedAction(log: MembershipLog, managerID: String, now: HostClock) throws -> String {
         let log = log.snapshot()
         _ = try log.advance(now: now)
         let body = try Self.object(bodyJSON)

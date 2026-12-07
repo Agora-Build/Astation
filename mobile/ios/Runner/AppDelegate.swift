@@ -34,6 +34,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeApplicant: RemotePhoneEnrollment?
   private var verifierCheck: RemotePhoneVerifierCheck?
   private var verifierGeneration = UUID()
+  private var integrationReview: (PortalIntegrationRecord, RemoteServiceApproval)?
   private var stationServerReview: RemotePhoneStationServers?
   private var stationReviewGeneration = UUID()
   private var processReview: RemotePhoneProcessReview?
@@ -251,6 +252,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   @objc private func suspendHome() {
     lastChat = nil
+    integrationReview = nil
     hostSendingAction?.task.cancel()
     hostSendingAction = nil
     processInspection?.task.cancel()
@@ -335,6 +337,21 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     } onCancel: { context.invalidate() }
   }
 
+  private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
+    guard current(), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      .first(where: { $0.activationState == .foregroundActive }),
+      let presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+      presenter.presentedViewController == nil else { return false }
+    let alert = UIAlertController(title: "Review participating verifiers", message: rows.joined(separator: "\n\n"), preferredStyle: .alert)
+    let (answers, response) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in response.yield(false); response.finish() })
+    alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in response.yield(true); response.finish() })
+    presenter.present(alert, animated: true)
+    defer { response.finish(); if alert.presentingViewController != nil { alert.dismiss(animated: false) } }
+    for await accepted in answers { return accepted && current() && !Task.isCancelled }
+    return false
+  }
+
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
     if changingServer && call.method != "readState" {
@@ -377,15 +394,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
-    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess":
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess":
+      let signing = call.method == "approveIntegrationAccess"
+      let reviewingAccess = call.method == "reviewIntegrationAccess"
+      let actionID = args["id"] as? Int
+      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && hostSendingAction == nil),
+            let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
         reply(FlutterError(code: "context_changed", message: "Reopen integrations on the current account.", details: nil)); return
       }
-      accountOperation(reply: reply) { selected in
+      let generation = homeGeneration
+      let task = accountOperation(reply: reply) { selected in
+        defer { if signing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
         let current = {
-          !Task.isCancelled && self.accountLogin === login && selected === login && login.subject == owner &&
+          !Task.isCancelled && (!(signing || reviewingAccess) || self.homeGeneration == generation) &&
+            self.accountLogin === login && selected === login && login.subject == owner &&
             self.contextID == epoch && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
             UIApplication.shared.applicationState != .background
         }
@@ -396,13 +420,30 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         if try await !login.hasIntegrationAccess(for: owner) {
           guard current() else { throw AccountLoginError.changed }
-          guard call.method == "authorizeIntegrations" else { return ["needsConsent": true] }
+          if call.method == "reviewIntegrations" { return ["needsConsent": true] }
+          guard call.method == "authorizeIntegrations" else { throw AccountLoginError.signInRequired }
           guard UIApplication.shared.applicationState == .active else { throw AccountLoginError.changed }
           try await login.signIn(integrationOwner: owner)
         }
         guard current() else { throw AccountLoginError.changed }
         if call.method == "authorizeIntegrations" { return nil }
-        if call.method == "reviewIntegrationAccess" {
+        if signing {
+          guard let id = args["integration"] as? String, let operation = args["approvalId"] as? String,
+                let resume = args["resume"] as? Bool else { throw AccountLoginError.changed }
+          #if DEBUG || ASTATION_DEV_PHONE_MANAGER
+          let enrollmentStation = ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
+          #else
+          let enrollmentStation: String? = nil
+          #endif
+          try await device.approveIntegration(id, operation: operation, genesis: genesis,
+            reviewed: resume ? nil : self.integrationReview, enrollmentStation: enrollmentStation, current: current,
+            confirmConnections: { await self.confirmManagerAction("Connect to your paired Atem hosts to check this integration.", current: current) },
+            reviewParticipants: { await self.reviewServiceParticipants($0, current: current) },
+            confirm: { await self.confirmManagerAction($0, current: current) })
+          self.integrationReview = nil
+          return nil
+        }
+        if reviewingAccess {
           guard let id = args["integration"] as? String, let head = args["head"] as? String,
                 let hosts = args["hosts"] as? [String], let marks = args["markTasks"] as? Bool,
                 let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String]
@@ -412,16 +453,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             on: login.integrationStation(for: owner), current: current)
           let review = try RemoteServiceReview(approval: approval)
           guard current() else { throw AccountLoginError.changed }
-          return ["integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
+          self.integrationReview = (record, approval)
+          return ["approvalId": approval.operationID, "integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
                   "hosts": review.hosts, "sessions": review.sessions ?? [], "projects": review.projects ?? [],
                   "operations": review.operations, "expiresAtMs": Int64((review.expiresAt.timeIntervalSince1970 * 1000).rounded()),
                   "fingerprint": approval.fingerprint] as [String: Any]
         }
         let records = try await device.ownedIntegrations(current: current)
         guard current(), try device.localMembership().genesisHash() == genesis else { throw AccountLoginError.changed }
-        return ["records": records.map { ["id": $0.id, "name": $0.name, "state": $0.state, "scopes": $0.scopes,
-          "expiresAt": $0.expiresAt, "canReview": $0.canReviewAccess] as [String: Any] }]
+        let pending = try device.pendingIntegration(in: records)
+        return ["records": records.map { record in
+          var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
+            "expiresAt": record.expiresAt, "canReview": record.canReviewAccess]
+          if let pending, pending.id == record.id { row["pendingApproval"] = pending.operation }
+          return row
+        }]
       }
+      if signing, let actionID, let task { hostSendingAction = (actionID, task) }
     case "signIn", "switchAccount":
       let choosing = call.method == "switchAccount"
       if choosing {

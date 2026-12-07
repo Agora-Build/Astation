@@ -504,6 +504,62 @@ public final class RemotePhoneEnrollment {
         return (record, approval)
     }
 
+    public func pendingIntegration(in records: [PortalIntegrationRecord]) throws -> (id: String, operation: String)? {
+        let log = try localMembership()
+        try requireHomeManager(in: log)
+        let publisher = try decisionPublisher(genesis: log.genesisHash())
+        guard let grant = try publisher.pendingService(in: log) else { return nil }
+        let approval = grant.approval
+        guard approval.stationOrigin == station, approval.issuer == issuer, approval.ownerAccount == owner,
+              approval.genesisHash == log.genesisHash() else { throw RemoteRecoveryError.invalidCheckpoint }
+        let review = try RemoteServiceReview(approval: approval)
+        if log.head().hash != review.predecessor {
+            let record = records.first { $0.id == approval.integrationID }
+            let date = Date(timeIntervalSince1970: Double(now().wallMs) / 1000)
+            guard let record, record.stationRemoved != true, !["revoked", "expired"].contains(record.state) else {
+                try publisher.finishReceipt(grant)
+                return nil
+            }
+            do {
+                try PortalIntegrationHTTP.checkCommitted(approval, in: log, now: date)
+            } catch AccountLoginError.changed {
+                try publisher.finishReceipt(grant)
+                return nil
+            }
+        }
+        return (approval.integrationID, approval.operationID)
+    }
+
+    public func approveIntegration(_ id: String, operation: String, genesis: String,
+        reviewed: (PortalIntegrationRecord, RemoteServiceApproval)?, enrollmentStation: String?,
+        current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        reviewParticipants: @escaping ([String]) async -> Bool, confirm: @escaping (String) async -> Bool) async throws {
+        guard !busy, let portal = custodyPortal else { throw RemoteRecoveryError.requiresReview }
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis, current() else { throw AccountLoginError.changed }
+        let grant: RemotePhoneIntegrationGrant
+        if let saved = try decisionPublisher(genesis: genesis).pendingService(in: log) { grant = saved }
+        else if let reviewed { grant = RemotePhoneIntegrationGrant(approval: reviewed.1, record: reviewed.0) }
+        else { throw RemoteRecoveryError.requiresReview }
+        let approval = grant.approval
+        guard approval.operationID == operation, approval.integrationID == id, approval.genesisHash == genesis,
+              approval.ownerAccount == owner, approval.issuer == issuer, approval.stationOrigin == station,
+              portal.ownerAccount == owner, portal.configuration.issuer == issuer else { throw AccountLoginError.changed }
+        let review = try RemoteServiceReview(approval: approval)
+        var retained: [String: RemoteRelayClient] = [:]
+        defer { for link in retained.values { link.disconnect() } }
+        try await publishDecision(.service(grant), genesis: genesis, head: review.predecessor, current: current,
+            collect: { [self] request, pinned in
+                guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
+                return try await withHostVerifierLinks(current: current, confirm: confirmConnections, keep: { retained = $0 }) { latest, links in
+                    guard latest.head() == pinned.head() else { throw RemoteVerifierGateError.staleMembership }
+                    return try await hostGrantEvidence(request, log: latest, links: links, service: approval,
+                        reviewParticipants: reviewParticipants, current: current)
+                }
+            }, confirm: { _ in await confirm("Approve " + grant.record.name + " on " + self.station + " with the reviewed hosts and permissions?") })
+    }
+
     /// The result describes this inspection. Every member channel is closed before it returns.
     public func inspectHostVerifiers(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws
         -> [RemotePhoneHostVerifier] {
@@ -682,6 +738,7 @@ public final class RemotePhoneEnrollment {
     }
 
     private func hostGrantEvidence(_ request: SignRequest, log: MembershipLog, links: [String: RemoteRelayClient],
+        service: RemoteServiceApproval? = nil, reviewParticipants: (([String]) async -> Bool)? = nil,
         current: @escaping () -> Bool) async throws -> RemoteHostMembershipEvidence {
         guard let body = request.bodyJson, let required = try membershipRequiredVersion(bodyJson: body) else {
             throw RemoteVerifierGateError.unsupportedEntry
@@ -715,13 +772,33 @@ public final class RemotePhoneEnrollment {
         let carriers = Dictionary(uniqueKeysWithValues: sources.map { ($0.roster.origin, $0.transport) })
         let processMembers = Set(sources.flatMap { $0.slots.map(\.memberID) })
         let hosts = try Self.hosts(in: log).map(\.atem_device_id)
+        let review = try service.map(RemoteServiceReview.init)
+        let services = log.members().filter { $0.kind == "service" && $0.status == .active }.map(\.deviceId).sorted()
+        var enrollmentPages: [RemoteManagedServiceVerifierEvidence] = []
+        if let service, let review {
+            guard let carrier = sources.first(where: { $0.roster.origin == service.stationOrigin }),
+                  let reviewParticipants else { throw RemoteVerifierGateError.invalidRoster }
+            for start in stride(from: 0, to: max(services.count, 1), by: 63) {
+                let page = (services[start..<min(start + 63, services.count)] + [review.serviceID]).sorted()
+                let gate = try RemoteVerifierSigningGate(log: log, station: carrier.roster, prospectiveServiceID: review.serviceID,
+                    wall: { self.now().wallMs })
+                enrollmentPages.append(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: carrier.roster, log: log,
+                    memberIDs: page, prospectiveRequest: request))
+            }
+            var rows = sources.map { $0.roster.origin + " (revision " + String($0.roster.generation) + "): " + $0.roster.replicas.joined(separator: ", ") }
+            rows += ["Atem hosts: " + hosts.sorted().joined(separator: ", "), "Service keys: " + (services + [review.serviceID]).joined(separator: ", ")]
+            rows += sources.flatMap { source in source.slots.map { source.roster.origin + " / " + $0.memberID + " / " + $0.slot + " / " + $0.process } }
+            guard await reviewParticipants(rows) else { throw RemoteRecoveryError.confirmationRequired }
+        }
         var issued = false
         var generations: [String: [UInt64]] = [:]
-        return try await RemoteHostMembershipEvidence.collect(request: request, manager: deviceID, log: log, current: current,
+        return try await RemoteHostMembershipEvidence.collect(request: request, manager: deviceID, log: log, enrollment: service, current: current,
             hosts: { latest in
                 _ = try membership()
                 let missing = hosts.filter { host in
-                    guard let inventory = links[host]?.hostVerifierInventory(member: self.deviceID, log: latest) else { return true }
+                    let features = review.flatMap { $0.hosts.contains(host) ? $0.requiredHostFeatures : nil } ?? []
+                    guard let inventory = links[host]?.hostVerifierInventory(member: self.deviceID, log: latest,
+                        requiredControlFeatures: features) else { return true }
                     return inventory.version < required.minimumVersion || !inventory.actions.contains(required.action)
                 }
                 guard missing.isEmpty else { throw RemoteVerifierGateError.unconfirmedHosts(missing) }
@@ -748,7 +825,7 @@ public final class RemotePhoneEnrollment {
                     }
                 }
             }, stations: { [self] _ in
-                guard try await transport.offersHostMessagingEnrollment() else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                if service == nil, try await !transport.offersHostMessagingEnrollment() { throw RemoteVerifierGateError.unconfirmedVerifiers }
                 for source in sources {
                     generations[source.roster.origin] = try await source.replicas.refreshApproval(using: source.transport, requirement: required) {
                         _ = try membership()
@@ -759,7 +836,16 @@ public final class RemotePhoneEnrollment {
                     for source in sources { try source.replicas.requireApproval(log: latest) }
                 }
             }, services: { [self] latest, validate in
-                try await RemoteHostMembershipEvidence.serviceCustody(request: request, log: latest, rosters: rosters,
+                if let service, let review {
+                    guard let carrier = carriers[service.stationOrigin] else { throw RemoteVerifierGateError.invalidRoster }
+                    let custody = custodyPortal.flatMap { $0.confirmsBuiltInOrigin(for: service) ? (approval: service, portal: $0) : nil }
+                    for page in enrollmentPages {
+                        let live = try await page.refreshEnrollment(using: carrier, custody: custody, current: validate)
+                        guard live == generations[service.stationOrigin] else { throw RemoteVerifierGateError.staleConnection }
+                    }
+                    return ([service.stationOrigin: Set(services + [review.serviceID])], enrollmentPages)
+                }
+                return try await RemoteHostMembershipEvidence.serviceCustody(request: request, log: latest, rosters: rosters,
                     processMembers: processMembers, generations: generations, portal: custodyPortal,
                     transport: { origin in
                         guard let carrier = carriers[origin] else { throw RemoteVerifierGateError.invalidRoster }
@@ -1047,9 +1133,10 @@ public final class RemotePhoneEnrollment {
     private func decisionPublisher(genesis: String) throws -> RemotePhoneDecisionPublisher {
         let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "recovery-decisions"].map { Data($0.utf8) })
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
+        let receipt = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-integration-receipt")
         return RemotePhoneDecisionPublisher(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
-            read: store.read, write: store.write, archiveSupersededHostEntry: { bytes in
-                let archive = try RemoteRecoveryStore(accountID: scope, operation: "phone-superseded-host-decisions")
+            read: store.read, write: store.write, readServiceReceipt: receipt.read, writeServiceReceipt: receipt.write, archiveSupersededHostEntry: { bytes in
+                let archive = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-superseded-host-decisions")
                 var entries = try archive.read().map { try PropertyListDecoder().decode([Data].self, from: $0) } ?? []
                 if entries.contains(bytes) { return }
                 guard entries.count < 16 else { throw RemoteRecoveryError.requiresReview }
@@ -1143,8 +1230,32 @@ public final class RemotePhoneEnrollment {
             return log
         }
         let decision = try decisionPublisher(genesis: genesis)
-        try await decision.publish(head: head, decision: change,
-            verified: verified, check: check, collect: collect, confirm: confirm)
+        if case .service(let grant) = change {
+            guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
+            let approval = grant.approval
+            func currentRecord() async throws -> PortalIntegrationRecord {
+                let records = try await portal.owned(stationOrigin: station)
+                try check()
+                guard let record = records.first(where: { $0.id == approval.integrationID }) else { throw AccountLoginError.changed }
+                return record
+            }
+            func date() -> Date { Date(timeIntervalSince1970: Double(now().wallMs) / 1000) }
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect,
+                validatePolicy: {
+                    guard try await currentRecord() == grant.record,
+                          try RemoteServiceReview(approval: approval).expiresAt > date() else { throw AccountLoginError.changed }
+                }, confirm: confirm)
+            let record = try await currentRecord()
+            let latest = try await verified()
+            try await grant.finish(record, in: latest, now: date()) {
+                _ = try await portal.approve(approval, committedLog: latest, current: current, now: date())
+            }
+            let final = try await verified()
+            try PortalIntegrationHTTP.checkCommitted(approval, in: final, now: date())
+            try decision.finishReceipt(grant)
+        } else {
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect, confirm: confirm)
+        }
     }
 
     public func savedHosts() throws -> [RemoteWorkHost] {

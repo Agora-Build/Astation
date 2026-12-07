@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-public struct PortalIntegrationRecord: Decodable, Equatable, Sendable {
+public struct PortalIntegrationRecord: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let stationOrigin: String
@@ -214,10 +214,13 @@ public struct PortalIntegrationHTTP: Sendable {
     @MainActor
     public func approve(_ approval: RemoteServiceApproval, publication: RemoteMembershipPublication,
         current: () -> Bool, now: Date = Date()) async throws -> PortalIntegrationRecord {
-        let committedLog = try publication.committedLog()
-        guard current(), publication.operationContext == (try approval.checkpoint()),
-              configuration.issuer == approval.issuer, ownerAccount == approval.ownerAccount,
-              committedLog.genesisHash() == approval.genesisHash,
+        guard publication.operationContext == (try approval.checkpoint()) else { throw AccountLoginError.changed }
+        return try await approve(approval, committedLog: publication.committedLog(), current: current, now: now)
+    }
+
+    @MainActor
+    static func checkCommitted(_ approval: RemoteServiceApproval, in committedLog: MembershipLog, now: Date) throws {
+        guard committedLog.genesisHash() == approval.genesisHash,
               PortalIntegrationRecord.validID(approval.integrationID), PortalIntegrationRecord.validOrigin(approval.stationOrigin),
               committedLog.frozen() == nil,
               try committedLog.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }),
@@ -230,6 +233,15 @@ public struct PortalIntegrationHTTP: Sendable {
               try canonicalJson(json: String(decoding: JSONSerialization.data(withJSONObject: memberJSON), as: UTF8.self)) == member.memberJson,
               try RemoteServiceKeyFingerprint.compute(member.authKey) == approval.fingerprint
         else { throw AccountLoginError.changed }
+    }
+
+    @MainActor
+    func approve(_ approval: RemoteServiceApproval, committedLog: MembershipLog,
+        current: () -> Bool, now: Date) async throws -> PortalIntegrationRecord {
+        guard current(), configuration.issuer == approval.issuer, ownerAccount == approval.ownerAccount else {
+            throw AccountLoginError.changed
+        }
+        try Self.checkCommitted(approval, in: committedLog, now: now)
         let result: PortalIntegrationRecord = try await request(path: "/api/v1/integrations/\(approval.integrationID)/approval",
             body: ["r9Svc": approval.fingerprint])
         guard current(), result.id == approval.integrationID, result.role == "owner",

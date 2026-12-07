@@ -63,6 +63,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case hostSending(String, RemoteHostSenderReview.Operation)
     case hostKey(RemotePairingHostKey)
     case project(RemoteMessagingProjectChange)
+    case service(RemotePhoneIntegrationGrant)
 
     init(fields: [String: Any], projectKind: RemoteMessagingProjectChange.Kind? = nil) throws {
         switch fields["action"] as? String {
@@ -112,8 +113,20 @@ enum RemotePhoneMemberDecision: Equatable {
         }
     }
 
+    @MainActor
     func body(in log: MembershipLog, manager: String, signedAt: UInt64, now: HostClock) throws -> String {
         switch self {
+        case .service(let grant):
+            let approval = grant.approval
+            guard approval.previousExpiry == nil, approval.sdkPublicKeyJSON == nil, log.genesisHash() == approval.genesisHash,
+                  grant.record.canReviewAccess, grant.record.id == approval.integrationID,
+                  grant.record.stationOrigin == approval.stationOrigin else { throw AccountLoginError.changed }
+            let review = try RemoteServiceReview(approval: approval)
+            let marks = !grant.record.serviceOperations.isSuperset(of: review.operations)
+            try review.check(record: grant.record, hosts: review.hosts, sessions: review.sessions, projects: review.projects,
+                now: Date(timeIntervalSince1970: Double(now.wallMs) / 1000), markTasks: marks)
+            _ = try approval.checkedAction(log: log, managerID: manager, now: now)
+            return approval.bodyJSON
         case .project(let change):
             guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
                   signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else { throw RemoteRecoveryError.requiresReview }
@@ -174,8 +187,27 @@ enum RemotePhoneMemberDecision: Equatable {
 }
 
 // Create and restrict sign the same wire action. Keep the reviewed intent alongside the original bytes.
-private struct RemoteSignedProjectDecision: Codable {
-    let kind: RemoteMessagingProjectChange.Kind
+struct RemotePhoneIntegrationGrant: Codable, Equatable {
+    let approval: RemoteServiceApproval
+    let record: PortalIntegrationRecord
+
+    @MainActor
+    func finish(_ latest: PortalIntegrationRecord, in log: MembershipLog, now: Date,
+        acknowledge: () async throws -> Void) async throws {
+        try PortalIntegrationHTTP.checkCommitted(approval, in: log, now: now)
+        guard latest.id == approval.integrationID, latest.role == "owner", latest.stationOrigin == approval.stationOrigin,
+              latest.stationRemoved != true, latest.pendingHostRevocation != true else { throw AccountLoginError.changed }
+        if latest == record && latest.canReviewAccess { try await acknowledge() }
+        else {
+            guard ["provisioning", "waiting_for_host", "ready"].contains(latest.state),
+                  latest.r9Svc == approval.fingerprint else { throw AccountLoginError.changed }
+        }
+    }
+}
+
+private struct RemoteSignedDecision: Codable {
+    var kind: RemoteMessagingProjectChange.Kind?
+    var service: RemotePhoneIntegrationGrant?
     let entry: String
 }
 
@@ -184,8 +216,8 @@ private struct RemoteSignedMemberDecision {
     let decision: RemotePhoneMemberDecision
 
     init(_ data: Data, in log: MembershipLog, managerID: String) throws {
-        let project = data.starts(with: Data("bplist00".utf8)) ? try PropertyListDecoder().decode(RemoteSignedProjectDecision.self, from: data) : nil
-        guard let entry = project?.entry ?? String(data: data, encoding: .utf8) else { throw RemoteRecoveryError.invalidCheckpoint }
+        let details = data.starts(with: Data("bplist00".utf8)) ? try PropertyListDecoder().decode(RemoteSignedDecision.self, from: data) : nil
+        guard let entry = details?.entry ?? String(data: data, encoding: .utf8) else { throw RemoteRecoveryError.invalidCheckpoint }
         let info = try signedObjectInfo(json: entry)
         let body = try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any]
         guard let hash = info.entryHash, let body, let sequence = body["seq"] as? UInt64,
@@ -193,7 +225,13 @@ private struct RemoteSignedMemberDecision {
               log.genesisHash() == body["genesis_hash"] as? String, log.accountId() == body["account_id"] as? String,
               body["signer"] as? String == managerID, let previous = body["prev_hash"] as? String, RemoteRecoveryKit.validHash(previous) else { throw RemoteRecoveryError.invalidCheckpoint }
         request = AppendRequest(entryJson: entry, entryHash: hash, expected: LogHead(seq: sequence - 1, hash: previous))
-        decision = try RemotePhoneMemberDecision(fields: body, projectKind: project?.kind)
+        if let grant = details?.service {
+            guard details?.kind == nil, grant.approval.bodyJSON == info.bodyJcs, grant.approval.genesisHash == log.genesisHash(),
+                  grant.record.id == grant.approval.integrationID else { throw RemoteRecoveryError.invalidCheckpoint }
+            decision = .service(grant)
+        } else {
+            decision = try RemotePhoneMemberDecision(fields: body, projectKind: details?.kind)
+        }
     }
 }
 
@@ -209,7 +247,33 @@ struct RemotePhoneDecisionPublisher {
     let now: () -> HostClock
     let read: () throws -> Data?
     let write: (Data) throws -> Void
+    let readServiceReceipt: () throws -> Data?
+    let writeServiceReceipt: (Data) throws -> Void
     let archiveSupersededHostEntry: (Data) throws -> Void
+
+    // Keep the Portal receipt after the append slot becomes available to other manager actions.
+    func pendingService(in log: MembershipLog) throws -> RemotePhoneIntegrationGrant? {
+        if let data = try read(), !data.isEmpty {
+            let signed = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+            if case .service(let grant) = signed.decision {
+                if signed.request.expected == log.head() { return grant }
+                _ = try reconcile(signed.request, decision: signed.decision, in: log)
+            }
+        }
+        guard let data = try readServiceReceipt(), !data.isEmpty else { return nil }
+        let grant = try PropertyListDecoder().decode(RemotePhoneIntegrationGrant.self, from: data)
+        guard log.genesisHash() == grant.approval.genesisHash, log.frozen() == nil,
+              try log.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == grant.approval.bodyJSON })
+        else { throw RemoteRecoveryError.requiresReview }
+        return grant
+    }
+
+    func finishReceipt(_ grant: RemotePhoneIntegrationGrant) throws {
+        guard let data = try readServiceReceipt(),
+              try PropertyListDecoder().decode(RemotePhoneIntegrationGrant.self, from: data) == grant
+        else { throw RemoteRecoveryError.requiresReview }
+        try writeServiceReceipt(Data())
+    }
 
     func pendingProject(in log: MembershipLog) throws -> (change: RemoteMessagingProjectChange, head: String)? {
         guard let data = try read(), !data.isEmpty else { return nil }
@@ -236,9 +300,16 @@ struct RemotePhoneDecisionPublisher {
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
+        validatePolicy: () async throws -> Void = {},
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
+        if case .service(let grant) = decision {
+            if let pending = try pendingService(in: log) {
+                guard pending == grant else { throw RemotePhoneDecisionError.previousDecisionPending }
+                if try readServiceReceipt()?.isEmpty == false { return }
+            }
+        }
         var request: AppendRequest?
         if let data = try read(), !data.isEmpty {
             let saved = try RemoteSignedMemberDecision(data, in: log, managerID: deviceID)
@@ -268,11 +339,14 @@ struct RemotePhoneDecisionPublisher {
                 try before?.check(request, log)
             } else { before = nil }
             try check()
+            try await validatePolicy()
             guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
             let confirmed = now()
             log = try await verified()
             let authorize = try await before?.refresh(log)
-            if authorize != nil { log = try await verified() }
+            try await validatePolicy()
+            if case .service = decision { log = try await verified() }
+            else if authorize != nil { log = try await verified() }
             try check()
             let publisher = EntryPublisher()
             try publisher.prepare(log: log, bodyJson: body)
@@ -280,9 +354,13 @@ struct RemotePhoneDecisionPublisher {
                 log: log, expected: body, authorize: authorize, check: check)
             append = try publisher.sign(provider: signer, keyId: deviceID, cosignKit: nil)
             if case .project(let change) = decision {
-                try write(PropertyListEncoder().encode(RemoteSignedProjectDecision(kind: change.kind, entry: append.entryJson)))
+                try write(PropertyListEncoder().encode(RemoteSignedDecision(kind: change.kind, entry: append.entryJson)))
+            } else if case .service(let grant) = decision {
+                try write(PropertyListEncoder().encode(RemoteSignedDecision(service: grant, entry: append.entryJson)))
             } else { try write(Data(append.entryJson.utf8)) }
         }
+        try check()
+        try await validatePolicy()
         try check()
         _ = try await appendEntry(log.genesisHash(), append)
         log = try await verified()
@@ -292,6 +370,13 @@ struct RemotePhoneDecisionPublisher {
 
     private func reconcile(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog) throws -> Bool {
         let committed = try Self.contains(request, in: log)
+        if committed, case .service(let grant) = decision {
+            let data = try PropertyListEncoder().encode(grant)
+            if let existing = try readServiceReceipt(), !existing.isEmpty {
+                guard try PropertyListDecoder().decode(RemotePhoneIntegrationGrant.self, from: existing) == grant
+                else { throw RemotePhoneDecisionError.previousDecisionPending }
+            } else { try writeServiceReceipt(data) }
+        }
         var satisfied = committed
         if !committed, case .project = decision {
             try archiveSupersededHostEntry(Data(request.entryJson.utf8))

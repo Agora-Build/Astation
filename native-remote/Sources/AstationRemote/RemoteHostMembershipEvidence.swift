@@ -9,14 +9,18 @@ public struct RemoteHostMembershipEvidence {
     public let check: Check
     public let refresh: (MembershipLog) async throws -> Check
 
-    public static func collect(request: SignRequest, manager: String, log: MembershipLog,
+    public static func collect(request: SignRequest, manager: String, log: MembershipLog, enrollment: RemoteServiceApproval? = nil,
         current: @escaping () -> Bool, hosts: @escaping ListCheck,
         members: @escaping (MembershipLog) async throws -> ListCheck,
         stations: @escaping (MembershipLog) async throws -> ListCheck,
         services: @escaping (MembershipLog, () throws -> Void) async throws ->
             (custody: [String: Set<String>], evidence: [RemoteManagedServiceVerifierEvidence])) async throws -> Self {
         let head = log.head(), account = log.accountId(), genesis = log.genesisHash()
-        guard let body = request.bodyJson, [.hostEncKey, .project, .hostSender].contains(request.purpose),
+        let enrollmentID = enrollment.map { "svc-" + $0.integrationID }
+        let supported = enrollment.map { $0.previousExpiry == nil && $0.sdkPublicKeyJSON == nil &&
+            $0.genesisHash == genesis && $0.bodyJSON == request.bodyJson && request.purpose == .enroll } ??
+            [.hostEncKey, .project, .hostSender].contains(request.purpose)
+        guard let body = request.bodyJson, supported,
               request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: manager)),
               let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
               fields["account_id"] as? String == account, fields["genesis_hash"] as? String == genesis,
@@ -50,6 +54,10 @@ public struct RemoteHostMembershipEvidence {
                 try hosts(latest)
                 try stationCheck(latest)
             }
+            if let enrollment, let enrollmentID {
+                guard result.custody[enrollment.stationOrigin]?.contains(enrollmentID) == true, !result.evidence.isEmpty
+                else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+            }
             guard reviewedCustody == nil || reviewedCustody == result.custody else { throw RemoteVerifierGateError.staleConnection }
             reviewedCustody = result.custody
             // Refreshing custody may shorten a lease. The first observation still bounds this review.
@@ -61,7 +69,11 @@ public struct RemoteHostMembershipEvidence {
                 try hosts(verified)
                 try processCheck(verified)
                 try stationCheck(verified)
-                for source in servicesToCheck { try source.requireEnrollment(log: verified) }
+                for source in servicesToCheck {
+                    if let enrollment, let enrollmentID {
+                        try source.requireProspective(exact, service: enrollmentID, origin: enrollment.stationOrigin, log: verified)
+                    } else { try source.requireEnrollment(log: verified) }
+                }
             }
             try check(request, latest)
             return check

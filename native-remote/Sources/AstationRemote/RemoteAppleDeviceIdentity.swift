@@ -357,6 +357,7 @@ public final class RemoteAppleDeviceIdentity {
         return signature
     }
 
+    @MainActor
     func signMemberDecision(_ decision: RemotePhoneMemberDecision, signedAt: UInt64, confirmed: HostClock,
         now: () -> HostClock, log: MembershipLog, expected: String,
         authorize: RemoteHostMembershipEvidence.Check?, check: () throws -> Void) throws -> AppKeyProvider {
