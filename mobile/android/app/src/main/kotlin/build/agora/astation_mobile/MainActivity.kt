@@ -488,7 +488,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else "Reconnect to this host to check the saved launch.", null)
                 }
             }
-            "sendPrompt", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
+            "sendPrompt", "interruptTurn", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
@@ -497,6 +497,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val expected = call.argument<Any>("expectedController")
                         require(expected == null || expected is Map<*, *>)
                         workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
+                    } else if (call.method == "interruptTurn") {
+                        workspace.interrupt(target, requireNotNull(call.argument<String>("review")))
                     } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
                     } else {

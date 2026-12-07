@@ -655,6 +655,20 @@ class WorkspaceController extends ChangeNotifier {
     return result;
   }
 
+  Future<CommandResult?> interruptTurn(
+    AgentTarget target,
+    String review,
+  ) async {
+    if (selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.interruptReview != review) {
+      return null;
+    }
+    return _result(
+      () => gateway.interruptTurn(snapshot!.context, target, review),
+    );
+  }
+
   Future<CommandResult?> answer(
     ApprovalRequest request,
     String decision, {

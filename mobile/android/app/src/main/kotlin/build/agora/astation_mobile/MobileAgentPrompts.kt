@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ApprovalChoice
+import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.WelcomeInfo
 
 /** Durable prompt identity and per-attachment request correlation. All operations run on the UI thread. */
@@ -21,6 +22,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
     private var selection: Target? = null
     private var view = 0L
     private var lease: Lease? = null
+    private var lastInterrupt: Pair<String, String>? = null
     private var observedEpoch = -1L
     private var revokedEpoch = -1L
     private val calls = linkedMapOf<String, Call>()
@@ -104,12 +106,41 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                 .put("controller_session", item.controller).put("lease_epoch", item.epoch))
             item.copy(status = "pending", detail = null, controller = null, epoch = null)
         }
+        return submitRecorded(target, record, body, held?.epoch)
+    }
+
+    fun interruptReview(row: SessionInfo): String? {
+        val held = lease ?: return null
+        if (closed || !active() || "control" !in host.permissions || now() >= held.expires ||
+            selection != Target(row.sessionId, row.processGen) || "chat-v1" !in row.capabilities ||
+            row.state != "running" || row.activity !in setOf("working", "waiting")) return null
+        val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
+        return "${host.attachmentGen}/${held.epoch}/${row.activity}/$since"
+    }
+
+    suspend fun interrupt(row: SessionInfo, review: String): Map<String, Any?> {
+        require(interruptReview(row) == review)
+        val target = Target(row.sessionId, row.processGen)
+        val previous = lastInterrupt?.takeIf { it.first == review }?.let { journal[it.second] }
+        if (previous != null && previous.session == target.session && previous.process == target.process) {
+            return lookup(target.session, target.process, previous.id)
+        }
+        check(calls.size < 64)
+        val epoch = requireNotNull(lease).epoch
+        val payload = JSONObject()
+        val body = JSONObject().put("binding", binding(target, epoch)).put("kind", "interrupt").put("payload", payload)
+        val record = journal.newRecord(target.session, target.process, MobilePromptJournal.digest(payload)).copy(kind = "interrupt")
+        lastInterrupt = review to record.id
+        return submitRecorded(target, record, body, epoch)
+    }
+
+    private suspend fun submitRecorded(target: Target, record: MobilePromptJournal.Record, body: JSONObject, epoch: Long?): Map<String, Any?> {
         try { journal.save(record) }
         catch (failure: Exception) { disconnect(); closeTransport(); throw failure }
         changed()
         body.put("request_id", record.id)
         // Once persisted the outcome can be recovered on any new attachment without repeating the input.
-        try { transmit("submit", target, body, listOf(record.id), held?.epoch) }
+        try { transmit("submit", target, body, listOf(record.id), epoch) }
         catch (failure: Exception) { return record.result() }
         return firstAnswer(record.id)
     }
@@ -153,7 +184,8 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return firstAnswer(id)
     }
 
-    fun recent(session: String, process: String) = journal.forTarget(session, process).takeLast(16).asReversed().map { it.result() }
+    fun recent(session: String, process: String) = journal.forTarget(session, process).takeLast(16).asReversed()
+        .map { it.result() + ("kind" to it.kind) }
 
     private fun query(t: Target, ids: List<String>) {
         if (closed || calls.size >= 64) return

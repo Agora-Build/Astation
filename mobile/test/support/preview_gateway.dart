@@ -569,6 +569,19 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
+  Future<CommandResult> interruptTurn(
+    String context,
+    AgentTarget target,
+    String review,
+  ) async {
+    commandCount++;
+    return CommandResult(
+      requestId: 'preview-interrupt-$commandCount',
+      status: 'completed',
+    );
+  }
+
+  @override
   Future<CommandResult> answerApproval(
     String context,
     ApprovalRequest request,

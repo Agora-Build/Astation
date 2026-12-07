@@ -291,6 +291,11 @@ abstract class AstationGateway {
     String text, {
     ControllerReference? takeover,
   });
+  Future<CommandResult> interruptTurn(
+    String context,
+    AgentTarget target,
+    String review,
+  );
   Future<CommandResult> answerApproval(
     String context,
     ApprovalRequest request,
@@ -903,6 +908,15 @@ class NativeGateway implements AstationGateway {
     ..._target(context, target),
     'text': text,
     if (takeover != null) 'expectedController': takeover.toJson(),
+  });
+  @override
+  Future<CommandResult> interruptTurn(
+    String context,
+    AgentTarget target,
+    String review,
+  ) => _command('interruptTurn', {
+    ..._target(context, target),
+    'review': review,
   });
   @override
   Future<CommandResult> answerApproval(

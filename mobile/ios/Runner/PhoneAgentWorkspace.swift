@@ -60,6 +60,7 @@ final class PhoneAgentWorkspace {
   private(set) var notice: String? = "Connecting to host..."
   private var closed = false
   private var sessionClient: AtemSessionClient?
+  private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
@@ -497,6 +498,26 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(requestID)
   }
 
+  private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
+    guard online, selected == target, let row = client.registry[target.session_id], row.capabilities.contains("chat-v1"),
+          ["working", "waiting"].contains(row.activity), let binding = client.binding(for: target, mutation: true),
+          let epoch = binding.lease_epoch else { return nil }
+    return "\(binding.attachment_gen)/\(epoch)/\(row.activity)/\(row.activity_since)"
+  }
+
+  func interrupt(_ input: [String: Any], review: String) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, interruptReview(target, client: client) == review,
+          matches(try membership()) else { throw RemoteChannelError.staleLink }
+    if let previous = lastInterrupt, previous.target == target, previous.review == review {
+      return try await lookup(input, requestID: previous.request)
+    }
+    guard let id = client.submit(target, kind: "interrupt") else { throw RemoteChannelError.notReady }
+    lastInterrupt = (target, review, id)
+    changed()
+    return await firstAnswer(id)
+  }
+
   func lookup(_ input: [String: Any], requestID: String) async throws -> [String: Any] {
     let target = try checkedTarget(input)
     guard AtemSessionWire.uuid(requestID), let item = record(requestID), item.target == target else {
@@ -619,7 +640,10 @@ final class PhoneAgentWorkspace {
       "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !snapshot.closed
         && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
         && reply?.pending != true && !messages.isEmpty]
-    result["requests"] = client.activityRequests(selected).prefix(16).map { self.result($0.requestId) }
+    result["interruptReview"] = interruptReview(selected, client: client)
+    result["requests"] = client.activityRequests(selected).prefix(16).map { item in
+      self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }
+    }
     if snapshot.error != nil || reply?.error != nil { result["notice"] = "Could not load chat history. Reopen the chat to retry." }
     return [result]
   }

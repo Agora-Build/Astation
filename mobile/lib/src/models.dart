@@ -361,10 +361,11 @@ class ChatMessage {
 
 @immutable
 class ChatRequestStatus {
-  const ChatRequestStatus(this.id, this.status, this.detail);
+  const ChatRequestStatus(this.id, this.status, this.detail, {this.kind});
   final String id;
   final String status;
   final String? detail;
+  final String? kind;
 
   String get label => switch (status) {
     'pending' => 'Waiting for receipt',
@@ -382,6 +383,7 @@ class ChatRequestStatus {
         _string(json, 'requestId'),
         _string(json, 'status'),
         json['detail'] as String?,
+        kind: json['kind'] as String?,
       );
 }
 
@@ -393,6 +395,7 @@ class Conversation {
     this.requests = const [],
     this.loading = false,
     this.canLoadEarlier = false,
+    this.interruptReview,
     this.notice,
   });
   final AgentTarget target;
@@ -400,6 +403,7 @@ class Conversation {
   final List<ChatRequestStatus> requests;
   final bool loading;
   final bool canLoadEarlier;
+  final String? interruptReview;
   final String? notice;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
@@ -411,6 +415,7 @@ class Conversation {
     ),
     loading: _bool(json, 'loading'),
     canLoadEarlier: _bool(json, 'canLoadEarlier'),
+    interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
   );
 }

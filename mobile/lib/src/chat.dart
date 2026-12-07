@@ -256,6 +256,18 @@ class _ConversationPaneState extends State<ConversationPane> {
                       Row(
                         children: [
                           Expanded(child: AgentStatus(agent: agent)),
+                          if (conversation?.interruptReview case final review?)
+                            IconButton(
+                              tooltip: 'Interrupt response',
+                              icon: const Icon(Icons.stop_circle_outlined),
+                              onPressed: controller.canOperate(agent.target)
+                                  ? () => _interrupt(
+                                      controller,
+                                      agent.target,
+                                      review,
+                                    )
+                                  : null,
+                            ),
                           FilledButton.icon(
                             key: const ValueKey('send-message'),
                             onPressed: controller.canOperate(agent.target)
@@ -281,6 +293,25 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _interrupt(
+    WorkspaceController controller,
+    AgentTarget target,
+    String review,
+  ) async {
+    final result = await controller.interruptTurn(target, review);
+    if (!mounted || result == null || controller.selected != target) return;
+    final status = ChatRequestStatus(
+      result.requestId,
+      result.status,
+      result.detail,
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(['Interrupt', status.label, ?result.detail].join(' · ')),
       ),
     );
   }
@@ -925,7 +956,11 @@ Future<void> _activity(
                   for (final item in conversation!.requests)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(item.label),
+                      title: Text(
+                        item.kind == 'interrupt'
+                            ? 'Interrupt · ${item.label}'
+                            : item.label,
+                      ),
                       subtitle: Text(
                         item.id,
                         style: const TextStyle(

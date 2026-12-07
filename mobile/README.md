@@ -196,6 +196,10 @@ The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
 status** to see recent receipts from this phone.
 
+When an agent is working or waiting and this phone holds control, tap
+**Interrupt response** beside **Send**. The chat stays open. Activity shows
+the host's receipt, including whether it observed the interruption.
+
 With a host connected, open **Chats → Needs your approval → Review request**.
 Choose **Allow once**, **Deny**, or an exact **Always allow** rule offered by the
 agent. Open the agent's details to revoke a session rule. Decisions require
