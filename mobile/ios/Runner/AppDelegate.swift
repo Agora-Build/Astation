@@ -286,7 +286,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     case "enrollDevice": presentEnrollment(reply, destination: .setup)
     case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
-    case "reviewStationOwnership":
+    case "reviewStationOwnership", "stationOwnership", "changeStationOwnership":
       guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
             let epoch = args["context"] as? String, epoch == contextID, enrollment == nil,
             UIApplication.shared.applicationState == .active else {
@@ -299,9 +299,26 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             && self.homeGeneration == generation && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
             && UIApplication.shared.applicationState != .background
         }
-        return try await login.reviewStationOwnership(owner: owner, current: current) { message in
-          await self.confirmManagerAction(message, current: current)
+        if call.method == "reviewStationOwnership" {
+          return try await login.reviewStationOwnership(owner: owner, current: current) { message in
+            await self.confirmManagerAction(message, current: current)
+          }
         }
+        guard self.enrollmentAvailable, current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let result: RemotePhoneOwnershipView
+        if call.method == "stationOwnership" {
+          guard let view = try await device.stationOwnership(current: current) else { return nil }
+          result = view
+        } else {
+          guard let action = args["action"] as? String, let revision = args["revision"] as? String else { throw AccountLoginError.invalidResponse }
+          result = try await login.changeStationOwnership(on: device, owner: owner, action: action, revision: revision,
+            reference: args["reference"] as? String, current: current) { message in
+              await self.confirmManagerAction(message, current: current)
+            }
+        }
+        return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
+                "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
       }
     case "decideRecovery":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,

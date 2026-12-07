@@ -322,6 +322,18 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
+    func signStationBinding(_ approval: RemoteStationBindingApproval.ApprovedKeyRequest,
+        expectedKey: PublicKeyData) throws -> Data {
+        let request = try approval.consume()
+        try checkStorage()
+        guard expectedKey == publicIdentity.authKey, request.keyId == publicIdentity.deviceID,
+              request.purpose == .stationBinding, request.freshConfirmation, request.label == "atem-station-binding-v1"
+        else { throw RemoteDeviceIdentityError.invalidIdentity }
+        let signature = try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+        try checkStorage()
+        return signature
+    }
+
     func signRecoveryDecision(_ review: RemotePhoneRecoveryRequest, allow: Bool, signedAt: UInt64,
         log: MembershipLog, expected: String) throws -> AppKeyProvider {
         try checkStorage()

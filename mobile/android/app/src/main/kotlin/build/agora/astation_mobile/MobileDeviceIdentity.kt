@@ -32,6 +32,7 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 import org.json.JSONArray
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.StationBindingRequest
 import uniffi.atem_client_ffi.AppKeyProvider
 import uniffi.atem_client_ffi.ProviderException
 import uniffi.atem_client_ffi.PublicKeyData
@@ -219,6 +220,20 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun sign(input: ByteArray): ByteArray {
         return MobileP256Signature.fromDER(signDER(input))
+    }
+
+    @Synchronized
+    fun signStationBinding(operation: StationBindingRequest, log: MembershipLog): String {
+        checkStorage()
+        val manager = requireNotNull(log.member(deviceId))
+        val request = operation.signRequest()
+        require(log.frozen() == null && manager.kind == "native" && manager.status == MemberStatusKind.ACTIVE &&
+            "manage" in manager.roles && manager.authKey.alg == KeyAlg.P256 && manager.authKey.raw.contentEquals(authPublic) &&
+            manager.encKey?.raw?.contentEquals(encryptionPublic) == true && request.keyId == deviceId &&
+            request.freshConfirmation && request.purpose == SigningPurpose.STATION_BINDING && request.label == "atem-station-binding-v1")
+        val signature = sign(request.input)
+        checkStorage()
+        return operation.finish(signature)
     }
 
     @Synchronized

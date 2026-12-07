@@ -137,6 +137,14 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         return session
     }
 
+    public func changeStationOwnership(on enrollment: RemotePhoneEnrollment, owner: String, action: String,
+        revision: String, reference: String?, current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
+        let epoch = generation
+        let session = try await stationSession(owner: owner, epoch: epoch)
+        return try await enrollment.changeStationOwnership(action: action, revision: revision, reference: reference,
+            session: session, current: { self.generation == epoch && self.subject == owner && current() }, confirm: confirm)
+    }
+
     public func reviewStationOwnership(owner: String, current: () -> Bool, confirm: (String) async -> Bool) async throws -> String {
         let epoch = generation
         let session = try await stationSession(owner: owner, epoch: epoch)

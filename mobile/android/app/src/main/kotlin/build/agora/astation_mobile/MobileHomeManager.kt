@@ -13,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.BindingAction
 import uniffi.atem_client_ffi.EntryPublisher
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
@@ -180,6 +181,64 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         Directory(hosts.associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }, log.head().hash,
             matches, hosts.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet(),
             policy?.mode?.takeIf { policy.signed != null }, MobileRecoveryRequest.pending(log, now()))
+    }
+
+    private fun ownership(state: JSONObject, log: MembershipLog) = MobileOwnershipView(state, log, station, owner, identity.deviceId)
+
+    suspend fun stationOwnership(current: () -> Boolean) = withList(current) { state, log -> ownership(state, log).presentation() }
+
+    suspend fun changeStationOwnership(action: String, revision: String, reference: String?, current: () -> Boolean,
+        confirm: suspend (String) -> Boolean): Map<String, Any?> {
+        val client = auth.stationOwnership(owner, current)
+        val (before, snapshot) = withList(current) { state, log -> ownership(state, log) to log.snapshot() }
+        val proof = snapshot.use { log ->
+            require(before.revision == revision)
+            val pending = before.proof
+            if (pending != null) {
+                require(action == "retry" && reference == null)
+                pending
+            } else {
+                val previous = before.previous(reference)
+                val operation = BindingAction.valueOf(action.uppercase())
+                val wire = client.challenge(operation, previous, log, identity.deviceId)
+                val question = when (operation) {
+                    BindingAction.BIND -> "Bind ${before.account} to $owner?"
+                    BindingAction.UNBIND -> "Unbind ${before.account} from $owner?"
+                    BindingAction.TRANSFER -> "Transfer ${before.account} from ${previous?.owner} to $owner?"
+                }
+                val consequence = "This decides which account controls whether $station serves these hosts."
+                val roomConsent = if (previous == null)
+                    " Rooms owned by other Agora.Build accounts move only with their owners' consent." else ""
+                if (!confirm("$question $consequence$roomConsent")) {
+                    throw MobileDeviceIdentityFailure("confirmation_required")
+                }
+                withList(current) { state, latest ->
+                    require(ownership(state, latest).revision == revision)
+                    client.signConfirmed(wire, latest, identity).also {
+                        identity.homeCheckpoint(station, state.put("binding_proof", it))
+                    }
+                }
+            }
+        }
+        val receipt = try { client.submit(proof, before, before.proof != null) }
+        catch (failure: MobileLoginFailure) {
+            if (failure.code == "ownership_expired_without_commit") {
+                withList(current) { state, _ ->
+                    require(state.getString("binding_proof") == proof)
+                    state.remove("binding_proof")
+                    identity.homeCheckpoint(station, state)
+                }
+            }
+            throw failure
+        }
+        return withList(current) { state, log ->
+            require(state.getString("binding_proof") == proof)
+            if (receipt != null) {
+                state.remove("binding_proof")
+                identity.homeCheckpoint(station, state.put("binding_receipt", receipt.json))
+            }
+            ownership(state, log).presentation()
+        }
     }
 
     suspend fun decideRecovery(review: MobileRecoveryRequest, allow: Boolean, current: () -> Boolean,

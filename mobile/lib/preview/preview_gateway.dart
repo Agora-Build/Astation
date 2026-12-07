@@ -244,6 +244,22 @@ class PreviewGateway implements AstationGateway {
   Future<String> reviewStationOwnership(String context, String account) async =>
       'none';
   @override
+  Future<StationOwnership?> stationOwnership(
+    String context,
+    String account,
+  ) async => null;
+  @override
+  Future<StationOwnership> changeStationOwnership(
+    String context,
+    String account,
+    StationOwnershipAction action,
+    String revision,
+    String? reference,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open Station Settings on an enrolled manager.',
+  );
+  @override
   Future<void> setForeground(bool value) async {
     foreground = value;
   }

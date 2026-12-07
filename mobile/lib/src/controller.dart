@@ -240,6 +240,43 @@ class WorkspaceController extends ChangeNotifier {
     return isCurrent() ? outcome ?? error : null;
   }
 
+  Future<StationOwnership?> stationOwnership(
+    WorkspaceSnapshot reviewed, {
+    StationOwnership? change,
+    StationOwnershipReceipt? reference,
+  }) async {
+    final owner = reviewed.account?.id;
+    bool current() =>
+        !_disposed &&
+        snapshot?.context == reviewed.context &&
+        snapshot?.account?.id == owner &&
+        snapshot?.enrolled == true &&
+        snapshot?.enrollmentAvailable == true;
+    if (owner == null || !current() || !foreground || busy) return null;
+    StationOwnership? result;
+    await _perform(() async {
+      if (change == null) {
+        result = await gateway.stationOwnership(reviewed.context, owner);
+      } else {
+        if (reference != null &&
+            (change.pending || !reference.matches(change))) {
+          throw const GatewayFailure(
+            'invalid_receipt',
+            'Use a receipt for this device list.',
+          );
+        }
+        result = await gateway.changeStationOwnership(
+          reviewed.context,
+          owner,
+          change.action(owner, reference),
+          change.revision,
+          reference?.json,
+        );
+      }
+    });
+    return current() ? result : null;
+  }
+
   Future<void> decideRecovery(
     WorkspaceSnapshot reviewed,
     DeviceRecoveryRequest request,

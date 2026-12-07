@@ -18,6 +18,7 @@ import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.ResponseTypeValues
 import org.json.JSONObject
 import uniffi.atem_client_ffi.BindingAction
+import uniffi.atem_client_ffi.AuthClaims
 import uniffi.atem_client_ffi.ExpectedBinding
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.parseStationBindingChallenge
@@ -43,6 +44,9 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "station_unavailable" -> "Station could not verify this sign-in. Try again."
     "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
     "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
+    "ownership_refused" -> "Station could not match this ownership change. Check the last receipt and try again."
+    "ownership_expired_without_commit" -> "The previous approval expired before Station applied it. Review the change again."
+    "ownership_check_receipt" -> "Check the previously approved request again for its receipt."
     "unavailable" -> "The account service is unavailable. Try again."
     else -> "The account service returned an invalid sign-in."
 })
@@ -241,6 +245,24 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         catch (e: Exception) { if (epoch == generation) session = null; throw e }
     }
     suspend fun refresh() { accessToken() }
+
+    suspend fun stationOwnership(owner: String, current: () -> Boolean): MobileStationOwnership {
+        val epoch = generation
+        if (subject != owner || !current()) throw MobileLoginFailure("changed")
+        val token = accessToken()
+        val login = session ?: throw MobileLoginFailure("sign_in_required")
+        fun check() {
+            checked(epoch)
+            val seconds = System.currentTimeMillis() / 1000
+            if (!current() || subject != owner || session?.authTime != login.authTime || login.access != token ||
+                login.authTime !in 0..seconds || login.expires <= seconds) throw MobileLoginFailure("changed")
+        }
+        check()
+        return MobileStationOwnership(config.station, AuthClaims(config.issuer, owner, login.authTime.toULong()),
+            { System.currentTimeMillis().toULong() }, ::check) { path, body ->
+            http(config.station + path, token = token, jsonBody = body, method = "POST", maximumBytes = 4096)
+        }
+    }
 
     suspend fun reviewStationOwnership(owner: String, current: () -> Boolean, confirm: suspend (String) -> Boolean): String {
         val epoch = generation

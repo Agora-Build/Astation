@@ -67,6 +67,14 @@ abstract class AstationGateway {
   Future<void> refresh();
   Future<void> setForeground(bool foreground);
   Future<String> reviewStationOwnership(String context, String account);
+  Future<StationOwnership?> stationOwnership(String context, String account);
+  Future<StationOwnership> changeStationOwnership(
+    String context,
+    String account,
+    StationOwnershipAction action,
+    String revision,
+    String? reference,
+  );
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
@@ -164,6 +172,38 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'account': account,
       }))!;
+  @override
+  Future<StationOwnership?> stationOwnership(
+    String context,
+    String account,
+  ) async {
+    final reply = await _invoke<Map>('stationOwnership', {
+      'context': context,
+      'account': account,
+    });
+    return reply == null
+        ? null
+        : StationOwnership.fromJson(Map<String, Object?>.from(reply));
+  }
+
+  @override
+  Future<StationOwnership> changeStationOwnership(
+    String context,
+    String account,
+    StationOwnershipAction action,
+    String revision,
+    String? reference,
+  ) async {
+    final reply = await _invoke<Map>('changeStationOwnership', {
+      'context': context,
+      'account': account,
+      'action': action.name,
+      'revision': revision,
+      'reference': ?reference,
+    });
+    return StationOwnership.fromJson(Map<String, Object?>.from(reply!));
+  }
+
   @override
   Future<void> setForeground(bool foreground) =>
       _invoke<void>('setForeground', {'foreground': foreground});

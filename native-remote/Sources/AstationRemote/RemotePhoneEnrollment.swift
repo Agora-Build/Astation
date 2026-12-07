@@ -421,6 +421,38 @@ public final class RemotePhoneEnrollment {
         return try Self.hosts(in: log)
     }
 
+    private func binding(log: MembershipLog) throws -> RemotePhoneStationOwnership {
+        let fields = [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID]
+        let store = try RemoteRecoveryStore(accountID: hashFields(fields: fields.map { Data($0.utf8) }), operation: "phone-station-binding")
+        return try RemotePhoneStationOwnership(origin: station, identity: identity, client: RemoteStationBindingApproval(origin: station),
+            read: store.read, write: store.write, now: now)
+    }
+
+    public func stationOwnership(current: () -> Bool) async throws -> RemotePhoneOwnershipView? {
+        let log = try await currentMembership(current: current)
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        return try binding(log: log).status(log: log, subject: owner)
+    }
+
+    func changeStationOwnership(action: String, revision: String, reference: String?, session: AccountLoginSession,
+        current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let pinned = try localMembership()
+        try requireHomeManager(in: pinned)
+        guard session.subject == owner, session.configuration.issuer == issuer, session.configuration.resource == station
+        else { throw AccountLoginError.changed }
+        func verified() async throws -> MembershipLog {
+            let log = try await refreshMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), log.genesisHash() == pinned.genesisHash() else { throw AccountLoginError.changed }
+            return log
+        }
+        return try await binding(log: pinned).change(action: action, revision: revision, reference: reference, session: session,
+            verified: verified, current: current, confirm: confirm)
+    }
+
     public func recoveryRequests() throws -> [RemotePhoneRecoveryRequest] {
         let log = try localMembership()
         guard (try? requireHomeManager(in: log)) != nil else { return [] }

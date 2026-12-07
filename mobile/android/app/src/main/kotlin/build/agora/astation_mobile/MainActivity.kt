@@ -282,7 +282,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "decideRecovery" -> decideRecovery(call, result)
-            "reviewStationOwnership" -> reviewStationOwnership(call, result)
+            "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "connectHost" -> connectAgents(call, result)
             "sendPrompt", "lookupReceipt" -> accountScope.launch {
                 val workspace = agentWorkspace
@@ -440,13 +440,32 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             (foreground || credential != null) && !isDestroyed && !isFinishing
         managerJob = accountScope.launch {
             try {
-                val outcome = active.reviewStationOwnership(owner, ::current) { message ->
+                val confirm: suspend (String) -> Boolean = { message ->
                     current() && foreground && confirmOwner("Review Station ownership", message)
+                }
+                val outcome: Any? = if (call.method == "reviewStationOwnership") {
+                    active.reviewStationOwnership(owner, ::current, confirm)
+                } else {
+                    require(managerSetupAvailable && managerAccess == "enrolled")
+                    directoryJob?.cancelAndJoin()
+                    identityLock.withLock {
+                        MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                            val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                            if (call.method == "stationOwnership") manager.stationOwnership(::current)
+                            else manager.changeStationOwnership(requireNotNull(call.argument("action")), requireNotNull(call.argument("revision")),
+                                call.argument("reference"), ::current, confirm)
+                        }
+                    }
                 }
                 if (!current()) throw MobileLoginFailure("changed")
                 result.success(outcome)
             } catch (error: Exception) {
-                result.error("ownership_review", safeError(error), null)
+                val message = when {
+                    error is MobileLoginFailure -> error.message
+                    error is MobileDeviceIdentityFailure && error.reason == "confirmation_required" -> "Ownership change cancelled."
+                    else -> "Refresh the signed device list and check the ownership receipt before retrying."
+                }
+                result.error("ownership_review", message, null)
             } finally {
                 managerJob = null
                 refreshHosts()

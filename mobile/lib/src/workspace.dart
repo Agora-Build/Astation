@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'chat.dart';
 import 'controller.dart';
@@ -1337,6 +1338,8 @@ class _StationOwnershipReview extends StatefulWidget {
 class _StationOwnershipReviewState extends State<_StationOwnershipReview> {
   String? status;
   bool checking = false;
+  StationOwnership? ownership;
+  StationOwnershipReceipt? reference;
 
   Future<void> review() async {
     setState(() {
@@ -1353,6 +1356,79 @@ class _StationOwnershipReviewState extends State<_StationOwnershipReview> {
     });
   }
 
+  Future<void> manage({bool submit = false}) async {
+    setState(() {
+      checking = true;
+      status = null;
+    });
+    final result = await widget.controller.stationOwnership(
+      widget.reviewed,
+      change: submit ? ownership : null,
+      reference: submit ? reference : null,
+    );
+    if (!mounted) return;
+    setState(() {
+      ownership = result;
+      reference = null;
+      checking = false;
+      if (result == null) {
+        status =
+            widget.controller.error ??
+            'An enrolled manager can change Station ownership.';
+      }
+    });
+  }
+
+  Future<void> useReceipt(StationOwnership reviewed) async {
+    String input = '';
+    String? message;
+    final selected = await showDialog<StationOwnershipReceipt>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, change) => AlertDialog(
+          title: const Text('Use a manager’s receipt'),
+          content: TextField(
+            autofocus: true,
+            maxLines: 4,
+            maxLength: 4096,
+            decoration: InputDecoration(
+              labelText: 'Ownership receipt',
+              errorText: message,
+            ),
+            onChanged: (value) => input = value,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                try {
+                  final receipt = StationOwnershipReceipt(input.trim());
+                  if (!receipt.matches(reviewed)) throw const FormatException();
+                  Navigator.pop(context, receipt);
+                } on FormatException {
+                  change(
+                    () => message = 'Paste the receipt for this device list.',
+                  );
+                } on TypeError {
+                  change(
+                    () => message = 'Paste the receipt for this device list.',
+                  );
+                }
+              },
+              child: const Text('Use receipt'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && selected != null && ownership == reviewed) {
+      setState(() => reference = selected);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller,
@@ -1362,14 +1438,70 @@ class _StationOwnershipReviewState extends State<_StationOwnershipReview> {
               widget.reviewed.account?.id) {
         return const SizedBox.shrink();
       }
+      final enabled =
+          !checking && !widget.controller.busy && widget.controller.foreground;
+      final state = widget.controller.snapshot!;
+      final view = ownership;
+      final receipt = reference ?? view?.receipt;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 16),
           OutlinedButton(
-            onPressed: checking || widget.controller.busy ? null : review,
-            child: Text(checking ? 'Checking…' : 'Review ownership request'),
+            onPressed: enabled ? review : null,
+            child: const Text('Review incoming request'),
           ),
+          if (state.enrolled && state.enrollmentAvailable) ...[
+            if (view == null)
+              OutlinedButton(
+                onPressed: enabled ? () => manage() : null,
+                child: const Text('Manage ownership'),
+              )
+            else ...[
+              const SizedBox(height: 12),
+              Text(
+                view.pending
+                    ? 'A signed request is pending. If another owner’s approval is needed, they can review it in Account → Station.'
+                    : receipt == null
+                    ? 'This phone has no saved ownership receipt.'
+                    : receipt.bound
+                    ? 'Owner on receipt: ${receipt.owner} · Version ${receipt.version}'
+                    : 'Unbound on receipt · Version ${receipt.version}',
+              ),
+              const SizedBox(height: 8),
+              FilledButton(
+                onPressed: enabled ? () => manage(submit: true) : null,
+                child: Text(switch (view.action(state.account!.id, reference)) {
+                  StationOwnershipAction.bind => 'Link to my account',
+                  StationOwnershipAction.transfer => 'Transfer to my account',
+                  StationOwnershipAction.unbind => 'Unlink from my account',
+                  StationOwnershipAction.retry => 'Check previous request',
+                }),
+              ),
+              if (!view.pending)
+                TextButton(
+                  onPressed: enabled ? () => useReceipt(view) : null,
+                  child: const Text('Use a receipt from another manager'),
+                ),
+              if (view.receipt case final saved?)
+                TextButton(
+                  onPressed: enabled
+                      ? () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: saved.json),
+                          );
+                          if (mounted) {
+                            setState(
+                              () => status = 'Saved ownership receipt copied.',
+                            );
+                          }
+                        }
+                      : null,
+                  child: const Text('Copy saved receipt'),
+                ),
+            ],
+          ],
+          if (checking) const LinearProgressIndicator(),
           if (status != null) Text(status!),
         ],
       );
