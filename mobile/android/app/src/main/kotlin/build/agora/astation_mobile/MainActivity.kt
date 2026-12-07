@@ -38,6 +38,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var account: MobileAccountAuth? = null
     private var loginResult: MethodChannel.Result? = null
+    private var loginRequest: Int? = null
+    private var nextLoginRequest = 3200
     private var notice: String? = null
     private var managerJob: Job? = null
     private var managerDialog: AlertDialog? = null
@@ -188,6 +190,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun refreshHosts(refreshProfiles: Boolean = false) {
         val active = account ?: return
+        if (active.selectingAccount) return
         val owner = active.subject ?: return
         val pending = managerAccess == "pending"
         if (!foreground || (managerAccess != "enrolled" && !pending) || managerJob?.isActive == true) return
@@ -288,27 +291,43 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (account?.selectingAccount == true) {
+            if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
+            if (call.method !in listOf("readState", "signOut", "selectEnvironment")) {
+                result.error("busy", "Finish choosing an account first.", null); return
+            }
+        }
         when (call.method) {
             "readState" -> result.success(snapshot())
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
                 else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
-            "signIn" -> {
-                if (loginResult != null) { result.error("busy", "Finish the current sign-in first.", null); return }
+            "signIn", "switchAccount" -> {
+                if (loginResult != null || account?.authorizing == true) { result.error("busy", "Finish the current sign-in first.", null); return }
                 loginResult = result
                 val active = account ?: run { loginResult = null; result.error("unavailable", "Sign-in is unavailable.", null); return }
                 accountScope.launch {
                     try {
-                        val intent = active.signInIntent()
+                        if (call.method == "switchAccount") {
+                            directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
+                            retireVerifierCheck(); stationServerReview = null; processReview = null
+                        }
+                        val intent = active.signInIntent(call.method == "switchAccount")
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
-                        startActivityForResult(intent, 4381)
+                        val code = nextLoginRequest
+                        nextLoginRequest = if (code == 4379) 3200 else code + 1
+                        loginRequest = code
+                        startActivityForResult(intent, code)
                     }
                     catch (error: Exception) {
                         if (loginResult === result) {
-                            active.cancelSignIn()
                             loginResult = null
-                            result.error("account_error", safeError(error), null)
+                            loginRequest = null
+                            val failure = runCatching { active.cancelSignIn() }.exceptionOrNull() as? Exception ?: error
+                            notice = safeError(failure); publish()
+                            refreshHosts()
+                            result.error("account_error", safeError(failure), null)
                         }
                     }
                 }
@@ -1229,15 +1248,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         super.onStop()
     }
 
-    private fun accountOperation(result: MethodChannel.Result, reset: Boolean = false,
+    private fun accountOperation(result: MethodChannel.Result, reset: Boolean = false, accountSelection: Boolean = false,
                                  operation: suspend (MobileAccountAuth) -> Any?) {
         val active = account ?: run { result.error("account_error", "Sign-in is unavailable.", null); return }
+        val previous = active.subject
         accountScope.launch {
             try {
                 val value = operation(active)
-                notice = null; publish(reset); result.success(value)
+                val sameAccount = accountSelection && active.subject == previous
+                notice = null; publish(reset && !sameAccount)
+                if (sameAccount) refreshHosts()
+                result.success(value)
             } catch (error: Exception) {
-                if (account === active) { notice = safeError(error); publish() }
+                if (accountSelection && account === active && (error as? MobileLoginFailure)?.code == "cancelled") {
+                    notice = null; publish(); refreshHosts(); result.success(null); return@launch
+                }
+                if (account === active) { notice = safeError(error); publish(accountSelection && active.subject == null) }
                 result.error("account_error", safeError(error), null)
             }
         }
@@ -1256,6 +1282,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private fun cancelPendingLogin() {
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null)
         loginResult = null
+        loginRequest = null
     }
 
     @Deprecated("AppAuth callback")
@@ -1271,10 +1298,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             return
         }
-        if (requestCode != 4381) return
+        if (requestCode != loginRequest) return
         val pending = loginResult ?: return
         loginResult = null
-        accountOperation(pending, reset = true) { it.finishSignIn(if (resultCode == RESULT_OK) data else null); null }
+        loginRequest = null
+        accountOperation(pending, reset = true, accountSelection = account?.selectingAccount == true) {
+            it.finishSignIn(if (resultCode == RESULT_OK) data else null); null
+        }
     }
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { events = sink; sink.success(snapshot()) }

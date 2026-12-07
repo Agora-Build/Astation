@@ -289,7 +289,7 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<WorkspaceSnapshot> readState() async => state();
   @override
-  Future<void> signIn() async {
+  Future<void> signIn({bool chooseAccount = false}) async {
     signedIn = true;
     generation++;
     emit();

@@ -37,6 +37,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "cancelled" -> "Account sign-in was cancelled."
+    "cancelled_after_switch" -> "Your previous account was signed out. Sign in to continue."
+    "switch_unconfirmed" -> "The account switch could not be confirmed. Sign in to continue."
     "sign_in_required" -> "Sign in to Agora.Build again."
     "changed" -> "The account session changed. Try again."
     "storage" -> "Unlock this device to access your saved sign-in."
@@ -57,16 +59,35 @@ internal data class MobileOAuthConfig(val development: Boolean) {
     val clientId = "astation-android"
     val redirect = "build.agora.astation.android:/oauth/callback"
 
-    fun authorizationRequest(endpoints: AuthorizationServiceConfiguration): AuthorizationRequest =
+    fun authorizationRequest(endpoints: AuthorizationServiceConfiguration, selectAccount: Boolean = false): AuthorizationRequest =
         AuthorizationRequest.Builder(endpoints, clientId, ResponseTypeValues.CODE, Uri.parse(redirect))
             .setScope("openid profile offline_access astation.remote")
             // OIDC requires explicit consent before issuing an offline refresh token.
-            .setPrompt("consent")
+            .setPrompt(if (selectAccount) "select_account consent" else "consent")
             .setState(random()).setNonce(random()).setCodeVerifier(random())
             .setAdditionalParameters(mapOf("resource" to station)).build()
 
     private fun random(): String = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },
         Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    fun selectionCode(callback: Uri?, state: String?): String {
+        if (callback == null || state == null || callback.toString().length > 8192 ||
+            callback.toString().substringBefore('?') != redirect || callback.fragment != null ||
+            callback.getQueryParameters("state") != listOf(state) ||
+            (callback.getQueryParameters("iss").let { it.isNotEmpty() && it != listOf(issuer) }))
+            throw MobileLoginFailure("switch_unconfirmed")
+        val codes = callback.getQueryParameters("code")
+        val errors = callback.getQueryParameters("error")
+        if (errors.isEmpty()) return codes.singleOrNull()?.takeIf { it.length in 1..4096 }
+            ?: throw MobileLoginFailure("switch_unconfirmed")
+        if (errors != listOf("access_denied") || codes.isNotEmpty()) throw MobileLoginFailure("switch_unconfirmed")
+        val descriptions = callback.getQueryParameters("error_description")
+        throw MobileLoginFailure(when (descriptions) {
+            emptyList<String>(), listOf("End-User aborted interaction") -> "cancelled"
+            listOf("The account was switched, then this sign-in was cancelled.") -> "cancelled_after_switch"
+            else -> "switch_unconfirmed"
+        })
+    }
 }
 
 private data class MobileLoginSession(
@@ -125,6 +146,10 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     private var generation = UUID.randomUUID()
     private var request: AuthorizationRequest? = null
     private var preparing = false
+    var selectingAccount = false
+        private set
+    private var heldLogin: MobileLoginSession? = null
+    val authorizing get() = preparing || request != null
     private var session: MobileLoginSession? = null
     private var uncertain = false
     private var accountConfirmed = false
@@ -195,17 +220,32 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         metadata = value; metadataAt = now
         return value
     }
-    suspend fun signInIntent(): Intent {
-        if (preparing || request != null) throw MobileLoginFailure("busy")
-        generation = UUID.randomUUID()
+    suspend fun signInIntent(selectAccount: Boolean = false): Intent {
+        if (authorizing) throw MobileLoginFailure("busy")
         preparing = true
-        val epoch = generation
+        selectingAccount = selectAccount
+        var epoch = generation
         try {
+            // An in-flight rotation may already have consumed the previous refresh token.
+            rotation.withLock {
+                checked(epoch)
+                epoch = UUID.randomUUID()
+                generation = epoch
+            }
             val metadata = discovery()
             checked(epoch)
             val endpoints = AuthorizationServiceConfiguration(Uri.parse(metadata.getString("authorization_endpoint")), Uri.parse(metadata.getString("token_endpoint")))
-            val attempt = config.authorizationRequest(endpoints)
+            val attempt = config.authorizationRequest(endpoints, selectAccount)
             val intent = service.getAuthorizationRequestIntent(attempt)
+            if (selectAccount) rotation.withLock {
+                checked(epoch)
+                // Auth may revoke the old grant while the app is stopped in the browser.
+                val saved = storage.read()
+                val previous = session?.takeIf { accountConfirmed && !uncertain &&
+                    saved?.second == false && saved.first.refresh == it.refresh && saved.first.subject == it.subject }
+                storage.write(null)
+                heldLogin = previous
+            }
             request = attempt
             return intent
         } finally { if (generation == epoch) preparing = false }
@@ -213,10 +253,16 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     suspend fun finishSignIn(data: Intent?) {
         val epoch = generation
         val attempt = request ?: throw MobileLoginFailure("changed")
+        var cleanCancel = false
         try {
+            val selectedCode = if (selectingAccount) {
+                try { config.selectionCode(data?.data, attempt.state) }
+                catch (error: MobileLoginFailure) { cleanCancel = error.code == "cancelled"; throw error }
+            } else null
             val response = data?.let(AuthorizationResponse::fromIntent) ?: throw MobileLoginFailure("cancelled")
             if (response.state != attempt.state || response.request.redirectUri.toString() != config.redirect ||
-                response.request.clientId != config.clientId || response.authorizationCode.isNullOrEmpty()) throw MobileLoginFailure("invalid_response")
+                response.request.clientId != config.clientId || response.authorizationCode.isNullOrEmpty() ||
+                (selectedCode != null && response.authorizationCode != selectedCode)) throw MobileLoginFailure("invalid_response")
             val value = token(mapOf("grant_type" to "authorization_code", "code" to response.authorizationCode!!,
                 "redirect_uri" to config.redirect, "code_verifier" to (attempt.codeVerifier ?: throw MobileLoginFailure("invalid_response"))))
             val id = verified(value.getString("id_token"), id = true)
@@ -226,15 +272,44 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             checked(epoch)
             storage.write(next)
             session = next; uncertain = false; accountConfirmed = true
-        } finally { if (generation == epoch) request = null }
+        } catch (error: Exception) {
+            if (selectingAccount && generation == epoch) {
+                finishSelectionFailure(cleanCancel)
+                if (!cleanCancel && (error as? MobileLoginFailure)?.code != "cancelled_after_switch")
+                    throw MobileLoginFailure("switch_unconfirmed")
+            }
+            throw error
+        } finally { if (generation == epoch) { request = null; selectingAccount = false; heldLogin = null } }
     }
-    fun cancelSignIn() { request = null; preparing = false }
+    private fun finishSelectionFailure(restore: Boolean) {
+        val previous = heldLogin?.takeIf { restore }
+        session = null
+        accountConfirmed = false
+        if (previous != null) {
+            storage.write(previous)
+            session = previous
+            accountConfirmed = true
+            uncertain = false
+        }
+    }
+    fun cancelSignIn() {
+        try {
+            // The intent was never launched. A prepared switch can safely return its grant.
+            if (selectingAccount && request != null) finishSelectionFailure(true)
+        } finally {
+            request = null; preparing = false; selectingAccount = false; heldLogin = null
+        }
+    }
     fun signOut() {
+        selectingAccount = false; heldLogin = null
         generation = UUID.randomUUID(); request = null; preparing = false; session = null; accountConfirmed = false; uncertain = true
         storage.write(null)
         uncertain = false
     }
-    fun dispose() { generation = UUID.randomUUID(); request = null; preparing = false; session = null; accountConfirmed = false; service.dispose() }
+    fun dispose() {
+        generation = UUID.randomUUID(); request = null; preparing = false; selectingAccount = false
+        heldLogin = null; session = null; accountConfirmed = false; service.dispose()
+    }
     suspend fun restore() {
         val epoch = generation
         val record = storage.read() ?: return

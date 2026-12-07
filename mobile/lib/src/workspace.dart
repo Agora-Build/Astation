@@ -1338,9 +1338,11 @@ class AccountHome extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 21),
         ),
         const SizedBox(height: 5),
-        const Text(
-          'Signed in with Agora.Build',
-          style: TextStyle(fontSize: 12, color: AppColors.muted),
+        Text(
+          !state.preview && state.account!.id.length >= 5
+              ? 'Agora.Build account · …${state.account!.id.substring(state.account!.id.length - 5)}'
+              : 'Signed in with Agora.Build',
+          style: const TextStyle(fontSize: 12, color: AppColors.muted),
         ),
         const SectionLabel('Your account'),
         if (state.recoveryRequests.isNotEmpty)
@@ -1576,6 +1578,14 @@ class AccountHome extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 28),
+        if (state.loginAvailable && !state.preview)
+          OutlinedButton.icon(
+            onPressed: controller.busy || !controller.foreground
+                ? null
+                : () => controller.signIn(chooseAccount: true),
+            icon: const Icon(Icons.switch_account_outlined),
+            label: const Text('Switch account'),
+          ),
         OutlinedButton(
           onPressed: controller.busy
               ? null

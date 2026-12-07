@@ -5,7 +5,7 @@ import Security
 
 public enum AccountLoginError: Error, LocalizedError, Equatable {
     case configuration, unavailable, invalidResponse, rejected, cancelled, signInRequired, storage, changed, busy, freshProofUnavailable
-    case cancelledAfterSwitch, invalidTarget
+    case cancelledAfterSwitch, switchUnconfirmed, invalidTarget
     public var errorDescription: String? {
         switch self {
         case .configuration: return "Check the agora.build server URLs and client registration in Settings > General."
@@ -13,6 +13,7 @@ public enum AccountLoginError: Error, LocalizedError, Equatable {
         case .unavailable: return "The agora.build account service is unavailable. Try again later."
         case .invalidResponse, .rejected: return "The account service returned an invalid or rejected sign-in."
         case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."
+        case .switchUnconfirmed: return "The account switch could not be confirmed. Sign in to continue."
         case .cancelled: return "Account sign-in was cancelled."
         case .signInRequired: return "Sign in to Agora.Build in Settings > Account to continue."
         case .storage: return "Account credentials could not be saved securely. Sign in again after unlocking this device."
@@ -122,12 +123,26 @@ public struct AccountLoginAttempt: Sendable {
         return code
     }
 
-    public func mobileCallbackCode(url: URL, configuration: AccountOIDCConfiguration) throws -> String {
+    public func mobileCallbackCode(url: URL, configuration: AccountOIDCConfiguration, selectingAccount: Bool = false) throws -> String {
         guard let expected = configuration.mobileRedirectURI, url.absoluteString.utf8.count <= 8192,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.fragment == nil,
               let queryStart = url.absoluteString.firstIndex(of: "?"),
               String(url.absoluteString[..<queryStart]) == expected,
               let query = parts.percentEncodedQuery else { throw AccountLoginError.rejected }
+        if selectingAccount, let items = parts.queryItems {
+            let issuers = items.filter { $0.name == "iss" }
+            guard issuers.isEmpty || (issuers.count == 1 && issuers[0].value == configuration.issuer) else {
+                throw AccountLoginError.rejected
+            }
+            let errors = items.filter { $0.name == "error" }
+            guard errors.isEmpty || (errors.count == 1 && errors[0].value == "access_denied") else {
+                throw AccountLoginError.rejected
+            }
+            if !errors.isEmpty, let description = items.first(where: { $0.name == "error_description" })?.value,
+               description != "End-User aborted interaction" && description != "The account was switched, then this sign-in was cancelled." {
+                throw AccountLoginError.rejected
+            }
+        }
         return try callbackCode(method: "GET", uri: "/callback?" + query)
     }
 }
@@ -533,6 +548,16 @@ public actor AccountTokenProvider {
         return generation
     }
 
+    public func beginAccountSelection() async throws -> UUID {
+        let epoch = generation
+        while let refresh {
+            // A refresh may have already spent the credential the chooser would need to restore.
+            _ = try? await refresh.task.value
+            guard generation == epoch else { throw AccountLoginError.changed }
+        }
+        return try beginLogin()
+    }
+
     public func finishLogin(_ session: AccountLoginSession, attempt: UUID) throws {
         try saveLogin(session, station: nil, attempt: attempt)
     }
@@ -549,6 +574,21 @@ public actor AccountTokenProvider {
     }
 
     public func cancelLogin(_ attempt: UUID) { if login == attempt { login = nil } }
+
+    /// Keep the old credential only in memory while the browser may revoke its grant.
+    public func takeLoginForSelection(_ attempt: UUID) throws -> AccountSessionRecord? {
+        guard login == attempt else { throw AccountLoginError.changed }
+        guard let previous = try current() else { return nil }
+        try storage.replace(previous, with: nil)
+        return previous.refreshPending || uncertain ? nil : previous
+    }
+
+    public func cancelSelection(_ attempt: UUID, restoring previous: AccountSessionRecord) throws {
+        guard login == attempt, previous.session.configuration == configuration,
+              try storage.read() == nil else { throw AccountLoginError.changed }
+        try storage.write(previous)
+        login = nil
+    }
     public func signOut() throws {
         generation = UUID(); login = nil; refresh?.task.cancel(); refresh = nil; liveSession = nil; liveStation = nil
         do { try storage.write(nil); uncertain = false }

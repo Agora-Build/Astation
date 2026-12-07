@@ -30,6 +30,13 @@ PKCE S256, state/nonce and exact registered callbacks, serialize refresh rotatio
 persist a pending marker before consuming a refresh token, and fence late replies
 after sign-out/environment changes. Access tokens remain in native memory.
 
+To manage another account's hosts, open **Account → Switch account**. From the
+sign-in screen, tap **Use another account**. Choose the account in the browser,
+then check the last five characters of its ID on the phone's Account screen.
+Each account keeps its own device list and saved chats. Cancelling in Auth’s
+chooser before switching keeps the current account. If Auth has already signed
+out the previous account, sign in again to continue.
+
 **Dev builds** expose first-manager setup on Android and iOS. On a physical
 iPhone, build with `flutter build ios --profile`, install the provisioned
 `build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.

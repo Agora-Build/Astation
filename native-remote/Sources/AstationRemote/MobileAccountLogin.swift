@@ -31,7 +31,7 @@ private struct MobileAccountStorage: AccountSessionStorage {
             return
         }
         // Access tokens stay in memory; a durable pending marker prevents refresh reuse after a crash.
-        let saved = AccountSessionRecord(session: record.session.removingAccessToken(), refreshPending: record.refreshPending)
+        let saved = record.removingAccessToken()
         let data = try PropertyListEncoder().encode(saved)
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
@@ -52,6 +52,8 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     private var browser: ASWebAuthenticationSession?
     private var completeBrowser: ((Result<URL, Error>) -> Void)?
     private var generation = UUID()
+    private var authorizationMode: AccountAuthorizationMode?
+    public var selectingAccount: Bool { authorizationMode == .selectAccount }
     public private(set) var subject: String?
 
     public init(development: Bool) throws {
@@ -70,27 +72,57 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         let epoch = generation
         guard try await provider.current() != nil else { return }
         _ = try await provider.validToken()
+        let restored = try await provider.current()?.session.subject
         guard generation == epoch else { throw AccountLoginError.changed }
-        subject = try await provider.current()?.session.subject
+        subject = restored
     }
 
-    public func signIn() async throws {
+    public func signIn(selectAccount: Bool = false) async throws {
+        guard authorizationMode == nil else { throw AccountLoginError.busy }
+        generation = UUID()
+        authorizationMode = selectAccount ? .selectAccount : .consent
         let epoch = generation
-        let login = try await provider.beginLogin()
+        defer { if generation == epoch { authorizationMode = nil } }
+        let confirmed = subject
+        let login = selectAccount ? try await provider.beginAccountSelection() : try await provider.beginLogin()
+        var previous: AccountSessionRecord?
+        var held = false
+        var opened = false
+        var cancelledByIssuer = false
         do {
             let attempt = try AccountLoginAttempt()
             let redirect = configuration.mobileRedirectURI!
-            let url = try await client.authorizationURL(attempt: attempt, redirectURI: redirect)
+            let url = try await client.authorizationURL(attempt: attempt, redirectURI: redirect, mode: selectAccount ? .selectAccount : .consent)
             guard generation == epoch else { throw AccountLoginError.changed }
-            let callback = try await authenticate(url: url)
+            if selectAccount {
+                previous = try await provider.takeLoginForSelection(login)
+                held = true
+                guard generation == epoch else { throw AccountLoginError.changed }
+            }
+            let callback = try await authenticate(url: url) { opened = true }
             guard generation == epoch else { throw AccountLoginError.changed }
-            let code = try attempt.mobileCallbackCode(url: callback, configuration: configuration)
+            let code: String
+            do { code = try attempt.mobileCallbackCode(url: callback, configuration: configuration, selectingAccount: selectAccount) }
+            catch AccountLoginError.cancelled { cancelledByIssuer = true; throw AccountLoginError.cancelled }
             let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
             guard generation == epoch else { throw AccountLoginError.changed }
             try await provider.finishLogin(session, attempt: login)
+            guard generation == epoch else { throw AccountLoginError.changed }
             subject = session.subject
         } catch {
+            if selectAccount && held && generation == epoch {
+                subject = nil
+                if (!opened || cancelledByIssuer), let previous {
+                    do {
+                        try await provider.cancelSelection(login, restoring: previous)
+                        guard generation == epoch else { throw AccountLoginError.changed }
+                        subject = previous.session.subject == confirmed ? confirmed : nil
+                    } catch { await provider.cancelLogin(login); throw error }
+                }
+            }
             await provider.cancelLogin(login)
+            if selectAccount && opened && !cancelledByIssuer && generation == epoch,
+               error as? AccountLoginError != .cancelledAfterSwitch { throw AccountLoginError.switchUnconfirmed }
             throw error
         }
     }
@@ -98,12 +130,14 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     public func refresh() async throws {
         let epoch = generation
         _ = try await provider.validToken()
+        let refreshed = try await provider.current()?.session.subject
         guard generation == epoch else { throw AccountLoginError.changed }
-        subject = try await provider.current()?.session.subject
+        subject = refreshed
     }
 
     public func signOut() async throws {
         generation = UUID()
+        authorizationMode = nil
         subject = nil
         browser?.cancel()
         completeBrowser?(.failure(AccountLoginError.cancelled))
@@ -212,7 +246,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                 "memberChannelVerified": false]
     }
 
-    private func authenticate(url: URL) async throws -> URL {
+    private func authenticate(url: URL, onOpen: () -> Void) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             var completed = false
             let finish: (Result<URL, Error>) -> Void = { [weak self] result in
@@ -231,6 +265,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             }
             browser?.presentationContextProvider = self
             guard browser?.start() == true else { finish(.failure(AccountLoginError.unavailable)); return }
+            onOpen()
         }
     }
 

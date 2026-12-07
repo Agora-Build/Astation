@@ -171,6 +171,14 @@ class _WelcomeCopy extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (controller.snapshot?.loginAvailable == true &&
+                    controller.snapshot?.preview == false)
+                  TextButton(
+                    onPressed: controller.busy
+                        ? null
+                        : () => controller.signIn(chooseAccount: true),
+                    child: const Text('Use another account'),
+                  ),
                 const SizedBox(height: 12),
                 const SizedBox(
                   width: 340,

@@ -232,7 +232,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   @objc private func resumeHome() {
     guard homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
-          let login = accountLogin, let owner = login.subject else { return }
+          let login = accountLogin, !login.selectingAccount, let owner = login.subject else { return }
     do {
       let applicant: RemotePhoneEnrollment
       if homeOwner == owner, let homeApplicant { applicant = homeApplicant }
@@ -291,6 +291,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    if accountLogin?.selectingAccount == true {
+      if call.method == "setForeground" || call.method == "refresh" { reply(nil); return }
+      if !["readState", "signOut", "selectEnvironment"].contains(call.method) {
+        reply(FlutterError(code: "busy", message: "Finish choosing an account first.", details: nil)); return
+      }
+    }
     switch call.method {
     case "readState": reply(snapshot())
     case "refresh", "setForeground":
@@ -322,8 +328,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
-    case "signIn":
-      accountOperation(reply: reply, reset: true) { try await $0.signIn(); return nil }
+    case "signIn", "switchAccount":
+      let choosing = call.method == "switchAccount"
+      if choosing {
+        suspendHome()
+        enrollment?.accountChanged()
+        homeApplicant = nil
+        homeOwner = nil
+      }
+      accountOperation(reply: reply, reset: true, accountSelection: choosing) { login in
+        try await login.signIn(selectAccount: choosing)
+        return nil
+      }
     case "signOut":
       suspendHome()
       enrollment?.accountChanged()
@@ -943,18 +959,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @discardableResult
-  private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false,
+  private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false, accountSelection: Bool = false,
                                 operation: @escaping (MobileAccountLogin) async throws -> Any?) -> Task<Void, Never>? {
     guard let login = accountLogin else {
       reply(FlutterError(code: "account_unavailable", message: "Account sign-in is unavailable.", details: nil)); return nil
     }
     return Task {
+      let previous = login.subject
       do {
         let result = try await operation(login)
         guard accountLogin === login else { throw AccountLoginError.changed }
-        notice = nil; publish(reset: reset); reply(result)
+        notice = nil; publish(reset: reset && (!accountSelection || login.subject != previous)); reply(result)
       } catch {
-        if accountLogin === login { notice = error.localizedDescription; publish() }
+        if accountSelection, accountLogin === login, error as? AccountLoginError == .cancelled {
+          notice = nil; publish(); reply(nil); return
+        }
+        if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
         reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
       }
     }

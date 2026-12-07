@@ -179,8 +179,8 @@ class WorkspaceController extends ChangeNotifier {
     await gateway.refresh();
     _accept(await gateway.readState());
   });
-  Future<void> signIn() => _perform(() async {
-    await gateway.signIn();
+  Future<void> signIn({bool chooseAccount = false}) => _perform(() async {
+    await gateway.signIn(chooseAccount: chooseAccount);
     _accept(await gateway.readState());
   });
   Future<void> signOut() => _reset(gateway.signOut);
