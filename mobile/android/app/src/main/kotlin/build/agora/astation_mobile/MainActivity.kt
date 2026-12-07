@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.view.WindowManager
+import android.widget.EditText
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -37,10 +39,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerJob: Job? = null
     private var managerDialog: AlertDialog? = null
     private var credential: CancellableContinuation<Boolean>? = null
+    private var credentialRequest: Int? = null
+    private var nextCredentialRequest = 4382
     private var credentialApproved = false
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyList<Map<String, String>>()
+    private var hostPairingAvailable = false
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
     private var foreground = false
@@ -71,6 +76,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "access" to managerAccess,
         "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
+        "hostPairingAvailable" to hostPairingAvailable,
         "hosts" to hostDirectory, "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
         "approvals" to emptyList<Any>(), "conversations" to emptyList<Any>(), "rules" to emptyList<Any>(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
@@ -84,6 +90,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (changed) {
             directoryJob?.cancel()
             hostDirectory = emptyList()
+            hostPairingAvailable = false
         }
         if (active == null || owner == null || !managerSetupAvailable) {
             managerContext = null
@@ -113,11 +120,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         directoryJob = accountScope.launch {
             fun current() = foreground && contextId == context && account === active && active.subject == owner
             try {
-                val hosts = MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                    MobileHomeManager(this@MainActivity, active, owner, identity).hosts(::current)
+                val directory = MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                    MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
                 }
                 if (current()) {
-                    hostDirectory = hosts.map { mapOf("id" to it, "name" to it, "platform" to "Atem host") }
+                    hostDirectory = directory.hosts.map { mapOf("id" to it, "name" to it, "platform" to "Atem host") }
+                    hostPairingAvailable = directory.canPair
                     if (notice == directoryUnavailable) notice = null
                     publish()
                 }
@@ -125,6 +133,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             catch (_: Exception) {
                 if (current()) {
                     hostDirectory = emptyList()
+                    hostPairingAvailable = false
                     notice = directoryUnavailable
                     publish()
                 }
@@ -193,7 +202,62 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "enrollDevice" -> startManagerSetup(result)
+            "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
+        }
+    }
+
+    private fun startHostPairing(context: String?, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        if (context != contextId || active == null || owner == null || !foreground || !managerSetupAvailable ||
+            !hostPairingAvailable || managerJob != null) {
+            result.error("pairing_unavailable", "Refresh Agents on your home manager and try again.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            var waiting: AlertDialog? = null
+            try {
+                directoryJob?.cancelAndJoin()
+                val field = EditText(this@MainActivity).apply {
+                    isSingleLine = true
+                    hint = "ABCD-2345"
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                }
+                if (dialog("Pair an Atem", "Run atem pair on the host and enter its pairing code.", "Continue", field)) {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair an Atem")
+                        .setMessage("Waiting for Atem on the selected Station…")
+                        .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
+                        .setOnCancelListener { managerJob?.cancel() }.show()
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
+                        val host = pairing.pair(field.text.toString(), { name, id ->
+                            waiting.setMessage("Waiting for the host's safety code…")
+                            dialog("Pair with $name?", "Atem host: $id", "Continue")
+                        }, { name, code ->
+                            dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code.", "Codes match") &&
+                                current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
+                        })
+                        notice = "Verified $host."
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                result.error("pairing_expired", "Pairing expired. Ask Atem for a fresh code and try again.", null)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("pairing_incomplete", "Pairing did not finish. Check the code and the connection, then try again.", null)
+            } finally {
+                waiting?.dismiss()
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
         }
     }
 
@@ -230,8 +294,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private suspend fun dialog(title: String, message: String, accept: String): Boolean = suspendCancellableCoroutine { waiter ->
+    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->
         val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .apply { if (field != null) setView(field) }
             .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
             .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(false) }
             .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.create()
@@ -243,14 +308,21 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun confirmOwner(): Boolean {
-        val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(
-            "Confirm manager setup", "Authorize this phone's device list and Recovery Kit.") ?: return false
+    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's device list and Recovery Kit.")
+
+    @Suppress("DEPRECATION")
+    private suspend fun confirmOwner(title: String, description: String): Boolean {
+        val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(title, description) ?: return false
         return suspendCancellableCoroutine { waiter ->
+            val request = nextCredentialRequest
+            nextCredentialRequest = if (request == 65534) 4382 else request + 1
+            credentialRequest = request
             credentialApproved = false
             credential = waiter
-            waiter.invokeOnCancellation { runOnUiThread { if (credential === waiter) credential = null } }
-            startActivityForResult(prompt, 4382)
+            waiter.invokeOnCancellation { runOnUiThread {
+                if (credential === waiter) { credential = null; credentialRequest = null; credentialApproved = false }
+            } }
+            startActivityForResult(prompt, request)
         }
     }
 
@@ -266,6 +338,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             credentialApproved = false
             val waiter = credential
             credential = null
+            credentialRequest = null
             if (waiter?.isActive == true) waiter.resume(!getSystemService(KeyguardManager::class.java).isDeviceLocked)
         }
     }
@@ -309,11 +382,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 4382) {
+        if (requestCode == credentialRequest) {
             if (resultCode == RESULT_OK) credentialApproved = true
             else {
                 val waiter = credential
                 credential = null
+                credentialRequest = null
                 if (waiter?.isActive == true) waiter.resume(false)
             }
             return

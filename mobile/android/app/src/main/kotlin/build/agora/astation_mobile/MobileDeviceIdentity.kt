@@ -32,6 +32,10 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 import org.json.JSONArray
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.AppKeyProvider
+import uniffi.atem_client_ffi.ProviderException
+import uniffi.atem_client_ffi.PublicKeyData
+import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
@@ -215,6 +219,39 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun sign(input: ByteArray): ByteArray {
         return MobileP256Signature.fromDER(signDER(input))
+    }
+
+    @Synchronized
+    fun hostEntrySigner(review: MobileHostVerification.Reveal, body: String): AppKeyProvider {
+        checkStorage()
+        review.requireSigner(authPublic, encryptionPublic)
+        review.requireHostEntry(JSONObject(body), deviceId)
+        val envelope = JSONObject().put("body", JSONObject(body)).put("sig", b64(ByteArray(64)))
+        val info = signedObjectInfo(envelope.toString())
+        val signature = sign(info.signingInput)
+        val publicKey = PublicKeyData(KeyAlg.P256, authPublicKey)
+        return object : AppKeyProvider {
+            override fun publicKey(keyId: String): PublicKeyData {
+                if (keyId != deviceId) throw ProviderException.UnknownKey()
+                return publicKey
+            }
+            override fun sign(request: SignRequest): ByteArray {
+                if (request.keyId != deviceId || request.purpose != SigningPurpose.HOST || !request.freshConfirmation ||
+                    request.bodyJson != info.bodyJcs || !request.input.contentEquals(info.signingInput))
+                    throw ProviderException.Cancelled("review changed")
+                return signature.copyOf()
+            }
+            override fun x25519(keyId: String, peer: ByteArray): ByteArray = throw ProviderException.UnknownKey()
+            override fun hpkeOpen(keyId: String, enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray =
+                throw ProviderException.UnknownKey()
+        }
+    }
+
+    @Synchronized
+    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, epoch: Long): JSONObject {
+        checkStorage()
+        review.requireSigner(authPublic, encryptionPublic)
+        return review.certificate(log, deviceId, epoch, ::sign).also { checkStorage() }
     }
 
     private fun signDER(input: ByteArray): ByteArray {

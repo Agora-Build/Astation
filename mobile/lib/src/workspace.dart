@@ -710,7 +710,9 @@ class _AgentsHomeState extends State<AgentsHome> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 14),
                     child: QuietCard(
-                      color: online == false ? AppColors.sage : AppColors.surface,
+                      color: online == false
+                          ? AppColors.sage
+                          : AppColors.surface,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [

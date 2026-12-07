@@ -38,11 +38,16 @@ list with the phone's protected key and saves the Recovery Kit. Creating a new
 list gives it its own hosts. To join an existing list on iOS, scan a manager's
 invitation instead.
 
+On a new phone-managed list with account encryption off, open **Agents → Pair
+an Atem** and enter the code from `atem pair`. Compare the safety code on both
+devices and approve on the phone. Agents reads paired hosts from the verified
+device list. The iPhone can also receive a host's storage key and approve an
+unlock while the app is open. Android storage-key handling is pending.
+
 An enrolled iPhone can connect to a verified host and send a task or read a
 saved reply. Hosts advertising `host.routes` supply the available choices for
-the selected session and process. Android currently offers manager setup in
-this build. Host pairing, escrow, manager operations, workspace launch and
-chat are under development. The separate preview uses sample agents.
+the selected session and process. Workspace launch, chat and the remaining
+manager actions are under development. The separate preview uses sample agents.
 
 ## Toolchain and dependencies
 

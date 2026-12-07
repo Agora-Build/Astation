@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.EntryPublisher
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.RecoveryKitHandle
@@ -108,7 +109,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true)
     }
 
-    suspend fun hosts(current: () -> Boolean): List<String> {
+    private suspend fun <T> withList(current: () -> Boolean, use: suspend (JSONObject, MembershipLog) -> T): T {
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -120,11 +121,85 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
             refreshMembership(state, log, ::check)
-            log.entries().mapNotNull { entry ->
-                val body = JSONObject(signedObjectInfo(entry).bodyJcs)
-                val host = body.optJSONObject("host")?.getString("host_id")
-                host?.let { log.host(it)?.hostId }
-            }.distinct().sorted()
+            check()
+            use(state, log)
+        }
+    }
+
+    data class Directory(val hosts: List<String>, val canPair: Boolean)
+
+    suspend fun directory(current: () -> Boolean): Directory = withList(current) { _, log ->
+        val hosts = log.entries().mapNotNull { entry ->
+            val body = JSONObject(signedObjectInfo(entry).bodyJcs)
+            val host = body.optJSONObject("host")?.getString("host_id")
+            host?.let { log.host(it)?.hostId }
+        }.distinct().sorted()
+        Directory(hosts, log.kBackup() == null)
+    }
+
+    suspend fun verification(commit: String, host: String, roomAccount: String, current: () -> Boolean) =
+        withList(current) { _, log ->
+            require(roomAccount == log.accountId() && log.kBackup() == null)
+            MobileHostVerification(commit, host, roomAccount, log.genesisHash(), identity.authPublicKey,
+                identity.encryptionPublicKey, log.recoveryKey().raw)
+        }
+
+    suspend fun completeHost(host: String, review: MobileHostVerification.Reveal, current: () -> Boolean,
+        compare: suspend (String) -> Boolean): JSONObject {
+        val (reviewedHead, body) = withList(current) { state, log ->
+            require(log.kBackup() == null)
+            val head = log.head()
+            val action = review.addHost()
+            val target = action.getJSONObject("host")
+            require(target.get("host_id") == host)
+            val prior = log.host(host)
+            if (prior != null && prior.hostTrustGen >= target.getLong("host_trust_gen").toULong()) {
+                review.requireHostEntry(JSONObject(signedObjectInfo(log.entries().last()).bodyJcs), identity.deviceId)
+                return@withList head to null
+            }
+            val saved = state.optJSONObject("host_publication")
+            // An unsigned draft can be replaced. An uncertain signed append retains its exact bytes.
+            val pending = saved?.takeIf { it.getString("head") == head.hash }?.let {
+                EntryPublisher.resume(it.getString("prepared")).use { publisher -> publisher.outstanding() }
+            }
+            val draft = pending?.let { signedObjectInfo(it.entryJson).bodyJcs }
+                ?: log.draftEntry(identity.deviceId, now().wallMs, action.toString())
+            review.requireHostEntry(JSONObject(draft), identity.deviceId)
+            head to draft
+        }
+        if (!compare(review.safetyCode())) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmed = SystemClock.elapsedRealtime()
+        fun authorized() = current() && SystemClock.elapsedRealtime() - confirmed in 0 until 30_000
+        withList(::authorized) { state, log ->
+            require(log.head() == reviewedHead && log.kBackup() == null)
+            if (body == null) return@withList
+            val saved = state.optJSONObject("host_publication")
+            val resume = saved != null && saved.getString("head") == reviewedHead.hash && saved.getString("body") == body
+            val publisher = if (resume) EntryPublisher.resume(saved!!.getString("prepared")) else EntryPublisher()
+            publisher.use {
+                fun persist() {
+                    val journal = JSONObject().put("body", body).put("head", reviewedHead.hash)
+                        .put("prepared", requireNotNull(publisher.preparedJson()))
+                    identity.homeCheckpoint(station, state.put("host_publication", journal))
+                }
+                if (!resume) { publisher.prepare(log, body); persist() }
+                require(authorized())
+                val entry = publisher.outstanding() ?: publisher.sign(identity.hostEntrySigner(review, body), identity.deviceId, null).also { persist() }
+                require(entry.expected == reviewedHead && signedObjectInfo(entry.entryJson).bodyJcs == body && authorized())
+                auth.appendManagerEntry(owner, log.genesisHash(), entry)
+                // Refresh below also recovers a previously accepted identical append.
+            }
+        }
+        return withList(::authorized) { state, log ->
+            val lastEpoch = state.optLong("host_epoch", 0)
+            require(lastEpoch in 0 until Long.MAX_VALUE - 1 && authorized())
+            val certificate = identity.hostCertificate(review, log, lastEpoch + 1)
+            val pins = state.optJSONObject("host_pins") ?: JSONObject()
+            state.put("host_pins", pins.put(host, review.pin())).put("host_epoch", lastEpoch + 2)
+            state.remove("host_publication")
+            require(authorized())
+            identity.homeCheckpoint(station, state)
+            certificate
         }
     }
 

@@ -235,13 +235,16 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     }
     suspend fun refresh() { accessToken() }
 
-    suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean): String {
+    suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean,
+        room: MobileStationRoom? = null): String {
         val epoch = generation
         fun active() = generation == epoch && subject == owner && current()
         if (!active()) throw MobileLoginFailure("changed")
-        return MobileManagerStation.register(config.station, identity, label, ::active) {
+        val token: suspend () -> String = {
             accessToken().also { if (!active()) throw MobileLoginFailure("changed") }
         }
+        return if (room != null) MobileManagerStation.authenticate(room, identity, label, ::active, token)
+        else MobileManagerStation.register(config.station, identity, label, ::active, token)
     }
 
     suspend fun managerEntries(owner: String, genesis: String, after: ULong, entry: String? = null): JSONObject {
@@ -259,6 +262,22 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         checked(epoch)
         if (status !in 200..299) throw MobileEnrollmentTransportFailure(if (status == 409) "conflict" else "unavailable")
         return reply
+    }
+
+    suspend fun appendManagerEntry(owner: String, genesis: String, request: uniffi.atem_client_ffi.AppendRequest) {
+        val epoch = generation
+        require(subject == owner && MobileDeviceEnrollment.hash(genesis))
+        val token = accessToken()
+        checked(epoch)
+        require(subject == owner)
+        val expected = JSONObject().put("seq", request.expected.seq.toLong()).put("hash", request.expected.hash)
+        val (status, reply) = http(config.station + "/api/remote/v1/logs/$genesis/entries", token = token,
+            method = "POST", jsonBody = JSONObject().put("expected", expected).put("entry", JSONObject(request.entryJson)),
+            maximumBytes = 262_144)
+        checked(epoch)
+        if (status == 409) return // The caller rereads the signed list and checks the exact committed host entry.
+        if (status !in 200..299 || canonicalJson(reply.getJSONObject("entry").toString()) != request.entryJson)
+            throw MobileEnrollmentTransportFailure("unavailable")
     }
 
     fun enrollmentTransport(): MobileDeviceEnrollmentHTTP = MobileDeviceEnrollmentHTTP(config.station) { method, path, body ->
