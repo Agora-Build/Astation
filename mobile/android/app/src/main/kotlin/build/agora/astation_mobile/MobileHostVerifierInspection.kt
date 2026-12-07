@@ -30,9 +30,9 @@ internal object MobileHostVerifierInspection {
             actions.all { action -> action.matches(Regex("[a-z][a-z0-9_]{0,31}")) } }
     }
 
-    suspend fun inspect(hosts: Map<String, Long>, log: MembershipLog, member: String, current: () -> Boolean,
+    suspend fun <T> withLinks(hosts: Map<String, Long>, log: MembershipLog, member: String, current: () -> Boolean,
         refresh: suspend () -> Unit, open: suspend (String) -> MobileMemberRelay,
-        sign: suspend (SignRequest) -> ByteArray): List<Map<String, Any?>> = coroutineScope {
+        sign: suspend (SignRequest) -> ByteArray, use: suspend ((String, MembershipLog) -> VerifierInventory?) -> T): T = coroutineScope {
         val live = mutableMapOf<String, Pair<MobileMemberRelay, MobileMemberRelay.Welcome>>()
         val waiting = hosts.mapValues { CompletableDeferred<Unit>() }
         val jobs = hosts.map { (host, trust) ->
@@ -64,10 +64,10 @@ internal object MobileHostVerifierInspection {
             withTimeoutOrNull(15_000) { for (ready in waiting.values) ready.await() }
             refresh()
             check(current())
-            val time = SystemClock.elapsedRealtime()
-            hosts.keys.sorted().map { host ->
-                val report = live[host]?.takeUnless { it.first.ended }?.let { inventory(it.second, host, member, log, time) }
-                mapOf("host" to host, "version" to report?.version?.toLong(), "actions" to report?.actions.orEmpty())
+            use { host, latest ->
+                live[host]?.takeUnless { it.first.ended || !current() }?.let {
+                    inventory(it.second, host, member, latest, SystemClock.elapsedRealtime())
+                }
             }
         } finally { jobs.forEach { it.cancel() } }
     }

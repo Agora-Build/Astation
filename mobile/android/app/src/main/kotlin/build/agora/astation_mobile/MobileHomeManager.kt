@@ -17,6 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.HostSenderStateInfo
+import uniffi.atem_client_ffi.VerifierInventory
+import uniffi.atem_client_ffi.AppendRequest
+import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.BindingAction
 import uniffi.atem_client_ffi.EntryPublisher
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -194,12 +198,21 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String)
 
-    private fun hosts(log: MembershipLog): Map<String, Long> =
+    private fun historicalHosts(log: MembershipLog): List<String> =
         log.entries().mapNotNull { entry ->
             val body = JSONObject(signedObjectInfo(entry).bodyJcs)
-            val host = body.optJSONObject("host")?.getString("host_id")
-            host?.let { log.host(it)?.hostId }
-        }.distinct().sorted().associateWith { requireNotNull(log.host(it)).hostTrustGen.toLong() }
+            body.optJSONObject("host")?.getString("host_id")
+        }.distinct().sorted()
+
+    private fun hosts(log: MembershipLog): Map<String, Long> =
+        historicalHosts(log).mapNotNull { id -> log.host(id)?.let { id to it.hostTrustGen.toLong() } }.toMap()
+
+    suspend fun hostSenders(current: () -> Boolean) = withList(current) { _, log ->
+        historicalHosts(log).mapNotNull { host ->
+            log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),
+                "removed" to (log.host(host) == null), "genesis" to log.genesisHash(), "head" to log.head().hash) }
+        }
+    }
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
         val hosts = hosts(log)
@@ -309,12 +322,10 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean,
+    suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         confirm: suspend () -> Boolean) {
-        val stamp = now().wallMs
-        var body: String? = null
-        var request: uniffi.atem_client_ffi.AppendRequest? = null
-        val delivered = withList(current) { state, log ->
+        val operation = currentCoroutineContext()
+        val signed = withList(current) { state, log ->
             require(log.genesisHash() == review.genesis)
             val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
             if (saved != null) {
@@ -322,49 +333,58 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 val same = saved.expected.hash == review.head && review.matches(fields, allow)
                 if (saved.expected == log.head()) {
                     if (!same) throw MobileDeviceIdentityFailure("decision_pending")
-                    request = saved
+                    return@withList saved
                 } else {
-                    val included = MobileDecisionJournal.contains(log, saved)
-                    state.remove("recovery_decision")
+                    val satisfied = MobileDecisionJournal.reconcile(state, log, saved)
                     identity.homeCheckpoint(station, state)
-                    if (included && same) return@withList true
+                    if (satisfied && same) return@withList null
                 }
             }
-            body = review.body(log, identity.deviceId, allow, stamp)
-            false
-        }
-        if (delivered) return
-        if (request == null) {
-            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-            val confirmed = now()
-            val operation = currentCoroutineContext()
-            request = withList(current) { state, log ->
-                require(!state.has("recovery_decision"))
-                val exact = requireNotNull(body)
-                MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
-                EntryPublisher().use { publisher ->
-                    publisher.prepare(log, exact)
-                    val signer = identity.memberDecisionSigner(review, allow, stamp, log, exact) {
-                        operation.ensureActive()
-                        if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
-                        val time = now()
-                        if (time.bootId != confirmed.bootId || time.monoMs < confirmed.monoMs ||
-                            time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
-                    }
-                    publisher.sign(signer, identity.deviceId, null).also {
-                        identity.homeCheckpoint(station, state.put("recovery_decision", it.entryJson))
+            val stamp = now().wallMs
+            val exact = review.body(log, identity.deviceId, allow, stamp)
+            val required = membershipRequiredVersion(exact)
+            suspend fun sign(evidence: MobileHostGrantEvidence?): AppendRequest {
+                if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                val confirmed = now()
+                if (evidence != null) withList(current) { _, latest -> evidence.refresh(latest) }
+                return withList(current) { freshState, latest ->
+                    require(!freshState.has("recovery_decision") && latest.head() == log.head())
+                    MobileDeviceInvitations.requireFreeSlot(freshState, latest, identity.deviceId, "recovery_decision")
+                    EntryPublisher().use { publisher ->
+                        publisher.prepare(latest, exact)
+                        val signer = identity.memberDecisionSigner(review, allow, stamp, latest, exact, evidence) {
+                            operation.ensureActive()
+                            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+                            val time = now()
+                            if (time.wallMs < stamp || time.bootId != confirmed.bootId || time.monoMs < confirmed.monoMs ||
+                                time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
+                        }
+                        publisher.sign(signer, identity.deviceId, null).also {
+                            identity.homeCheckpoint(station, freshState.put("recovery_decision", it.entryJson))
+                        }
                     }
                 }
             }
-        }
-        currentCoroutineContext().ensureActive()
+            if (required == null) {
+                require(review !is MobileHostSenderReview)
+                sign(null)
+            } else {
+                auth.requireHostMessagingEnrollment(owner, current)
+                withHostVerifierLinks(log, current, requireNotNull(confirmConnections)) { ids, inventory ->
+                    val evidence = MobileHostGrantEvidence(station, identity, log, exact, ids, inventory, ::now,
+                        { current() && auth.subject == owner }, enrollment = { auth.requireHostMessagingEnrollment(owner, current) },
+                        post = { path, payload -> auth.verifierRequest(owner, log.genesisHash(), path, payload, current) })
+                    evidence.refresh(log)
+                    sign(evidence)
+                }
+            }
+        } ?: return
+        operation.ensureActive()
         require(current() && auth.subject == owner)
-        val signed = requireNotNull(request)
         auth.appendManagerEntry(owner, review.genesis, signed)
         withList(current) { state, log ->
             require(MobileDecisionJournal.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)
-            val stored = MobileDecisionJournal.contains(log, signed)
-            state.remove("recovery_decision")
+            val stored = MobileDecisionJournal.reconcile(state, log, signed)
             identity.homeCheckpoint(station, state)
             require(stored)
         }
@@ -486,6 +506,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             review.check(identity.deviceId, station, log, state, now().wallMs)
             val end = SystemClock.elapsedRealtime()
             require(end - started in 0 until 300_000 && end - confirmed in 0 until 30_000)
+            identity.verifierOrigins(log.genesisHash(), station, retain = true)
             MobileProcessReview.store(state, candidate)
             identity.homeCheckpoint(station, state)
         }
@@ -494,33 +515,40 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun reviewStationServers(current: () -> Boolean): MobileStationServerReview = withList(current) { state, log ->
         val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
         MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
-            MobileStationServers.snapshot(snapshot, station, log))
+            MobileStationServers.snapshot(snapshot, station, log).roster)
     }
 
     suspend fun inspectHostVerifiers(current: () -> Boolean, confirm: suspend () -> Boolean): List<Map<String, Any?>> =
         withList(current) { _, log ->
-            val hosts = hosts(log)
-            if (hosts.isEmpty()) return@withList emptyList()
-            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-            val approvedAt = SystemClock.elapsedRealtime()
-            suspend fun refresh() {
-                withList(current) { _, latest ->
-                    require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == log.head())
+            withHostVerifierLinks(log, current, confirm) { ids, inventory ->
+                ids.sorted().map { host ->
+                    val report = inventory(host, log)
+                    mapOf("host" to host, "version" to report?.version?.toLong(), "actions" to report?.actions.orEmpty())
                 }
             }
-            refresh()
-            val signer = identity.channelSigner(SystemClock::elapsedRealtime, current) {
-                current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
-            }
-            try {
-                MobileHostVerifierInspection.inspect(hosts, log, identity.deviceId, current, ::refresh,
-                    open = { host -> auth.memberRelay(owner, log.genesisHash(), host) },
-                    sign = { request ->
-                        check(current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000)
-                        signer.sign(request, current)
-                    })
-            } finally { signer.invalidate() }
         }
+
+    private suspend fun <T> withHostVerifierLinks(log: MembershipLog, current: () -> Boolean, confirm: suspend () -> Boolean,
+        use: suspend (Set<String>, (String, MembershipLog) -> VerifierInventory?) -> T): T {
+        val hosts = hosts(log)
+        if (hosts.isEmpty()) return use(emptySet()) { _, _ -> null }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val approvedAt = SystemClock.elapsedRealtime()
+        suspend fun refresh() {
+            withList(current) { _, latest ->
+                require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == log.head())
+            }
+        }
+        refresh()
+        fun approved() = current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+        val signer = identity.channelSigner(SystemClock::elapsedRealtime, current, ::approved)
+        return try {
+            MobileHostVerifierInspection.withLinks(hosts, log, identity.deviceId, current, ::refresh,
+                open = { host -> auth.memberRelay(owner, log.genesisHash(), host) },
+                sign = { request -> check(approved()); signer.sign(request, current) },
+                use = { inventory -> use(hosts.keys, inventory) })
+        } finally { signer.invalidate() }
+    }
 
     suspend fun acceptStationServers(review: MobileStationServerReview, current: () -> Boolean,
         confirm: suspend () -> Boolean) {
@@ -531,8 +559,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             review.check(station, identity.deviceId, log, state)
             val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
             review.check(station, identity.deviceId, log, state)
-            require(review.candidate == MobileStationServers.snapshot(snapshot, station, log) && current() &&
+            require(review.candidate == MobileStationServers.snapshot(snapshot, station, log).roster && current() &&
                 android.os.SystemClock.elapsedRealtime() - confirmedAt in 0 until 30_000)
+            identity.verifierOrigins(log.genesisHash(), station, retain = true)
             identity.homeCheckpoint(station, state.put("station_servers", review.candidate.toJson()))
         }
     }

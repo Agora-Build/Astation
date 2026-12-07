@@ -4,6 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.HostSenderStateInfo
+import uniffi.atem_client_ffi.hostSenderReadmitAction
+import uniffi.atem_client_ffi.hostSenderRevokeAction
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -15,14 +18,13 @@ internal sealed interface MobileMemberReview {
     val genesis: String
     val head: String
     val device: String
-    val roles: List<String>
     val purpose: SigningPurpose
     fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String
     fun matches(fields: JSONObject, allow: Boolean): Boolean
 }
 
 internal data class MobileTrustedDevice(override val genesis: String, override val head: String,
-    override val device: String, override val roles: List<String>) : MobileMemberReview {
+    override val device: String, val roles: List<String>) : MobileMemberReview {
     override val purpose = SigningPurpose.ROLES
 
     fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles)
@@ -69,7 +71,7 @@ internal class MobileDeviceRemoval(val reviewed: MobileTrustedDevice) : MobileMe
 }
 
 internal data class MobileRecoveryRequest(override val genesis: String, override val head: String, val target: String,
-    override val device: String, override val roles: List<String>) : MobileMemberReview {
+    override val device: String, val roles: List<String>) : MobileMemberReview {
     override val purpose = SigningPurpose.RECOVERY
     override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == action(allow) && fields.optString("target") == target
 
@@ -105,6 +107,32 @@ internal data class MobileRecoveryRequest(override val genesis: String, override
     }
 }
 
+internal data class MobileHostSenderReview(override val genesis: String, override val head: String,
+    override val device: String, val interrupt: Boolean) : MobileMemberReview {
+    override val purpose = SigningPurpose.HOST_SENDER
+
+    override fun matches(fields: JSONObject, allow: Boolean) = fields.opt("host_id") == device &&
+        if (allow) !interrupt && fields.opt("action") == "host_sender_readmit"
+        else fields.opt("action") == "host_sender_revoke" && fields.opt("interrupt_running") == interrupt
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        val signer = requireNotNull(list.member(manager))
+        require(list.frozen() == null && list.genesisHash() == genesis && list.head().hash == head &&
+            signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE && "manage" in signer.roles)
+        val state = requireNotNull(list.hostSenderState(device))
+        val action = if (allow) {
+            require(!interrupt && state is HostSenderStateInfo.Revoked)
+            hostSenderReadmitAction(device, stamp)
+        } else {
+            require(state is HostSenderStateInfo.Authorized)
+            hostSenderRevokeAction(device, interrupt, stamp)
+        }
+        return list.draftEntry(manager, stamp, action).also {
+            require(requireNotNull(membershipRequiredVersion(it)).action == JSONObject(action).getString("action"))
+        }
+    }
+}
+
 internal object MobileDecisionJournal {
     // Both operations use the existing slot so a lost append cannot produce a sibling signature.
     fun contains(log: MembershipLog, request: AppendRequest): Boolean {
@@ -113,6 +141,25 @@ internal object MobileDecisionJournal {
         require(seq > 0uL && seq < entries.size.toULong() &&
             signedObjectInfo(entries[seq.toInt() - 1]).entryHash == request.expected.hash)
         return signedObjectInfo(entries[seq.toInt()]).entryHash == request.entryHash
+    }
+
+    // The caller saves the archive and removal of the pending entry in one checkpoint.
+    fun reconcile(state: JSONObject, log: MembershipLog, request: AppendRequest): Boolean {
+        val included = contains(log, request)
+        val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
+        val action = fields.getString("action")
+        var satisfied = included
+        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit")) {
+            val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
+            state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
+            val sender = log.hostSenderState(fields.getString("host_id"))
+            satisfied = when (action) {
+                "host_sender_readmit" -> sender is HostSenderStateInfo.Authorized
+                else -> fields.get("interrupt_running") == false && sender is HostSenderStateInfo.Revoked
+            }
+        }
+        state.remove("recovery_decision")
+        return satisfied
     }
 
     fun saved(state: JSONObject, log: MembershipLog, manager: String): AppendRequest? {
@@ -126,6 +173,8 @@ internal object MobileDecisionJournal {
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
+            "host_sender_readmit", "host_sender_revoke" -> require(MobileDeviceEnrollment.id(body.getString("host_id")) &&
+                (body.getString("action") != "host_sender_revoke" || body.get("interrupt_running") is Boolean))
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))
                 require(MobileDeviceEnrollment.id(body.getString("device_id")) && roles == roles.distinct().sorted() &&

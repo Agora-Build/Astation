@@ -6,6 +6,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.VerifierInventory
+import uniffi.atem_client_ffi.VerifierRequirement
+
+internal data class MobileStationReplica(val id: String, val generation: Long?, val inventory: VerifierInventory?, val leaseMs: Long?)
+
+internal data class MobileStationSnapshot(val roster: MobileStationServers, val replicas: List<MobileStationReplica>) {
+    fun evidence(reviewed: MobileStationServers, required: VerifierRequirement, startedAt: Long): MobileStationEvidence {
+        require(roster == reviewed)
+        val generations = replicas.map { replica ->
+            val inventory = requireNotNull(replica.inventory)
+            require(inventory.version >= required.minimumVersion && required.action in inventory.actions)
+            requireNotNull(replica.generation)
+        }
+        return MobileStationEvidence(generations, Math.addExact(startedAt, replicas.minOf { requireNotNull(it.leaseMs) }))
+    }
+}
+
+internal data class MobileStationEvidence(val generations: List<Long>, val deadline: Long) {
+    fun including(next: MobileStationEvidence): MobileStationEvidence {
+        require(generations == next.generations)
+        return copy(deadline = minOf(deadline, next.deadline))
+    }
+}
 
 internal data class MobileStationServers(val revision: Long, val replicas: List<String>) {
     init {
@@ -24,7 +47,7 @@ internal data class MobileStationServers(val revision: Long, val replicas: List<
         }
 
         // A configured replica belongs in the review even when it has no live report.
-        fun snapshot(response: JSONObject, station: String, log: MembershipLog): MobileStationServers {
+        fun snapshot(response: JSONObject, station: String, log: MembershipLog): MobileStationSnapshot {
             require(response.keys().asSequence().toSet() == setOf("origin", "roster_generation", "account_id", "genesis_hash", "head", "replicas"))
             require(response.get("origin") == station && response.get("account_id") == log.accountId() &&
                 response.get("genesis_hash") == log.genesisHash() && log.frozen() == null)
@@ -38,19 +61,20 @@ internal data class MobileStationServers(val revision: Long, val replicas: List<
                 val keys = row.keys().asSequence().toSet()
                 require(keys == setOf("id") || keys == setOf("id", "connection_generation") ||
                     keys == setOf("id", "connection_generation", "verifier", "authorization_ms_left"))
-                if (row.has("connection_generation")) require(MobileTokenValidator.integer(row, "connection_generation") > 0)
-                if (row.has("verifier")) {
+                val generation = if (row.has("connection_generation")) MobileTokenValidator.integer(row, "connection_generation").also { require(it > 0) } else null
+                val lease = if (row.has("verifier")) MobileTokenValidator.integer(row, "authorization_ms_left").also { require(it in 1..30_000) } else null
+                val inventory = if (lease != null) {
                     val verifier = row.getJSONObject("verifier")
-                    require(verifier.keys().asSequence().toSet() == setOf("version", "actions") &&
-                        MobileTokenValidator.integer(verifier, "version") in 1..4_294_967_295L &&
-                        MobileTokenValidator.integer(row, "authorization_ms_left") in 1..30_000)
+                    val version = MobileTokenValidator.integer(verifier, "version")
+                    require(verifier.keys().asSequence().toSet() == setOf("version", "actions") && version in 1..4_294_967_295L)
                     val actions = MobileDeviceEnrollment.strings(verifier.getJSONArray("actions"))
                     require(actions.size in 1..64 && actions == actions.distinct().sorted() &&
                         actions.all { it.matches(Regex("[a-z][a-z0-9_]{0,31}")) })
-                }
-                row.get("id") as String
+                    VerifierInventory(version.toUInt(), actions)
+                } else null
+                MobileStationReplica(row.get("id") as String, generation, inventory, lease)
             }
-            return MobileStationServers(MobileTokenValidator.integer(response, "roster_generation"), replicas)
+            return MobileStationSnapshot(MobileStationServers(MobileTokenValidator.integer(response, "roster_generation"), replicas.map { it.id }), replicas)
         }
     }
 }

@@ -275,12 +275,17 @@ internal class MobileDeviceIdentity private constructor(
 
     @Synchronized
     fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
-        expected: String, beforeSign: () -> Unit): AppKeyProvider {
+        expected: String, evidence: MobileHostGrantEvidence? = null, beforeSign: () -> Unit): AppKeyProvider {
         checkStorage()
         val member = requireNotNull(log.member(deviceId))
         require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
             member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
-        return reviewedSigner(expected, review.purpose, beforeSign)
+        val required = uniffi.atem_client_ffi.membershipRequiredVersion(expected)
+        require((required == null) == (evidence == null))
+        return reviewedSigner(expected, review.purpose) {
+            evidence?.requireSupport(expected, log)
+            beforeSign()
+        }
     }
 
     private fun reviewedSigner(body: String, purpose: SigningPurpose, beforeSign: () -> Unit = {}): AppKeyProvider {
@@ -362,8 +367,23 @@ internal class MobileDeviceIdentity private constructor(
 
     @Synchronized
     fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
+        return checkpoint(homeSlot(station), next)
+    }
+
+    @Synchronized
+    fun verifierOrigins(genesis: String, station: String, retain: Boolean = false): Set<String> {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val slot = hashFields(listOf("astation-phone-verifier-origins-v1", scope, deviceId, genesis).map { it.toByteArray() })
+        val previous = checkpoint(slot, null)?.let { MobileDeviceEnrollment.strings(it.getJSONArray("origins")) }.orEmpty()
+        require(previous == previous.distinct().sorted())
+        val origins = (previous + station).toSortedSet()
+        require(origins.size <= 64)
+        if (retain && station !in previous) checkpoint(slot, JSONObject().put("origins", JSONArray(origins.toList())))
+        return origins
+    }
+
+    private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
         checkStorage()
-        val slot = homeSlot(station)
         val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (next != null) {

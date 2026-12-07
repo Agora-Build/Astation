@@ -60,6 +60,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var stationServerReview: MobileStationServerReview? = null
     private var processReview: MobileProcessReview? = null
     private var processInspectionId: Int? = null
+    private var hostSendingChangeId: Int? = null
     private var managesList = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
@@ -102,6 +103,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
         "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
+        "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
@@ -328,11 +330,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers",
+            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
                 if (id != null && processInspectionId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
+                result.success(null)
+            }
+            "cancelHostSendingChange" -> {
+                val id = call.argument<Int>("id")
+                if (id != null && hostSendingChangeId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
                 result.success(null)
             }
             "endVerifierCheck" -> {
@@ -579,6 +586,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
+        val changingSender = call.method == "changeHostSending"
+        val changeId = if (changingSender) call.argument<Int>("id") else null
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
         val processes = processReview
@@ -586,6 +595,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
+            (changingSender && changeId == null) ||
             (call.method == "checkMemberProcesses" && inspection == null) ||
             (accepting && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
             (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
@@ -593,17 +603,32 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         if (processOperation) processReview = null
         processInspectionId = inspection
+        hostSendingChangeId = changeId
         if (!inspectingHosts) stationServerReview = null
         fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
             try {
+                if (changingSender) homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 val answer = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
+                          "hostSenders" -> manager.hostSenders(::current)
+                          "changeHostSending" -> {
+                            val host = requireNotNull(call.argument<String>("host"))
+                            val allow = requireNotNull(call.argument<Boolean>("allow"))
+                            val interrupt = requireNotNull(call.argument<Boolean>("interrupt"))
+                            require(!allow || !interrupt)
+                            val review = MobileHostSenderReview(requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), host, interrupt)
+                            manager.decideMembership(review, allow, ::current, confirmConnections = {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }) { current() && foreground && confirmOwner("Host sending access", membershipQuestion(review, allow)) }
+                            null
+                          }
                           "processMembers" -> manager.processMembers(::current)
                           "checkMemberProcesses" -> manager.checkMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
                           "reviewMemberProcesses" -> {
@@ -640,11 +665,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(answer)
             } catch (error: Exception) {
-                val cancelled = (error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required"
+                val reason = (error as? MobileDeviceIdentityFailure)?.reason
                 val message = when {
-                    cancelled -> "Confirmation cancelled."
-                    (error as? MobileDeviceIdentityFailure)?.reason == "process_conflict" ->
+                    reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
+                    reason == "process_conflict" ->
                         "A different process answered. Review this member's reported conflicts."
+                    reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
+                    reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
+                    reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
+                    reason == "station_sign_in_required" -> "This change needs verifier access to each reviewed Station."
+                    reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
+                    reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
                     processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
                     else -> "Reopen the review to check the current Station servers."
@@ -652,6 +684,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.error("server_review", message, null)
             } finally {
                 processInspectionId = null
+                hostSendingChangeId = null
                 managerJob = null
                 refreshHosts()
             }
@@ -739,6 +772,17 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun membershipQuestion(row: MobileMemberReview, allow: Boolean) = when (row) {
+        is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
+        is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
+            else "Decline recovery for ${row.device}?"
+        is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?"
+            else "Remove manager access from ${row.device}?"
+        is MobileHostSenderReview -> if (allow) "Readmit ${row.device} to send messages to agents?"
+            else "Revoke agent messaging from ${row.device} and " +
+                (if (row.interrupt) "interrupt running work?" else "let running work finish?")
+    }
+
     private fun decideMembership(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -766,12 +810,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current) {
-                            val message = when (row) {
-                                is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
-                                is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?" else "Decline recovery for ${row.device}?"
-                                is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?" else "Remove manager access from ${row.device}?"
-                            }
-                            current() && foreground && confirmOwner("Review device access", message)
+                            current() && foreground && confirmOwner("Review device access", membershipQuestion(row, allow))
                         }
                     }
                 }

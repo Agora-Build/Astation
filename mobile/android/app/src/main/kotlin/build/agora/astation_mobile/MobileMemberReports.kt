@@ -5,6 +5,7 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.VerifiedReport
+import uniffi.atem_client_ffi.VerifierRequirement
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.hashFields
 import uniffi.atem_client_ffi.parseVerifierReportChallenge
@@ -24,6 +25,14 @@ internal class MobileMemberReportRound(val member: String, val slot: String, val
     private val expected = canonicalJson(JSONObject().put("seq", log.head().seq.toLong()).put("hash", log.head().hash).toString())
     private val reports = mutableMapOf<String, String>()
     private var acceptedBody: String? = null
+    private var accepted: VerifiedReport? = null
+
+    fun requireSupport(required: VerifierRequirement) {
+        val now = checkedWall()
+        val report = requireNotNull(accepted)
+        require(now < report.expiresAt && report.inventory.version >= required.minimumVersion &&
+            required.action in report.inventory.actions)
+    }
 
     fun request() = JSONObject().put("challenge", JSONObject(challenge)).put("expected", JSONObject(expected))
 
@@ -35,6 +44,7 @@ internal class MobileMemberReportRound(val member: String, val slot: String, val
     }
 
     fun read(reply: JSONObject, history: MobileMemberReportHistory): Boolean {
+        accepted = null
         val now = checkedWall()
         require(reply.keys().asSequence().toSet() == setOf("challenge", "expected", "reports") &&
             canonicalJson(reply.getJSONObject("challenge").toString()) == challenge &&
@@ -68,6 +78,7 @@ internal class MobileMemberReportRound(val member: String, val slot: String, val
         history.inventory(slot, result)
         checkedWall()
         acceptedBody = body
+        accepted = result
         return true
     }
 }

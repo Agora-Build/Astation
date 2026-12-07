@@ -405,11 +405,22 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     }
 
     suspend fun verifierRequest(owner: String, genesis: String, endpoint: String, body: JSONObject?, current: () -> Boolean): JSONObject {
-        val epoch = generation
         require(MobileDeviceEnrollment.hash(genesis))
         val report = Regex("verifier-reports/[A-Za-z0-9_-]{43}").matches(endpoint)
         if (body == null) require(endpoint == "verifiers" || report)
-        else require(endpoint == "verifier-requests" || endpoint == "verifier-reports" || report)
+        else require(endpoint in setOf("verifier-requests", "verifier-reports", "verifiers/services") || report)
+        val prefix = if (endpoint == "verifiers/services") "/agora-build/v1" else "/api/remote/v1"
+        return verifierHttp(owner, "$prefix/logs/$genesis/$endpoint", body, current)
+    }
+
+    suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
+        val reply = verifierHttp(owner, "/api/remote/v1/capabilities", null, current)
+        if (reply.opt("api") != "atem-remote" || reply.opt("host_messaging_enrollment") != true)
+            throw MobileDeviceIdentityFailure("enrollment_unavailable")
+    }
+
+    private suspend fun verifierHttp(owner: String, path: String, body: JSONObject?, current: () -> Boolean): JSONObject {
+        val epoch = generation
         fun checkContext() {
             checked(epoch)
             if (!current() || subject != owner) throw MobileDeviceIdentityFailure("context_changed")
@@ -417,7 +428,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         checkContext()
         val access = accessToken()
         checkContext()
-        val (code, reply) = http(config.station + "/api/remote/v1/logs/$genesis/$endpoint", token = access,
+        val (code, reply) = http(config.station + path, token = access,
             method = if (body == null) "GET" else "POST", jsonBody = body, maximumBytes = 262_144)
         checkContext()
         if (code !in 200..299) throw MobileLoginFailure("unavailable")
