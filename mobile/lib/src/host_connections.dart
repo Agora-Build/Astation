@@ -1,0 +1,152 @@
+import 'package:flutter/material.dart';
+
+import 'controller.dart';
+import 'gateway.dart';
+import 'models.dart';
+
+class HostConnectionsTile extends StatefulWidget {
+  const HostConnectionsTile({
+    super.key,
+    required this.controller,
+    required this.reviewed,
+  });
+  final WorkspaceController controller;
+  final WorkspaceSnapshot reviewed;
+
+  @override
+  State<HostConnectionsTile> createState() => _HostConnectionsTileState();
+}
+
+class _HostConnectionsTileState extends State<HostConnectionsTile> {
+  bool busy = false;
+  String? error;
+
+  bool current(WorkspaceSnapshot reviewed) {
+    final now = widget.controller.snapshot;
+    return now != null &&
+        now.enrolled &&
+        now.managesDeviceList &&
+        widget.controller.foreground &&
+        now.context == reviewed.context &&
+        now.station == reviewed.station &&
+        now.account?.id == reviewed.account?.id &&
+        now.deviceId == reviewed.deviceId &&
+        now.deviceListGenesis == reviewed.deviceListGenesis &&
+        now.deviceListHead == reviewed.deviceListHead &&
+        now.transportPolicy?.id == reviewed.transportPolicy?.id;
+  }
+
+  Future<void> review() async {
+    final reviewed = widget.reviewed;
+    final controller = widget.controller;
+    if (busy ||
+        !current(reviewed) ||
+        reviewed.hosts.isEmpty ||
+        reviewed.hosts.any((host) => host.trustGeneration == null)) {
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    bool? desired = reviewed.transportPolicy?.matches == true
+        ? reviewed.transportPolicy?.relayOnly
+        : null;
+    try {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, update) => ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final valid = mounted && current(reviewed);
+              return AlertDialog(
+                title: const Text('Host connections'),
+                scrollable: true,
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(reviewed.station),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'This request includes offline hosts. Each host confirms its policy when connected.',
+                    ),
+                    const SizedBox(height: 12),
+                    for (final host in reviewed.hosts)
+                      SelectableText(
+                        '${host.id} · generation ${host.trustGeneration}',
+                      ),
+                    const SizedBox(height: 16),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: true, label: Text('Relay only')),
+                        ButtonSegment(
+                          value: false,
+                          label: Text('Direct and relay'),
+                        ),
+                      ],
+                      emptySelectionAllowed: desired == null,
+                      selected: {if (desired != null) desired!},
+                      onSelectionChanged: valid
+                          ? (selection) => update(() {
+                              desired = selection.firstOrNull;
+                            })
+                          : null,
+                    ),
+                    if (!valid)
+                      const Text(
+                        'The device list or request changed. Reopen this review.',
+                      ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: valid && desired != null
+                        ? () => Navigator.pop(context, desired)
+                        : null,
+                    child: const Text('Confirm'),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      if (!mounted || choice == null || !current(reviewed)) return;
+      await controller.gateway.requestTransportPolicy(reviewed, choice);
+    } catch (failure) {
+      if (mounted && current(reviewed)) {
+        setState(
+          () => error = failure is GatewayFailure
+              ? failure.message
+              : 'Refresh the device list and review again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final request = widget.reviewed.transportPolicy;
+    final status = request == null
+        ? 'Choose how your hosts connect'
+        : !request.matches
+        ? 'Review the changed hosts or Station'
+        : request.relayOnly
+        ? 'Relay only requested'
+        : 'Direct and relay requested';
+    return ListTile(
+      title: const Text('Host connections'),
+      subtitle: Text(error ?? status),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: busy ? null : review,
+    );
+  }
+}

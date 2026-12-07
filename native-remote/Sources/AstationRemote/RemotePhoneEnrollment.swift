@@ -57,6 +57,7 @@ public final class RemotePhoneEnrollment {
     private var hostAuthority: RemotePhoneHostAuthority?
     private var invitations: RemotePhoneDeviceInvitations?
     private var homeEncryptionChanged: (() async -> Void)?
+    private weak var homeLink: RemotePhoneHomeLink?
     private var homeConnectionID: UUID?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
@@ -1327,6 +1328,64 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    public struct TransportPolicy: Codable, Equatable {
+        public let id: UUID
+        public let station: String
+        public let head: String
+        public let hosts: [String: UInt64]
+        public let relayOnly: Bool
+
+        public func applies(station: String, hosts: [RemoteWorkHost]) -> Bool {
+            self.station == station && self.hosts == Dictionary(uniqueKeysWithValues:
+                hosts.map { ($0.atem_device_id, $0.host_trust_gen) })
+        }
+    }
+
+    private func policyStore(_ log: MembershipLog) throws -> RemoteRecoveryStore {
+        // One decision per account and manager, including when the owner selects another Station.
+        let scope = hashFields(fields: ["astation-phone-transport-policy-v1", issuer, owner, log.accountId(),
+            log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-transport-policy")
+    }
+
+    private func savedPolicy(_ store: RemoteRecoveryStore) throws -> TransportPolicy? {
+        try store.read().map { try PropertyListDecoder().decode(TransportPolicy.self, from: $0) }
+    }
+
+    public func transportPolicy(in log: MembershipLog) throws -> TransportPolicy? {
+        try requireHomeManager(in: log)
+        return try savedPolicy(policyStore(log))
+    }
+
+    private static func policyHosts(_ log: MembershipLog) throws -> [String: UInt64] {
+        try Dictionary(uniqueKeysWithValues: hosts(in: log).map { ($0.atem_device_id, $0.host_trust_gen) })
+    }
+
+    public func requestTransportPolicy(station reviewedStation: String, genesis: String, head: String,
+        hosts: [String: UInt64], previous: String?, relayOnly: Bool, current: () -> Bool,
+        confirm: () async -> Bool) async throws {
+        guard !hosts.isEmpty, hosts.count <= 64, reviewedStation == station else { throw RemoteRecoveryError.requiresReview }
+        func checkedStore() async throws -> RemoteRecoveryStore {
+            let log = try await currentMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), !Task.isCancelled, log.genesisHash() == genesis, log.head().hash == head,
+                  try Self.policyHosts(log) == hosts else { throw RemoteRecoveryError.requiresReview }
+            let store = try policyStore(log)
+            guard try savedPolicy(store)?.id.uuidString == previous else { throw RemoteRecoveryError.requiresReview }
+            return store
+        }
+        _ = try await checkedStore()
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmed = ProcessInfo.processInfo.systemUptime
+        do {
+            let store = try await checkedStore()
+            guard ProcessInfo.processInfo.systemUptime - confirmed < 30 else { throw RemoteRecoveryError.requiresReview }
+            let decision = TransportPolicy(id: UUID(), station: station, head: head, hosts: hosts, relayOnly: relayOnly)
+            try store.write(PropertyListEncoder().encode(decision))
+        }
+        homeLink?.selectionChanged()
+    }
+
     public func savedHosts() throws -> [RemoteWorkHost] {
         try Self.hosts(in: localMembership())
     }
@@ -1353,6 +1412,11 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
+            }, routePolicy: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                guard let policy = try self.transportPolicy(in: log),
+                      try policy.applies(station: self.station, hosts: Self.hosts(in: log)) else { return false }
+                return policy.relayOnly
             }, localMembership: { [weak self] in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.localMembership()
@@ -1420,6 +1484,7 @@ public final class RemotePhoneEnrollment {
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
             encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
+        homeLink = link
         homeEncryptionChanged = {
             do { try await link.synchronizeEncryption() }
             catch { socket.cancel(with: .goingAway, reason: nil) }

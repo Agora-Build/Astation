@@ -212,13 +212,21 @@ final class RemotePhoneHomeLink {
         }
     }, accepted: { _, _ in })
 
+    func selectionChanged() {
+        for (host, link) in links {
+            guard let session = link.session, let selection = try? authority.stationRouteSelection(host: host),
+                  let route = Self.stationRouteContext(home: context, peer: Peer(device: host, session: session,
+                    connection: link.connection), link: link.id, anchor: selection.anchor, relayOnly: selection.relayOnly) else { continue }
+            routes.selectionChanged(route)
+        }
+    }
+
     static func stationRouteContext(home: NativePairingContext, peer: Peer, link: UUID,
-        anchor: RemoteStationRoute.Anchor) -> RemoteStationRoute.Context? {
+        anchor: RemoteStationRoute.Anchor, relayOnly: Bool = false) -> RemoteStationRoute.Context? {
         guard anchor.account == home.account, anchor.host == peer.device else { return nil }
-        // Stage the endpoint. Only an encrypted host-policy mutation can clear an existing direct block.
         return .init(client: peer.device, connection: peer.connection, transport: link.uuidString,
             accountGeneration: home.accountGeneration, account: home.account, astation: home.astationID,
-            atem: peer.device, session: peer.session, station: home.station, relayOnly: false, direct: false, anchor: anchor)
+            atem: peer.device, session: peer.session, station: home.station, relayOnly: relayOnly, direct: false, anchor: anchor)
     }
 
     private func receiveAuthenticated(_ payload: Data, peer: NativePairingSession.Peer, link: UUID) async throws {
@@ -228,8 +236,9 @@ final class RemotePhoneHomeLink {
         switch type {
         case "stationRoute":
             guard payload.count <= RemoteStationRoute.maximumBytes,
-                  let anchor = try? authority.stationRouteAnchor(host: peer.device),
-                  let route = Self.stationRouteContext(home: context, peer: peer, link: link, anchor: anchor) else { return }
+                  let selection = try? authority.stationRouteSelection(host: peer.device),
+                  let route = Self.stationRouteContext(home: context, peer: peer, link: link,
+                    anchor: selection.anchor, relayOnly: selection.relayOnly) else { return }
             routes.receive(payload, context: route)
         case "keyRequest":
             guard let fields = try? RawFields.read(data), let text = fields.string("public_key"),

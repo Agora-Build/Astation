@@ -71,6 +71,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
+    private var transportPolicy: Map<String, Any>? = null
     private var encryptionMode: String? = null
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
@@ -147,7 +148,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "deviceListHead" to deviceListHead,
         "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to false,
-        "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
+        "transportPolicy" to transportPolicy, "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
@@ -196,6 +197,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             hostPairingAvailable = false
             deviceInvitationAvailable = false
             managesList = false
+            transportPolicy = null
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -270,6 +272,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostPairingAvailable = directory.canPair
                     deviceInvitationAvailable = directory.canInvite
                     managesList = directory.managesList
+                    transportPolicy = directory.transportPolicy
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -290,6 +293,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostPairingAvailable = false
                     deviceInvitationAvailable = false
                     managesList = false
+                    transportPolicy = null
                     encryptionMode = null
                     notice = directoryUnavailable
                     publish()
@@ -425,6 +429,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
             "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
@@ -804,13 +809,29 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             !isDestroyed && !isFinishing && managerAccess == "enrolled"
         managerJob = accountScope.launch {
             try {
-                if (changingSender) homeJob?.cancelAndJoin()
+                if (changingSender || call.method == "requestTransportPolicy") homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
                 val answer = identityLock.withLock {
                     if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
+                          "requestTransportPolicy" -> {
+                              val source = requireNotNull(call.argument<Map<*, *>>("hosts"))
+                              val hosts = source.entries.associate { (host, trust) ->
+                                  require(trust is Int || trust is Long)
+                                  host as String to (trust as Number).toLong()
+                              }
+                              val only = requireNotNull(call.argument<Boolean>("relayOnly"))
+                              manager.requestTransportPolicy(requireNotNull(call.argument<String>("station")),
+                                  requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                  hosts, call.argument<String>("previous"), only, ::current) {
+                                  val mode = if (only) "relay-only" else "direct and relay"
+                                  current() && foreground && confirmOwner("Confirm host connections",
+                                      "Request $mode connections for ${hosts.size} reviewed hosts on ${active.config.station}?")
+                              }
+                              null
+                          }
                           "reviewIntegrations" -> manager.reviewIntegrations(requireNotNull(call.argument<String>("genesis")), ::current)
                           "removeRevokedIntegration" -> {
                               val removal = MobileServiceRemoval(requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
@@ -934,6 +955,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     call.method == "removeRevokedIntegration" -> "Refresh integrations to check the current access on this device list."
                     call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
                     changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
+                    call.method == "requestTransportPolicy" -> "Refresh the device list and review the host connections again."
                     processOperation -> "Check the process list and reopen its review."
                     inspectingHosts -> "The host check did not finish. Reopen it to try again."
                     else -> "Reopen the review to check the current Station servers."

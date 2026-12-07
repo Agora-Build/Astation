@@ -269,6 +269,10 @@ abstract class AstationGateway {
     String account,
     TrustedDevice device,
   );
+  Future<void> requestTransportPolicy(
+    WorkspaceSnapshot reviewed,
+    bool relayOnly,
+  );
   Future<void> removeHost(
     String context,
     String account,
@@ -858,6 +862,22 @@ class NativeGateway implements AstationGateway {
     'genesis': device.genesis,
     'head': device.head,
     'device': device.device,
+  });
+  @override
+  Future<void> requestTransportPolicy(
+    WorkspaceSnapshot reviewed,
+    bool relayOnly,
+  ) => _invoke<void>('requestTransportPolicy', {
+    'context': reviewed.context,
+    'account': reviewed.account!.id,
+    'station': reviewed.station,
+    'genesis': reviewed.deviceListGenesis,
+    'head': reviewed.deviceListHead,
+    'previous': reviewed.transportPolicy?.id,
+    'relayOnly': relayOnly,
+    'hosts': {
+      for (final host in reviewed.hosts) host.id: host.trustGeneration!,
+    },
   });
   @override
   Future<void> removeHost(

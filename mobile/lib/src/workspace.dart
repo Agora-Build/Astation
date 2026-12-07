@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'chat.dart';
 import 'controller.dart';
+import 'host_connections.dart';
 import 'gateway.dart' show GatewayFailure;
 import 'device_access.dart';
 import 'device_verifier_check.dart';
@@ -1501,6 +1502,7 @@ class AccountHome extends StatelessWidget {
             leading: const Icon(Icons.dns_outlined),
             title: const Text('Paired hosts'),
             children: [
+              HostConnectionsTile(controller: controller, reviewed: state),
               for (final host in state.hosts)
                 ListTile(
                   title: Text(host.displayName),

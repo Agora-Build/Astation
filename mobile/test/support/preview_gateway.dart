@@ -487,6 +487,14 @@ class PreviewGateway implements AstationGateway {
     'Removing a device requires a trusted manager.',
   );
   @override
+  Future<void> requestTransportPolicy(
+    WorkspaceSnapshot reviewed,
+    bool relayOnly,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Changing host connections requires a trusted manager.',
+  );
+  @override
   Future<void> removeHost(
     String context,
     String account,

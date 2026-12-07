@@ -56,6 +56,7 @@ final class RemotePhoneHostAuthority {
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void
     private let append: (String, AppendRequest) async throws -> RemoteRecoveryAppendReply
+    private let routePolicy: (MembershipLog) throws -> Bool
     private let localMembership: () throws -> MembershipLog
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
     private let accountKey: (MembershipLog) throws -> AccountKey?
@@ -67,11 +68,13 @@ final class RemotePhoneHostAuthority {
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         accountKey: @escaping (MembershipLog) throws -> AccountKey?,
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
+        routePolicy: @escaping (MembershipLog) throws -> Bool = { _ in false },
         localMembership: @escaping () throws -> MembershipLog,
         refresh: @escaping (@escaping () -> Bool) async throws -> MembershipLog) {
         self.identity = identity
         self.account = account
         self.genesis = genesis
+        self.routePolicy = routePolicy
         self.localMembership = localMembership
         self.append = append
         self.now = now
@@ -131,11 +134,11 @@ final class RemotePhoneHostAuthority {
         return session
     }
 
-    func stationRouteAnchor(host: String) throws -> RemoteStationRoute.Anchor {
+    func stationRouteSelection(host: String) throws -> (anchor: RemoteStationRoute.Anchor, relayOnly: Bool) {
         let membership = try localMembership()
         try requireManager(in: membership)
         let pin = try verifiedPin(in: membership, host: host)
-        return .init(account: account, genesis: genesis, host: host, trust: pin.generation)
+        return (.init(account: account, genesis: genesis, host: host, trust: pin.generation), try routePolicy(membership))
     }
 
     func authenticate(host: String, id: String, proof: String, challenge: String) throws -> Session? {

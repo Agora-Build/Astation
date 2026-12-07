@@ -143,6 +143,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var localDeviceID = ""
     var deviceListGenesis: String?
     var deviceListHead: String?
+    var transportPolicy: [String: Any]?
     var trustedDevices: [[String: Any]]?
     var encryptionMode: RemoteAccountEncryptionMode?
     var hosts: [[String: Any]] = []
@@ -178,7 +179,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
             } else { disconnectAgents() }
           }
-          hosts = try RemotePhoneEnrollment.hosts(in: membership).map { host in
+          let roster = try RemotePhoneEnrollment.hosts(in: membership)
+          if trustedDevices != nil, let policy = try device.transportPolicy(in: membership) {
+            transportPolicy = ["id": policy.id.uuidString, "relayOnly": policy.relayOnly,
+              "matches": policy.applies(station: login.configuration.resource, hosts: roster)]
+          }
+          hosts = roster.map { host in
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
               "platform": "Atem host", "trustGeneration": host.host_trust_gen]
             if let live, live.host == host {
@@ -216,6 +222,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         deviceListGenesis = nil
         deviceListHead = nil
         trustedDevices = nil
+        transportPolicy = nil
         status = error.localizedDescription
       }
     }
@@ -232,6 +239,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
+     "transportPolicy": transportPolicy as Any? ?? NSNull(),
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "lastChat": savedChat as Any? ?? NSNull(),
@@ -833,6 +841,33 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
         }
+      }
+    case "requestTransportPolicy":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let station = args["station"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+            let hosts = args["hosts"] as? [String: Any], let only = args["relayOnly"] as? Bool,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the device list and review the host connections again.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = { self.homeGeneration == generation && self.contextID == epoch && selected === login &&
+          self.accountLogin === login && login.subject == owner && self.enrollment == nil &&
+          UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background }
+        guard current() else { throw AccountLoginError.changed }
+        let roster = try hosts.mapValues { value -> UInt64 in
+          guard let trust = PhoneAgentWorkspace.counter(value) else { throw RemoteRecoveryError.requiresReview }
+          return trust
+        }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        try await device.requestTransportPolicy(station: station, genesis: genesis, head: head, hosts: roster,
+          previous: args["previous"] as? String, relayOnly: only, current: current) {
+            let mode = only ? "relay-only" : "direct and relay"
+            return await self.confirmManagerAction("Request " + mode + " connections for " + String(roster.count) +
+              " reviewed hosts on " + station + "?", current: current)
+        }
+        return nil
       }
     case "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost":
       let removing = call.method == "removeTrustedDevice" || call.method == "removeHost"

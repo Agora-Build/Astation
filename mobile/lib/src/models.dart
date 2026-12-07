@@ -859,6 +859,21 @@ class IntegrationAccessReview {
 }
 
 @immutable
+class TransportPolicyRequest {
+  const TransportPolicyRequest(this.id, this.relayOnly, this.matches);
+  final String id;
+  final bool relayOnly;
+  final bool matches;
+
+  factory TransportPolicyRequest.fromJson(Map<String, Object?> row) =>
+      TransportPolicyRequest(
+        _string(row, 'id'),
+        _bool(row, 'relayOnly'),
+        _bool(row, 'matches'),
+      );
+}
+
+@immutable
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
     required this.context,
@@ -882,6 +897,7 @@ class WorkspaceSnapshot {
     this.managesDeviceList = false,
     this.trustedDevices = const [],
     this.encryptionMode,
+    this.transportPolicy,
     this.hosts = const [],
     this.agents = const [],
     this.lastChat,
@@ -914,6 +930,7 @@ class WorkspaceSnapshot {
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
   final AccountEncryptionMode? encryptionMode;
+  final TransportPolicyRequest? transportPolicy;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final AgentTarget? lastChat;
@@ -948,6 +965,9 @@ class WorkspaceSnapshot {
         TrustedDevice.fromJson,
         maximum: 256,
       ),
+      transportPolicy: json['transportPolicy'] == null
+          ? null
+          : TransportPolicyRequest.fromJson(_object(json['transportPolicy'])),
       encryptionMode: json['encryptionMode'] == null
           ? null
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),

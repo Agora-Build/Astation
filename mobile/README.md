@@ -132,6 +132,16 @@ the host. Approve the connection on the phone. The row shows whether its
 relay-only policy is on or off once the host reports a durable value on the
 encrypted connection. **Refresh device list** checks the connected host again.
 
+In the development build, **Account → Paired hosts → Host connections** lets the
+manager review the selected Station, every enrolled host and its trust generation,
+then request relay-only or direct and relay connections. The phone checks the signed
+device list before and after owner confirmation and saves the request in protected
+storage. A host paired to this phone receives the reviewed setting in its signed
+Station route offer. A changed roster or Station requires another review. The
+requested setting and each host's confirmed encrypted policy appear separately.
+Clearing an existing direct-connection block still needs the encrypted host policy
+write and receipt.
+
 During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
 identify the row to review on the managing device. Keep the screen open to
