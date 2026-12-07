@@ -182,7 +182,39 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
-        val recentChats: List<MobileRecentChat>, val transportPolicy: Map<String, Any>?)
+        val recentChats: List<MobileRecentChat>, val transportPolicy: Map<String, Any>?, val canExportKit: Boolean)
+
+    private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
+        !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
+
+    suspend fun exportedRecoveryKit(genesis: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
+        fun check(state: JSONObject, log: MembershipLog) {
+            require(hasSavedKit(state) && log.genesisHash() == genesis)
+        }
+        withList(current) { state, log -> check(state, log) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val (text, hash, recoveryKey) = withList(current) { state, log ->
+            check(state, log)
+            val kit = if (state.has("restore_kit")) MobileRecoveryKit.read(state.getString("restore_kit")) else {
+                val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
+                try { RecoveryKitHandle.make(secret, log.accountId(), genesis) } finally { secret.fill(0) }
+            }
+            kit.use {
+                val backup = log.kBackup()
+                val envelope = backup?.let { canonicalJson(auth.accountBackup(owner, genesis, it.blobVersion).second.toString()) }
+                currentCoroutineContext().ensureActive()
+                require(current() && auth.subject == owner)
+                MobileAccountBackup.checkExport(state, log, kit, envelope)
+                Triple(MobileRecoveryKit.text(kit, station), backup?.backupHash, kit.recoveryKey().raw)
+            }
+        }
+        return withList(current) { state, latest ->
+            check(state, latest)
+            require(latest.kBackup()?.backupHash == hash && latest.recoveryKey().raw.contentEquals(recoveryKey) &&
+                (hash != null || latest.head().seq == 1uL))
+            text
+        }
+    }
 
     private fun historicalHosts(log: MembershipLog): List<String> =
         log.entries().mapNotNull { entry ->
@@ -462,7 +494,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 mapOf("id" to saved.getString("id"), "relayOnly" to saved.getBoolean("relayOnly"),
                     "matches" to policyMatches(saved, station, hosts),
                     "conflicts" to hosts.keys.filter { saved.optJSONObject("receipts")?.optJSONObject(it)?.getString("phase") == "conflict" })
-            } else null)
+            } else null, manages && hasSavedKit(state))
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {

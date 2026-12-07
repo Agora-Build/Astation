@@ -103,6 +103,10 @@ Choose **Save to Files** on iPhone or **Save to file** on Android to export
 the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
 returns to the kit.
+Later, use **Account → Show Recovery Kit** on the phone that created the list
+or restored it from that kit. Confirm with the phone's device authentication.
+The app checks the current signed device list and the encrypted backup before
+showing the kit again.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. Account encryption starts off.

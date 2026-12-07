@@ -26,7 +26,7 @@ internal class MobileRecoveryKitExport(private val activity: Activity) {
     private var picker: Picker? = null
     val choosingFile get() = picker != null
 
-    suspend fun review(text: String, current: () -> Boolean): Boolean {
+    suspend fun review(text: String, current: () -> Boolean, alreadySaved: Boolean = false): Boolean {
         fun checkReview() {
             if (!current() || activity.getSystemService(KeyguardManager::class.java).isDeviceLocked)
                 throw MobileDeviceIdentityFailure("context_changed")
@@ -34,7 +34,7 @@ internal class MobileRecoveryKitExport(private val activity: Activity) {
         var message = "Keep a private copy somewhere you can reach if you lose this phone."
         while (true) {
             checkReview()
-            when (choose(message, text)) {
+            when (choose(message, text, alreadySaved)) {
                 Choice.LATER -> return false
                 Choice.SAVED -> { checkReview(); return true }
                 Choice.FILE -> {
@@ -61,12 +61,12 @@ internal class MobileRecoveryKitExport(private val activity: Activity) {
         }
     }
 
-    private suspend fun choose(message: String, text: String): Choice = suspendCancellableCoroutine { waiter ->
+    private suspend fun choose(message: String, text: String, alreadySaved: Boolean): Choice = suspendCancellableCoroutine { waiter ->
         fun select(choice: Choice) { if (waiter.isActive) waiter.resume(choice) }
-        val dialog = AlertDialog.Builder(activity).setTitle("Save your Recovery Kit").setMessage("$message\n\n$text")
+        val dialog = AlertDialog.Builder(activity).setTitle(if (alreadySaved) "Recovery Kit" else "Save your Recovery Kit").setMessage("$message\n\n$text")
             .setNeutralButton("Save to file") { _, _ -> select(Choice.FILE) }
-            .setPositiveButton("I saved the kit") { _, _ -> select(Choice.SAVED) }
-            .setNegativeButton("Later") { _, _ -> select(Choice.LATER) }
+            .setPositiveButton(if (alreadySaved) "Done" else "I saved the kit") { _, _ -> select(Choice.SAVED) }
+            .apply { if (!alreadySaved) setNegativeButton("Later") { _, _ -> select(Choice.LATER) } }
             .setOnCancelListener { select(Choice.LATER) }.create()
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()

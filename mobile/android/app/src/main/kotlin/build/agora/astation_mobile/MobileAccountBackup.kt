@@ -31,6 +31,40 @@ internal object MobileAccountBackup {
         finally { key.fill(0) }
     }
 
+    fun checkExport(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle, envelope: String?) {
+        require(kit.accountId() == log.accountId() && kit.genesisHash() == log.genesisHash() &&
+            kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
+        val backup = log.kBackup()
+        if (backup == null) {
+            require(envelope == null && !state.has("restore_kit") && !state.has("off_backup") && log.head().seq == 1uL)
+            return
+        }
+        val info = parseKBackup(requireNotNull(envelope))
+        require(info.backupHash == backup.backupHash && info.blobVersion == backup.blobVersion &&
+            info.kids == backup.kids && info.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
+        val opened = openKBackup(envelope, kit)
+        try {
+            require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == backup.kids.sorted())
+            if (state.has("restore_kit")) {
+                val retained = state.getJSONArray("restore_keys")
+                require(retained.length() == opened.size)
+                val byId = opened.associateBy { it.kid }
+                val seen = mutableSetOf<String>()
+                for (i in 0 until retained.length()) {
+                    val row = retained.getJSONObject(i)
+                    val kid = row.getString("kid")
+                    require(seen.add(kid))
+                    val bytes = MobileDeviceEnrollment.bytes(row.getString("key"), 32)
+                    try { require(bytes.contentEquals(byId.getValue(kid).k)) } finally { bytes.fill(0) }
+                }
+            } else {
+                val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+                try { require(opened.single().k.contentEquals(bytes) && opened.single().kid == keyId(bytes)) }
+                finally { bytes.fill(0) }
+            }
+        } finally { opened.forEach { it.k.fill(0) } }
+    }
+
     suspend fun prepare(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle, identity: MobileDeviceIdentity,
         auth: MobileAccountAuth, owner: String, now: () -> HostClock, check: () -> Unit, confirm: suspend () -> Boolean) {
         check()

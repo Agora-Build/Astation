@@ -1477,9 +1477,11 @@ class AccountHome extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Account',
-              style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+            const Flexible(
+              child: Text(
+                'Account',
+                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+              ),
             ),
             if (state.enrolled)
               IconButton(
@@ -1504,6 +1506,18 @@ class AccountHome extends StatelessWidget {
         const SectionLabel('Your account'),
         if (state.recoveryRequests.isNotEmpty)
           _RecoveryRequests(controller: controller),
+        if (state.enrolled &&
+            state.managesDeviceList &&
+            state.recoveryKitAvailable &&
+            state.deviceListGenesis != null)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.key_outlined),
+            title: const Text('Show Recovery Kit'),
+            onTap: controller.busy || !controller.foreground
+                ? null
+                : () => controller.showRecoveryKit(state),
+          ),
         if (state.enrolled &&
             state.enrollmentAvailable &&
             !state.preview &&

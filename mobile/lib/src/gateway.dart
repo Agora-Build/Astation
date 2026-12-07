@@ -258,6 +258,7 @@ abstract class AstationGateway {
   );
   Future<void> acceptStationServers(String context, String account, String id);
   Future<void> inviteDevice(String context, String account);
+  Future<void> showRecoveryKit(String context, String account, String genesis);
   Future<void> changeManagerAccess(
     String context,
     String account,
@@ -837,6 +838,16 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> inviteDevice(String context, String account) =>
       _invoke<void>('inviteDevice', {'context': context, 'account': account});
+  @override
+  Future<void> showRecoveryKit(
+    String context,
+    String account,
+    String genesis,
+  ) => _invoke<void>('showRecoveryKit', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+  });
   @override
   Future<void> changeManagerAccess(
     String context,

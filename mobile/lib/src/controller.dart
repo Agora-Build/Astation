@@ -269,6 +269,28 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.pairHost(state.context));
   }
 
+  Future<void> showRecoveryKit(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    final genesis = reviewed.deviceListGenesis;
+    if (!foreground ||
+        busy ||
+        owner == null ||
+        genesis == null ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        !state.recoveryKitAvailable ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceListGenesis != genesis) {
+      return;
+    }
+    await _perform(
+      () => gateway.showRecoveryKit(state.context, owner, genesis),
+    );
+  }
+
   Future<void> inviteDevice(WorkspaceSnapshot reviewed) async {
     final state = snapshot;
     final owner = reviewed.account?.id;

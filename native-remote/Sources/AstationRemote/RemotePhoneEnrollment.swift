@@ -163,6 +163,71 @@ public final class RemotePhoneEnrollment {
         return false
     }
 
+    public func canExportRecoveryKit(in log: MembershipLog) throws -> Bool {
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
+        switch try saved() {
+        case .home(let home): return home.kitSaved
+        case .replacement(let recovery): return recovery.active
+        default: return false
+        }
+    }
+
+    public func exportedRecoveryKit(genesis: String, current: () -> Bool, confirm: () async -> Bool) async throws -> RemoteRecoveryKit {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func verify(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            guard current(), log.genesisHash() == genesis, try canExportRecoveryKit(in: log) else {
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+        }
+        let reviewed = try await refreshMembership(current: current)
+        try verify(reviewed)
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        try verify(reviewed)
+        let log = try await refreshMembership(current: current)
+        try verify(log)
+        let kit: RemoteRecoveryKit
+        let checkpoint = try saved()
+        switch checkpoint {
+        case .home(let home):
+            let bootstrap = try homeBootstrap(home)
+            guard bootstrap.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
+            kit = try bootstrap.kit(now: now())
+        case .replacement(let recovery): kit = try RemoteRecoveryKit(text: recovery.kitText)
+        default: throw RemoteRecoveryError.notCommitted
+        }
+        guard kit.accountID == log.accountId(), kit.genesisHash == genesis, kit.recoveryKey == log.recoveryKey() else {
+            throw RemoteRecoveryError.kitNotCurrent
+        }
+        if let backup = log.kBackup() {
+            let envelope = try await transport.backup(log: log)
+            let keys = try kit.openBackup(envelope)
+            guard try parseKBackup(envelopeJson: envelope) == backup, keys.map(\.kid).sorted() == backup.kids.sorted() else {
+                throw RemoteRecoveryError.kitNotCurrent
+            }
+            switch checkpoint {
+            case .home(let home):
+                guard let retained = home.offBackup, keys == [retained.accountKey] else { throw RemoteRecoveryError.kitNotCurrent }
+            case .replacement(let recovery):
+                guard try RemoteRecoveryRestore.matchesPublishedKeys(keys, kit: kit, checkpoint: recovery.operation) else {
+                    throw RemoteRecoveryError.kitNotCurrent
+                }
+            default: throw RemoteRecoveryError.notCommitted
+            }
+        } else {
+            guard case .home(let home) = checkpoint, home.offBackup == nil, log.head().seq == 1 else {
+                throw RemoteRecoveryError.kitNotCurrent
+            }
+        }
+        let latest = try await refreshMembership(current: current)
+        try verify(latest)
+        guard latest.kBackup() == log.kBackup(), latest.recoveryKey() == kit.recoveryKey,
+              latest.kBackup() != nil || latest.head().seq == 1 else { throw RemoteRecoveryError.kitNotCurrent }
+        return try kit.replacingRelayURL(station)
+    }
+
     public func canPairHost() throws -> Bool {
         guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()

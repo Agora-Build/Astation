@@ -9,6 +9,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   let applicant: RemotePhoneEnrollment
   var isCurrent: Bool { accountCurrent() }
   var enrollmentChanged: (() -> Void)?
+  var recoveryKitGenesis: String?
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
@@ -33,7 +34,7 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "Set up this device"
+    title = recoveryKitGenesis == nil ? "Set up this device" : "Recovery Kit"
     view.backgroundColor = .systemBackground
     label.font = .preferredFont(forTextStyle: .body)
     label.adjustsFontForContentSizeCategory = true
@@ -125,6 +126,10 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   private func resume() {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
+    if recoveryKitGenesis != nil {
+      show("Confirm your identity to open your saved Recovery Kit.", button: "Show Recovery Kit")
+      return
+    }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         show("Device enrollment is saved on this phone.", button: "Open tasks")
@@ -230,32 +235,57 @@ final class PhoneEnrollmentViewController: UIViewController {
           }
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")
-          let review = PhoneRecoveryKitReview(text: kit.text(), current: { [weak self] in
-            guard let self else { return false }
-            return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
-          }, finish: { [weak self] saved in
-            guard let self, valid(id) else { return }
-            // Retire this review before dismissing Files or presenting another kit.
-            let finished = UUID()
-            generation = finished
-            dismiss(animated: true) { [weak self] in
-              guard let self, valid(finished) else { return }
-              do {
-                if saved {
-                  try applicant.confirmHomeKitSaved(kit)
-                  enrollmentChanged?()
-                }
-                resume()
-              } catch { showHomeError(error) }
-            }
-          })
-          let screen = UIHostingController(rootView: review)
-          screen.isModalInPresentation = true
-          present(screen, animated: true)
+          presentKit(kit, id: id)
         } catch { if valid(id) { showHomeError(error) } }
       }
     })
     present(review, animated: true)
+  }
+
+  func showSavedKit() {
+    guard let genesis = recoveryKitGenesis, valid(generation), task == nil else { return }
+    let id = generation
+    show("Checking your device list and encrypted backup...")
+    task = Task { [weak self] in
+      guard let self else { return }
+      defer { if generation == id { task = nil; auth = nil } }
+      do {
+        let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: {
+          let context = LAContext()
+          self.auth = context
+          return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Show the saved Recovery Kit for this device list.")) == true
+        })
+        guard valid(id) else { return }
+        presentKit(kit, id: id)
+      } catch { if valid(id) { showHomeError(error) } }
+    }
+  }
+
+  private func presentKit(_ kit: RemoteRecoveryKit, id: UUID) {
+    let alreadySaved = recoveryKitGenesis != nil
+    let review = PhoneRecoveryKitReview(text: kit.text(), alreadySaved: alreadySaved, current: { [weak self] in
+      guard let self else { return false }
+      return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
+    }, finish: { [weak self] saved in
+      guard let self, valid(id) else { return }
+      let finished = UUID()
+      generation = finished
+      dismiss(animated: true) { [weak self] in
+        guard let self, valid(finished) else { return }
+        if alreadySaved { close(); return }
+        do {
+          if saved {
+            try applicant.confirmHomeKitSaved(kit)
+            enrollmentChanged?()
+          }
+          resume()
+        } catch { showHomeError(error) }
+      }
+    })
+    let screen = UIHostingController(rootView: review)
+    screen.isModalInPresentation = true
+    present(screen, animated: true)
   }
 
   private func showHomeError(_ error: Error) {
@@ -265,6 +295,7 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   @objc private func performAction() {
     guard task == nil, accountCurrent() else { return }
+    if recoveryKitGenesis != nil { showSavedKit(); return }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         let screen = PhoneTaskReplyViewController(applicant: applicant, current: accountCurrent)

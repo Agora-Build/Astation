@@ -64,6 +64,16 @@ public final class RemoteRecoveryRestore {
     private var keys: [AccountKey] = []
     private var freshnessGeneration = UUID()
 
+    /// Compare the retained keys only after the caller has opened the current signed backup.
+    static func matchesPublishedKeys(_ keys: [AccountKey], kit: RemoteRecoveryKit, checkpoint: Data?) throws -> Bool {
+        guard let checkpoint, checkpoint.count <= 8_388_608 else { return false }
+        let saved = try PropertyListDecoder().decode(Checkpoint.self, from: checkpoint)
+        let retained = saved.keys.map { AccountKey(kid: $0.kid, k: $0.bytes) }
+        return saved.version == 1 && saved.published && saved.stopped == nil && saved.prepared == nil &&
+            saved.accountID == kit.accountID && saved.genesisHash == kit.genesisHash && saved.kitTag == kit.handle.kitTag() &&
+            !keys.isEmpty && retained.sorted { $0.kid < $1.kid } == keys.sorted { $0.kid < $1.kid }
+    }
+
     /// A bad kit is rejected by RemoteRecoveryKit before any transport or store is invoked.
     public init(kit: RemoteRecoveryKit, checkpoint: Data? = nil, now: HostClock = RemoteSystemClock.now(),
         persist: @escaping (Data) throws -> Void) throws {

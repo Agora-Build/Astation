@@ -12,6 +12,7 @@ struct PhoneRecoveryKitFile: Transferable {
 
 struct PhoneRecoveryKitReview: View {
   let text: String
+  var alreadySaved = false
   let current: @MainActor @Sendable () -> Bool
   let finish: (Bool) -> Void
   @State private var choosingFile = false
@@ -31,16 +32,18 @@ struct PhoneRecoveryKitReview: View {
             choosingFile = true
           }
           if let status { Text(status).font(.footnote) }
-          Button("I saved the kit") { if current() { finish(true) } }
+          Button(alreadySaved ? "Done" : "I saved the kit") { if current() { finish(true) } }
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
       }
-      .navigationTitle("Save your Recovery Kit")
+      .navigationTitle(alreadySaved ? "Recovery Kit" : "Save your Recovery Kit")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Later") { finish(false) } }
+        if !alreadySaved {
+          ToolbarItem(placement: .cancellationAction) { Button("Later") { finish(false) } }
+        }
       }
       .fileExporter(isPresented: $choosingFile, item: PhoneRecoveryKitFile {
         guard current() else { throw CancellationError() }

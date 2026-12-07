@@ -64,6 +64,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var agentConfirming = false
     private var hostPairingAvailable = false
     private var deviceInvitationAvailable = false
+    private var recoveryKitAvailable = false
     private var verifierCheck: MobileVerifierCheck? = null
     private var verifierGeneration = UUID.randomUUID()
     private var stationServerReview: MobileStationServerReview? = null
@@ -154,6 +155,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
         "transportPolicy" to transportPolicy, "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
         "deviceInvitationAvailable" to deviceInvitationAvailable,
+        "recoveryKitAvailable" to recoveryKitAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
         "integrationReviewAvailable" to managesList,
@@ -202,6 +204,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             localDeviceID = ""
             hostPairingAvailable = false
             deviceInvitationAvailable = false
+            recoveryKitAvailable = false
             managesList = false
             transportPolicy = null
             encryptionMode = null
@@ -275,6 +278,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                     hostPairingAvailable = directory.canPair
                     deviceInvitationAvailable = directory.canInvite
+                    recoveryKitAvailable = directory.canExportKit
                     managesList = directory.managesList
                     transportPolicy = directory.transportPolicy
                     encryptionMode = directory.encryptionMode
@@ -296,6 +300,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     localDeviceID = ""
                     hostPairingAvailable = false
                     deviceInvitationAvailable = false
+                    recoveryKitAvailable = false
                     managesList = false
                     transportPolicy = null
                     encryptionMode = null
@@ -434,6 +439,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "enrollDevice" -> startManagerSetup(result)
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
+            "showRecoveryKit" -> showRecoveryKit(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
@@ -827,6 +833,43 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     else -> "Refresh the signed device list and check the ownership receipt before retrying."
                 }
                 result.error("ownership_review", message, null)
+            } finally {
+                managerJob = null
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun showRecoveryKit(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val genesis = call.argument<String>("genesis")
+        if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
+            genesis == null || genesis != deviceListGenesis || !foreground || !recoveryKitAvailable ||
+            !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Refresh Account to show your Recovery Kit.", null); return
+        }
+        fun current() = foreground && account === active && active.subject == owner && context == contextId &&
+            deviceListGenesis == genesis && !isFinishing && !isDestroyed
+        disconnectAgents()
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val text = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).exportedRecoveryKit(genesis, ::current) {
+                            current() && confirmOwner("Show Recovery Kit", "Show the saved Recovery Kit for this device list.")
+                        }
+                    }
+                }
+                recoveryKitExport.review(text, ::current, alreadySaved = true)
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (error: Exception) {
+                if ((error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required") result.success(null)
+                else result.error("kit_unavailable", "Could not verify the saved Recovery Kit. Refresh Account and try again.", null)
             } finally {
                 managerJob = null
                 refreshHosts()

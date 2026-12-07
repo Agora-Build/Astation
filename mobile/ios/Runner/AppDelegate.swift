@@ -140,6 +140,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var access = "notEnrolled"
     var canPair = false
     var canInvite = false
+    var canExportKit = false
     var localDeviceID = ""
     var deviceListGenesis: String?
     var deviceListHead: String?
@@ -171,6 +172,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
+          canExportKit = try device.canExportRecoveryKit(in: membership)
           deviceListGenesis = membership.genesisHash()
           deviceListHead = membership.head().hash
           if let agents, agents.owner == owner {
@@ -221,6 +223,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         disconnectAgents()
         live = nil
         access = "unavailable"
+        canExportKit = false
         recoveries = []
         localDeviceID = ""
         deviceListGenesis = nil
@@ -242,6 +245,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
+     "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
      "transportPolicy": transportPolicy as Any? ?? NSNull(),
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
@@ -964,6 +968,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       presentEnrollment(reply, destination: .inviteDevice)
+    case "showRecoveryKit":
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID, let genesis = args["genesis"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Refresh Account to show your Recovery Kit.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .recoveryKit(genesis))
     case "connectHost":
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -1119,7 +1130,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  private enum Destination { case setup, tasks, pairHost, inviteDevice }
+  private enum Destination: Equatable { case setup, tasks, pairHost, inviteDevice, recoveryKit(String) }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
     enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
@@ -1161,7 +1172,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     do {
       let context = contextID
-      let applicant = try activeApplicant(owner) ?? login.phoneEnrollment()
+      let applicant = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: destination != .setup)
       disconnectAgents()
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
@@ -1180,6 +1191,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           suspendHome()
           pairingVisible = true
           navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+        } else if case .recoveryKit(let genesis) = destination {
+          let log = try applicant.localMembership()
+          guard log.genesisHash() == genesis, try applicant.canExportRecoveryKit(in: log) else {
+            throw RemoteRecoveryError.kitNotCurrent
+          }
+          screen.recoveryKitGenesis = genesis
         } else if destination == .inviteDevice {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
           let manager = try applicant.deviceInvitations()
@@ -1205,7 +1222,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         self.publish()
       }
-      root.present(navigation, animated: true) { reply(nil) }
+      root.present(navigation, animated: true) {
+        if case .recoveryKit = destination { screen.showSavedKit() }
+        reply(nil)
+      }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
     }

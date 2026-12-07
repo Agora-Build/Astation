@@ -941,6 +941,7 @@ class WorkspaceSnapshot {
     this.hostSendingManagementAvailable = false,
     this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
+    this.recoveryKitAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
     this.encryptionMode,
@@ -974,6 +975,7 @@ class WorkspaceSnapshot {
   final bool hostSendingManagementAvailable;
   final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
+  final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
   final AccountEncryptionMode? encryptionMode;
@@ -1006,6 +1008,7 @@ class WorkspaceSnapshot {
           json['hostSendingManagementAvailable'] == true,
       integrationReviewAvailable: json['integrationReviewAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
+      recoveryKitAvailable: json['recoveryKitAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(
         json['trustedDevices'] ?? [],
