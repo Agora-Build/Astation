@@ -149,11 +149,17 @@ internal object MobileDecisionJournal {
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         val action = fields.getString("action")
         var satisfied = included
-        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit")) {
+        if (!included && action in setOf("host_sender_revoke", "host_sender_readmit", "host_enc_key")) {
             val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
             state.put("superseded_host_decisions", archive.put(request.entryHash, request.entryJson))
             val sender = log.hostSenderState(fields.getString("host_id"))
             satisfied = when (action) {
+                "host_enc_key" -> {
+                    val key = MobileHostMessagingKey.fields(fields)
+                    val installed = log.hostEncKey(key.host)?.current
+                    installed?.hostTrustGen == key.generation && installed.key.alg == key.publicKey.alg &&
+                        installed.key.raw.contentEquals(key.publicKey.raw)
+                }
                 "host_sender_readmit" -> sender is HostSenderStateInfo.Authorized
                 else -> fields.get("interrupt_running") == false && sender is HostSenderStateInfo.Revoked
             }
@@ -170,6 +176,10 @@ internal object MobileDecisionJournal {
         require(body.get("account_id") == log.accountId() && body.get("genesis_hash") == log.genesisHash() &&
             body.get("signer") == manager)
         when (body.get("action")) {
+            "host_enc_key" -> {
+                require(!body.has("retire_previous"))
+                MobileHostMessagingKey.fields(body)
+            }
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)

@@ -397,8 +397,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         hostSendingAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "changeHostSending":
-      let changing = call.method == "changeHostSending"
+    case "hostSenders", "changeHostSending", "confirmHostMessagingKey":
+      let changing = call.method != "hostSenders"
       let actionID = args["id"] as? Int
       guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
             !changing || actionID != nil, let login = accountLogin, let owner = login.subject,
@@ -420,14 +420,24 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           let rows = try await device.hostSenders(current: current)
           guard current() else { throw AccountLoginError.changed }
           return rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed,
-                             "genesis": $0.genesis, "head": $0.head] as [String: Any] }
+                             "keyId": $0.keyID as Any? ?? NSNull(), "genesis": $0.genesis, "head": $0.head] as [String: Any] }
         }
-        guard let host = args["host"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String,
-              let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
+        guard let host = args["host"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
+          throw RemoteRecoveryError.requiresReview
+        }
+        let confirmConnections = { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) }
+        if call.method == "confirmHostMessagingKey" {
+          try await device.confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
+            confirmConnections: confirmConnections, confirmKey: { kid in
+              await self.confirmManagerAction("Confirm messaging key " + kid + " for " + host + "?", current: current)
+            })
+          return nil
+        }
+        guard let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
               !allow || !interrupt else { throw RemoteRecoveryError.requiresReview }
         let change: RemoteHostSenderReview.Operation = allow ? .readmit : .revoke(interruptRunning: interrupt)
         try await device.changeHostSending(host, operation: change, genesis: genesis, head: head, current: current,
-          confirmConnections: { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) },
+          confirmConnections: confirmConnections,
           confirmChange: {
             let reason = allow ? "Readmit " + host + " to send messages to agents?" :
               "Revoke agent messaging from " + host + (interrupt ? " and interrupt running work?" : " and let running work finish?")

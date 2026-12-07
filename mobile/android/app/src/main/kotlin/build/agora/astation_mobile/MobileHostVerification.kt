@@ -15,7 +15,6 @@ import uniffi.atem_client_ffi.encodeFields
 import uniffi.atem_client_ffi.hashFields
 import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.verifyCommitHostTrustGen
-import uniffi.atem_client_ffi.verifyHostEncSig
 
 /** One commit and one manager nonce, tied to the selected host and anchored list. */
 internal class MobileHostVerification(rawCommit: String, val host: String, val account: String,
@@ -66,12 +65,10 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             for (key in listOf(signing, unlock, channel)) checkPublicKey(PublicKeyData(KeyAlg.ED25519, key))
             require(digest("atem-verify-commit-v1", device, signing, unlock, channel, hostNonce).contentEquals(commitment))
             binding = data.getJSONObject("host_enc_key")
-            val key = binding.getJSONObject("enc_key")
-            require(binding.namesSet() == setOf("host_id", "host_trust_gen", "enc_key", "enc_sig") &&
-                binding.get("host_id") == host && MobileDeviceEnrollment.number(binding, "host_trust_gen").toULong() == generation &&
-                key.namesSet() == setOf("alg", "pub") && key.get("alg") == "x25519")
-            require(verifyHostEncSig(PublicKeyData(KeyAlg.ED25519, channel), account, genesis, host, generation,
-                PublicKeyData(KeyAlg.X25519, MobileDeviceEnrollment.bytes(key.get("pub") as String, 32)), binding.get("enc_sig") as String))
+            require(binding.namesSet() == setOf("host_id", "host_trust_gen", "enc_key", "enc_sig"))
+            val key = MobileHostMessagingKey.fields(binding)
+            require(key.host == host && key.generation == generation)
+            key.verify(PublicKeyData(KeyAlg.ED25519, channel), account, genesis)
         }
 
         fun safetyCode(): String {

@@ -59,7 +59,11 @@ class _HostSendingPageState extends State<HostSendingPage> {
     super.dispose();
   }
 
-  Future<void> load({HostSender? change, bool interrupt = false}) async {
+  Future<void> load({
+    HostSender? change,
+    bool interrupt = false,
+    bool confirmKey = false,
+  }) async {
     if (!current || busy) return;
     final gateway = widget.controller.gateway;
     final contextId = widget.reviewed.context;
@@ -72,13 +76,17 @@ class _HostSendingPageState extends State<HostSendingPage> {
       if (change != null) {
         final id = ++nextChange;
         activeChange = id;
-        await gateway.changeHostSending(
-          contextId,
-          account,
-          change,
-          interrupt,
-          id,
-        );
+        if (confirmKey) {
+          await gateway.confirmHostMessagingKey(contextId, account, change, id);
+        } else {
+          await gateway.changeHostSending(
+            contextId,
+            account,
+            change,
+            interrupt,
+            id,
+          );
+        }
         activeChange = null;
         if (!current) return;
       }
@@ -185,14 +193,29 @@ class _HostSendingPageState extends State<HostSendingPage> {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(row.host),
-                      subtitle: Text(
-                        row.removed
-                            ? (row.revoked
-                                  ? 'Host removed · Sending revoked'
-                                  : 'Host removed')
-                            : row.revoked
-                            ? 'Sending revoked'
-                            : 'Sending allowed by device list',
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            row.removed
+                                ? (row.revoked
+                                      ? 'Host removed · Sending revoked'
+                                      : 'Host removed')
+                                : row.revoked
+                                ? 'Sending revoked'
+                                : 'Sending allowed by device list',
+                          ),
+                          if (!row.removed)
+                            if (row.keyId != null)
+                              SelectableText('Messaging key ${row.keyId}')
+                            else
+                              TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => load(change: row, confirmKey: true),
+                                child: const Text('Confirm messaging key'),
+                              ),
+                        ],
                       ),
                       trailing: TextButton(
                         onPressed: busy ? null : () => choose(row),

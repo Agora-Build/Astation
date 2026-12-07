@@ -112,6 +112,7 @@ typedef HostSender = ({
   String host,
   bool revoked,
   bool removed,
+  String? keyId,
   String genesis,
   String head,
 });
@@ -144,6 +145,12 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<List<HostSender>> hostSenders(String context, String account);
+  Future<void> confirmHostMessagingKey(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  );
   Future<void> changeHostSending(
     String context,
     String account,
@@ -267,12 +274,28 @@ class NativeGateway implements AstationGateway {
             host: row['host'] as String,
             revoked: row['revoked'] as bool,
             removed: row['removed'] as bool,
+            keyId: row['keyId'] as String?,
             genesis: row['genesis'] as String,
             head: row['head'] as String,
           ),
         )
         .toList();
   }
+
+  @override
+  Future<void> confirmHostMessagingKey(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  ) => _invoke<void>('confirmHostMessagingKey', {
+    'context': context,
+    'account': account,
+    'host': row.host,
+    'genesis': row.genesis,
+    'head': row.head,
+    'id': id,
+  });
 
   @override
   Future<void> changeHostSending(

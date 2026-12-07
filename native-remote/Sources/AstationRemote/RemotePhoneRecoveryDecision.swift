@@ -60,6 +60,7 @@ enum RemotePhoneMemberDecision: Equatable {
     case setRoles(device: String, roles: [String])
     case removeDevice(String)
     case hostSending(String, RemoteHostSenderReview.Operation)
+    case hostKey(RemotePairingHostKey)
 
     init(fields: [String: Any]) throws {
         switch fields["action"] as? String {
@@ -80,6 +81,9 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.invalidCheckpoint
             }
             self = .removeDevice(device)
+        case "host_enc_key":
+            guard fields["retire_previous"] == nil else { throw RemoteRecoveryError.invalidCheckpoint }
+            self = try .hostKey(RemotePairingHostKey(fields: fields.filter { ["host_id", "host_trust_gen", "enc_key", "enc_sig"].contains($0.key) }))
         case "host_sender_revoke", "host_sender_readmit":
             guard let host = fields["host_id"] as? String, RemoteRecoveryKit.validID(host) else {
                 throw RemoteRecoveryError.invalidCheckpoint
@@ -106,6 +110,14 @@ enum RemotePhoneMemberDecision: Equatable {
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
+        case .hostKey(let key):
+            guard log.frozen() == nil, signedAt <= now.wallMs, let signer = log.member(deviceId: manager),
+                  signer.kind == "native", signer.status == .active, signer.roles.contains("manage") else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            let action = try key.initialAction(in: log, signedAt: signedAt)
+            guard try log.checkChange(actionJson: action, nowMs: signedAt) == nil else { throw RemoteRecoveryError.requiresReview }
+            return try log.draftEntry(signer: manager, signedAt: signedAt, actionJson: action)
         case .hostSending(let host, let operation):
             guard let signer = log.member(deviceId: manager), signer.status == .active, signer.kind == "native",
                   signer.roles.contains("manage"), log.frozen() == nil, signedAt <= now.wallMs else {
@@ -159,6 +171,13 @@ struct RemotePhoneDecisionPublisher {
     let read: () throws -> Data?
     let write: (Data) throws -> Void
     let archiveSupersededHostEntry: (Data) throws -> Void
+
+    func savedHostKey(host: String, head: String, in log: MembershipLog) throws -> RemotePairingHostKey? {
+        guard let data = try read(), !data.isEmpty else { return nil }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard saved.request.expected.hash == head, case .hostKey(let key) = saved.decision, key.hostID == host else { return nil }
+        return key
+    }
 
     func hasOutstanding(in log: MembershipLog) throws -> Bool {
         guard let data = try read(), !data.isEmpty else { return false }
@@ -226,6 +245,11 @@ struct RemotePhoneDecisionPublisher {
     private func reconcile(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog) throws -> Bool {
         let committed = try Self.contains(request, in: log)
         var satisfied = committed
+        if !committed, case .hostKey(let key) = decision {
+            try archiveSupersededHostEntry(Data(request.entryJson.utf8))
+            let current = log.hostEncKey(hostId: key.hostID)?.current
+            satisfied = try current?.hostTrustGen == key.generation && current?.key == key.publicKey
+        }
         if !committed, case .hostSending(let host, let operation) = decision {
             try archiveSupersededHostEntry(Data(request.entryJson.utf8))
             switch (operation, log.hostSenderState(hostId: host)) {

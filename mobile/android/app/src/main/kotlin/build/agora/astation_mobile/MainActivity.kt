@@ -330,7 +330,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending",
+            "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -586,7 +586,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method == "changeHostSending"
+        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey")
         val changeId = if (changingSender) call.argument<Int>("id") else null
         val accepting = call.method == "acceptStationServers"
         val reviewed = stationServerReview
@@ -617,6 +617,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
                         when (call.method) {
                           "hostSenders" -> manager.hostSenders(::current)
+                          "confirmHostMessagingKey" -> {
+                            val host = requireNotNull(call.argument<String>("host"))
+                            manager.confirmHostMessagingKey(host, requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), ::current, confirmConnections = {
+                                    current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                                }, confirmKey = { kid ->
+                                    current() && foreground && confirmOwner("Confirm messaging key", "Confirm key $kid for $host?")
+                                })
+                            null
+                          }
                           "changeHostSending" -> {
                             val host = requireNotNull(call.argument<String>("host"))
                             val allow = requireNotNull(call.argument<Boolean>("allow"))
@@ -672,6 +682,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         "A different process answered. Review this member's reported conflicts."
                     reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
                     reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
+                    reason == "messaging_unavailable" -> "Check that the selected Atem is online and has host messaging enabled."
                     reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
                     reason == "station_sign_in_required" -> "This change needs verifier access to each reviewed Station."
                     reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
@@ -773,6 +784,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun membershipQuestion(row: MobileMemberReview, allow: Boolean) = when (row) {
+        is MobileHostKeyReview -> "Confirm messaging key ${uniffi.atem_client_ffi.encKid(row.key.publicKey)} for ${row.device}?"
         is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
             else "Decline recovery for ${row.device}?"

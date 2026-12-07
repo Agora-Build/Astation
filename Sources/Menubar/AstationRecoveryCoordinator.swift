@@ -695,13 +695,8 @@ final class AstationRecoveryCoordinator {
         func action(log: MembershipLog, signedAt: UInt64) throws -> String {
             switch self {
             case let .enrollKey(id, key):
-                guard let host = log.host(hostId: id), key.hostID == id, key.generation == host.hostTrustGen,
-                      log.hostEncKey(hostId: id) == nil,
-                      try verifyHostEncSig(hostKey: host.hostKey, accountId: log.accountId(), genesisHash: log.genesisHash(),
-                        hostId: id, hostTrustGen: key.generation, encKey: key.publicKey, encSigB64u: key.signature)
-                else { throw RemoteRecoveryError.requiresReview }
-                return try hostEncKeyAction(hostId: id, hostTrustGen: key.generation, encKey: key.publicKey,
-                    encSigB64u: key.signature, retirePrevious: false, signedAt: signedAt)
+                guard key.hostID == id else { throw RemoteRecoveryError.requiresReview }
+                return try key.initialAction(in: log, signedAt: signedAt)
             case let .createProject(name, hosts):
                 guard hosts.count >= 2, Set(hosts).count == hosts.count,
                       !log.projects().contains(where: { $0.name == name }),

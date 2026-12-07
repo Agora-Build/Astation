@@ -12,6 +12,16 @@ class PreviewGateway implements AstationGateway {
         'Open host sending access on an enrolled manager.',
       );
   @override
+  Future<void> confirmHostMessagingKey(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open host sending access on an enrolled manager.',
+  );
+  @override
   Future<void> changeHostSending(
     String context,
     String account,

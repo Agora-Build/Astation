@@ -19,6 +19,7 @@ public final class RemoteRelayClient {
     private var connected = false
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
+    private var messagingReply: ((RemoteAgentChannel.Event) -> Void)?
     public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
@@ -61,6 +62,7 @@ public final class RemoteRelayClient {
             channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
+                    self.messagingReply?(event)
                     if case .closed = event,
                        let response = self.socket.response as? HTTPURLResponse, response.statusCode != 101 {
                         self.observe(.closed(RemoteRelayHandshakeError(statusCode: response.statusCode)))
@@ -97,6 +99,54 @@ public final class RemoteRelayClient {
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log)
     }
 
+    func messagingKey() async throws -> RemotePairingHostKey {
+        guard channel?.advertises("host.senders") == true, channel?.advertises("host.senders.status") == true else {
+            throw RemotePhoneMessagingError.unavailable
+        }
+        let enabled: Bool = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
+            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
+            return state == "enabled"
+        }
+        guard enabled else { throw RemotePhoneMessagingError.unavailable }
+        let id = UUID().uuidString.lowercased()
+        return try await queryMessaging(send: {
+            try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))
+            return id
+        }) { request, event in
+            guard case .family("session", "host_enc_key", let json) = event,
+                  let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  (root["data"] as? [String: Any])?["re"] as? String == request else { return nil }
+            return try RemotePairingHostKey(sessionReply: json, requestID: request)
+        }
+    }
+
+    private func queryMessaging<T: Sendable>(send: () throws -> String,
+        read: @escaping (String, ClientEvent) throws -> T?) async throws -> T {
+        try Task.checkCancellation()
+        guard connected, messagingReply == nil else { throw RemoteChannelError.notReady }
+        let id = try send()
+        let (answers, reply) = AsyncThrowingStream<T, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        messagingReply = { event in
+            switch event {
+            case .closed, .update(.fenced):
+                reply.finish(throwing: RemoteChannelError.staleLink)
+            case let .update(update):
+                if case .error(_, let re, _, _) = update, re == id { reply.finish(throwing: RemotePhoneMessagingError.unavailable); return }
+                do { if let value = try read(id, update) { reply.yield(value); reply.finish() } }
+                catch { reply.finish(throwing: error) }
+            default: break
+            }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            reply.finish(throwing: RemoteChannelError.deadlineExceeded)
+        }
+        defer { messagingReply = nil; timeout.cancel(); reply.finish() }
+        for try await value in answers { try Task.checkCancellation(); return value }
+        try Task.checkCancellation()
+        throw RemoteChannelError.staleLink
+    }
+
     public func disconnect() {
         guard connected else { return }
         connected = false
@@ -108,4 +158,9 @@ public final class RemoteRelayClient {
     }
 
     deinit { reader?.cancel(); socket.cancel(with: .goingAway, reason: nil) }
+}
+
+enum RemotePhoneMessagingError: LocalizedError {
+    case unavailable
+    var errorDescription: String? { "Check that the selected Atem is online and has host messaging enabled." }
 }

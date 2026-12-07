@@ -26,7 +26,7 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
         }
     }
 
-    fileprivate init(fields: [String: Any]) throws {
+    init(fields: [String: Any]) throws {
         guard Set(fields.keys) == ["host_id", "host_trust_gen", "enc_key", "enc_sig"],
               let key = fields["enc_key"] as? [String: Any], Set(key.keys) == ["alg", "pub"] else {
             throw RemoteChannelError.invalidInput
@@ -47,6 +47,17 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
               fields.removeValue(forKey: "v") as? UInt64 == 1,
               fields.removeValue(forKey: "id") is String else { throw RemoteChannelError.invalidInput }
         try self.init(fields: fields)
+    }
+
+    public func initialAction(in log: MembershipLog, signedAt: UInt64) throws -> String {
+        guard let host = log.host(hostId: hostID), host.hostTrustGen == generation,
+              log.hostEncKey(hostId: hostID) == nil,
+              try verifyHostEncSig(hostKey: host.hostKey, accountId: log.accountId(), genesisHash: log.genesisHash(),
+                  hostId: hostID, hostTrustGen: generation, encKey: publicKey, encSigB64u: signature) else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        return try hostEncKeyAction(hostId: hostID, hostTrustGen: generation, encKey: publicKey,
+            encSigB64u: signature, retirePrevious: false, signedAt: signedAt)
     }
 }
 

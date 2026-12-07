@@ -539,14 +539,42 @@ public final class RemotePhoneEnrollment {
         return result
     }
 
-    public func hostSenders(current: () -> Bool) async throws -> [(host: String, revoked: Bool, removed: Bool, genesis: String, head: String)] {
+    public func hostSenders(current: () -> Bool) async throws -> [(host: String, revoked: Bool, removed: Bool, keyID: String?, genesis: String, head: String)] {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         return try RemoteMembershipCheckpoint.historicalHostIDs(in: log).compactMap { host in
             guard let state = log.hostSenderState(hostId: host) else { return nil }
             let revoked: Bool
             switch state { case .revoked: revoked = true; case .authorized: revoked = false }
-            return (host, revoked, log.host(hostId: host) == nil, log.genesisHash(), log.head().hash)
+            return (host, revoked, log.host(hostId: host) == nil, log.hostEncKey(hostId: host)?.current.encKid, log.genesisHash(), log.head().hash)
+        }
+    }
+
+    public func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
+        confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String) async -> Bool) async throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+        if let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
+            try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current) { _ in false }
+            return
+        }
+        guard log.head().hash == head, log.host(hostId: host) != nil, log.hostEncKey(hostId: host) == nil,
+              try await transport.offersHostMessagingEnrollment() else { throw RemoteRecoveryError.requiresReview }
+        try await withHostVerifierLinks(current: current, confirm: confirmConnections) { latest, links in
+            guard latest.head() == log.head(), latest.genesisHash() == genesis, let target = links[host],
+                  target.hostVerifierInventory(member: deviceID, log: latest) != nil else { throw RemoteChannelError.staleLink }
+            let key = try await target.messagingKey()
+            guard key.hostID == host else { throw RemoteRecoveryError.requiresReview }
+            let kid = try encKid(encKey: key.publicKey)
+            try await publishDecision(.hostKey(key), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
+                let evidence = try await hostGrantEvidence(request, log: pinned, links: links, current: current)
+                return RemoteHostMembershipEvidence(check: evidence.check, refresh: { verified in
+                    guard try await target.messagingKey() == key else { throw RemoteRecoveryError.requiresReview }
+                    return try await evidence.refresh(verified)
+                })
+            }, confirm: { _ in await confirmKey(kid) })
         }
     }
 
