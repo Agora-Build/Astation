@@ -349,11 +349,23 @@ internal class MobileDeviceIdentity private constructor(
     private fun lastChatSlot(station: String, genesis: String) =
         hashFields(listOf("astation-phone-last-chat-v1", scope, deviceId, station, genesis).map { it.toByteArray() })
 
-    fun lastChat(station: String, genesis: String): MobileLastChat? =
-        checkpoint(lastChatSlot(station, genesis), null)?.takeIf { it.length() > 0 }?.let(MobileLastChat::read)
+    fun recentChats(station: String, genesis: String): List<MobileRecentChat> {
+        val data = checkpoint(lastChatSlot(station, genesis), null) ?: return emptyList()
+        if (data.length() == 0) return emptyList()
+        if (!data.has("chats")) {
+            val target = MobileChatTarget.read(data)
+            return listOf(MobileRecentChat(target, target.session, "", 0))
+        }
+        val rows = data.getJSONArray("chats")
+        require(rows.length() <= MobileRecentChat.limit)
+        return List(rows.length()) { MobileRecentChat.read(rows.getJSONObject(it)) }.also { chats ->
+            require(chats.distinctBy { it.target }.size == chats.size)
+        }
+    }
 
-    fun saveLastChat(station: String, genesis: String, next: MobileLastChat?) {
-        checkpoint(lastChatSlot(station, genesis), next?.json() ?: JSONObject())
+    fun saveRecentChats(station: String, genesis: String, chats: List<MobileRecentChat>) {
+        require(chats.size <= MobileRecentChat.limit)
+        checkpoint(lastChatSlot(station, genesis), JSONObject().put("chats", JSONArray(chats.map { it.json() })))
     }
 
     // The identity file lock serializes processes. Bind the separate manager

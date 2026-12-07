@@ -761,23 +761,31 @@ Future<void> showConversationSwitcher(
                 child: ListView(
                   shrinkWrap: true,
                   children: [
-                    for (final agent in controller.recentAgents)
+                    for (final chat in controller.recentChats)
                       ListTile(
-                        leading: ProviderSymbol(provider: agent.provider),
+                        leading: ProviderSymbol(provider: chat.provider),
                         title: Text(
-                          agent.name,
+                          chat.name,
                           style: const TextStyle(fontSize: 13),
                         ),
                         subtitle: Text(
-                          '${agent.provider} on ${controller.host(agent.target.host)?.displayName ?? agent.target.host}',
+                          [
+                            if (chat.provider.isNotEmpty) chat.provider,
+                            controller.host(chat.target.host)?.displayName ??
+                                chat.target.host,
+                          ].join(' · '),
                           style: const TextStyle(fontSize: 10),
                         ),
-                        trailing: agent.target == controller.selected
+                        trailing: chat.target == controller.selected
                             ? const Icon(Icons.check, size: 18)
                             : null,
                         onTap: () {
                           Navigator.pop(context);
-                          controller.selectConversation(agent.target);
+                          if (chat.agent != null) {
+                            controller.selectConversation(chat.target);
+                          } else {
+                            controller.reopenChat(chat.target);
+                          }
                         },
                       ),
                   ],

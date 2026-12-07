@@ -197,7 +197,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
-        val lastChat: MobileLastChat?, val transportPolicy: Map<String, Any>?)
+        val recentChats: List<MobileRecentChat>, val transportPolicy: Map<String, Any>?)
 
     private fun historicalHosts(log: MembershipLog): List<String> =
         log.entries().mapNotNull { entry ->
@@ -472,7 +472,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,
             if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
-            runCatching { identity.lastChat(station, log.genesisHash()) }.getOrNull()?.takeIf { hosts[it.host] == it.trust },
+            runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
             if (manages) identity.transportPolicy(log.genesisHash())?.let { saved ->
                 mapOf("id" to saved.getString("id"), "relayOnly" to saved.getBoolean("relayOnly"),
                     "matches" to policyMatches(saved, station, hosts),

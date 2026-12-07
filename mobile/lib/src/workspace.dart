@@ -115,123 +115,135 @@ class ChatsHome extends StatelessWidget {
   const ChatsHome({super.key, required this.controller});
   final WorkspaceController controller;
   @override
-  Widget build(BuildContext context) => RefreshIndicator(
-    onRefresh: controller.refresh,
-    child: ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(22),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              'Chats',
-              style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+  Widget build(BuildContext context) {
+    final chats = controller.recentChats;
+    return RefreshIndicator(
+      onRefresh: controller.refresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(22),
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Chats',
+                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+              ),
+              IconButton(
+                tooltip: 'Find or create an agent',
+                onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                icon: const Icon(Icons.add),
+              ),
+            ],
+          ),
+          const Text(
+            'Pick up where you left off.',
+            style: TextStyle(color: AppColors.muted, fontSize: 12),
+          ),
+          if (controller.snapshot?.enrolled == true &&
+              controller.snapshot?.enrollmentAvailable == true &&
+              controller.snapshot?.deviceTasksAvailable == true) ...[
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: controller.busy ? null : controller.openDeviceTasks,
+              child: const Text('Open tasks'),
             ),
-            IconButton(
-              tooltip: 'Find or create an agent',
-              onPressed: () => controller.selectTab(WorkspaceTab.agents),
-              icon: const Icon(Icons.add),
+          ] else if (controller.snapshot?.access == DeviceAccess.notEnrolled ||
+              controller.snapshot?.access == DeviceAccess.pending) ...[
+            const SizedBox(height: 20),
+            _EnrollmentCard(controller: controller),
+          ],
+          if (controller.snapshot!.recoveryRequests.isNotEmpty)
+            _RecoveryRequests(controller: controller),
+          if (controller.pendingApprovals.isNotEmpty)
+            ApprovalDeck(controller: controller)
+          else if (controller.snapshot!.recoveryRequests.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 26, bottom: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.check, size: 16, color: AppColors.olive),
+                  SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'No approvals waiting',
+                      style: TextStyle(fontSize: 12, color: AppColors.muted),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          SectionLabel(
+            'Latest chats',
+            trailing: Text(
+              '${chats.length}',
+              style: const TextStyle(
+                fontFamily: 'PlexMono',
+                fontSize: 10,
+                color: AppColors.muted,
+              ),
+            ),
+          ),
+          if (chats.isEmpty)
+            QuietCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Your conversations will appear here.'),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Find an agent to start a conversation.',
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                    onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                    child: const Text('Find an agent'),
+                  ),
+                ],
+              ),
+            ),
+          for (final chat in chats)
+            if (chat.agent case final agent?)
+              AgentListTile(controller: controller, agent: agent, recent: true)
+            else
+              ListTile(
+                leading: const Icon(Icons.chat_bubble_outline),
+                title: Text(
+                  chat.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    if (chat.provider.isNotEmpty) chat.provider,
+                    controller.host(chat.target.host)?.displayName ??
+                        chat.target.host,
+                  ].join(' · '),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: controller.busy || !controller.foreground
+                    ? null
+                    : () => controller.reopenChat(chat.target),
+                onLongPress: () =>
+                    showConversationSwitcher(context, controller),
+              ),
+          if (controller.snapshot?.notice case final String notice) ...[
+            const SizedBox(height: 18),
+            Text(
+              notice,
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontSize: 12,
+                height: 1.6,
+              ),
             ),
           ],
-        ),
-        const Text(
-          'Pick up where you left off.',
-          style: TextStyle(color: AppColors.muted, fontSize: 12),
-        ),
-        if (controller.snapshot?.enrolled == true &&
-            controller.snapshot?.enrollmentAvailable == true &&
-            controller.snapshot?.deviceTasksAvailable == true) ...[
-          const SizedBox(height: 20),
-          OutlinedButton(
-            onPressed: controller.busy ? null : controller.openDeviceTasks,
-            child: const Text('Open tasks'),
-          ),
-        ] else if (controller.snapshot?.access == DeviceAccess.notEnrolled ||
-            controller.snapshot?.access == DeviceAccess.pending) ...[
-          const SizedBox(height: 20),
-          _EnrollmentCard(controller: controller),
         ],
-        if (controller.snapshot!.recoveryRequests.isNotEmpty)
-          _RecoveryRequests(controller: controller),
-        if (controller.pendingApprovals.isNotEmpty)
-          ApprovalDeck(controller: controller)
-        else if (controller.snapshot!.recoveryRequests.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 26, bottom: 8),
-            child: Row(
-              children: [
-                Icon(Icons.check, size: 16, color: AppColors.olive),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'No approvals waiting',
-                    style: TextStyle(fontSize: 12, color: AppColors.muted),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        SectionLabel(
-          'Latest chats',
-          trailing: Text(
-            '${controller.recentAgents.length + (controller.lastOfflineChat == null ? 0 : 1)}',
-            style: const TextStyle(
-              fontFamily: 'PlexMono',
-              fontSize: 10,
-              color: AppColors.muted,
-            ),
-          ),
-        ),
-        if (controller.lastOfflineChat case final saved?)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.chat_bubble_outline),
-            title: const Text('Reopen last chat'),
-            subtitle: Text(
-              controller.host(saved.host)?.displayName ?? saved.host,
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: controller.busy || !controller.foreground
-                ? null
-                : () => controller.reopenLastChat(saved),
-          ),
-        if (controller.recentAgents.isEmpty &&
-            controller.lastOfflineChat == null)
-          QuietCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Your conversations will appear here.'),
-                const SizedBox(height: 8),
-                const Text(
-                  'Find an agent to start a conversation.',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                  child: const Text('Find an agent'),
-                ),
-              ],
-            ),
-          ),
-        for (final agent in controller.recentAgents)
-          AgentListTile(controller: controller, agent: agent, recent: true),
-        if (controller.snapshot?.notice case final String notice) ...[
-          const SizedBox(height: 18),
-          Text(
-            notice,
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontSize: 12,
-              height: 1.6,
-            ),
-          ),
-        ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _EnrollmentCard extends StatelessWidget {

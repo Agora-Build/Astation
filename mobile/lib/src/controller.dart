@@ -58,9 +58,26 @@ class WorkspaceController extends ChangeNotifier {
     return null;
   }
 
-  AgentTarget? get lastOfflineChat {
-    final saved = snapshot?.lastChat;
-    return saved != null && host(saved.host)?.online != true ? saved : null;
+  List<RecentChat> get recentChats {
+    final state = snapshot;
+    if (state == null) return [];
+    final attached = {
+      for (final host in state.hosts)
+        if (host.online == true) host.id,
+    };
+    final listed = {for (final agent in state.agents) agent.target};
+    return [
+      for (final chat in state.savedChats)
+        if (!attached.contains(chat.target.host) &&
+            !listed.contains(chat.target))
+          chat,
+      for (final agent in state.agents) RecentChat.fromAgent(agent),
+    ]..sort((a, b) {
+      final byActivity = b.activitySince.compareTo(a.activitySince);
+      return byActivity == 0
+          ? a.target.key.compareTo(b.target.key)
+          : byActivity;
+    });
   }
 
   Conversation? conversation(AgentTarget target) {
@@ -566,14 +583,14 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  Future<void> reopenLastChat(AgentTarget target) async {
+  Future<void> reopenChat(AgentTarget target) async {
     final state = snapshot;
     final machine = host(target.host);
     if (!foreground ||
         busy ||
         state == null ||
         !state.enrolled ||
-        state.lastChat != target ||
+        !state.savedChats.any((chat) => chat.target == target) ||
         state.account?.id != target.account ||
         state.deviceListGenesis == null ||
         machine?.trustGeneration != target.trustGeneration) {

@@ -12,13 +12,23 @@ protocol PhoneAgentLink: AnyObject {
 
 extension RemoteRelayClient: PhoneAgentLink {}
 
-/// Only the address of the last conversation is saved. The next connection
-/// supplies the live registry and chat history.
+struct PhoneRecentChat: Codable, Equatable {
+  let target: AtemSessionTarget
+  let name: String
+  let provider: String
+  let activitySince: UInt64
+
+  @MainActor func presentation(owner: String) -> [String: Any] {
+    ["target": PhoneAgentWorkspace.presentationTarget(target, owner: owner),
+     "name": name, "provider": provider, "activitySince": activitySince]
+  }
+}
+
 @MainActor
-final class PhoneLastChat {
+final class PhoneRecentChats {
   let scope: String
   private let store: RemoteRecoveryStore
-  private(set) var target: AtemSessionTarget?
+  private(set) var entries: [PhoneRecentChat] = []
 
   static func scope(issuer: String, owner: String, station: String, log: MembershipLog, device: String) -> String {
     hashFields(fields: ["astation-phone-last-chat-v1", issuer, owner, station, log.accountId(), log.genesisHash(), device].map { Data($0.utf8) })
@@ -27,15 +37,30 @@ final class PhoneLastChat {
   init(scope: String) throws {
     self.scope = scope
     store = try RemoteRecoveryStore(accountID: scope, operation: "phone-last-chat")
-    if let data = try store.read(), !data.isEmpty, data.count <= 2048,
-       let saved = try? JSONDecoder().decode(AtemSessionTarget.self, from: data), saved.valid { target = saved }
+    guard let data = try store.read(), !data.isEmpty else { return }
+    guard data.count <= 131072 else { throw RemoteRecoveryError.invalidCheckpoint }
+    let decoder = JSONDecoder()
+    if let legacy = try? decoder.decode(AtemSessionTarget.self, from: data), legacy.valid {
+      entries = [PhoneRecentChat(target: legacy, name: legacy.session_id, provider: "", activitySince: 0)]
+    } else {
+      let rows = try decoder.decode([PhoneRecentChat].self, from: data)
+      guard rows.count <= 32, Set(rows.map(\.target)).count == rows.count,
+            rows.allSatisfy({ $0.target.valid && !$0.name.isEmpty && $0.name.utf8.count <= 256 &&
+              $0.provider.utf8.count <= 128 && $0.activitySince <= AtemSessionWire.maximumCounter }) else {
+        throw RemoteRecoveryError.invalidCheckpoint
+      }
+      entries = rows
+    }
   }
 
-  func save(_ next: AtemSessionTarget?) throws {
-    guard next != target else { return }
-    guard next?.valid != false else { throw RemoteChannelError.invalidInput }
-    try store.write(try next.map { try JSONEncoder().encode($0) } ?? Data())
-    target = next
+  func remember(_ chat: PhoneRecentChat) throws {
+    try save(Array(([chat] + entries.filter { $0.target != chat.target }).prefix(32)))
+  }
+
+  func save(_ next: [PhoneRecentChat]) throws {
+    guard next != entries else { return }
+    try store.write(JSONEncoder().encode(next))
+    entries = next
   }
 }
 
@@ -428,12 +453,15 @@ final class PhoneAgentWorkspace {
     Self.presentationTarget(target, owner: owner)
   }
 
-  func hasRunningSession(_ target: AtemSessionTarget) -> Bool {
-    guard let row = sessionClient?.registry[target.session_id] else { return false }
-    return row.process_gen == target.process_gen && row.state == "running"
+  func recentChat(_ target: AtemSessionTarget) -> PhoneRecentChat? {
+    guard online, let row = sessionClient?.registry[target.session_id], row.state == "running",
+          row.process_gen == target.process_gen, row.capabilities.contains("chat-v1"),
+          welcome?.features.contains("chat.history_end") == true else { return nil }
+    return PhoneRecentChat(target: target, name: row.cwd_label.isEmpty ? row.session_id : row.cwd_label,
+      provider: row.provider, activitySince: row.activity_since)
   }
 
-  var openedConversation: AtemSessionTarget? { online ? selected : nil }
+  var openedConversation: PhoneRecentChat? { selected.flatMap(recentChat) }
 
   func watch(_ input: [String: Any], earlier: Bool) throws {
     let target = try checkedTarget(input)

@@ -21,16 +21,32 @@ import java.util.UUID
 
 internal class HostWorkRefused(val reason: String) : Exception()
 
-internal data class MobileLastChat(val host: String, val trust: Long, val session: String, val process: String) {
+internal data class MobileChatTarget(val host: String, val trust: Long, val session: String, val process: String) {
     fun presentation(owner: String) = mapOf("account" to owner, "host" to host, "trustGeneration" to trust,
         "session" to session, "processGeneration" to process)
     fun json() = JSONObject().put("host", host).put("trust", trust).put("session", session).put("process", process)
     companion object {
-        fun read(row: JSONObject): MobileLastChat {
-            val saved = MobileLastChat(row.get("host") as String, MobileDeviceEnrollment.number(row, "trust"),
+        fun read(row: JSONObject): MobileChatTarget {
+            val saved = MobileChatTarget(row.get("host") as String, MobileDeviceEnrollment.number(row, "trust"),
                 row.get("session") as String, row.get("process") as String)
             require(saved.host.length in 1..255 && Regex("ses-[a-z2-7]{12}").matches(saved.session) && MobileHostPairing.uuid(saved.process))
             return saved
+        }
+    }
+}
+
+internal data class MobileRecentChat(val target: MobileChatTarget, val name: String, val provider: String, val activitySince: Long) {
+    fun presentation(owner: String): Map<String, Any> = mapOf("target" to target.presentation(owner),
+        "name" to name, "provider" to provider, "activitySince" to activitySince)
+    fun json() = target.json().put("name", name).put("provider", provider).put("activitySince", activitySince)
+
+    companion object {
+        const val limit = 32
+        fun read(row: JSONObject): MobileRecentChat {
+            val name = row.get("name") as String
+            val provider = row.get("provider") as String
+            require(name.isNotEmpty() && name.toByteArray().size <= 256 && provider.toByteArray().size <= 128)
+            return MobileRecentChat(MobileChatTarget.read(row), name, provider, MobileDeviceEnrollment.number(row, "activitySince"))
         }
     }
 }
@@ -274,9 +290,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun target(session: SessionInfo): Map<String, Any> = mapOf("account" to owner, "host" to host,
         "trustGeneration" to trust, "session" to session.sessionId, "processGeneration" to session.processGen)
 
-    val openedConversation get() = chat?.takeIf { online }?.let { MobileLastChat(host, trust, it.session, it.process) }
+    fun recentChat(target: MobileChatTarget): MobileRecentChat? {
+        val row = sessions[target.session] ?: return null
+        if (!online || target.host != host || target.trust != trust || row.processGen != target.process ||
+            "chat-v1" !in row.capabilities || welcome?.features?.contains("chat.history_end") != true) return null
+        return MobileRecentChat(target, row.cwdLabel.ifEmpty { row.sessionId }, row.provider,
+            MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since"))
+    }
 
-    fun hasRunningSession(saved: MobileLastChat) = sessions[saved.session]?.processGen == saved.process
+    val openedConversation get() = chat?.let { recentChat(MobileChatTarget(host, trust, it.session, it.process)) }
 
     private fun checkTarget(input: Map<*, *>): SessionInfo {
         check(online)

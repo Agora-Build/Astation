@@ -210,6 +210,37 @@ class HostSummary {
 }
 
 @immutable
+class RecentChat {
+  const RecentChat(
+    this.target,
+    this.name,
+    this.provider,
+    this.activitySince, {
+    this.agent,
+  });
+  final AgentTarget target;
+  final String name;
+  final String provider;
+  final int activitySince;
+  final AgentSummary? agent;
+
+  factory RecentChat.fromJson(Map<String, Object?> json) => RecentChat(
+    AgentTarget.fromJson(_object(json['target'])),
+    _string(json, 'name'),
+    _string(json, 'provider', empty: true),
+    _integer(json, 'activitySince'),
+  );
+
+  factory RecentChat.fromAgent(AgentSummary agent) => RecentChat(
+    agent.target,
+    agent.name,
+    agent.provider,
+    agent.updatedAt.millisecondsSinceEpoch,
+    agent: agent,
+  );
+}
+
+@immutable
 class AgentSummary {
   const AgentSummary({
     required this.target,
@@ -913,7 +944,7 @@ class WorkspaceSnapshot {
     this.transportPolicy,
     this.hosts = const [],
     this.agents = const [],
-    this.lastChat,
+    this.savedChats = const [],
     this.approvals = const [],
     this.recoveryRequests = const [],
     this.profiles = const [],
@@ -946,7 +977,7 @@ class WorkspaceSnapshot {
   final TransportPolicyRequest? transportPolicy;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
-  final AgentTarget? lastChat;
+  final List<RecentChat> savedChats;
   final List<ApprovalRequest> approvals;
   final List<DeviceRecoveryRequest> recoveryRequests;
   final List<LaunchProfile> profiles;
@@ -1010,9 +1041,11 @@ class WorkspaceSnapshot {
         maximum: 256,
       ),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
-      lastChat: json['lastChat'] == null
-          ? null
-          : AgentTarget.fromJson(_object(json['lastChat'])),
+      savedChats: _list(
+        json['savedChats'] ?? const [],
+        RecentChat.fromJson,
+        maximum: 32,
+      ),
       approvals: _list(
         json['approvals'],
         ApprovalRequest.fromJson,
@@ -1030,7 +1063,7 @@ class WorkspaceSnapshot {
     final account = result.account?.id;
     final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
-    final saved = result.lastChat;
+    final savedTargets = result.savedChats.map((chat) => chat.target).toSet();
     for (final host in result.hosts.where((host) => host.lastLaunch != null)) {
       final target = host.lastLaunch!.target;
       if (result.access != DeviceAccess.control ||
@@ -1046,12 +1079,15 @@ class WorkspaceSnapshot {
         );
       }
     }
-    if (saved != null &&
-        (!result.enrolled ||
-            result.deviceListGenesis == null ||
-            result.deviceId.isEmpty ||
-            saved.account != account ||
-            hosts[saved.host]?.trustGeneration != saved.trustGeneration)) {
+    if (savedTargets.length != result.savedChats.length ||
+        savedTargets.any(
+          (target) =>
+              !result.enrolled ||
+              result.deviceListGenesis == null ||
+              result.deviceId.isEmpty ||
+              target.account != account ||
+              hosts[target.host]?.trustGeneration != target.trustGeneration,
+        )) {
       throw const FormatException(
         'The saved conversation belongs to a different device list or host.',
       );

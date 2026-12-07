@@ -238,10 +238,12 @@ in place. With control access on either phone, type a prompt and tap **Send**. I
 controller holds the session, the phone asks before taking over. If the link
 drops while a chat is open, tap **Reconnect to chat**. After verifying the same
 host and agent process, the app reopens its history and keeps your unsent draft.
-After restarting the app, open **Chats → Reopen last chat** to reconnect to the
-host. The phone stores the last conversation's host, trust generation, session
-and process under the enrolled device and Station. It reads messages again
-from that agent after the host confirms the same process.
+After restarting the app or switching hosts, open **Chats → Latest chats** and
+tap a conversation to reconnect. A long press opens the conversation switcher.
+Each phone keeps up to 32 opened conversations in protected storage for the
+enrolled device and Station. The list uses the last activity reported by each
+host. Reopening a chat verifies the same host, session and process and reads its
+messages again. A removed host or replaced agent drops out of the saved list.
 The phone checks outstanding requests
 using their saved IDs. Open **Conversation details → Activity & request
 status** to see recent receipts from this phone.

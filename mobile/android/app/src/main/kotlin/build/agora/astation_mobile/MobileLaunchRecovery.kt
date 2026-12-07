@@ -23,7 +23,7 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
 
     fun presentation(owner: String, host: String, trust: Long): Map<String, Any> {
         val row = mutableMapOf<String, Any>("requestId" to id, "status" to status)
-        if (session != null && process != null) row["target"] = MobileLastChat(host, trust, session, process).presentation(owner)
+        if (session != null && process != null) row["target"] = MobileChatTarget(host, trust, session, process).presentation(owner)
         return row
     }
 
