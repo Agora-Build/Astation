@@ -4,6 +4,110 @@ import 'controller.dart';
 import 'models.dart';
 import 'theme.dart';
 
+class SavedWorkspacePicker extends StatefulWidget {
+  const SavedWorkspacePicker({
+    super.key,
+    required this.controller,
+    required this.catalog,
+    required this.selected,
+  });
+  final WorkspaceController controller;
+  final WorkspaceCatalog catalog;
+  final LaunchWorkspace? selected;
+
+  @override
+  State<SavedWorkspacePicker> createState() => _SavedWorkspacePickerState();
+}
+
+class _SavedWorkspacePickerState extends State<SavedWorkspacePicker> {
+  String query = '';
+
+  bool get current => identical(
+    widget.controller.catalogFor(widget.catalog.scope),
+    widget.catalog,
+  );
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+    constraints: const BoxConstraints(maxWidth: 480, maxHeight: 520),
+    child: ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final workspaces = current
+            ? widget.catalog.workspaces.where((item) {
+                final separator = item.root.endsWith('/') ? '' : '/';
+                return '${item.root}$separator${item.path}'
+                    .toLowerCase()
+                    .contains(query);
+              }).toList()
+            : const <LaunchWorkspace>[];
+        return Padding(
+          padding: const EdgeInsets.all(16),
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Saved workspaces',
+                        style: TextStyle(fontFamily: 'PlexSerif', fontSize: 23),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+              if (!current)
+                const SliverToBoxAdapter(
+                  child: Text('The workspace list changed. Reopen the picker.'),
+                )
+              else ...[
+                SliverToBoxAdapter(
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Find by folder or root',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (value) =>
+                        setState(() => query = value.trim().toLowerCase()),
+                  ),
+                ),
+                if (workspaces.isEmpty)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text('No matching saved workspaces.'),
+                    ),
+                  ),
+                SliverList.builder(
+                  itemCount: workspaces.length,
+                  itemBuilder: (context, index) {
+                    final item = workspaces[index];
+                    return ListTile(
+                      title: Text(item.path),
+                      subtitle: Text(item.root),
+                      selected: item.id == widget.selected?.id,
+                      onTap: () {
+                        if (current) Navigator.pop(context, item);
+                      },
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
 class WorkspaceBrowser extends StatefulWidget {
   const WorkspaceBrowser({
     super.key,

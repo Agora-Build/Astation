@@ -1004,6 +1004,24 @@ Future<void> showLaunchAgent(
               ModalRoute.of(context)?.isCurrent == true &&
               sameManager() &&
               controller.foreground;
+          Future<void> chooseWorkspace(
+            BuildContext button,
+            Widget picker,
+          ) async {
+            final box = button.findRenderObject() as RenderBox;
+            final picked = await showDialog<LaunchWorkspace>(
+              context: context,
+              anchorPoint: box.localToGlobal(box.size.center(Offset.zero)),
+              builder: (_) => picker,
+            );
+            if (sheetActive() &&
+                picked != null &&
+                controller.workspaceBrowseScope(host.id) == scope &&
+                controller.currentWorkspace(picked) != null) {
+              setState(() => workspace = picked);
+            }
+          }
+
           if (!opening &&
               receipt?.status == 'started' &&
               target != null &&
@@ -1186,27 +1204,52 @@ Future<void> showLaunchAgent(
                           : 'Workspace launch is unavailable on this connection.',
                       style: const TextStyle(color: AppColors.muted),
                     ),
-                  for (final entry in [
-                    ...choices,
-                    if (choice != null &&
-                        !choices.any((entry) => entry.id == choice.id))
-                      choice,
-                  ])
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.folder_outlined),
-                      title: Text(entry.path.isEmpty ? entry.root : entry.path),
-                      subtitle: entry.path.isEmpty ? null : Text(entry.root),
-                      trailing: Icon(
-                        choice != null && entry.id == choice.id
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_off,
-                        color: AppColors.olive,
+                  if (catalog != null && choices.length > 3)
+                    Builder(
+                      builder: (button) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.folder_outlined),
+                        title: Text(choice?.path ?? 'Choose saved workspace'),
+                        subtitle: Text(
+                          choice?.root ?? '${choices.length} saved workspaces',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: submitted || controller.busy
+                            ? null
+                            : () => chooseWorkspace(
+                                button,
+                                SavedWorkspacePicker(
+                                  controller: controller,
+                                  catalog: catalog,
+                                  selected: choice,
+                                ),
+                              ),
                       ),
-                      onTap: submitted
-                          ? null
-                          : () => setState(() => workspace = entry),
-                    ),
+                    )
+                  else
+                    for (final entry in [
+                      ...choices,
+                      if (choice != null &&
+                          !choices.any((entry) => entry.id == choice.id))
+                        choice,
+                    ])
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.folder_outlined),
+                        title: Text(
+                          entry.path.isEmpty ? entry.root : entry.path,
+                        ),
+                        subtitle: entry.path.isEmpty ? null : Text(entry.root),
+                        trailing: Icon(
+                          choice != null && entry.id == choice.id
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_off,
+                          color: AppColors.olive,
+                        ),
+                        onTap: submitted
+                            ? null
+                            : () => setState(() => workspace = entry),
+                      ),
                   if (catalog?.more == true)
                     const Text(
                       'Atem returned its 256 most recently used workspaces. Browse folders to find others.',
@@ -1218,30 +1261,13 @@ Future<void> showLaunchAgent(
                         label: const Text('Browse folders'),
                         onPressed: submitted || controller.busy
                             ? null
-                            : () async {
-                                final box =
-                                    buttonContext.findRenderObject()
-                                        as RenderBox;
-                                final folder =
-                                    await showDialog<LaunchWorkspace>(
-                                      context: context,
-                                      anchorPoint: box.localToGlobal(
-                                        box.size.center(Offset.zero),
-                                      ),
-                                      builder: (_) => WorkspaceBrowser(
-                                        controller: controller,
-                                        scope: scope,
-                                      ),
-                                    );
-                                if (sheetActive() &&
-                                    folder != null &&
-                                    controller.workspaceBrowseScope(host.id) ==
-                                        scope &&
-                                    controller.currentWorkspace(folder) !=
-                                        null) {
-                                  setState(() => workspace = folder);
-                                }
-                              },
+                            : () => chooseWorkspace(
+                                buttonContext,
+                                WorkspaceBrowser(
+                                  controller: controller,
+                                  scope: scope,
+                                ),
+                              ),
                       ),
                     ),
                   const SizedBox(height: 16),
