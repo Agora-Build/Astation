@@ -487,7 +487,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
             }
-            "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
+            "decideRecovery", "changeDeviceRole", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "openDeviceTasks" -> openDeviceTasks(result)
             "connectHost" -> connectAgents(call, result)
@@ -1286,8 +1286,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
         is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
             else "Decline recovery for ${row.device}?"
-        is MobileTrustedDevice -> if (allow) "Allow ${row.device} to manage devices and account access?"
-            else "Remove manager access from ${row.device}?"
+        is MobileTrustedDevice -> when (row.changing) {
+            MobileTrustedDevice.Role.MANAGE -> if (allow) "Allow ${row.device} to manage devices and account access?"
+                else "Remove manager access from ${row.device}?"
+            MobileTrustedDevice.Role.CONTROL -> if (allow) "Allow ${row.device} to control agents and answer their approval requests?"
+                else "Remove ${row.device}'s permission to control agents and answer their approval requests?"
+        }
         is MobileHostSenderReview -> if (allow) "Readmit ${row.device} to send messages to agents?"
             else "Revoke agent messaging from ${row.device} and " +
                 (if (row.interrupt) "interrupt running work?" else "let running work finish?")
@@ -1313,8 +1317,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
         } else {
             val trusted = trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
-                it.head == call.argument<String>("head") && (removing || ("manage" in it.roles) != allow) }
-            if (removing) trusted?.let(::MobileDeviceRemoval) else trusted
+                it.head == call.argument<String>("head") }
+            if (removing) trusted?.let(::MobileDeviceRemoval) else {
+                val roleName = if (call.method == "changeManagerAccess") "manage" else call.argument<String>("role")
+                MobileTrustedDevice.Role.entries.find { it.wire == roleName }?.let { role ->
+                    trusted?.takeIf { (role.wire in it.roles) != allow }?.copy(changing = role)
+                }
+            }
         }
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
             allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {

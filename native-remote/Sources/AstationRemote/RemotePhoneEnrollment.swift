@@ -1408,6 +1408,14 @@ public final class RemotePhoneEnrollment {
             current: current) { _ in await confirm() }
     }
 
+    public func changeDeviceRole(_ role: RemotePhoneTrustedDevice.Role, on row: RemotePhoneTrustedDevice, allow: Bool,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        guard row.roles.contains(role.rawValue) != allow else { throw RemoteRecoveryError.requiresReview }
+        let roles = allow ? (row.roles + [role.rawValue]).sorted() : row.roles.filter { $0 != role.rawValue }
+        try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
+            head: row.head, current: current) { _ in await confirm() }
+    }
+
     public func removeRevokedIntegration(_ id: String, genesis: String, head: String, device: String, fingerprint: String,
         current: () -> Bool, confirm: (String) async -> Bool) async throws {
         let records = try await ownedIntegrations(current: current)

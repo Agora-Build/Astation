@@ -16,7 +16,7 @@ the signed device list depends on the choice in **Set up access**.
 | Choice | How the phone gets its trusted list and role |
 | --- | --- |
 | Create a device list | Station verifies the phone's room key and returns the data account. With owner confirmation, the phone signs the first entry as the first manager. It verifies the stored list, uploads an encrypted account-key backup and opens the fetched backup with the new Recovery Kit. The owner saves the kit before setup finishes. Existing lists keep their own hosts and members. |
-| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can grant `manage` later through **Trusted devices**. |
+| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can later change `control` or `manage` independently through **Trusted devices**. |
 | Restore from Recovery Kit | The kit identifies the original list and recovery key. The replacement checks the current head with a host from that list and, after owner confirmation, submits its recovery entry. It follows the SDK's manager decision or recovery wait and verifies its membership before enabling access. |
 
 The first manager can then pair a host and use the ordinary encrypted member

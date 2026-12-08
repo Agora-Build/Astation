@@ -27,14 +27,16 @@ internal sealed interface MobileDeviceReview : MobileMemberReview {
 }
 
 internal data class MobileTrustedDevice(override val genesis: String, override val head: String,
-    override val device: String, val roles: List<String>) : MobileDeviceReview {
+    override val device: String, val roles: List<String>, val changing: Role = Role.MANAGE) : MobileDeviceReview {
+    enum class Role(val wire: String) { CONTROL("control"), MANAGE("manage") }
+
     override val purpose = SigningPurpose.ROLES
 
     fun presentation(): Map<String, Any> = mapOf("genesis" to genesis, "head" to head, "device" to device, "roles" to roles)
 
-    private fun changedRoles(allow: Boolean) = if (allow) (roles + "manage").distinct().sorted() else roles - "manage"
+    private fun changedRoles(allow: Boolean) = if (allow) (roles + changing.wire).sorted() else roles - changing.wire
 
-    override fun matches(fields: JSONObject, allow: Boolean) = fields.optString("action") == "set_roles" &&
+    override fun matches(fields: JSONObject, allow: Boolean) = (changing.wire in roles) != allow && fields.optString("action") == "set_roles" &&
         fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == changedRoles(allow)
 
     fun requireCurrent(list: MembershipLog, manager: String) {
@@ -47,7 +49,7 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         requireCurrent(list, manager)
-        require(("manage" in roles) != allow)
+        require((changing.wire in roles) != allow)
         val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(changedRoles(allow)))
         return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }

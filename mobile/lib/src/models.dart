@@ -40,6 +40,8 @@ enum AgentActivity { ready, working, waiting, unknown }
 
 enum AccountEncryptionMode { off, enabling, on, disabling }
 
+enum TrustedDeviceRole { control, manage }
+
 enum StationOwnershipAction { bind, transfer, unbind, retry }
 
 class StationOwnershipReceipt {
@@ -761,7 +763,6 @@ class TrustedDevice {
   const TrustedDevice(this.genesis, this.head, this.device, this.roles);
   final String genesis, head, device;
   final List<String> roles;
-  bool get isManager => roles.contains('manage');
 
   factory TrustedDevice.fromJson(Map<String, Object?> json) {
     final genesis = _string(json, 'genesis');

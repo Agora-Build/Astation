@@ -1578,18 +1578,24 @@ class AccountHome extends StatelessWidget {
             title: const Text('Trusted devices'),
             children: [
               for (final device in state.trustedDevices) ...[
-                SwitchListTile(
-                  title: Text(device.device),
-                  subtitle: const Text('Can manage devices and account access'),
-                  value: device.isManager,
-                  onChanged: controller.busy
-                      ? null
-                      : (allow) => controller.changeManagerAccess(
-                          state,
-                          device,
-                          allow,
-                        ),
-                ),
+                ListTile(title: SelectableText(device.device)),
+                for (final role in TrustedDeviceRole.values)
+                  SwitchListTile(
+                    title: Text(switch (role) {
+                      TrustedDeviceRole.control => 'Control agents',
+                      TrustedDeviceRole.manage =>
+                        'Manage devices and account access',
+                    }),
+                    value: device.roles.contains(role.name),
+                    onChanged: controller.busy || !controller.foreground
+                        ? null
+                        : (allow) => controller.changeDeviceRole(
+                            state,
+                            device,
+                            role,
+                            allow,
+                          ),
+                  ),
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(

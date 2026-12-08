@@ -312,17 +312,18 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.inviteDevice(state.context, owner));
   }
 
-  Future<void> changeManagerAccess(
+  Future<void> changeDeviceRole(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
+    TrustedDeviceRole role,
     bool allow,
   ) async {
-    if (device.isManager == allow) return;
+    if (device.roles.contains(role.name) == allow) return;
     await _changeTrustedDevice(
       reviewed,
       device,
       (context, account) =>
-          gateway.changeManagerAccess(context, account, device, allow),
+          gateway.changeDeviceRole(context, account, device, role, allow),
     );
   }
 
@@ -399,7 +400,10 @@ class WorkspaceController extends ChangeNotifier {
         state.context != reviewed.context ||
         state.account?.id != account ||
         device.device == state.deviceId ||
+        state.deviceId != reviewed.deviceId ||
+        state.station != reviewed.station ||
         state.deviceListGenesis != device.genesis ||
+        state.deviceListHead != device.head ||
         !state.trustedDevices.any(
           (row) =>
               row.device == device.device &&

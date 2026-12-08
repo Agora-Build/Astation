@@ -42,6 +42,8 @@ public struct RemotePhoneRecoveryRequest: Equatable, Sendable {
 
 /// A role change is reviewed separately from the QR invitation that enrolled the device.
 public struct RemotePhoneTrustedDevice: Sendable {
+    public enum Role: String, Codable, Sendable { case control, manage }
+
     public let device: String
     public let roles: [String]
     public let genesis: String
@@ -57,7 +59,7 @@ public struct RemotePhoneTrustedDevice: Sendable {
 
 enum RemotePhoneMemberDecision: Equatable {
     case recovery(target: String, allow: Bool)
-    case setRoles(device: String, roles: [String])
+    case setRoles(device: String, roles: [String], changing: RemotePhoneTrustedDevice.Role = .manage)
     case removeDevice(String)
     case removeService(RemoteServiceRemoval)
     case removeHost(String)
@@ -66,7 +68,8 @@ enum RemotePhoneMemberDecision: Equatable {
     case project(RemoteMessagingProjectChange)
     case service(RemotePhoneIntegrationGrant)
 
-    init(fields: [String: Any], projectKind: RemoteMessagingProjectChange.Kind? = nil, rotationFrom: String? = nil) throws {
+    init(fields: [String: Any], projectKind: RemoteMessagingProjectChange.Kind? = nil, rotationFrom: String? = nil,
+         changedRole: RemotePhoneTrustedDevice.Role? = nil) throws {
         switch fields["action"] as? String {
         case "project_set":
             guard let projectKind, projectKind != .remove, let project = fields["project"] as? [String: Any],
@@ -87,7 +90,7 @@ enum RemotePhoneMemberDecision: Equatable {
                   roles.contains("view"), Set(roles).isSubset(of: ["view", "control", "manage"]) else {
                 throw RemoteRecoveryError.invalidCheckpoint
             }
-            self = .setRoles(device: device, roles: roles)
+            self = .setRoles(device: device, roles: roles, changing: changedRole ?? .manage)
         case "remove":
             guard let device = fields["device_id"] as? String, RemoteRecoveryKit.validID(device) else {
                 throw RemoteRecoveryError.invalidCheckpoint
@@ -152,8 +155,8 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.requiresReview
             }
             return try row.body(in: log, manager: manager, allow: allow, signedAt: signedAt)
-        case .setRoles(let device, let roles):
-            guard let member = log.member(deviceId: device), Set(member.roles).symmetricDifference(roles) == ["manage"],
+        case .setRoles(let device, let roles, let role):
+            guard let member = log.member(deviceId: device), Set(member.roles).symmetricDifference(roles) == [role.rawValue],
                   roles == Array(Set(roles)).sorted() else { throw RemoteRecoveryError.requiresReview }
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
@@ -235,6 +238,7 @@ struct RemotePhoneIntegrationGrant: Codable, Equatable {
 }
 
 private struct RemoteSignedDecision: Codable {
+    var changedRole: RemotePhoneTrustedDevice.Role?
     var rotationFrom: String?
     var kind: RemoteMessagingProjectChange.Kind?
     var service: RemotePhoneIntegrationGrant?
@@ -294,7 +298,9 @@ private struct RemoteSignedMemberDecision {
                       previous.utf8.count == 16, previous.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
                 else { throw RemoteRecoveryError.invalidCheckpoint }
             }
-            decision = try RemotePhoneMemberDecision(fields: body, projectKind: details?.kind, rotationFrom: details?.rotationFrom)
+            if details?.changedRole != nil, body["action"] as? String != "set_roles" { throw RemoteRecoveryError.invalidCheckpoint }
+            decision = try RemotePhoneMemberDecision(fields: body, projectKind: details?.kind, rotationFrom: details?.rotationFrom,
+                changedRole: details?.changedRole)
         }
     }
 }
@@ -435,6 +441,8 @@ struct RemotePhoneDecisionPublisher {
             append = try publisher.sign(provider: signer, keyId: deviceID, cosignKit: nil)
             if case .hostKey(_, .some(let previous), _) = decision {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(rotationFrom: previous, entry: append.entryJson)))
+            } else if case .setRoles(_, _, .control) = decision {
+                try write(PropertyListEncoder().encode(RemoteSignedDecision(changedRole: .control, entry: append.entryJson)))
             } else if case .project(let change) = decision {
                 try write(PropertyListEncoder().encode(RemoteSignedDecision(kind: change.kind, entry: append.entryJson)))
             } else if case .service(let grant) = decision {

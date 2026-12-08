@@ -136,11 +136,12 @@ expires while an approval is pending, the manager can check the device list
 and retry the exact signed approval. The QR expires for key delivery at its
 original deadline.
 
-To give an enrolled native device manager access, open **Account → Trusted
-devices**, match its ID to the one on the other phone's Account screen, and turn on **Can manage devices and account
-access**. Confirm on the managing phone. Turn the same switch off to remove
-manager access. Each change preserves the device's existing view and control
-permissions. Refresh Account on the other device to read its new permissions.
+To change an enrolled native device's access, open **Account → Trusted devices**
+and match its ID to the one on the other device's Account screen. Turn
+**Control agents** on to let it send prompts and answer agent approvals, or off
+to return it to viewing agents. **Manage devices and account access** controls
+its manager role independently. Confirm the change on the managing phone.
+Refresh Account on the other device to read its new permissions.
 To revoke the device's access entirely, choose **Remove device** under its
 ID and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.

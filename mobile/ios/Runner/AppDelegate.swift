@@ -935,7 +935,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if current() { self.agents?.refreshPolicy() }
         return nil
       }
-    case "decideRecovery", "changeManagerAccess", "removeTrustedDevice", "removeHost":
+    case "decideRecovery", "changeManagerAccess", "changeDeviceRole", "removeTrustedDevice", "removeHost":
       let removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
@@ -967,13 +967,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
             await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
           }
-        } else if call.method == "changeManagerAccess" {
-          guard let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
-            $0.device == id && $0.genesis == genesis && $0.head == head && $0.roles.contains("manage") != allow
+        } else if call.method == "changeDeviceRole" || call.method == "changeManagerAccess" {
+          let roleName = call.method == "changeManagerAccess" ? "manage" : args["role"] as? String
+          guard let roleName, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
+                let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
+            $0.device == id && $0.genesis == genesis && $0.head == head
           }) else { throw RemoteRecoveryError.requiresReview }
-          let roles = allow ? (row.roles + ["manage"]).sorted() : row.roles.filter { $0 != "manage" }
-          try await device.changeManagerAccess(genesis: genesis, head: head, device: id, roles: roles, current: current) {
-            let reason = allow ? "Allow \(id) to manage devices and account access?" : "Remove manager access from \(id)?"
+          try await device.changeDeviceRole(role, on: row, allow: allow, current: current) {
+            let reason: String
+            switch role {
+            case .manage: reason = allow ? "Allow \(id) to manage devices and account access?" : "Remove manager access from \(id)?"
+            case .control: reason = allow ? "Allow \(id) to control agents and answer their approval requests?"
+              : "Remove \(id)'s permission to control agents and answer their approval requests?"
+            }
             return await self.confirmManagerAction(reason, current: current)
           }
         } else {

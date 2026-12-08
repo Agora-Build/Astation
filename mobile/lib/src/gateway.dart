@@ -317,10 +317,11 @@ abstract class AstationGateway {
     String genesis,
     AccountEncryptionMode mode,
   );
-  Future<void> changeManagerAccess(
+  Future<void> changeDeviceRole(
     String context,
     String account,
     TrustedDevice device,
+    TrustedDeviceRole role,
     bool allow,
   );
   Future<void> removeTrustedDevice(
@@ -1018,17 +1019,19 @@ class NativeGateway implements AstationGateway {
     'mode': mode.name,
   });
   @override
-  Future<void> changeManagerAccess(
+  Future<void> changeDeviceRole(
     String context,
     String account,
     TrustedDevice device,
+    TrustedDeviceRole role,
     bool allow,
-  ) => _invoke<void>('changeManagerAccess', {
+  ) => _invoke<void>('changeDeviceRole', {
     'context': context,
     'account': account,
     'genesis': device.genesis,
     'head': device.head,
     'device': device.device,
+    'role': role.name,
     'allow': allow,
   });
   @override
