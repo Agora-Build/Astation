@@ -773,6 +773,8 @@ class _AgentsHomeState extends State<AgentsHome> {
                 Text(
                   state.managesDeviceList
                       ? 'This phone has manager access. It needs the current account encryption settings before it can pair a host.'
+                      : state.managerRequestAvailable
+                      ? 'Request manager access in Account to pair an Atem from this phone.'
                       : 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                   style: const TextStyle(color: AppColors.muted),
                 ),
@@ -1570,6 +1572,15 @@ class AccountHome extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        if (state.enrolled && state.managerRequestAvailable)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.admin_panel_settings_outlined),
+            title: const Text('Request Manager Access'),
+            onTap: controller.busy || !controller.foreground
+                ? null
+                : () => controller.requestManagerAccess(state),
           ),
         if (state.deviceInvitationAvailable)
           ListTile(

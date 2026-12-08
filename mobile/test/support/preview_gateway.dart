@@ -528,6 +528,13 @@ class PreviewGateway implements AstationGateway {
     'Open the encryption recovery key on its trusted manager.',
   );
   @override
+  Future<void> requestManagerAccess(String context, String account) async =>
+      throw const GatewayFailure(
+        'preview',
+        'Manager requests need an enrolled device.',
+      );
+
+  @override
   Future<void> inviteDevice(String context, String account) async =>
       throw const GatewayFailure(
         'preview',

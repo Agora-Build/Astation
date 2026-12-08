@@ -710,6 +710,22 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     private static func enrollmentClock(_ wall: UInt64) -> HostClock { HostClock(wallMs: wall, monoMs: 0, bootId: "enrollment-http") }
 
+    func managerAccess(_ pending: RemoteManagerAccessRequest, method: String,
+        cancellation: RemoteManagerAccessRequest.Decision? = nil) async throws -> Data {
+        let request = pending.request.body
+        guard request.station == stationOrigin, RemoteRecoveryKit.validHash(request.genesis),
+              RemoteRecoveryKit.decodeBase64URL(request.id, count: 32) != nil else { throw RemoteRecoveryError.requiresReview }
+        let url = path(request.genesis, "manager-requests").appendingPathComponent(request.id)
+        let body: Data?
+        switch (method, cancellation) {
+        case ("GET", nil): body = nil
+        case ("PUT", nil): body = try JSONEncoder().encode(pending.request)
+        case ("POST", let answer?): body = try JSONEncoder().encode(answer)
+        default: throw RemoteRecoveryError.requiresReview
+        }
+        return try await perform(url: url, method: method, body: body, enrollmentErrors: true).1
+    }
+
     private func path(_ genesis: String, _ suffix: String) -> URL {
         baseURL.appendingPathComponent(genesis, isDirectory: true).appendingPathComponent(suffix)
     }
@@ -741,11 +757,12 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             let body = try Self.dictionary(data)
             let code = (body["error"] as? [String: Any])?["code"] as? String
             switch (response.statusCode, code) {
-            case (404, "device_enrollment_not_found"): throw RemoteDeviceEnrollmentTransportError.notFound
+            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"): throw RemoteDeviceEnrollmentTransportError.notFound
             case (404, "recovery_record_not_found"): throw RemoteRecoveryTransportError.recordNotFound
             case (409, "device_enrollment_conflict"), (409, "device_enrollment_request_required"): throw RemoteDeviceEnrollmentTransportError.conflict
-            case (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
-            case (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
+            case (409, "manager_request_changed"): throw RemoteDeviceEnrollmentTransportError.conflict
+            case (410, "manager_request_expired"), (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
+            case (429, "manager_request_limit"), (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
             default: throw RemoteRecoveryTransportError.invalidResponse
             }
         }

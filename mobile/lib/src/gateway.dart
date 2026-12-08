@@ -313,6 +313,7 @@ abstract class AstationGateway {
     String id,
     String station,
   );
+  Future<void> requestManagerAccess(String context, String account);
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
   Future<void> showEncryptionRecoveryKey(
@@ -1013,6 +1014,13 @@ class NativeGateway implements AstationGateway {
     'id': id,
     'station': station,
   });
+  @override
+  Future<void> requestManagerAccess(String context, String account) =>
+      _invoke<void>('requestManagerAccess', {
+        'context': context,
+        'account': account,
+      });
+
   @override
   Future<void> inviteDevice(String context, String account) =>
       _invoke<void>('inviteDevice', {'context': context, 'account': account});

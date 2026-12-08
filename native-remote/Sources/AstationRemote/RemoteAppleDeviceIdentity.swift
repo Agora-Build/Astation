@@ -242,6 +242,22 @@ public final class RemoteAppleDeviceIdentity {
         return request
     }
 
+    func signManagerAccessRequest(_ body: RemoteManagerAccessRequest.Body) throws -> String {
+        guard body.target == publicIdentity.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try checkStorage()
+        let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.requestLabel, body)
+        return try RemoteEnrollmentCoding.text(RemoteP256Signature.normalize(crypto.sign(input, material: material)))
+    }
+
+    func cancelManagerAccess(_ pending: RemoteManagerAccessRequest) throws -> RemoteManagerAccessRequest.Decision {
+        guard pending.request.body.target == publicIdentity.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try checkStorage()
+        let body = try RemoteManagerAccessRequest.Decision.Body(request: pending.digest, signer: publicIdentity.deviceID,
+            answer: .init(action: "cancel", opening: nil))
+        let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.decisionLabel, body)
+        return try .init(body: body, sig: RemoteEnrollmentCoding.text(RemoteP256Signature.normalize(crypto.sign(input, material: material))))
+    }
+
     /// The Station room challenge uses DER rather than the SDK's raw membership signature.
     func stationRoomProof(challenge: String) throws -> String {
         guard RemoteRecoveryKit.validHash(challenge) else { throw RemoteChannelError.invalidInput }

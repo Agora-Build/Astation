@@ -324,8 +324,12 @@ requires explicit consent. The reverse flow starts when a manager selects a
 specific device on the same account. The target accepts on-device and completes
 verification if needed. A surviving manager can revoke a lost device. Losing
 the last manager requires the Recovery Kit. Station implements the enrolled
-requester's inbox and decision receipt. Native ceremonies, delivery and physical
-acceptance are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+requester's inbox and decision receipt. An enrolled iPhone can open
+**Account → Request Manager Access**, confirm locally, and show the six-digit
+code. On reopening the screen, it reconciles the saved signed request with
+Station and verifies the winning decision against the reviewed device list.
+The manager review screens, role publication, sealed handoff, notification
+delivery and physical acceptance are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
 
 ## Current acceptance and remaining work
 

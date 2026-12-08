@@ -237,6 +237,21 @@ public final class RemotePhoneEnrollment {
         return (kit, try kit.currentBackupKeys(envelope, in: log, retaining: retained))
     }
 
+    public func managerAccess(_ action: RemoteManagerAccessAction, name: String, current: () -> Bool,
+        confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        }
+        try check()
+        guard try !activeMemberRoles(in: log).contains("manage") else { throw RemoteRecoveryError.requiresReview }
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-request-v1")
+        return try await RemoteManagerAccessRequest.update(action, name: name, station: station, identity: identity,
+            log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
+    }
+
     public func canPairHost() throws -> Bool {
         guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()
