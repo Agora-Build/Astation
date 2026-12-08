@@ -108,15 +108,15 @@ internal class MobileHostStorage(private val host: String, log: MembershipLog, p
         } finally { key.fill(0) }
     }
 
-    fun settle(wire: JSONObject, abandon: Boolean) {
+    fun settle(wire: JSONObject, abandon: Boolean): Boolean {
         val statement = verify(wire.getJSONObject(if (abandon) "abandon" else "confirm"), "signing")
         val values = fields(statement, if (abandon) "atem-storage-abandon-v1" else "atem-storage-confirm-v1", 4)
         val id = text(values.last())
         require(kid.matches(id))
-        if (pending?.get("kid") == id) {
-            if (abandon) keys.remove("pending") else promote()
-            save()
-        }
+        if (pending?.get("kid") != id) return false
+        if (abandon) keys.remove("pending") else promote()
+        save()
+        return true
     }
 
     class Unlock internal constructor(val host: String, val boot: String, val previous: Long?, val wire: String,

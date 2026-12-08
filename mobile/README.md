@@ -239,8 +239,10 @@ shown on the phone. It includes the selected Station's exact URL, including
 any custom port. Run `atem pair` on the host and enter its pairing code on
 the phone. Compare the separate safety code on both devices and confirm on
 each. Agents reads paired hosts from the verified device list. Keep the
-managing phone's app open to receive the host's storage
-key. Later, run `atem cred unlock` on the host and approve its request on the
+managing phone's app open until Atem confirms that the phone holds its storage
+key. On iPhone, tap **Done**. Android shows the confirmation on **Agents**.
+Choose the paired host and tap **New agent** to select a launch profile and
+workspace. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.
 While the app is open, a verified host can ask it for the selected Station,
 including a custom Station. The phone checks its saved pairing and signed

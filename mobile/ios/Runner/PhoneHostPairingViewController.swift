@@ -14,7 +14,8 @@ final class PhoneHostPairingViewController: UIViewController {
   private var generation = UUID()
   private var auth: LAContext?
   private var foreground = true
-  private var storageConfirmed = false
+  private var verificationSent = false
+  private var storageStatus: RemotePhonePairing.StorageStatus?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -69,6 +70,8 @@ final class PhoneHostPairingViewController: UIViewController {
   }
 
   private func entry(_ error: String? = nil) {
+    verificationSent = false
+    storageStatus = nil
     let station = applicant.station.replacingOccurrences(of: "'", with: "'\\''")
     let instructions = """
       If Atem uses a different Station, set it on the host first.
@@ -92,7 +95,8 @@ final class PhoneHostPairingViewController: UIViewController {
 
   private func reset() {
     generation = UUID()
-    storageConfirmed = false
+    verificationSent = false
+    storageStatus = nil
     auth?.invalidate()
     auth = nil
     pairing?.cancel()
@@ -122,6 +126,14 @@ final class PhoneHostPairingViewController: UIViewController {
   @objc private func advance() {
     let id = generation
     guard valid(id) else { return }
+    if verificationSent, case .confirmed? = storageStatus {
+      if navigationController?.viewControllers.dropLast().last is PhoneTaskReplyViewController {
+        navigationController?.popViewController(animated: true)
+      } else {
+        navigationController?.presentingViewController?.dismiss(animated: true)
+      }
+      return
+    }
     if let pairing, let safety = pairing.safety {
       action.isHidden = true
       pairing.confirm(safety) { [weak self] in
@@ -163,16 +175,9 @@ final class PhoneHostPairingViewController: UIViewController {
             action.isHidden = false
           }, storageChanged: { [weak self] state in
             guard let self, valid(id) else { return }
-            switch state {
-            case .saved: message.text = "Storage key saved on this phone. Waiting for Atem to confirm."
-            case .confirmed:
-              storageConfirmed = true
-              message.text = "Atem confirmed. This phone now holds its storage key."
-            case .abandoned: message.text = "Atem cancelled its pending storage key."
-            case .disconnected:
-              if !storageConfirmed { message.text = "The connection closed. Check the storage key status in Atem." }
-            case .refused(let reason): message.text = "Could not save Atem's storage key. " + reason
-            }
+            if case .disconnected = state, case .confirmed? = storageStatus { return }
+            storageStatus = state
+            if verificationSent { renderStorage() }
           }, confirmUnlock: { [weak self] review in
             guard let self, valid(id) else { return false }
             let context = LAContext()
@@ -198,12 +203,29 @@ final class PhoneHostPairingViewController: UIViewController {
     case .waitingForHost, .waitingForVerification: message.text = "Waiting for Atem..."
     case .confirmingPairing: message.text = "Checking the pairing request..."
     case .verifying: message.text = "Waiting for Atem's safety code..."
-    case .verified: message.text = "Verification sent. Finish confirmation in Atem and keep this screen open while Atem sets up its storage key."
+    case .verified:
+      verificationSent = true
+      renderStorage()
     case .failed(let text):
       auth?.invalidate()
       auth = nil
       entry(text)
     @unknown default: entry("Open pairing again to continue.")
+    }
+  }
+
+  private func renderStorage() {
+    action.isHidden = true
+    switch storageStatus {
+    case nil: message.text = "Verification sent. Finish confirmation in Atem and keep this screen open while Atem sets up its storage key."
+    case .saved: message.text = "Storage key saved on this phone. Waiting for Atem to confirm."
+    case .confirmed:
+      message.text = "Pairing complete. Atem confirmed that this phone holds its storage key."
+      action.setTitle("Done", for: .normal)
+      action.isHidden = false
+    case .abandoned: message.text = "Atem cancelled its pending storage key."
+    case .disconnected: message.text = "The connection closed. Check the storage key status in Atem."
+    case .refused(let reason): message.text = "Could not save Atem's storage key. " + reason
     }
   }
 }

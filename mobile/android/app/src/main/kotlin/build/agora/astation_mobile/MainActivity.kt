@@ -1332,7 +1332,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
                                 current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                         })
-                        notice = "Verified ${requireNotNull(paired.paired).host}."
+                        notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup."
                     }
                 }
                 result.success(null)

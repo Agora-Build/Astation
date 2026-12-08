@@ -742,6 +742,16 @@ class _AgentsHomeState extends State<AgentsHome> {
                 ),
               ),
             ],
+            if (controller.snapshot?.notice case final String notice) ...[
+              const SizedBox(height: 12),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  notice,
+                  style: const TextStyle(color: AppColors.muted),
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             TextField(
               onChanged: (value) => setState(() => _query = value),

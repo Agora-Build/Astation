@@ -245,9 +245,14 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                         return
                     }
                     send(MobileHostVerification.frame("storageKeyAck", JSONObject().put("ack", ack)))
-                    if (live()) notice("Storage key saved for $host.")
+                    if (live()) notice("Storage key saved on this phone. Waiting for $host to confirm.")
                 }
-                "storageKeyConfirm", "storageKeyAbandon" -> try { storage { it.settle(data, type == "storageKeyAbandon") } }
+                "storageKeyConfirm", "storageKeyAbandon" -> try {
+                    val abandoned = type == "storageKeyAbandon"
+                    val changed = storage { it.settle(data, abandoned) }
+                    if (changed && live()) notice(if (abandoned) "$host cancelled its pending storage key."
+                        else "$host confirmed that this phone holds its storage key.")
+                }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { /* Invalid settlements leave the durable key unchanged. */ }
             }
