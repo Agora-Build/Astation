@@ -233,7 +233,8 @@ room or account owner can sign in and open **Account → Station → Review
 ownership request**. Check the proposed owner, device list and Station, then
 confirm on the phone. Station reports when it has recorded consent.
 
-On a new phone-managed list, open **Agents → Pair an Atem**. If the host uses
+On a new phone-managed list, tap **Pair an Atem** in Chats or Agents. If
+setup is still pending, **Agents → Continue setup** reopens it. If the host uses
 a different Station, run the `atem config set astation_relay_url` command
 shown on the phone. It includes the selected Station's exact URL, including
 any custom port. Run `atem pair` on the host and enter its pairing code on

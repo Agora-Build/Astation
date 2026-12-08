@@ -117,6 +117,9 @@ class ChatsHome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chats = controller.recentChats;
+    final state = controller.snapshot!;
+    final pairFirstHost =
+        state.enrolled && state.hostPairingAvailable && state.hosts.isEmpty;
     return RefreshIndicator(
       onRefresh: controller.refresh,
       child: ListView(
@@ -137,13 +140,30 @@ class ChatsHome extends StatelessWidget {
               ),
             ],
           ),
-          const Text(
-            'Pick up where you left off.',
-            style: TextStyle(color: AppColors.muted, fontSize: 12),
-          ),
-          if (controller.snapshot?.enrolled == true &&
-              controller.snapshot?.enrollmentAvailable == true &&
-              controller.snapshot?.deviceTasksAvailable == true) ...[
+          if (pairFirstHost) ...[
+            const Text(
+              'Pair the machine where you want to run your first agent.',
+              style: TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: controller.busy || !controller.foreground
+                  ? null
+                  : () {
+                      controller.selectTab(WorkspaceTab.agents);
+                      unawaited(controller.pairHost());
+                    },
+              icon: const Icon(Icons.add_link_rounded),
+              label: const Text('Pair an Atem'),
+            ),
+          ] else if (chats.isNotEmpty)
+            const Text(
+              'Pick up where you left off.',
+              style: TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+          if (state.enrolled &&
+              state.enrollmentAvailable &&
+              state.deviceTasksAvailable) ...[
             const SizedBox(height: 20),
             OutlinedButton(
               onPressed: controller.busy ? null : controller.openDeviceTasks,
@@ -185,7 +205,7 @@ class ChatsHome extends StatelessWidget {
               ),
             ),
           ),
-          if (chats.isEmpty)
+          if (chats.isEmpty && !pairFirstHost)
             QuietCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -272,7 +292,7 @@ class _EnrollmentCard extends StatelessWidget {
           controller.snapshot?.access == DeviceAccess.pending
               ? 'Continue the saved request to finish setup on this phone.'
               : controller.snapshot?.enrollmentAvailable == true
-              ? 'Set up this phone as your first manager, or restore your existing device list with a Recovery Kit.'
+              ? 'Create a device list on this phone, scan a manager’s invitation, or restore with your Recovery Kit.'
               : '$deviceSetupUnavailable You are signed in; agent access still requires device verification.',
           style: const TextStyle(
             fontSize: 12,
@@ -667,6 +687,7 @@ class _AgentsHomeState extends State<AgentsHome> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final selectedHost = controller.host(controller.selectedHost);
+    final state = controller.snapshot!;
     return RefreshIndicator(
       onRefresh: controller.refresh,
       child: ListView(
@@ -726,17 +747,21 @@ class _AgentsHomeState extends State<AgentsHome> {
               'Your agents',
               style: TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
             ),
-            const SizedBox(height: 8),
-            const Text(
-              'Choose a machine to find your agents.',
-              style: TextStyle(color: AppColors.muted, fontSize: 12),
-            ),
-            if (controller.snapshot?.hostPairingAvailable == true) ...[
+            if (state.hosts.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Choose a machine to find your agents.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ],
+            if (state.enrolled && state.hostPairingAvailable) ...[
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
-                  onPressed: controller.busy ? null : controller.pairHost,
+                  onPressed: controller.busy || !controller.foreground
+                      ? null
+                      : controller.pairHost,
                   icon: const Icon(Icons.add_link_rounded),
                   label: const Text('Pair an Atem'),
                 ),
@@ -753,36 +778,28 @@ class _AgentsHomeState extends State<AgentsHome> {
               ),
             ],
             const SizedBox(height: 20),
-            TextField(
-              onChanged: (value) => setState(() => _query = value),
-              decoration: const InputDecoration(
-                hintText: 'Find a machine or ID',
-                prefixIcon: Icon(Icons.search, size: 19),
-              ),
-            ),
-            if (controller.snapshot?.hosts.isEmpty ?? true) ...[
-              const SizedBox(height: 24),
-              const QuietCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'No Atem instances yet',
-                      style: TextStyle(fontWeight: FontWeight.w500),
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Enroll this device, then connect a verified Atem to your selected Station.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.6,
-                        color: AppColors.muted,
-                      ),
-                    ),
-                  ],
+            if (state.hosts.isNotEmpty)
+              TextField(
+                onChanged: (value) => setState(() => _query = value),
+                decoration: const InputDecoration(
+                  hintText: 'Find a machine or ID',
+                  prefixIcon: Icon(Icons.search, size: 19),
                 ),
+              )
+            else if (state.access == DeviceAccess.notEnrolled ||
+                state.access == DeviceAccess.pending)
+              _EnrollmentCard(controller: controller)
+            else
+              QuietCard(
+                child: Text(switch (state.access) {
+                  DeviceAccess.revoked => 'This device’s access was revoked.',
+                  DeviceAccess.unavailable =>
+                    'Device access status is unavailable.',
+                  _ when state.hostPairingAvailable =>
+                    'Pair the machine where you want to run your agent.',
+                  _ => 'No paired hosts on this device list.',
+                }),
               ),
-            ],
             for (final online in [true, null, false]) ...[
               if (controller.snapshot?.hosts.any(
                     (host) => host.online == online,
@@ -1674,7 +1691,7 @@ class AccountHome extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             const Text(
-              'Create a device list on this phone to pair your first Atem. If you already have a device list, use its Recovery Kit to restore access.',
+              'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
               style: TextStyle(height: 1.7, color: AppColors.muted),
             ),
             if (state.access == DeviceAccess.notEnrolled ||
