@@ -328,8 +328,13 @@ requester's inbox and decision receipt. An enrolled iPhone can open
 **Account → Request Manager Access**, confirm locally, and show the six-digit
 code. On reopening the screen, it reconciles the saved signed request with
 Station and verifies the winning decision against the reviewed device list.
-The manager review screens, role publication, sealed handoff, notification
-delivery and physical acceptance are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+On a Mac manager, open **Settings → Security → Review Manager Requests**.
+Select the requesting device, enter its code and click **Approve**. Confirm
+with Touch ID or the Mac password. Either device can read the signed decision
+again after a lost reply. An approved request shows **Manager setup is pending**
+until the role and sealed handoff are complete. Phone review, role publication,
+sealed handoff, notifications and physical acceptance are tracked in
+[Astation #327](https://github.com/Agora-Build/Astation/issues/327).
 
 ## Current acceptance and remaining work
 

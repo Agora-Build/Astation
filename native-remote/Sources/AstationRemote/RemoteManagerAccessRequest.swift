@@ -89,48 +89,69 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
         return try Self(code: code, request: Envelope(body: body, sig: identity.signManagerAccessRequest(body)))
     }
 
-    var digest: String {
-        get throws { hashFields(fields: [Data(Self.requestLabel.utf8), Data(try RemoteEnrollmentCoding.json(request.body).utf8)]) }
-    }
+    var digest: String { get throws { try request.digest } }
 
     /// A decision can change the request UI. Only the signed membership and key handoff confer authority.
     func state(from data: Data, log: MembershipLog) throws -> RemoteManagerAccessState {
-        guard data.count <= 65_536, let text = String(data: data, encoding: .utf8),
-              let row = try JSONSerialization.jsonObject(with: Data(canonicalJson(json: text).utf8)) as? [String: Any],
-              Set(row.keys) == ["request", "decision"], let signed = row["request"] as? [String: Any], let decision = row["decision"],
-              try Self.canonicalObject(signed) == RemoteEnrollmentCoding.json(request),
-              log.accountId() == request.body.account, log.genesisHash() == request.body.genesis,
-              log.head().hash == request.body.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
-        if decision is NSNull { return .waiting(id: request.body.id, code: code, expires: request.body.expires) }
-        guard let object = decision as? [String: Any] else { throw RemoteDeviceEnrollmentError.invalidMessage }
-        let canonical = try Self.canonicalObject(object)
-        let signedDecision = try RemoteEnrollmentCoding.parse(Decision.self, canonical)
-        let body = signedDecision.body
-        guard try body.request == digest, let signer = log.member(deviceId: body.signer),
-              signer.kind == "native", signer.status == .active else { throw RemoteDeviceEnrollmentError.invalidProof }
+        let record = try Record(data)
+        guard record.request == request else { throw RemoteRecoveryError.requiresReview }
+        return try record.resolution(in: log) ?? .waiting(id: request.body.id, code: code, expires: request.body.expires)
+    }
+
+    struct Record {
+        let request: Envelope
+        let decision: Decision?
+
+        init(_ data: Data) throws {
+            guard data.count <= 131_072, let text = String(data: data, encoding: .utf8),
+                  let row = try JSONSerialization.jsonObject(with: Data(canonicalJson(json: text).utf8)) as? [String: Any],
+                  Set(row.keys) == ["request", "decision"], let signed = row["request"] as? [String: Any],
+                  let answer = row["decision"] else { throw RemoteDeviceEnrollmentError.invalidMessage }
+            let canonical = try canonicalObject(signed)
+            request = try JSONDecoder().decode(Envelope.self, from: Data(canonical.utf8))
+            guard try RemoteEnrollmentCoding.json(request) == canonical else { throw RemoteDeviceEnrollmentError.invalidMessage }
+            if answer is NSNull {
+                decision = nil
+            } else if let object = answer as? [String: Any] {
+                decision = try RemoteEnrollmentCoding.parse(Decision.self, canonicalObject(object))
+            } else { throw RemoteDeviceEnrollmentError.invalidMessage }
+        }
+
+        func resolution(in log: MembershipLog) throws -> RemoteManagerAccessState? {
+            let body = request.body
+            guard log.accountId() == body.account, log.genesisHash() == body.genesis,
+                  log.head().hash == body.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+            guard let decision else { return nil }
+            let answer = decision.body
+            guard try answer.request == request.digest, let signer = log.member(deviceId: answer.signer),
+                  signer.kind == "native", signer.status == .active else { throw RemoteDeviceEnrollmentError.invalidProof }
+            try verify(key: signer.authKey, sig: decision.sig, input: input(decisionLabel, answer))
+            switch answer.answer.action {
+            case "cancel" where answer.signer == body.target && answer.answer.opening == nil: return .cancelled
+            case "deny" where signer.roles.contains("manage") && answer.answer.opening == nil: return .denied
+            case "approve" where signer.roles.contains("manage"):
+                guard let text = answer.answer.opening,
+                      try body.commitments[answer.signer] == commitment(RemoteEnrollmentCoding.bytes(text, count: 32))
+                else { throw RemoteDeviceEnrollmentError.invalidProof }
+                return .approved
+            default: throw RemoteDeviceEnrollmentError.invalidProof
+            }
+        }
+    }
+
+    static func verify(key: PublicKeyData, sig: String, input: Data) throws {
+        let raw = try RemoteEnrollmentCoding.bytes(sig, count: 64)
         let valid: Bool
-        let raw = try RemoteEnrollmentCoding.bytes(signedDecision.sig, count: 64)
-        let input = try Self.input(Self.decisionLabel, body)
-        switch signer.authKey.alg {
+        switch key.alg {
         case .p256:
             valid = try RemoteP256Signature.normalize(raw) == raw &&
-                P256.Signing.PublicKey(x963Representation: signer.authKey.raw).isValidSignature(
+                P256.Signing.PublicKey(x963Representation: key.raw).isValidSignature(
                     P256.Signing.ECDSASignature(rawRepresentation: raw), for: input)
         case .ed25519:
-            valid = try Curve25519.Signing.PublicKey(rawRepresentation: signer.authKey.raw).isValidSignature(raw, for: input)
+            valid = try Curve25519.Signing.PublicKey(rawRepresentation: key.raw).isValidSignature(raw, for: input)
         default: valid = false
         }
         guard valid else { throw RemoteDeviceEnrollmentError.invalidProof }
-        switch body.answer.action {
-        case "cancel" where body.signer == request.body.target && body.answer.opening == nil: return .cancelled
-        case "deny" where signer.roles.contains("manage") && body.answer.opening == nil: return .denied
-        case "approve" where signer.roles.contains("manage"):
-            guard let text = body.answer.opening,
-                  try request.body.commitments[body.signer] == Self.commitment(RemoteEnrollmentCoding.bytes(text, count: 32))
-            else { throw RemoteDeviceEnrollmentError.invalidProof }
-            return .approved
-        default: throw RemoteDeviceEnrollmentError.invalidProof
-        }
     }
 
     private enum Resolution: String, Codable {
@@ -240,4 +261,12 @@ public enum RemoteManagerAccessState: Equatable {
 
 public enum RemoteManagerAccessAction: Equatable {
     case refresh, request, cancel(id: String)
+}
+
+extension RemoteManagerAccessRequest.Envelope {
+    var digest: String {
+        get throws {
+            hashFields(fields: [Data(RemoteManagerAccessRequest.requestLabel.utf8), Data(try RemoteEnrollmentCoding.json(body).utf8)])
+        }
+    }
 }

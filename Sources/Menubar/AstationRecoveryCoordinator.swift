@@ -765,6 +765,50 @@ final class AstationRecoveryCoordinator {
         return transport
     }
 
+    private func managerAccessContext(current: () -> Bool) async throws -> (RemoteRecoveryHTTP, MembershipLog) {
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        guard let station = http as? RemoteRecoveryHTTP else { throw RemoteRecoveryTransportError.unavailable }
+        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await refreshedLog(genesis: kit.genesisHash)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try identity.requireVerifierManager(log: log, memberID: managerID)
+        return (station, log)
+    }
+
+    func managerAccessInbox(current: () -> Bool) async throws -> [RemoteManagerAccessReview] {
+        try begin(); defer { busy = false }
+        let (station, log) = try await managerAccessContext(current: current)
+        return try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs }) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    func decideManagerAccess(_ review: RemoteManagerAccessReview, code: String?, current: () -> Bool,
+        confirm: () async throws -> Void) async throws -> RemoteManagerAccessState {
+        try begin(); defer { busy = false }
+        let (station, log) = try await managerAccessContext(current: current)
+        guard review.manager == managerID else { throw AccountLoginError.changed }
+        if let winner = try await station.managerAccessResult(for: review, log: log) { return winner }
+        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+        let decision = try review.prepare(code: code, log: log, now: now().wallMs) { peer in
+            try self.identity.managerRequestOpeningSecret(peer: peer, managerID: self.managerID, log: log)
+        }
+        try await confirm()
+        let (_, latest) = try await managerAccessContext(current: current)
+        guard latest.head() == log.head(), latest.genesisHash() == log.genesisHash() else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        if let winner = try await station.managerAccessResult(for: review, log: latest) { return winner }
+        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+        guard now().wallMs < review.expires else { throw RemoteDeviceEnrollmentTransportError.closed }
+        let signature = try identity.signManagerAccessDecision(decision, log: latest)
+        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+        return try await station.submitManagerDecision(decision, for: review, signature: signature, log: latest)
+    }
+
     private func deviceSession(issuer: String, owner: String) throws -> RemoteDeviceEnrollmentSession {
         guard let checkpoint = saved.deviceEnrollment else { throw RemoteRecoveryError.notCommitted }
         return try RemoteDeviceEnrollmentSession(checkpoint: checkpoint, issuer: issuer, owner: owner,

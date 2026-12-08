@@ -710,12 +710,19 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     private static func enrollmentClock(_ wall: UInt64) -> HostClock { HostClock(wallMs: wall, monoMs: 0, bootId: "enrollment-http") }
 
+    private func managerRequestURL(genesis: String, id: String? = nil) throws -> URL {
+        guard RemoteRecoveryKit.validHash(genesis) else { throw RemoteRecoveryError.requiresReview }
+        let collection = path(genesis, "manager-requests")
+        guard let id else { return collection }
+        guard RemoteRecoveryKit.decodeBase64URL(id, count: 32) != nil else { throw RemoteRecoveryError.requiresReview }
+        return collection.appendingPathComponent(id)
+    }
+
     func managerAccess(_ pending: RemoteManagerAccessRequest, method: String,
         cancellation: RemoteManagerAccessRequest.Decision? = nil) async throws -> Data {
         let request = pending.request.body
-        guard request.station == stationOrigin, RemoteRecoveryKit.validHash(request.genesis),
-              RemoteRecoveryKit.decodeBase64URL(request.id, count: 32) != nil else { throw RemoteRecoveryError.requiresReview }
-        let url = path(request.genesis, "manager-requests").appendingPathComponent(request.id)
+        guard request.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let url = try managerRequestURL(genesis: request.genesis, id: request.id)
         let body: Data?
         switch (method, cancellation) {
         case ("GET", nil): body = nil
@@ -724,6 +731,64 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         default: throw RemoteRecoveryError.requiresReview
         }
         return try await perform(url: url, method: method, body: body, enrollmentErrors: true).1
+    }
+
+    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String, now: () -> UInt64,
+        check: () throws -> Void) async throws -> [RemoteManagerAccessReview] {
+        struct Listing: Decodable { struct Item: Decodable { let id: String }; let requests: [Item] }
+        try check()
+        let genesis = log.genesisHash()
+        let (_, data) = try await perform(url: managerRequestURL(genesis: genesis), method: "GET")
+        try check()
+        let ids = try JSONDecoder().decode(Listing.self, from: data).requests.map(\.id)
+        guard ids.count <= 32, Set(ids).count == ids.count else { throw RemoteRecoveryTransportError.invalidResponse }
+        var reviews = [RemoteManagerAccessReview]()
+        // Inbox names are discovery hints. Only display a device after verifying its own signature.
+        for id in ids {
+            try check()
+            do {
+                let record = try await readManagerRecord(genesis: genesis, id: id)
+                try check()
+                let review = try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
+                    manager: manager, log: log, now: now())
+                if try record.resolution(in: log) == nil { reviews.append(review) }
+            } catch RemoteDeviceEnrollmentTransportError.closed { continue }
+              catch RemoteDeviceEnrollmentTransportError.conflict { continue }
+              catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+        }
+        return reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) }
+    }
+
+    private func readManagerRecord(genesis: String, id: String) async throws -> RemoteManagerAccessRequest.Record {
+        let url = try managerRequestURL(genesis: genesis, id: id)
+        return try await RemoteManagerAccessRequest.Record(perform(url: url, method: "GET", enrollmentErrors: true).1)
+    }
+
+    @MainActor public func managerAccessResult(for review: RemoteManagerAccessReview, log: MembershipLog) async throws -> RemoteManagerAccessState? {
+        guard review.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let record = try await readManagerRecord(genesis: log.genesisHash(), id: review.id)
+        guard record.request == review.envelope else { throw RemoteRecoveryError.requiresReview }
+        return try record.resolution(in: log)
+    }
+
+    @MainActor public func submitManagerDecision(_ decision: RemoteManagerAccessReview.Decision, for review: RemoteManagerAccessReview,
+        signature: Data, log: MembershipLog) async throws -> RemoteManagerAccessState {
+        guard review.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let url = try managerRequestURL(genesis: log.genesisHash(), id: review.id)
+        let signed = try review.signed(decision, signature: signature, log: log)
+        let bytes: Data
+        do { bytes = try await perform(url: url, method: "POST", body: JSONEncoder().encode(signed), enrollmentErrors: true).1 }
+        catch {
+            try Task.checkCancellation()
+            // POST may have committed before the reply was lost, or another manager may have won.
+            if let winner = try await managerAccessResult(for: review, log: log) { return winner }
+            throw error
+        }
+        let record = try RemoteManagerAccessRequest.Record(bytes)
+        guard record.request == review.envelope, let resolution = try record.resolution(in: log) else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        return resolution
     }
 
     private func path(_ genesis: String, _ suffix: String) -> URL {

@@ -47,6 +47,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var recoveryStatusLabel: NSTextField?
     private var recoverySetupButton: NSButton?
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
+    private var managerAccessWindow: ManagerAccessWindowController?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
     private var relayIdentityKeyStatusLabel: NSTextField?
@@ -643,6 +644,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let addDevice = NSButton(title: "Add Phone or Tablet...", target: self, action: #selector(showDeviceEnrollment))
         addDevice.bezelStyle = .rounded
         content.addArrangedSubview(addDevice)
+        let managerRequests = NSButton(title: "Review Manager Requests...", target: self, action: #selector(showManagerRequests))
+        managerRequests.bezelStyle = .rounded
+        content.addArrangedSubview(managerRequests)
         content.addArrangedSubview(separator())
 
         content.addArrangedSubview(sectionTitle("Host Sending Access"))
@@ -1251,6 +1255,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     @MainActor @objc private func showDeviceEnrollment() {
         if deviceEnrollmentWindow == nil { deviceEnrollmentWindow = DeviceEnrollmentWindowController(hub: hubManager) }
         deviceEnrollmentWindow?.showWindow(nil)
+    }
+
+    @MainActor @objc private func showManagerRequests() {
+        if managerAccessWindow == nil { managerAccessWindow = ManagerAccessWindowController(hub: hubManager) }
+        managerAccessWindow?.showWindow(nil)
     }
 
     @MainActor @objc private func showHostSenderAccess() {

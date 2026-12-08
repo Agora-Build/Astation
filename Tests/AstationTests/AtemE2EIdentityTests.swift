@@ -77,6 +77,11 @@ final class TestAtemCryptography: AtemIdentityCryptography {
         return try AtemE2ECrypto.normalizedP256Signature(P256.Signing.PrivateKey(rawRepresentation: material.signingKey).signature(for: message).rawRepresentation)
     }
 
+    func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data {
+        let publicKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
+        return try encryption.sharedSecretFromKeyAgreement(with: publicKey).withUnsafeBytes { Data($0) }
+    }
+
     func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data {
         var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
                                           info: info, encapsulatedKey: sealed.encapsulatedKey)

@@ -93,6 +93,7 @@ protocol AtemIdentityCryptography {
     func validate(_ material: AtemIdentityMaterial) throws
     func sign(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data
+    func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
     func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openProjectReport(_ report: AtemProjectReportWire, info: Data, material: AtemIdentityMaterial) throws -> Data
 }
@@ -112,6 +113,12 @@ extension AtemIdentityCryptography {
 }
 
 struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
+    func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data {
+        let key = try encryptionKey(material)
+        let secret = try key.sharedSecretFromKeyAgreement(with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer))
+        return secret.withUnsafeBytes { Data($0) }
+    }
+
     func create() throws -> AtemIdentityMaterial {
         guard SecureEnclave.isAvailable else { throw AtemIdentityError.secureEnclaveUnavailable }
         guard let access = SecAccessControlCreateWithFlags(
@@ -424,6 +431,20 @@ final class AtemE2EIdentity {
             throw AtemIdentityError.identityChanged
         }
         return record
+    }
+
+    func managerRequestOpeningSecret(peer: Data, managerID: String, log: MembershipLog) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        return try crypto.managerSharedSecret(peer: peer, material: record.material)
+    }
+
+    func signManagerAccessDecision(_ decision: RemoteManagerAccessReview.Decision, log: MembershipLog) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: decision.manager)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: decision.manager)
+        return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: record.material))
     }
 
     func requireVerifierManager(log: MembershipLog, memberID: String) throws {
