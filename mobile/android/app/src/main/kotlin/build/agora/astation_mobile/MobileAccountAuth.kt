@@ -220,7 +220,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
         jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536,
-        backupEntry: String? = null): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
+        backupEntry: String? = null, checkResponse: (Int) -> Unit = {}): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
@@ -245,6 +245,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                     connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 }
                 val status = connection.responseCode
+                checkResponse(status)
                 val bytes = (if (status in 200..299) connection.inputStream else connection.errorStream)
                     ?.use { stream ->
                         val output = ByteArrayOutputStream()
@@ -692,9 +693,15 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         check()
         val access = accessToken(portal = true)
         check()
-        val (status, reply) = http(config.portal + "/api/v1/integrations", token = access, maximumBytes = 262_144)
+        val (_, reply) = http(config.portal + "/api/v1/integrations", token = access, maximumBytes = 262_144) { status ->
+            when (status) {
+                200 -> Unit
+                401 -> throw MobileLoginFailure("sign_in_required")
+                408, 429, in 500..599 -> throw MobileLoginFailure("unavailable")
+                else -> throw MobileLoginFailure("integration_changed")
+            }
+        }
         check()
-        if (status != 200) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
         return reply
     }
 

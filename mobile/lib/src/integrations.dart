@@ -140,8 +140,13 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                 () => cleanupNotice = 'Station cleanup is still pending. Refresh integrations to check again.',
               );
             }
-          } on Exception {
-            if (watching()) {
+          } on Exception catch (error) {
+            if (!watching()) return;
+            if (error is GatewayFailure &&
+                error.code == 'portal_unavailable' &&
+                attempt + 1 < delays.length) {
+              schedule(attempt + 1);
+            } else {
               setState(
                 () => cleanupNotice = 'Could not confirm Station cleanup. Refresh integrations to check again.',
               );
@@ -403,7 +408,9 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                               child: const Text('Remove revoked access'),
                             ),
                           ],
-                          if (record.removalComplete)
+                          if (record.removalComplete &&
+                              record.changeHead ==
+                                  widget.controller.snapshot?.deviceListHead)
                             ListTile(
                               leading: const Icon(Icons.check),
                               title: const Text(
@@ -414,6 +421,12 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                                       cleanupNotice != null
                                   ? Text(cleanupNotice!)
                                   : null,
+                            )
+                          else if (record.removalComplete)
+                            const ListTile(
+                              title: Text(
+                                'Device list changed. Refresh integrations to check removal.',
+                              ),
                             ),
                           for (final change in changesFor(record))
                             TextButton(

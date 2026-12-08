@@ -484,8 +484,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     require(current() && row["state"] in setOf("revoking", "revoked"))
                     result.success(mapOf("state" to row.getValue("state"), "pendingHostRevocation" to (row["pendingHostRevocation"] == true),
                         "stationRemoved" to (row["stationRemoved"] == true)))
-                } catch (_: Exception) {
-                    result.error("revocation_unavailable", "Refresh integrations to check Station cleanup.", null)
+                } catch (error: Exception) {
+                    val temporary = (error as? MobileLoginFailure)?.code == "unavailable"
+                    result.error(if (temporary) "portal_unavailable" else "revocation_unavailable",
+                        "Refresh integrations to check Station cleanup.", null)
                 }
             }
             "requestTransportPolicy" -> stationCompatibility(call, result)

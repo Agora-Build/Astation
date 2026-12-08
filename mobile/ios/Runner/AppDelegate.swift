@@ -437,6 +437,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                 ["revoking", "revoked"].contains(row.state) else { throw AccountLoginError.changed }
           reply(["state": row.state, "pendingHostRevocation": row.pendingHostRevocation == true,
                  "stationRemoved": row.stationRemoved == true])
+        } catch AccountLoginError.unavailable {
+          reply(FlutterError(code: "portal_unavailable", message: "Portal is temporarily unavailable.", details: nil))
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                                              .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code) {
+          reply(FlutterError(code: "portal_unavailable", message: "Portal is temporarily unavailable.", details: nil))
         } catch {
           reply(FlutterError(code: "revocation_unavailable", message: "Refresh integrations to check Station cleanup.", details: nil))
         }
