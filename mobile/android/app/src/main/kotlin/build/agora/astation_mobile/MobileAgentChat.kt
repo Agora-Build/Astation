@@ -16,11 +16,13 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var ended = false
     private var truncated = false
     private var notice: String? = null
+    private var pageFailed = false
     private var page: String? = null
     private var next: String? = null
-    private val pageIDs = mutableListOf<String>()
+    private var before: String? = null
+    private val pageRows = linkedMapOf<String, Row>()
     private val order = mutableListOf<String>()
-    private data class Row(val value: Map<String, Any>, val bytes: Int, val predecessor: String?)
+    private data class Row(val value: Map<String, Any>, val bytes: Int, val predecessor: String?, val sequence: Long)
     private val messages = mutableMapOf<String, Row>()
     private var total = 0
     private var received = 0
@@ -45,15 +47,23 @@ internal class MobileAgentChat(val session: String, val process: String, private
         val command = packet("history").put("page_id", id).put("generation", process)
         if (next == null) command.put("before", order.first()) else command.put("next", next)
         emit(command)
-        page = id; pageIDs.clear(); pageBytes = 0; received = 0; deadline = now() + 10_000
+        page = id; before = order.first(); pageFailed = false; deadline = now() + 10_000
+    }
+    private fun endPage(failed: Boolean) {
+        page = null; before = null; pageRows.clear(); pageBytes = 0; received = 0; deadline = 0
+        pageFailed = failed
+        if (failed) next = null
     }
     private fun finishWithNotice() {
         retryOpenAt = null
-        deadline = 0; notice = "Chat history could not be confirmed. Reopen this conversation to retry."
+        deadline = 0; notice = "Could not load chat."
     }
     fun tick(): Boolean {
         val time = now()
-        if (deadline != 0L && time >= deadline) { finishWithNotice(); return true }
+        if (deadline != 0L && time >= deadline) {
+            if (page != null) endPage(failed = true) else finishWithNotice()
+            return true
+        }
         val retry = retryOpenAt ?: return false
         if (time < retry) return false
         retryOpenAt = null
@@ -66,9 +76,9 @@ internal class MobileAgentChat(val session: String, val process: String, private
         close()
         if (++reopens > 2) { finishWithNotice(); return }
         conversation = UUID.randomUUID().toString()
-        messages.clear(); order.clear(); pageIDs.clear()
-        sequence = -1; total = 0; received = 0; pageBytes = 0; loaded = false; ended = false; truncated = false
-        page = null; next = null; open()
+        messages.clear(); order.clear(); endPage(failed = false)
+        sequence = -1; total = 0; loaded = false; ended = false; truncated = false
+        next = null; open()
     }
     fun receive(json: String): Boolean {
         val data = JSONObject(json).getJSONObject("data")
@@ -82,8 +92,11 @@ internal class MobileAgentChat(val session: String, val process: String, private
                 return true
             }
             if (op == "error" && !data.has("sequence")) {
-                if (data.opt("code") == "busy" && !data.has("page_id") && sequence == -1L &&
-                    (!data.has("generation") || data.opt("generation") == process)) {
+                if (data.has("generation") && data.opt("generation") != process) return false
+                if (data.has("page_id")) {
+                    if (data.opt("page_id") != page) return false
+                    endPage(failed = true)
+                } else if (data.opt("code") == "busy" && sequence == -1L) {
                     if (retryOpenAt == null) retryOpenAt = now() + 1_000
                 } else finishWithNotice()
                 return true
@@ -107,49 +120,72 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     val old = messages[id]
                     val recovered = data.has("after_message_id")
                     val predecessor = if (recovered) data.opt("after_message_id") as? String else old?.predecessor
-                    messages[id] = Row(presentMessage(id, data), size, predecessor)
+                    val row = Row(presentMessage(id, data), size, predecessor, sequence)
+                    if (pageID != null) {
+                        pageRows[id] = row
+                        return true
+                    }
+                    messages[id] = row
                     total += size - (old?.bytes ?: 0)
-                    if (pageID != null) pageIDs.add(id)
                     val moved = recovered && id in order && (predecessor != old?.predecessor ||
                         (predecessor == null && id != order.firstOrNull()))
-                    if (pageID == null && (old == null || moved)) {
+                    if (old == null || moved) {
                         if (recovered) {
                             order.remove(id)
                             order.add(order.indexOf(predecessor) + 1, id)
-                        } else order.add(id)
+                        } else if (id in pageRows) order.add(order.indexOf(before).coerceAtLeast(0), id)
+                        else order.add(id)
                         reconcileRecoveredMessages()
                     }
-                    while ((messages.size > 500 || total > 8_388_608) && order.isNotEmpty()) {
-                        total -= messages.remove(order.removeAt(0))?.bytes ?: 0
-                        truncated = true
-                    }
+                    trimMessages()
                 }
                 "history_end" -> {
                     val end = data.getJSONObject("page")
                     require(end.getString("selector") == (if (pageID == null) "newest" else "before") &&
                         end.getInt("count") == received && pageBytes + json.toByteArray().size <= 1_048_576)
+                    val complete = end.getBoolean("end")
+                    val cursor = end.opt("next") as? String
+                    require(complete == (cursor == null) && (cursor == null || Regex("[A-Za-z0-9_-]{1,512}").matches(cursor)))
                     if (pageID == null) require(!loaded) else {
-                        var position = 0
-                        for (id in pageIDs) {
+                        var position = order.indexOf(before).coerceAtLeast(0)
+                        val ids = pageRows.keys.toList()
+                        for ((offset, id) in ids.withIndex()) {
+                            val row = pageRows.getValue(id)
+                            val old = messages[id]
+                            if (old == null || old.sequence < row.sequence) {
+                                messages[id] = row
+                                total += row.bytes - (old?.bytes ?: 0)
+                            }
                             val existing = order.indexOf(id)
                             if (existing >= 0) position = existing + 1
-                            else if (messages.containsKey(id)) order.add(position++, id)
+                            else {
+                                // An overlapping live row anchors the unseen messages before it.
+                                val following = ids.subList(offset + 1, ids.size).firstOrNull { it in order }
+                                val index = following?.let(order::indexOf) ?: position
+                                order.add(index, id)
+                                position = index + 1
+                            }
                         }
                         reconcileRecoveredMessages()
+                        trimMessages()
+                        next = cursor
                     }
-                    loaded = true; deadline = 0; ended = end.getBoolean("end")
-                    val cursor = end.opt("next") as? String
-                    require(ended == (cursor == null) && (cursor == null || Regex("[A-Za-z0-9_-]{1,512}").matches(cursor)))
-                    if (pageID != null) next = cursor
-                    page = null; pageIDs.clear(); received = 0; pageBytes = 0
+                    loaded = true; ended = complete; endPage(failed = false)
                 }
-                "error" -> finishWithNotice()
+                "error" -> if (pageID != null) endPage(failed = true) else finishWithNotice()
                 "opened" -> retryOpenAt = null
                 "coverage", "status", "rules", "complete", "heartbeat" -> Unit
                 else -> finishWithNotice()
             }
         } catch (_: Exception) { finishWithNotice() }
         return true
+    }
+
+    private fun trimMessages() {
+        while (messages.size > 500 || total > 8_388_608) {
+            total -= messages.remove(order.removeAt(0))!!.bytes
+            truncated = true
+        }
     }
 
     private fun reconcileRecoveredMessages() {
@@ -213,6 +249,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
 
     fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,
         "messages" to order.mapNotNull { messages[it]?.value }, "loading" to (!loaded && notice == null),
-        "canLoadEarlier" to (history && canLoadEarlier), "notice" to notice)
+        "canLoadEarlier" to (history && canLoadEarlier), "canRetryChat" to (notice != null),
+        "notice" to (notice ?: if (pageFailed) "Could not load earlier messages." else null))
 }
 private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

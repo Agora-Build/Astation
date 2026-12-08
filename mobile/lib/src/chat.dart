@@ -180,6 +180,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                       ),
                     ),
                   ),
+                if (conversation?.canRetryChat == true)
+                  TextButton(
+                    onPressed:
+                        agent.connected &&
+                            controller.foreground &&
+                            !controller.busy
+                        ? () => controller.retryChat(agent.target)
+                        : null,
+                    child: const Text('Retry chat'),
+                  ),
                 if (conversation?.loading ?? true)
                   const Center(
                     child: Padding(
@@ -189,6 +199,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                   ),
                 if (conversation != null &&
                     !conversation.loading &&
+                    conversation.notice == null &&
                     conversation.messages.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 40),

@@ -475,11 +475,13 @@ final class PhoneAgentWorkspace {
       let previous = earlierPage.flatMap { client.chatPage(target, pageID: $0) }
       guard previous?.pending != true else { return }
       let next = previous?.page?.next
-      guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next) else { throw RemoteChannelError.notReady }
+      guard let page = client.chatHistory(target, before: next == nil ? first : nil, next: next, replacing: earlierPage) else {
+        throw RemoteChannelError.notReady
+      }
       earlierPage = page
     } else {
       if let selected, selected != target { client.leaveChat(selected) }
-      guard client.readChat(target, reopenClosed: true) != nil else { throw RemoteChannelError.notReady }
+      guard client.readChat(target, retryFailed: true) != nil else { throw RemoteChannelError.notReady }
       if selected != target { earlierPage = nil }
       selected = target
     }
@@ -712,16 +714,18 @@ final class PhoneAgentWorkspace {
         "markdown": parts.compactMap(\.markdown).joined(separator: "\n\n"), "tools": tools]
     }
     let reply = earlierPage.flatMap { client.chatPage(selected, pageID: $0) }
-    var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages,
+    let failed = snapshot.closed || snapshot.error != nil
+    var result: [String: Any] = ["target": presentationTarget(selected), "messages": messages, "canRetryChat": failed,
       "loading": !snapshot.loaded && !snapshot.closed && snapshot.error == nil,
-      "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !snapshot.closed
+      "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !failed
         && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
         && reply?.pending != true && !messages.isEmpty]
     result["interruptReview"] = interruptReview(selected, client: client)
     result["requests"] = client.activityRequests(selected).prefix(16).map { item in
       self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }
     }
-    if snapshot.error != nil || reply?.error != nil { result["notice"] = "Could not load chat history. Reopen the chat to retry." }
+    if failed { result["notice"] = "Could not load chat." }
+    else if reply?.error != nil { result["notice"] = "Could not load earlier messages." }
     return [result]
   }
 }

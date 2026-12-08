@@ -523,7 +523,7 @@ final class AtemSessionClient {
         return journal.snapshot.requests.filter { $0.target == target }.reversed()
     }
 
-    func readChat(_ target: AtemSessionTarget, reopenClosed: Bool = false) -> AtemSessionChat.Snapshot? {
+    func readChat(_ target: AtemSessionTarget, retryFailed: Bool = false) -> AtemSessionChat.Snapshot? {
         guard features.contains("chat.history_end"), registry[target.session_id]?.state == "running",
               registry[target.session_id]?.capabilities.contains("chat-v1") == true,
               let binding = binding(for: target, mutation: false) else { return nil }
@@ -531,15 +531,14 @@ final class AtemSessionClient {
             chat.reset()
             selectedChat = target
         }
-        if reopenClosed && chat.snapshot(target)?.closed == true { chat.open(binding) }
-        else { chat.requestView(binding) }
+        chat.requestView(binding, retryFailed: retryFailed)
         return chat.snapshot(target)
     }
 
     func chatHistory(_ target: AtemSessionTarget, before: String? = nil, next: String? = nil,
-                     turn: String? = nil, request: String? = nil) -> String? {
+                     turn: String? = nil, request: String? = nil, replacing: String? = nil) -> String? {
         guard target == self.target(sessionId: target.session_id, process: target.process_gen) else { return nil }
-        return chat.history(target, before: before, next: next, turn: turn, request: request, features: features)
+        return chat.history(target, before: before, next: next, turn: turn, request: request, replacing: replacing, features: features)
     }
 
     func leaveChat(_ target: AtemSessionTarget) {

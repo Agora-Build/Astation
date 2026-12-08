@@ -660,6 +660,16 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> loadEarlier(AgentTarget target) =>
       _perform(() => gateway.loadEarlier(snapshot!.context, target));
 
+  Future<void> retryChat(AgentTarget target) async {
+    if (!foreground ||
+        selected != target ||
+        agent(target)?.connected != true ||
+        conversation(target)?.canRetryChat != true) {
+      return;
+    }
+    await _perform(() => gateway.watchConversation(snapshot!.context, target));
+  }
+
   Future<CommandResult?> send(
     AgentTarget target, {
     ControllerReference? takeover,

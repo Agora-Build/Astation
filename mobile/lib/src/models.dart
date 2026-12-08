@@ -435,6 +435,7 @@ class Conversation {
     this.requests = const [],
     this.loading = false,
     this.canLoadEarlier = false,
+    this.canRetryChat = false,
     this.interruptReview,
     this.notice,
   });
@@ -443,6 +444,7 @@ class Conversation {
   final List<ChatRequestStatus> requests;
   final bool loading;
   final bool canLoadEarlier;
+  final bool canRetryChat;
   final String? interruptReview;
   final String? notice;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
@@ -455,6 +457,8 @@ class Conversation {
     ),
     loading: _bool(json, 'loading'),
     canLoadEarlier: _bool(json, 'canLoadEarlier'),
+    canRetryChat:
+        json.containsKey('canRetryChat') && _bool(json, 'canRetryChat'),
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
   );
