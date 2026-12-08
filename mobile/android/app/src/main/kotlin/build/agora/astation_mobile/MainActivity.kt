@@ -444,7 +444,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -941,7 +941,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val owner = active?.subject
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
-        val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
+        val changingSender = call.method in setOf("changeHostSending", "resumeHostChange", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
         val checkingMessaging = call.method == "checkHostMessaging"
         val changeId = if (changingSender || checkingMessaging) call.argument<Int>("id") else null
         val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
@@ -1020,6 +1020,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               null
                           }
                           "hostSenders" -> manager.hostSenders(::current)
+                          "resumeHostChange" -> manager.resumeHostChange(requireNotNull(call.argument<String>("genesis")),
+                              requireNotNull(call.argument<String>("entryHash")), ::current)
                           "checkHostMessaging" -> {
                               val host = requireNotNull(call.argument<String>("host"))
                               manager.checkHostMessaging(host, requireNotNull(call.argument<String>("genesis")),

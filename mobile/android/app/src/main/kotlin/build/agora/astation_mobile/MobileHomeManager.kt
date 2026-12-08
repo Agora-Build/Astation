@@ -464,18 +464,28 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    suspend fun hostSenders(current: () -> Boolean) = withList(current) { _, log ->
+    suspend fun hostSenders(current: () -> Boolean) = withList(current) { state, log ->
         val peers = log.projects().flatMap { it.members }.toSet().filter { MobileMessagingProject.eligible(it, log) }
-        historicalHosts(log).mapNotNull { host ->
+        val rows = historicalHosts(log).mapNotNull { host ->
             val entry = log.host(host)
             val key = log.hostEncKey(host)?.current?.takeIf { it.hostTrustGen == entry?.hostTrustGen }
             val peer = host in peers && peers.any { other ->
                 other != host && log.projectOpsBetween(host, other).containsAll(MobileMessagingProject.defaultOps)
             }
             log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),
-                "removed" to (entry == null), "keyId" to key?.encKid, "projects" to log.hostProjects(host), "hasMessagingPeer" to peer,
-                "genesis" to log.genesisHash(), "head" to log.head().hash) }
+                "removed" to (entry == null), "keyId" to key?.encKid, "projects" to log.hostProjects(host), "hasMessagingPeer" to peer) }
         }
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let(MobileDecisionJournal::hostChange)
+        mapOf("genesis" to log.genesisHash(), "head" to log.head().hash, "rows" to rows, "pending" to pending)
+    }
+
+    suspend fun resumeHostChange(genesis: String, entryHash: String, current: () -> Boolean): Boolean = withList(current) { state, log ->
+        require(log.genesisHash() == genesis)
+        MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
+        val signed = requireNotNull(MobileDecisionJournal.saved(state, log, identity.deviceId))
+        require(signed.entryHash == entryHash && MobileDecisionJournal.hostChange(signed) != null)
+        if (log.head() == signed.expected) appendDecision(genesis, signed, current)
+        else reconcileDecision(state, log, signed)
     }
 
     suspend fun checkHostMessaging(host: String, genesis: String, head: String, current: () -> Boolean,
@@ -753,13 +763,24 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         require(current() && auth.subject == owner)
         validateService?.invoke()
         if (review is MobileIntegrationApproval) require(now().wallMs < review.expiresAt)
-        auth.appendManagerEntry(owner, review.genesis, signed)
-        withList(current) { state, log ->
-            require(MobileDecisionJournal.saved(state, log, identity.deviceId) == signed && log.head().seq > signed.expected.seq)
-            val stored = MobileDecisionJournal.reconcile(state, log, signed)
-            identity.homeCheckpoint(station, state)
-            require(stored)
+        require(appendDecision(review.genesis, signed, current))
+    }
+
+    private suspend fun appendDecision(genesis: String, signed: AppendRequest, current: () -> Boolean): Boolean {
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        auth.appendManagerEntry(owner, genesis, signed)
+        return withList(current) { state, log ->
+            require(log.genesisHash() == genesis && MobileDecisionJournal.saved(state, log, identity.deviceId) == signed)
+            reconcileDecision(state, log, signed)
         }
+    }
+
+    private fun reconcileDecision(state: JSONObject, log: MembershipLog, signed: AppendRequest): Boolean {
+        require(log.head().seq > signed.expected.seq)
+        val satisfied = MobileDecisionJournal.reconcile(state, log, signed)
+        identity.homeCheckpoint(station, state)
+        return satisfied
     }
 
     suspend fun changeEncryption(from: String, current: () -> Boolean, confirm: suspend () -> Boolean) {

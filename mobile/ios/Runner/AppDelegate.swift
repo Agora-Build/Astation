@@ -637,18 +637,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         hostSendingAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "checkHostMessaging", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
-      let needsConfirmation = call.method != "hostSenders" && call.method != "messagingProjects"
+    case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
+      let cancellable = call.method != "hostSenders" && call.method != "messagingProjects"
       let actionID = args["id"] as? Int
       guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
-            !needsConfirmation || actionID != nil, let login = accountLogin, let owner = login.subject,
+            !cancellable || actionID != nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
       }
       let generation = homeGeneration
       let task = accountOperation(reply: reply) { selected in
-        defer { if needsConfirmation, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        defer { if cancellable, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
         let current = {
           !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
             selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
@@ -670,8 +670,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if call.method == "hostSenders" {
           let list = try await device.hostSenders(current: current)
           guard current() else { throw AccountLoginError.changed }
-          return list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
-            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull(), "genesis": list.genesis, "head": list.head] as [String: Any] }
+          let rows = list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
+            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
+          let pending = list.pending.map { ["entryHash": $0.entryHash, "action": $0.action, "host": $0.host,
+            "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
+          return ["rows": rows, "genesis": list.genesis, "head": list.head, "pending": pending as Any? ?? NSNull()] as [String: Any]
+        }
+        if call.method == "resumeHostChange" {
+          guard let genesis = args["genesis"] as? String, let hash = args["entryHash"] as? String else { throw RemoteRecoveryError.requiresReview }
+          return try await device.resumeHostChange(genesis: genesis, entryHash: hash, current: current)
         }
         guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
           throw RemoteRecoveryError.requiresReview
@@ -711,7 +718,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           })
         return nil
       }
-      if needsConfirmation, let actionID, let task { hostSendingAction = (actionID, task) }
+      if cancellable, let actionID, let task { hostSendingAction = (actionID, task) }
     case "cancelMemberProcessCheck":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
         processInspection?.task.cancel()

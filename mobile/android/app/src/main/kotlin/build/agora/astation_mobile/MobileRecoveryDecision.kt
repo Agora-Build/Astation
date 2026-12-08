@@ -154,6 +154,18 @@ internal data class MobileHostSenderReview(override val genesis: String, overrid
 }
 
 internal object MobileDecisionJournal {
+    fun hostChange(request: AppendRequest): Map<String, String?>? {
+        val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
+        val action = when (fields.getString("action")) {
+            "host_sender_revoke" -> if (fields.getBoolean("interrupt_running")) "revokeAndInterrupt" else "revoke"
+            "host_sender_readmit" -> "readmit"
+            "host_enc_key" -> "confirmKey"
+            else -> return null
+        }
+        val keyID = if (action == "confirmKey") uniffi.atem_client_ffi.encKid(MobileHostMessagingKey.fields(fields).publicKey) else null
+        return mapOf("entryHash" to request.entryHash, "host" to fields.getString("host_id"), "action" to action, "keyId" to keyID)
+    }
+
     // Both operations use the existing slot so a lost append cannot produce a sibling signature.
     fun contains(log: MembershipLog, request: AppendRequest): Boolean {
         val entries = log.entries()

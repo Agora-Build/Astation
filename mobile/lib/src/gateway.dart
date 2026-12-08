@@ -125,6 +125,21 @@ typedef HostSender = ({
 
 enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
 
+enum SavedHostAction { revoke, revokeAndInterrupt, readmit, confirmKey }
+
+typedef SavedHostChange = ({
+  String entryHash,
+  String host,
+  SavedHostAction action,
+  String? keyId,
+});
+typedef HostSendingAccess = ({
+  String genesis,
+  String head,
+  List<HostSender> rows,
+  SavedHostChange? pending,
+});
+
 enum ProjectChangeKind { create, restrict, remove }
 
 typedef MessagingProject = ({
@@ -177,7 +192,14 @@ abstract class AstationGateway {
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
-  Future<List<HostSender>> hostSenders(String context, String account);
+  Future<HostSendingAccess> hostSenders(String context, String account);
+  Future<bool> resumeHostChange(
+    String context,
+    String account,
+    String genesis,
+    String entryHash,
+    int id,
+  );
   Future<HostMessagingSetting> checkHostMessaging(
     String context,
     String account,
@@ -500,32 +522,72 @@ class NativeGateway implements AstationGateway {
   });
 
   @override
-  Future<List<HostSender>> hostSenders(String context, String account) async {
-    final rows = await _invoke<List>('hostSenders', {
+  Future<HostSendingAccess> hostSenders(String context, String account) async {
+    final list = await _invoke<Map>('hostSenders', {
       'context': context,
       'account': account,
     });
-    if (rows == null || rows.length > 8192) {
+    final rows = list?['rows'];
+    if (list == null || rows is! List || rows.length > 8192) {
       throw const GatewayFailure(
         'context_changed',
         'Refresh host sending access.',
       );
     }
-    return rows
-        .cast<Map>()
-        .map(
-          (row) => (
-            host: row['host'] as String,
-            revoked: row['revoked'] as bool,
-            removed: row['removed'] as bool,
-            keyId: row['keyId'] as String?,
-            projects: List<String>.from(row['projects'] as List),
-            hasMessagingPeer: row['hasMessagingPeer'] as bool,
-            genesis: row['genesis'] as String,
-            head: row['head'] as String,
-          ),
-        )
-        .toList();
+    final genesis = list['genesis'] as String;
+    final head = list['head'] as String;
+    final saved = list['pending'] as Map?;
+    return (
+      genesis: genesis,
+      head: head,
+      pending: saved == null
+          ? null
+          : (
+              entryHash: saved['entryHash'] as String,
+              host: saved['host'] as String,
+              action: SavedHostAction.values.byName(saved['action'] as String),
+              keyId: saved['keyId'] as String?,
+            ),
+      rows: rows
+          .cast<Map>()
+          .map(
+            (row) => (
+              host: row['host'] as String,
+              revoked: row['revoked'] as bool,
+              removed: row['removed'] as bool,
+              keyId: row['keyId'] as String?,
+              projects: List<String>.from(row['projects'] as List),
+              hasMessagingPeer: row['hasMessagingPeer'] as bool,
+              genesis: genesis,
+              head: head,
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  @override
+  Future<bool> resumeHostChange(
+    String context,
+    String account,
+    String genesis,
+    String entryHash,
+    int id,
+  ) async {
+    final result = await _invoke<bool>('resumeHostChange', {
+      'context': context,
+      'account': account,
+      'genesis': genesis,
+      'entryHash': entryHash,
+      'id': id,
+    });
+    if (result == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh to check the saved change.',
+      );
+    }
+    return result;
   }
 
   @override

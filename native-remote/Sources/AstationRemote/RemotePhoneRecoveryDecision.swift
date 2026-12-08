@@ -236,9 +236,31 @@ private struct RemoteSignedDecision: Codable {
     let entry: String
 }
 
+public struct RemotePendingHostChange {
+    public let entryHash: String
+    public let host: String
+    public let action: String
+    public let keyID: String?
+}
+
 private struct RemoteSignedMemberDecision {
     let request: AppendRequest
     let decision: RemotePhoneMemberDecision
+
+    func hostChange() throws -> RemotePendingHostChange? {
+        switch decision {
+        case .hostSending(let host, let operation):
+            let action: String
+            switch operation {
+            case .readmit: action = "readmit"
+            case .revoke(let interrupt): action = interrupt ? "revokeAndInterrupt" : "revoke"
+            }
+            return .init(entryHash: request.entryHash, host: host, action: action, keyID: nil)
+        case .hostKey(let key):
+            return try .init(entryHash: request.entryHash, host: key.hostID, action: "confirmKey", keyID: encKid(encKey: key.publicKey))
+        default: return nil
+        }
+    }
 
     init(_ data: Data, in log: MembershipLog, managerID: String) throws {
         let details = data.starts(with: Data("bplist00".utf8)) ? try PropertyListDecoder().decode(RemoteSignedDecision.self, from: data) : nil
@@ -312,6 +334,19 @@ struct RemotePhoneDecisionPublisher {
         let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
         guard case .project(let change) = saved.decision else { return nil }
         return (change, saved.request.expected.hash)
+    }
+
+    func pendingHostChange(in log: MembershipLog) throws -> RemotePendingHostChange? {
+        guard let data = try read(), !data.isEmpty else { return nil }
+        return try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID).hostChange()
+    }
+
+    func resumeHostChange(entryHash: String, verified: () async throws -> MembershipLog, check: () throws -> Void) async throws -> Bool {
+        let log = try await verified()
+        guard let data = try read(), !data.isEmpty else { throw RemoteRecoveryError.requiresReview }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard saved.request.entryHash == entryHash, try saved.hostChange() != nil else { throw RemoteRecoveryError.requiresReview }
+        return try await finishSigned(saved.request, decision: saved.decision, in: log, verified: verified, check: check)
     }
 
     func savedHostKey(host: String, head: String, in log: MembershipLog) throws -> RemotePairingHostKey? {
@@ -396,11 +431,22 @@ struct RemotePhoneDecisionPublisher {
         }
         try check()
         try await validatePolicy()
+        guard try await finishSigned(append, decision: decision, in: log, verified: verified, check: check) else {
+            throw RemoteRecoveryError.requiresReview
+        }
+    }
+
+    private func finishSigned(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog,
+        verified: () async throws -> MembershipLog, check: () throws -> Void) async throws -> Bool {
+        var latest = log
         try check()
-        _ = try await appendEntry(log.genesisHash(), append)
-        log = try await verified()
-        guard log.head().seq > append.expected.seq else { throw RemoteRecoveryError.notCommitted }
-        guard try reconcile(append, decision: decision, in: log) else { throw RemoteRecoveryError.requiresReview }
+        if latest.head() == request.expected {
+            _ = try await appendEntry(latest.genesisHash(), request)
+            latest = try await verified()
+        }
+        try check()
+        guard latest.head().seq > request.expected.seq else { throw RemoteRecoveryError.notCommitted }
+        return try reconcile(request, decision: decision, in: latest)
     }
 
     private func reconcile(_ request: AppendRequest, decision: RemotePhoneMemberDecision, in log: MembershipLog) throws -> Bool {

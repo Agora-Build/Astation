@@ -766,10 +766,23 @@ public final class RemotePhoneEnrollment {
         return result
     }
 
-    public func hostSenders(current: () -> Bool) async throws -> (rows: [RemoteHostSenderAccess], genesis: String, head: String) {
+    public func hostSenders(current: () -> Bool) async throws -> (rows: [RemoteHostSenderAccess], genesis: String, head: String, pending: RemotePendingHostChange?) {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
-        return (try RemoteHostSenderAccess.rows(in: log), log.genesisHash(), log.head().hash)
+        let genesis = log.genesisHash()
+        return try (RemoteHostSenderAccess.rows(in: log), genesis, log.head().hash, decisionPublisher(genesis: genesis).pendingHostChange(in: log))
+    }
+
+    public func resumeHostChange(genesis: String, entryHash: String, current: () -> Bool) async throws -> Bool {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        return try await decisionPublisher(genesis: genesis).resumeHostChange(entryHash: entryHash, verified: {
+            try await decisionMembership(genesis: genesis, current: current)
+        }, check: {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        })
     }
 
     public func checkHostMessaging(host: String, genesis: String, head: String, current: @escaping () -> Bool,
@@ -1375,6 +1388,17 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    private func decisionMembership(genesis: String, current: () -> Bool) async throws -> MembershipLog {
+        let log = try await refreshMembership(current: current)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+        guard try !makeInvitations(for: log).hasOutstanding(in: log),
+              try !authority(for: log).hasOutstanding(in: log) else { throw RemoteRecoveryError.busy }
+        return log
+    }
+
     private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
         current: () -> Bool, collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
@@ -1387,13 +1411,7 @@ public final class RemotePhoneEnrollment {
         }
         func verified() async throws -> MembershipLog {
             try check()
-            let log = try await refreshMembership(current: current)
-            try check()
-            try requireHomeManager(in: log)
-            guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
-            guard try !makeInvitations(for: log).hasOutstanding(in: log),
-                  try !authority(for: log).hasOutstanding(in: log) else { throw RemoteRecoveryError.busy }
-            return log
+            return try await decisionMembership(genesis: genesis, current: current)
         }
         let decision = try decisionPublisher(genesis: genesis)
         if case .service(let grant) = change {

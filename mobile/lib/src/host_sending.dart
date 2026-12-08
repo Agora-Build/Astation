@@ -20,7 +20,7 @@ class HostSendingPage extends StatefulWidget {
 }
 
 class _HostSendingPageState extends State<HostSendingPage> {
-  List<HostSender>? rows;
+  HostSendingAccess? access;
   final observations =
       <String, ({HostMessagingSetting setting, TimeOfDay at})>{};
   String? message;
@@ -48,7 +48,10 @@ class _HostSendingPageState extends State<HostSendingPage> {
       row.genesis == widget.controller.snapshot?.deviceListGenesis;
 
   void discardStaleObservations() {
-    if (rows?.any((row) => !matches(row)) == true) observations.clear();
+    if (!current ||
+        access?.head != widget.controller.snapshot?.deviceListHead) {
+      observations.clear();
+    }
   }
 
   @override
@@ -72,44 +75,50 @@ class _HostSendingPageState extends State<HostSendingPage> {
     super.dispose();
   }
 
-  Future<void> load({
-    HostSender? change,
-    bool interrupt = false,
-    bool confirmKey = false,
-  }) async {
+  AstationGateway get gateway => widget.controller.gateway;
+  String get contextId => widget.reviewed.context;
+  String get owner => widget.reviewed.account!.id;
+
+  Future<void> load([Future<void> Function(int id)? apply]) async {
     if (!current || busy) return;
-    final gateway = widget.controller.gateway;
-    final contextId = widget.reviewed.context;
-    final account = widget.reviewed.account!.id;
     setState(() {
       busy = true;
       message = null;
       observations.clear();
     });
     try {
-      if (change != null) {
+      if (apply != null) {
         final id = nextHostSendingOperation();
         activeChange = id;
-        if (confirmKey) {
-          await gateway.confirmHostMessagingKey(contextId, account, change, id);
-        } else {
-          await gateway.changeHostSending(
-            contextId,
-            account,
-            change,
-            interrupt,
-            id,
-          );
+        try {
+          await apply(id);
+        } catch (error) {
+          if (current) {
+            setState(
+              () => message = error is GatewayFailure
+                  ? error.message
+                  : 'Refresh to check whether the Station saved the change.',
+            );
+          }
         }
         activeChange = null;
         if (!current) return;
       }
-      final latest = await gateway.hostSenders(contextId, account);
-      if (current) setState(() => rows = latest);
+      final latest = await gateway.hostSenders(contextId, owner);
+      if (current) {
+        if (latest.genesis != widget.reviewed.deviceListGenesis) {
+          throw const GatewayFailure(
+            'context_changed',
+            'Reopen host sending access on the managing account.',
+          );
+        }
+        setState(() => access = latest);
+      }
     } catch (error) {
       if (current) {
         setState(() {
-          message = error is GatewayFailure
+          access = null;
+          message ??= error is GatewayFailure
               ? error.message
               : 'Refresh the list to check host sending access.';
         });
@@ -119,6 +128,37 @@ class _HostSendingPageState extends State<HostSendingPage> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  Future<void> finish(HostSendingAccess reviewed, SavedHostChange saved) =>
+      load((id) async {
+        if (access?.pending != saved ||
+            reviewed.head != widget.controller.snapshot?.deviceListHead) {
+          return;
+        }
+        final satisfied = await gateway.resumeHostChange(
+          contextId,
+          owner,
+          reviewed.genesis,
+          saved.entryHash,
+          id,
+        );
+        if (current) {
+          setState(
+            () => message = satisfied
+                ? 'The device list confirms the saved change.'
+                : 'Another change took its place. Review the current access before trying again.',
+          );
+        }
+      });
+
+  String savedLabel(SavedHostChange saved) => switch (saved.action) {
+    SavedHostAction.revoke => 'Revoke sending access for ${saved.host}',
+    SavedHostAction.revokeAndInterrupt =>
+      'Revoke sending access for ${saved.host} and request interruption of running work',
+    SavedHostAction.readmit => 'Readmit ${saved.host} to send messages',
+    SavedHostAction.confirmKey =>
+      'Confirm messaging key ${saved.keyId} for ${saved.host}',
+  };
 
   Future<void> checkSetting(HostSender row) async {
     if (busy || !matches(row)) return;
@@ -222,7 +262,9 @@ class _HostSendingPageState extends State<HostSendingPage> {
       ),
     );
     if (approved == true && current) {
-      await load(change: row, interrupt: interrupt);
+      await load(
+        (id) => gateway.changeHostSending(contextId, owner, row, interrupt, id),
+      );
     }
   }
 
@@ -263,14 +305,26 @@ class _HostSendingPageState extends State<HostSendingPage> {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Text(message!),
                     ),
-                  if (rows?.isEmpty == true)
-                    const Text('No paired Atem hosts on this device list.'),
-                  if (rows?.isNotEmpty == true && !matches(rows!.first))
+                  if (access != null &&
+                      access!.head !=
+                          widget.controller.snapshot?.deviceListHead)
                     const Text(
                       'The device list changed. Refresh to review host sending access.',
                     )
-                  else
-                    for (final row in rows ?? const <HostSender>[])
+                  else if (access case final list?) ...[
+                    if (list.pending case final saved?)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Previously confirmed change'),
+                        subtitle: Text(savedLabel(saved)),
+                        trailing: TextButton(
+                          onPressed: busy ? null : () => finish(list, saved),
+                          child: const Text('Finish'),
+                        ),
+                      ),
+                    if (list.rows.isEmpty)
+                      const Text('No paired Atem hosts on this device list.'),
+                    for (final row in list.rows)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(row.host),
@@ -293,10 +347,17 @@ class _HostSendingPageState extends State<HostSendingPage> {
                                 SelectableText('Messaging key ${row.keyId}')
                               else
                                 TextButton(
-                                  onPressed: busy
+                                  onPressed: busy || list.pending != null
                                       ? null
-                                      : () =>
-                                            load(change: row, confirmKey: true),
+                                      : () => load(
+                                          (id) =>
+                                              gateway.confirmHostMessagingKey(
+                                                contextId,
+                                                owner,
+                                                row,
+                                                id,
+                                              ),
+                                        ),
                                   child: const Text('Confirm messaging key'),
                                 ),
                             if (!row.removed) ...[
@@ -315,10 +376,13 @@ class _HostSendingPageState extends State<HostSendingPage> {
                           ],
                         ),
                         trailing: TextButton(
-                          onPressed: busy ? null : () => choose(row),
+                          onPressed: busy || list.pending != null
+                              ? null
+                              : () => choose(row),
                           child: Text(row.revoked ? 'Readmit' : 'Revoke'),
                         ),
                       ),
+                  ],
                 ],
               ],
             ),

@@ -205,8 +205,10 @@ Choose **Revoke** on a host to cancel queued work from it. You can also request 
 interruption of its running work. **Readmit** allows future messages under
 the host's project grants. The list includes removed hosts with a retained
 sending status. Review the change and confirm with your device credential.
-If the connection drops, retry the same choice. The phone checks whether
-Station saved the signed entry before sending it again.
+If the connection drops after confirmation, reopen **Host sending access**.
+Under **Previously confirmed change**, tap **Finish**. The phone checks the
+device list and retries the original signed entry if Station still needs it.
+This also works for a confirmed messaging key.
 
 This action requires fresh compatibility reports from the paired hosts,
 reviewed device processes, Station replicas, and any services whose keys a
