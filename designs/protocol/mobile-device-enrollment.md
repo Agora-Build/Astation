@@ -262,6 +262,71 @@ window says to finish setup on the phone; it does not claim that a phone saved
 the checkpoint or opened an R9 channel. A carrier response without the manager's
 own exact durably saved ciphertext cannot make the window report approval.
 
+### Request manager access from an enrolled device
+
+An iPhone, Android phone, or desktop can be the account's only manager. When
+another enrolled device asks to become a manager, it displays six decimal
+digits, including leading zeroes. The owner enters those digits on a current
+manager and explicitly approves that device. The manager reviews the device ID
+and keys from the verified list alongside the requester's display name.
+
+The Station inbox is scoped to the same account and signed device list as
+enrollment. `GET /api/remote/v1/logs/{genesis}/manager-requests` returns
+summaries of open requests. Under that path, `PUT /{id}` creates a signed
+request, `GET /{id}` reads the signed request and winning decision, and
+`POST /{id}` records the first valid signed decision. A change to the signed
+list head invalidates pending requests. A client that loses a reply can read
+the winning receipt. The request expires within five minutes of creation and
+the receipt remains readable for five minutes after the original expiry.
+
+The request wire object is `{body, sig}`. Its body contains `station`
+(the exact selected origin), `account` (the signed list's account ID),
+`genesis`, `head` (the reviewed head hash), `id` (32 random bytes in
+unpadded base64url), `target` (the requester's device ID), `name`,
+`created`, `expires` (Unix milliseconds), and `commitments`. The
+requester's enrolled signing key signs the SDK's length-prefixed
+`enc(["astation-manager-request-v1", JCS(body)])`. Its SHA-256 digest, in
+lowercase hex, identifies that exact request in a decision.
+
+The requesting device chooses a uniformly random six-digit code. For each
+active manager, both devices can compute the same opening from their enrolled
+X25519 keys and the entered code. Use HKDF-SHA256 with the nonzero X25519 shared
+secret as input, the decoded request ID as salt, 32 output bytes, and this info
+(all fields are UTF-8 strings with the SDK's length prefixes).
+
+```text
+enc(["astation-manager-code-v1", station, account, genesis, head,
+     target, manager_device_id, six_ascii_digits])
+```
+
+The requester's signed `commitments` map contains one value per current
+manager ID, each the lowercase hex of
+`SHA256(enc(["astation-manager-code-opening-v1", opening_bytes]))`. Station
+can validate a submitted opening without receiving a code or a device secret.
+Managers independently verify the signed request and their commitment against
+the current device list before confirming. The target stores its code and exact
+request in device-only storage for the lifetime of the operation.
+
+A decision signs `enc(["astation-manager-decision-v1", JCS(body)])`. Its body
+contains `request` (the request digest), `signer` (a device ID), and `answer`.
+To approve, a current manager supplies `{"action":"approve","opening":"<base64url>"}`.
+Any current manager can deny with `{"action":"deny"}`. The requester can cancel
+with `{"action":"cancel"}`. Station serializes decisions against the signed
+list. The winning receipt and the ordinary membership update are distinct.
+The app must verify that receipt, the signed role publication, and the sealed
+handoff before presenting a working home manager.
+
+An active desktop receives the first notification. Mobile receives it
+immediately when no desktop manager is active, or after 60 seconds from creation
+while a request is open and unseen. Device priority affects notification
+delivery. Every current manager can decide, and adding a manager always
+requires explicit consent. The reverse flow starts when a manager selects a
+specific device on the same account. The target accepts on-device and completes
+verification if needed. A surviving manager can revoke a lost device. Losing
+the last manager requires the Recovery Kit. Station implements the enrolled
+requester's inbox and decision receipt. Native ceremonies, delivery and physical
+acceptance are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+
 ## Current acceptance and remaining work
 
 - Exercise a fresh first manager on each physical phone against dev with the

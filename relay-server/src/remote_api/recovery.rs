@@ -34,6 +34,9 @@ type Reply = (StatusCode, Json<Value>);
 #[path = "device_enrollment.rs"]
 pub(super) mod device_enrollment;
 
+#[path = "manager_requests.rs"]
+pub(super) mod manager_requests;
+
 #[path = "delegated.rs"]
 pub(crate) mod delegated;
 
@@ -85,6 +88,8 @@ struct Root {
     proxies: BTreeMap<String, HostBinding>,
     #[serde(default)]
     enrollments: BTreeMap<String, device_enrollment::Record>,
+    #[serde(skip)]
+    manager_requests: BTreeMap<String, manager_requests::Record>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
@@ -202,6 +207,7 @@ pub struct RecoveryStore {
     pool: Option<PgPool>,
     memory: Option<Mutex<HashMap<String, (String, Root)>>>,
     room_ownership: Option<(String, String)>,
+    manager_request_origin: Option<String>,
     verifier_portal: OnceLock<crate::integration_feed::FeedBinding>,
     delegated_origin: OnceLock<String>,
     delegated_recovery: OnceLock<delegated_recovery::Binding>,
@@ -810,6 +816,7 @@ impl RecoveryStore {
             pool: None,
             memory: None,
             room_ownership: None,
+            manager_request_origin: None,
             verifier_portal: OnceLock::new(),
             delegated_origin: OnceLock::new(),
             delegated_recovery: OnceLock::new(),
@@ -829,6 +836,8 @@ impl RecoveryStore {
             pool: Some(pool),
             memory: None,
             room_ownership,
+            manager_request_origin: audience.filter(|origin| crate::account_identity::station_origin(origin)
+                && public_origin.is_none_or(|public| public == *origin)).map(str::to_owned),
             verifier_portal: OnceLock::new(),
             delegated_origin: OnceLock::new(),
             delegated_recovery: OnceLock::new(),
@@ -850,6 +859,8 @@ impl RecoveryStore {
         let Some(pool) = &self.pool else {
             return Ok(());
         };
+        sqlx::query("DELETE FROM station_manager_requests WHERE retain_until_ms <= $1")
+            .bind(now().wall_ms as i64).execute(pool).await?;
         #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
             sqlx::query("DELETE FROM station_host_mail WHERE expires_at <= $1")
@@ -880,6 +891,7 @@ impl RecoveryStore {
             pool: None,
             memory: Some(Mutex::new(HashMap::new())),
             room_ownership: None,
+            manager_request_origin: Some("https://station.test".into()),
             verifier_portal: OnceLock::new(),
             delegated_origin: OnceLock::new(),
             delegated_recovery: OnceLock::new(),
@@ -1018,6 +1030,13 @@ impl RecoveryStore {
             },
             None => None,
         };
+        if let Operation::ManagerRequest { origin, command } = operation {
+            let Some(root) = root else { return Ok(error(StatusCode::NOT_FOUND, "recovery_record_not_found")) };
+            let clock = now();
+            let Ok(mut log) = Membership::from_stored(&root.account, &hash, &root.membership) else { return Ok(unavailable()) };
+            log.advance(&clock);
+            return manager_requests::database(connection, &log, &origin, command, clock.wall_ms).await;
+        }
         if let Operation::VerifierReport { origin, command } = &operation {
             if let Some(root) = root.as_ref() {
                 if !verifier_reports::external::readable(connection, self.verifier_portal.get(), &owner, hash, root, command).await? {
@@ -1130,6 +1149,7 @@ pub(super) enum Operation {
     },
     Collect,
     DeviceEnrollment(device_enrollment::Command),
+    ManagerRequest { origin: String, command: manager_requests::Command },
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
     Delegated { origin: String, binding: Option<HostBinding>, command: delegated::Command },
@@ -1173,6 +1193,7 @@ fn apply(
                 routes: Default::default(),
                 proxies: Default::default(),
                 enrollments: Default::default(),
+                manager_requests: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
             }
@@ -1194,6 +1215,8 @@ fn apply(
             }
         }
         Operation::DeviceEnrollment(command) => device_enrollment::apply(&mut root.enrollments, command, clock.wall_ms)?,
+        Operation::ManagerRequest { origin, command } =>
+            manager_requests::apply(&mut root.manager_requests, &log, &origin, command, clock.wall_ms)?,
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
         Operation::HostRoute { text, nonce, room, atem_id, connection, proxy, delegated_origin } => {
@@ -1218,6 +1241,7 @@ fn apply(
         Operation::Collect => {
             root.push.collect(clock.wall_ms);
             device_enrollment::collect(&mut root.enrollments, clock.wall_ms);
+            manager_requests::collect(&mut root.manager_requests, clock.wall_ms);
             verifier_reports::collect(&mut root.verifier_reports, clock.wall_ms);
             (StatusCode::OK, Json(json!({})))
         }
