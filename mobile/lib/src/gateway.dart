@@ -307,6 +307,12 @@ abstract class AstationGateway {
   );
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
+  Future<void> showEncryptionRecoveryKey(
+    String context,
+    String account,
+    String genesis,
+    AccountEncryptionMode mode,
+  );
   Future<void> changeManagerAccess(
     String context,
     String account,
@@ -967,6 +973,18 @@ class NativeGateway implements AstationGateway {
     'context': context,
     'account': account,
     'genesis': genesis,
+  });
+  @override
+  Future<void> showEncryptionRecoveryKey(
+    String context,
+    String account,
+    String genesis,
+    AccountEncryptionMode mode,
+  ) => _invoke<void>('showEncryptionRecoveryKey', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+    'mode': mode.name,
   });
   @override
   Future<void> changeManagerAccess(

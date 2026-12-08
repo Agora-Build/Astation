@@ -74,20 +74,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
         fun safetyCode(): String {
             val bytes = digest("atem-safety-code-v2", device, signing, unlock, channel, managerKey, managerEncryption,
                 recoveryKey, hexBytes(genesis), hostNonce, nonce)
-            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-            val code = StringBuilder()
-            var bits = 0
-            var buffer = 0
-            for (byte in bytes) {
-                buffer = (buffer shl 8) or (byte.toInt() and 255)
-                bits += 8
-                while (bits >= 5 && code.length < 12) {
-                    bits -= 5
-                    code.append(alphabet[(buffer ushr bits) and 31])
-                }
-                if (code.length == 12) break
-            }
-            return code.chunked(4).joinToString("-")
+            return base32(bytes).take(12).chunked(4).joinToString("-")
         }
 
         fun pin() = JSONObject().put("generation", generation.toLong()).put("device", base64(device))

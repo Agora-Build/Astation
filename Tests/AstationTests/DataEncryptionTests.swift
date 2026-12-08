@@ -6,9 +6,8 @@ import XCTest
 final class DataEncryptionTests: XCTestCase {
     func testEncryptionRecoveryKeyAndSaveControlsFitInAlertBeforeConfirmation() throws {
         _ = NSApplication.shared
-        let recovery = try DataEncryptionKeyManager.shared.recoveryKey(
-            for: AccountDataKey(kid: "0123abcd", key: Data(repeating: 7, count: 32))
-        )
+        let key = try DataEncryptionKeyManager.shared.generate()
+        let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: key)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             for action in ["Turn On", "Rotate Key"] {
                 let alert = SettingsWindowController.encryptionRecoveryConfirmationAlert(
@@ -90,10 +89,12 @@ final class DataEncryptionTests: XCTestCase {
     }
 
     func testRecoveryKeyRoundTripAndChecksumFailure() throws {
-        let value = try DataEncryptionKeyManager.shared.generate()
+        let value = AccountDataKey(kid: "630dcd29", key: Data(0..<32))
         let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: value)
-        XCTAssertTrue(recovery.hasPrefix("AEK1-"))
+        XCTAssertEqual(SHA256.hash(data: Data(recovery.utf8)).map { String(format: "%02x", $0) }.joined(),
+                       "5c99363204c15792e98ef87020e6268dc89005120986ae37416635119e089bb5")
         XCTAssertEqual(try DataEncryptionKeyManager.decodeRecoveryKey(recovery), value)
+        XCTAssertThrowsError(try DataEncryptionKeyManager.shared.recoveryKey(for: .init(kid: "00000000", key: value.key)))
 
         var damaged = recovery
         let index = damaged.index(before: damaged.endIndex)

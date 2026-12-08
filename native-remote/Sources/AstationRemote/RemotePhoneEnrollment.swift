@@ -244,6 +244,13 @@ public final class RemotePhoneEnrollment {
         return try authority(for: log).encryptionMode(in: log)
     }
 
+    public func encryptionRecoveryKey(genesis: String, from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws -> String {
+        let log = try localMembership()
+        guard log.genesisHash() == genesis else { throw RemoteDeviceEnrollmentError.wrongContext }
+        return try await authority(for: log).encryptionRecoveryKey(from: mode, current: current, confirm: confirm)
+    }
+
     public func changeHomeEncryption(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws {
         let log = try localMembership()

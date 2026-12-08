@@ -1009,13 +1009,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       presentEnrollment(reply, destination: .inviteDevice)
-    case "showRecoveryKit":
+    case "showRecoveryKit", "showEncryptionRecoveryKey":
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
             args["context"] as? String == contextID, let genesis = args["genesis"] as? String else {
-        reply(FlutterError(code: "context_changed", message: "Refresh Account to show your Recovery Kit.", details: nil))
+        reply(FlutterError(code: "context_changed", message: "Refresh Account to review recovery options.", details: nil))
         return
       }
-      presentEnrollment(reply, destination: .recoveryKit(genesis))
+      if call.method == "showEncryptionRecoveryKey" {
+        guard let raw = args["mode"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: raw), mode != .off else {
+          reply(FlutterError(code: "context_changed", message: "Refresh Account to review encryption.", details: nil)); return
+        }
+        presentEnrollment(reply, destination: .recoveryKit(genesis, mode))
+      } else {
+        presentEnrollment(reply, destination: .recoveryKit(genesis, nil))
+      }
     case "connectHost":
       guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -1171,7 +1178,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  private enum Destination: Equatable { case setup, tasks, pairHost, inviteDevice, recoveryKit(String) }
+  private enum Destination: Equatable { case setup, tasks, pairHost, inviteDevice, recoveryKit(String, RemoteAccountEncryptionMode?) }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
     enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
@@ -1232,12 +1239,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           suspendHome()
           pairingVisible = true
           navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
-        } else if case .recoveryKit(let genesis) = destination {
+        } else if case .recoveryKit(let genesis, let encryptionMode) = destination {
           let log = try applicant.localMembership()
-          guard log.genesisHash() == genesis, try applicant.canExportRecoveryKit(in: log) else {
-            throw RemoteRecoveryError.kitNotCurrent
+          guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }
+          if let encryptionMode {
+            guard try applicant.homeEncryptionMode() == encryptionMode else { throw RemoteRecoveryError.requiresReview }
+          } else {
+            guard try applicant.canExportRecoveryKit(in: log) else { throw RemoteRecoveryError.kitNotCurrent }
           }
           screen.recoveryKitGenesis = genesis
+          screen.encryptionKeyMode = encryptionMode
         } else if destination == .inviteDevice {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
           let manager = try applicant.deviceInvitations()

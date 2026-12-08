@@ -48,6 +48,23 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
 
     private fun signed(bytes: ByteArray) = JSONObject().put("statement", base64(bytes)).put("signature", base64(sign(bytes)))
 
+    fun recoveryKey(reviewed: Policy): String {
+        require(reviewed.grantsKey && reviewed.signed != null && policy() == reviewed)
+        val key = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+        val payload = ByteArray(41)
+        return try {
+            val sha = MessageDigest.getInstance("SHA-256")
+            val id = sha.digest(key).copyOf(4)
+            require(reviewed.kid == id.joinToString("") { "%02x".format(it) })
+            payload[0] = 1
+            id.copyInto(payload, 1)
+            key.copyInto(payload, 5)
+            sha.update(payload, 0, 37)
+            sha.digest().copyInto(payload, 37, 0, 4)
+            "AEK1-" + base32(payload).chunked(4).joinToString("-")
+        } finally { key.fill(0); payload.fill(0) }
+    }
+
     fun beginChange(reviewed: Policy) {
         require(reviewed.signed != null && policy() == reviewed && reviewed.mode in setOf("on", "off"))
         val mode = if (reviewed.mode == "off") "enabling" else "disabling"

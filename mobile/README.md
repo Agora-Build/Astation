@@ -113,6 +113,12 @@ The app checks the current signed device list and the encrypted backup before
 showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
 device receives the full current set.
+
+On the home phone that manages account data encryption, open **Account → Show
+encryption recovery key** while encryption is on or changing. Confirm with your
+device credential to see the current `AEK1` key or save it to a file. The Mac
+can import this key to recover encrypted Atem data. The separate **Show Recovery
+Kit** action recovers the signed device list.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. Account encryption starts off.

@@ -17,6 +17,22 @@ public struct AtemHPKESealedKey: Equatable {
 }
 
 public enum AtemE2ECrypto {
+    public static func encryptionRecoveryKey(_ key: Data, kid: String) throws -> String {
+        let id = SHA256.hash(data: key).prefix(4)
+        guard key.count == 32, kid == id.map({ String(format: "%02x", $0) }).joined() else {
+            throw AtemMigrationError.keyUnavailable
+        }
+        var payload = Data([1])
+        payload.append(contentsOf: id)
+        payload.append(key)
+        payload.append(contentsOf: SHA256.hash(data: payload).prefix(4))
+        let encoded = Array(base32(payload).utf8)
+        let groups = stride(from: 0, to: encoded.count, by: 4).map {
+            String(decoding: encoded[$0..<min($0 + 4, encoded.count)], as: UTF8.self)
+        }
+        return "AEK1-" + groups.joined(separator: "-")
+    }
+
     public static func base32(_ data: Data) -> String {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
         var result = ""

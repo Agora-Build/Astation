@@ -12,6 +12,7 @@ struct PhoneRecoveryKitFile: Transferable {
 
 struct PhoneRecoveryKitReview: View {
   let text: String
+  var title = "Recovery Kit"
   var alreadySaved = false
   let current: @MainActor @Sendable () -> Bool
   let finish: (Bool) -> Void
@@ -38,7 +39,7 @@ struct PhoneRecoveryKitReview: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
       }
-      .navigationTitle(alreadySaved ? "Recovery Kit" : "Save your Recovery Kit")
+      .navigationTitle(alreadySaved ? title : "Save your Recovery Kit")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         if !alreadySaved {
@@ -48,10 +49,10 @@ struct PhoneRecoveryKitReview: View {
       .fileExporter(isPresented: $choosingFile, item: PhoneRecoveryKitFile {
         guard current() else { throw CancellationError() }
         return Data(text.utf8)
-      }, contentTypes: [.plainText], defaultFilename: "Astation Recovery Kit.txt") { result in
+      }, contentTypes: [.plainText], defaultFilename: "Astation \(title).txt") { result in
         guard current() else { return }
         switch result {
-        case .success: status = "Recovery Kit saved to Files."
+        case .success: status = "\(title) saved to Files."
         case .failure: status = "Could not save the file. Choose a location and try again."
         }
       }

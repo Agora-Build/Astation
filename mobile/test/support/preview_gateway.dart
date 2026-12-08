@@ -503,6 +503,16 @@ class PreviewGateway implements AstationGateway {
     'Open the Recovery Kit on its trusted manager.',
   );
   @override
+  Future<void> showEncryptionRecoveryKey(
+    String context,
+    String account,
+    String genesis,
+    AccountEncryptionMode mode,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open the encryption recovery key on its trusted manager.',
+  );
+  @override
   Future<void> inviteDevice(String context, String account) async =>
       throw const GatewayFailure(
         'preview',

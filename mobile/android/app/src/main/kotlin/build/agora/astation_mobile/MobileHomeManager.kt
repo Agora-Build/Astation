@@ -817,6 +817,19 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return satisfied
     }
 
+    suspend fun encryptionRecoveryKey(genesis: String, mode: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
+        val (head, reviewed) = withList(current) { state, log ->
+            require(log.genesisHash() == genesis)
+            log.head() to identity.encryption(state, log).policy()
+        }
+        require(reviewed.grantsKey && reviewed.signed != null && reviewed.mode == mode)
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return withList(current) { state, log ->
+            require(log.genesisHash() == genesis && log.head() == head)
+            identity.encryption(state, log).recoveryKey(reviewed)
+        }
+    }
+
     suspend fun changeEncryption(from: String, current: () -> Boolean, confirm: suspend () -> Boolean) {
         val (head, reviewed) = withList(current) { state, log -> log.head() to identity.encryption(state, log).policy() }
         require(from in setOf("off", "on") && from == reviewed.mode && reviewed.signed != null)

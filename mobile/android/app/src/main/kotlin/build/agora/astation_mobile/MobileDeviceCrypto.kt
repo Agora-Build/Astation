@@ -19,6 +19,21 @@ import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.signingInput
 
+internal fun base32(bytes: ByteArray): String = buildString {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    var bits = 0
+    var buffer = 0
+    for (byte in bytes) {
+        buffer = (buffer shl 8) or (byte.toInt() and 255)
+        bits += 8
+        while (bits >= 5) {
+            bits -= 5
+            append(alphabet[(buffer ushr bits) and 31])
+        }
+    }
+    if (bits > 0) append(alphabet[(buffer shl (5 - bits)) and 31])
+}
+
 /** Isolates Tink's fixed RFC 9180 suite; never assemble HPKE primitives in application code. */
 internal object MobileHpke {
     private val parameters = HpkeParameters.builder().setVariant(HpkeParameters.Variant.NO_PREFIX)

@@ -1757,6 +1757,18 @@ class AccountHome extends StatelessWidget {
                 ? null
                 : () => controller.changeHomeEncryption(state),
           ),
+        if (state.managesDeviceList &&
+            state.encryptionMode != null &&
+            state.encryptionMode != AccountEncryptionMode.off)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.key_outlined),
+            title: const Text('Show encryption recovery key'),
+            subtitle: const Text('Recovers encrypted Atem data'),
+            onTap: !controller.foreground || controller.busy
+                ? null
+                : () => controller.showEncryptionRecoveryKey(state),
+          ),
         const SectionLabel('Preferences'),
         _setting(
           'Notifications',

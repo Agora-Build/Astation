@@ -348,15 +348,29 @@ final class RemotePhoneHostAuthority {
         try checkedEncryption(in: load(), log: log)?.mode
     }
 
+    func encryptionRecoveryKey(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws -> String {
+        let reviewed = try await log(current)
+        let head = reviewed.head()
+        guard mode != .off, let record = try checkedEncryption(in: load(), log: reviewed), record.mode == mode,
+              let kid = record.grantKid else { throw RemoteRecoveryError.requiresReview }
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let latest = try await log(current)
+        guard latest.head() == head, try checkedEncryption(in: load(), log: latest) == record,
+              let key = try accountKey(latest), key.kid == kid else { throw RemoteRecoveryError.requiresReview }
+        return try AtemE2ECrypto.encryptionRecoveryKey(key.k, kid: kid)
+    }
+
     func setEncryption(from expected: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws {
         let reviewed = try await log(current)
+        let head = reviewed.head()
         let previous = try checkedEncryption(in: load(), log: reviewed)
         guard expected == previous?.mode, expected == .off || expected == .on,
               let key = try accountKey(reviewed) else { throw RemoteRecoveryError.requiresReview }
         guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
         let latest = try await log(current)
-        guard reviewed.head() == latest.head(), try accountKey(latest) == key, current(), !Task.isCancelled else {
+        guard head == latest.head(), try accountKey(latest) == key, current(), !Task.isCancelled else {
             throw RemoteRecoveryError.requiresReview
         }
         try update { state in

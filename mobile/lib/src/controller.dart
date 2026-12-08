@@ -435,6 +435,36 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  Future<void> showEncryptionRecoveryKey(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    final genesis = reviewed.deviceListGenesis;
+    final mode = reviewed.encryptionMode;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        owner == null ||
+        genesis == null ||
+        mode == null ||
+        mode == AccountEncryptionMode.off ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceListGenesis != genesis ||
+        state.encryptionMode != mode) {
+      return;
+    }
+    await _perform(
+      () => gateway.showEncryptionRecoveryKey(
+        state.context,
+        owner,
+        genesis,
+        mode,
+      ),
+    );
+  }
+
   Future<String?> reviewStationOwnership(WorkspaceSnapshot reviewed) async {
     final account = reviewed.account?.id;
     bool isCurrent() =>

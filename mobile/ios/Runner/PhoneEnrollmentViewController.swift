@@ -10,6 +10,8 @@ final class PhoneEnrollmentViewController: UIViewController {
   var isCurrent: Bool { accountCurrent() }
   var enrollmentChanged: (() -> Void)?
   var recoveryKitGenesis: String?
+  var encryptionKeyMode: RemoteAccountEncryptionMode?
+  private var recoveryTitle: String { encryptionKeyMode == nil ? "Recovery Kit" : "Encryption Recovery Key" }
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
@@ -34,7 +36,7 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = recoveryKitGenesis == nil ? "Set up this device" : "Recovery Kit"
+    title = recoveryKitGenesis == nil ? "Set up this device" : recoveryTitle
     view.backgroundColor = .systemBackground
     label.font = .preferredFont(forTextStyle: .body)
     label.adjustsFontForContentSizeCategory = true
@@ -127,7 +129,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   private func resume() {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
     if recoveryKitGenesis != nil {
-      show("Confirm your identity to open your saved Recovery Kit.", button: "Show Recovery Kit")
+      show("Confirm your identity to open your \(recoveryTitle).", button: "Show \(recoveryTitle)")
       return
     }
     do {
@@ -235,7 +237,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           }
           guard valid(id) else { return }
           show("Save your Recovery Kit to finish setup.")
-          presentKit(kit, id: id)
+          presentRecovery(kit.text(), setupKit: kit, id: id)
         } catch { if valid(id) { showHomeError(error) } }
       }
     })
@@ -250,21 +252,27 @@ final class PhoneEnrollmentViewController: UIViewController {
       guard let self else { return }
       defer { if generation == id { task = nil; auth = nil } }
       do {
-        let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: {
+        let confirm = {
           let context = LAContext()
           self.auth = context
           return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-            localizedReason: "Show the saved Recovery Kit for this device list.")) == true
-        })
+            localizedReason: "Show the \(self.recoveryTitle) for this device list.")) == true
+        }
+        let text: String
+        if let mode = encryptionKeyMode {
+          text = try await applicant.encryptionRecoveryKey(genesis: genesis, from: mode, current: { self.valid(id) }, confirm: confirm)
+        } else {
+          let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: confirm)
+          text = kit.text()
+        }
         guard valid(id) else { return }
-        presentKit(kit, id: id)
+        presentRecovery(text, id: id)
       } catch { if valid(id) { showHomeError(error) } }
     }
   }
 
-  private func presentKit(_ kit: RemoteRecoveryKit, id: UUID) {
-    let alreadySaved = recoveryKitGenesis != nil
-    let review = PhoneRecoveryKitReview(text: kit.text(), alreadySaved: alreadySaved, current: { [weak self] in
+  private func presentRecovery(_ text: String, setupKit: RemoteRecoveryKit? = nil, id: UUID) {
+    let review = PhoneRecoveryKitReview(text: text, title: recoveryTitle, alreadySaved: setupKit == nil, current: { [weak self] in
       guard let self else { return false }
       return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
     }, finish: { [weak self] saved in
@@ -273,7 +281,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       generation = finished
       dismiss(animated: true) { [weak self] in
         guard let self, valid(finished) else { return }
-        if alreadySaved { close(); return }
+        guard let kit = setupKit else { close(); return }
         do {
           if saved {
             try applicant.confirmHomeKitSaved(kit)
