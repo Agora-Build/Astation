@@ -608,6 +608,12 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> leaveConversation(String context, AgentTarget target) async {}
   @override
+  Future<bool> requestControl(
+    String context,
+    AgentTarget target,
+    String attachment,
+  ) async => false;
+  @override
   Future<void> releaseControl(
     String context,
     AgentTarget target,

@@ -355,6 +355,11 @@ abstract class AstationGateway {
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> leaveConversation(String context, AgentTarget target);
+  Future<bool> requestControl(
+    String context,
+    AgentTarget target,
+    String attachment,
+  );
   Future<void> releaseControl(String context, AgentTarget target, String lease);
   Future<CommandResult> stopAgent(
     String context,
@@ -1134,6 +1139,17 @@ class NativeGateway implements AstationGateway {
     'text': text,
     if (takeover != null) 'expectedController': takeover.toJson(),
   });
+  @override
+  Future<bool> requestControl(
+    String context,
+    AgentTarget target,
+    String attachment,
+  ) async =>
+      await _invoke<bool>('requestControl', {
+        ..._target(context, target),
+        'attachment': attachment,
+      }) ==
+      true;
   @override
   Future<void> releaseControl(
     String context,

@@ -293,7 +293,9 @@ when the host retains more history. Reading leaves the current controller
 in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. To hand control
 to another device while keeping the chat open, tap **Conversation details → Release control**.
-The next message you send can request control again. If the link
+To control a running agent before sending a message, open **Conversation details → Request control**.
+Atem grants the request when the controller is free. If another device holds it,
+you can keep reading or ask that device to release control. If the link
 drops while a chat is open, tap **Reconnect to chat**. After verifying the same
 host and agent process, the app reopens its history and keeps your unsent draft.
 After restarting the app or switching hosts, open **Chats → Latest chats** and

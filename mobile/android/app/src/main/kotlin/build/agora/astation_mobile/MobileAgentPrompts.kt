@@ -74,6 +74,7 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         observedEpoch = -1
         revokedEpoch = -1
         view++
+        changes.value++
         if (old != null && held != null && now() < held.expires && active()) {
             // Use the original target even if the authenticated registry just replaced its process.
             release(old, held.epoch)
@@ -115,6 +116,38 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
             selection != Target(row.sessionId, row.processGen) || "chat-v1" !in row.capabilities ||
             row.state != "running") return null
         return "${host.attachmentGen}/${held.epoch}"
+    }
+
+    fun requestControlAttachment(row: SessionInfo): String? {
+        val target = Target(row.sessionId, row.processGen)
+        if (closed || !active() || selection != target || "control" !in host.permissions ||
+            row.state != "running" || "chat-v1" !in row.capabilities || controlLease(row) != null ||
+            calls.values.any { it.op == "acquire" && it.view == view }) return null
+        return host.attachmentGen
+    }
+
+    suspend fun requestControl(row: SessionInfo, attachment: String): Boolean {
+        check(requestControlAttachment(row) == attachment && calls.size < 64)
+        val target = Target(row.sessionId, row.processGen)
+        val requestedView = view
+        val sent = now()
+        val outgoing = core.acquire(row.sessionId, false, sent.toULong())
+        calls[outgoing.id] = Call("acquire", target, emptyList(), view, sent, null)
+        try { sendFrame(outgoing.frame) } catch (failure: Exception) {
+            disconnect()
+            closeTransport()
+            throw failure
+        }
+        try {
+            withTimeoutOrNull(10_000) {
+                changes.first { closed || view != requestedView || outgoing.id !in calls }
+            }
+            return view == requestedView && controlLease(row) != null
+        } finally {
+            // Keep correlation for a departed view so a late grant can be released.
+            if (view == requestedView) calls.remove(outgoing.id)
+            if (!closed) changed()
+        }
     }
 
     fun releaseControl(row: SessionInfo, reviewed: String) {
@@ -308,11 +341,18 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
                 if ((lease?.epoch ?: -1) < epoch || revokedEpoch == epoch) lease = null
             }
             "lease" -> {
-                if (call?.op != "renew") return false
+                if (call == null || (call.op != "renew" && call.op != "acquire")) return false
                 val bound = data.getJSONObject("binding")
                 require(bound.opt("attachment_gen") == host.attachmentGen && matches(bound.getJSONObject("target"), call.target))
                 val epoch = MobileDeviceEnrollment.number(bound, "lease_epoch")
-                if (lease?.epoch == epoch && call.epoch == epoch && now() < (lease?.expires ?: 0)) {
+                if (call.op == "acquire") {
+                    val accepted = core.bindingJson(call.target.session, true, now().toULong())?.let(::JSONObject)
+                    if (accepted != null && accepted.opt("attachment_gen") == host.attachmentGen &&
+                        matches(accepted.getJSONObject("target"), call.target) &&
+                        MobileDeviceEnrollment.number(accepted, "lease_epoch") == epoch) {
+                        grant(call, epoch, MobileDeviceEnrollment.number(data, "ms_left"))
+                    }
+                } else if (lease?.epoch == epoch && call.epoch == epoch && now() < (lease?.expires ?: 0)) {
                     grant(call, epoch, MobileDeviceEnrollment.number(data, "ms_left"))
                 }
             }

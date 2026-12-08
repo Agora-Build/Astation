@@ -93,6 +93,7 @@ final class PhoneAgentWorkspace {
   var relayOnlyPolicy: Bool? { online ? policyRead?.policy?.relayOnly : nil }
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
+  private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
   private var earlierPage: String?
   private var timer: Task<Void, Never>?
   private let dates = ISO8601DateFormatter()
@@ -189,6 +190,7 @@ final class PhoneAgentWorkspace {
     requests.removeAll()
     reviewedRules.removeAll()
     selected = nil
+    finishControlRequest()
     for key in Array(waiters.keys) { finishWaiting(key) }
     route = nil
     sessionClient = nil
@@ -290,6 +292,7 @@ final class PhoneAgentWorkspace {
           if let self, isCurrent, !online { fail("The host did not return its agent list.") }
         }
       }
+      finishControlRequest()
       for key in Array(waiters.keys) {
         if let waiter = waiters[key], let record = record(waiter.requestID), record.receipt != nil || record.refusal != nil {
           finishWaiting(key)
@@ -312,8 +315,10 @@ final class PhoneAgentWorkspace {
     timer = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-        guard let self, isCurrent else { return }
+        guard let self else { return }
+        guard isCurrent else { finishControlRequest(); return }
         sessionClient?.tick()
+        finishControlRequest()
         if policyRead?.tick() == true { changed() }
         hostWork?.tick()
       }
@@ -572,6 +577,32 @@ final class PhoneAgentWorkspace {
     return "\(binding.attachment_gen)/\(epoch)"
   }
 
+  private func requestControlAttachment(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
+    guard online, selected == target, controlRequest == nil, !client.acquiring(target), !client.controls(target),
+          welcome?.permissions.contains("control") == true, let row = client.registry[target.session_id],
+          row.state == "running", row.capabilities.contains("chat-v1") else { return nil }
+    return client.binding(for: target, mutation: false)?.attachment_gen
+  }
+
+  func requestControl(_ input: [String: Any], attachment: String) async throws -> Bool {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, requestControlAttachment(target, client: client) == attachment,
+          matches(try membership()), client.acquire(target, takeover: false) else { throw RemoteChannelError.staleLink }
+    return await withCheckedContinuation { answer in
+      controlRequest = (target, attachment, answer)
+      finishControlRequest()
+    }
+  }
+
+  private func finishControlRequest() {
+    guard let request = controlRequest else { return }
+    let current = online && selected == request.target && welcome?.attachmentGen == request.attachment
+    if current, sessionClient?.acquiring(request.target) == true { return }
+    controlRequest = nil
+    request.answer.resume(returning: current && sessionClient?.controls(request.target) == true)
+    if current { changed() }
+  }
+
   func releaseControl(_ input: [String: Any], lease: String) throws {
     let target = try checkedTarget(input)
     guard let client = sessionClient, controlLease(target, client: client) == lease,
@@ -741,6 +772,7 @@ final class PhoneAgentWorkspace {
       "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !failed
         && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
         && reply?.pending != true && !messages.isEmpty]
+    result["requestControlAttachment"] = requestControlAttachment(selected, client: client)
     result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
     result["requests"] = client.activityRequests(selected).prefix(16).map { item in

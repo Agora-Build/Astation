@@ -752,6 +752,18 @@ class WorkspaceController extends ChangeNotifier {
     return result;
   }
 
+  Future<bool?> requestControl(AgentTarget target, String attachment) async {
+    if (selected != target ||
+        !canReview(target) ||
+        host(target.host)?.attachment != attachment ||
+        conversation(target)?.requestControlAttachment != attachment) {
+      return null;
+    }
+    return _result(
+      () => gateway.requestControl(snapshot!.context, target, attachment),
+    );
+  }
+
   Future<void> releaseControl(AgentTarget target, String lease) async {
     if (selected != target ||
         !canOperate(target) ||

@@ -897,6 +897,45 @@ Future<void> showAgentDetails(
               style: TextStyle(fontSize: 12, color: AppColors.muted),
             ),
           const SizedBox(height: 14),
+          if (controller.conversation(agent.target)?.requestControlAttachment
+              case final attachment?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.pan_tool_outlined, size: 20),
+              title: const Text('Request control'),
+              onTap:
+                  controller.selected == agent.target &&
+                      controller.canReview(agent.target)
+                  ? () async {
+                      final granted = await controller.requestControl(
+                        agent.target,
+                        attachment,
+                      );
+                      if (granted == false &&
+                          sheetContext.mounted &&
+                          ModalRoute.of(sheetContext)?.isCurrent == true &&
+                          controller.selected == agent.target &&
+                          controller.host(agent.target.host)?.attachment ==
+                              attachment) {
+                        await showDialog<void>(
+                          context: sheetContext,
+                          builder: (context) => AlertDialog(
+                            title: const Text('Control unavailable'),
+                            content: const Text(
+                              'The phone could not confirm control. If another device holds it, release control there and try again.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(context),
+                                child: const Text('OK'),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                    }
+                  : null,
+            ),
           if (controller.conversation(agent.target)?.controlLease
               case final lease?) ...[
             ListTile(
