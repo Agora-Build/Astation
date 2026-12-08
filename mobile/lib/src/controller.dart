@@ -158,17 +158,22 @@ class WorkspaceController extends ChangeNotifier {
     snapshot = next;
     if (host(selectedHost) == null) selectedHost = null;
     final targets = next.agents.map((item) => item.target).toSet();
+    // Only a connected host supplies an authoritative session list.
+    final offlineHosts = {
+      for (final machine in next.hosts)
+        if (machine.online != true) (machine.id, machine.trustGeneration),
+    };
+    bool awaitingRegistry(AgentTarget target) =>
+        next.enrolled &&
+        next.account?.id == target.account &&
+        next.deviceListGenesis != null &&
+        offlineHosts.contains((target.host, target.trustGeneration));
+
     final target = selected;
     if (target != null) {
       final machine = host(target.host);
       final row = agent(target);
-      // Keep the navigation target while the signed host is offline. A live
-      // session list is authoritative about process replacement or removal.
-      if (next.enrolled &&
-          next.account?.id == target.account &&
-          next.deviceListGenesis != null &&
-          machine?.trustGeneration == target.trustGeneration &&
-          machine?.online != true) {
+      if (awaitingRegistry(target)) {
         if (!_reopenChat) _watchGeneration++;
         _reopenChat = true;
       } else if (!next.enrolled ||
@@ -189,7 +194,7 @@ class WorkspaceController extends ChangeNotifier {
     _drafts.removeWhere(
       (target, _) =>
           !next.enrolled ||
-          (!targets.contains(target) && !(_reopenChat && selected == target)),
+          (!targets.contains(target) && !awaitingRegistry(target)),
     );
     notifyListeners();
   }
