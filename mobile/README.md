@@ -346,12 +346,14 @@ when you tap **Create agent**. A pending launch is checked by its original
 request ID. Closing the sheet leaves the agent accessible from
 **Agents** once it starts. Both native clients correlate listings and folder
 replies with the original request on the authenticated host connection.
-The iPhone simulator and Android emulator exercised the Stage 1 candidate
-at `a7d6eacf` with the Swift and Kotlin bindings. Through a simulated Station,
-each launched two scripted agents on a Linux Atem host, one by folder and one
-by saved workspace ID, and opened both chats. The phone apps now use the published
-Stage 1 SDK. Physical discovery, launch and chat with the Mac offline still need
-verification on both phones.
+The iPhone simulator and Android emulator each launched by folder and by saved
+workspace ID in the [Stage 1 workspace test](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970).
+With the published SDK, each also created its own first-manager list, paired a
+Linux Atem through a PostgreSQL-backed Station, launched a scripted agent in
+`sample-project` and received its reply in chat. These runs used disposable
+accounts. The physical Mac-off test needs a phone that can reach both dev Auth
+for sign-in and its selected Station for pairing and chat.
+[iPhone run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510160882) · [Android run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510664927)
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original

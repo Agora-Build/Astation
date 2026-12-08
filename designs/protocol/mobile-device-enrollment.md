@@ -265,10 +265,12 @@ own exact durably saved ciphertext cannot make the window report approval.
 ## Current acceptance and remaining work
 
 - Exercise a fresh first manager on each physical phone against dev with the
-  Mac manager offline. Save the Recovery Kit, verify a host, launch an agent
-  in a selected workspace and receive its reply in chat. The simulator and
-  emulator exercised workspace launch against a real Atem using a simulated
-  Station. [Workspace evidence](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970)
+  Mac manager offline. Save the Recovery Kit, compare the host and phone safety
+  codes, check that Atem acknowledged the storage key, launch an agent in a
+  selected workspace and read its reply in that chat. The iPhone simulator and
+  Android emulator completed this journey against a PostgreSQL-backed Station
+  and a Linux Atem with a scripted agent. Each run used a disposable issuer
+  and account. [iPhone run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510160882) · [Android run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510664927)
 - Verify physical interruption and recovery of invitation setup, including
   expiry after the signed add was accepted and before the applicant saved
   the handoff. Cancellation closes the mailbox. Removing an accepted member

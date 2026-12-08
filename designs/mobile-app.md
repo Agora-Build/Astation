@@ -10,10 +10,13 @@ The installed app starts with `NativeGateway`. Widget tests and the design
 preview share sample data from `mobile/test/support/preview_gateway.dart`.
 
 Dev sign-in, rotated refresh and authenticated Station HTTP admission passed
-on both platforms. An iPhone simulator and an Android emulator each launched
-agents by folder and by saved workspace ID on an isolated Linux Atem through
-a simulated Station. The full first-manager workflow with the Mac offline
-still needs a run on each physical phone. [Workspace exercise](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970)
+on both platforms. In separate first-manager tests, the iPhone simulator and
+Android emulator each created a device list, paired a Linux Atem, launched an
+agent in a selected workspace and received its reply with the Mac manager
+offline. Both used a disposable issuer, a Station relay backed by PostgreSQL
+and a scripted agent. Android also reopened the chat after an app restart.
+The same journey on physical phones with dev Auth and Station is still open.
+[iPhone run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510160882) · [Android run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510664927)
 
 ## Technology decision
 
