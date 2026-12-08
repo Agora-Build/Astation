@@ -897,6 +897,21 @@ Future<void> showAgentDetails(
               style: TextStyle(fontSize: 12, color: AppColors.muted),
             ),
           const SizedBox(height: 14),
+          if (controller.conversation(agent.target)?.controlLease
+              case final lease?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.pan_tool_outlined, size: 20),
+              title: const Text('Release control'),
+              subtitle: const Text(
+                'Let another device control this agent while you keep reading.',
+              ),
+              onTap:
+                  controller.selected == agent.target &&
+                      controller.canOperate(agent.target)
+                  ? () => controller.releaseControl(agent.target, lease)
+                  : null,
+            ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.history, size: 20),

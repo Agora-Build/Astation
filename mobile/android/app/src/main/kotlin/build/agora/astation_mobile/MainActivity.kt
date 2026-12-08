@@ -546,7 +546,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
-            "sendPrompt", "interruptTurn", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
+            "sendPrompt", "interruptTurn", "releaseControl", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
@@ -557,6 +557,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
                     } else if (call.method == "interruptTurn") {
                         workspace.interrupt(target, requireNotNull(call.argument<String>("review")))
+                    } else if (call.method == "releaseControl") {
+                        check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
+                        workspace.releaseControl(target, requireNotNull(call.argument<String>("lease")))
+                        null
                     } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
                     } else {

@@ -291,7 +291,9 @@ On an enrolled iPhone or Android home manager, open **Agents → View agents**, 
 and choose a running agent to read its chat. You can load older messages
 when the host retains more history. Reading leaves the current controller
 in place. With control access on either phone, type a prompt and tap **Send**. If another
-controller holds the session, the phone asks before taking over. If the link
+controller holds the session, the phone asks before taking over. To hand control
+to another device while keeping the chat open, tap **Conversation details → Release control**.
+The next message you send can request control again. If the link
 drops while a chat is open, tap **Reconnect to chat**. After verifying the same
 host and agent process, the app reopens its history and keeps your unsent draft.
 After restarting the app or switching hosts, open **Chats → Latest chats** and

@@ -109,13 +109,33 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return submitRecorded(target, record, body, held?.epoch)
     }
 
-    fun interruptReview(row: SessionInfo): String? {
+    fun controlLease(row: SessionInfo): String? {
         val held = lease ?: return null
         if (closed || !active() || "control" !in host.permissions || now() >= held.expires ||
             selection != Target(row.sessionId, row.processGen) || "chat-v1" !in row.capabilities ||
-            row.state != "running" || row.activity !in setOf("working", "waiting")) return null
+            row.state != "running") return null
+        return "${host.attachmentGen}/${held.epoch}"
+    }
+
+    fun releaseControl(row: SessionInfo, reviewed: String) {
+        require(controlLease(row) == reviewed)
+        val epoch = requireNotNull(lease).epoch
+        try {
+            release(Target(row.sessionId, row.processGen), epoch)
+        } finally {
+            // Stop renewing even if the frame could not be sent. Pending prompts keep their receipts.
+            view++
+            revokedEpoch = maxOf(revokedEpoch, epoch)
+            lease = null
+            changed()
+        }
+    }
+
+    fun interruptReview(row: SessionInfo): String? {
+        val held = controlLease(row) ?: return null
+        if (row.activity !in setOf("working", "waiting")) return null
         val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
-        return "${host.attachmentGen}/${held.epoch}/${row.activity}/$since"
+        return "$held/${row.activity}/$since"
     }
 
     suspend fun interrupt(row: SessionInfo, review: String): Map<String, Any?> {

@@ -351,6 +351,12 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return requireNotNull(prompts).submit(row.sessionId, row.processGen, text, expected)
     }
 
+    fun releaseControl(input: Map<*, *>, lease: String) {
+        val row = checkTarget(input)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen)
+        requireNotNull(prompts).releaseControl(row, lease)
+    }
+
     suspend fun interrupt(input: Map<*, *>, review: String): Map<String, Any?> {
         val row = checkTarget(input)
         require(chat?.session == row.sessionId && chat?.process == row.processGen)
@@ -387,6 +393,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         val row = sessions[active.session] ?: return emptyList()
         if (!online || row.processGen != active.process) return emptyList()
         return listOf(active.snapshot(target(row), welcome?.features?.contains("chat.history") == true) +
+            ("controlLease" to prompts?.controlLease(row)) +
             ("interruptReview" to prompts?.interruptReview(row)) +
             ("requests" to prompts?.recent(row.sessionId, row.processGen).orEmpty()))
     }

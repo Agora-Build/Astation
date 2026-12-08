@@ -343,10 +343,11 @@ final class AtemSessionClient {
         return true
     }
 
-    func release(_ target: AtemSessionTarget, owner: String = "native") {
-        guard controlOwner(for: target).map({ $0 == owner }) != false else { return }
+    @discardableResult
+    func release(_ target: AtemSessionTarget, owner: String = "native") -> Bool {
+        guard controlOwner(for: target).map({ $0 == owner }) != false else { return false }
         let binding = binding(for: target, mutation: true, owner: owner)
-        leases.removeValue(forKey: target.session_id)
+        if leases[target.session_id]?.target == target { leases.removeValue(forKey: target.session_id) }
         pending = pending.filter { $0.value.owner != owner || $0.value.message.binding?.target != target
             || !["acquire", "renew"].contains($0.value.message.op) }
         // Keep receipt recovery, but a reply to a closed/backgrounded view
@@ -354,13 +355,15 @@ final class AtemSessionClient {
         for (id, operation) in pending where operation.owner == owner && operation.message.binding?.target == target {
             pending[id]?.mayAdoptControl = false
         }
+        var sent = false
         if let binding {
             var message = AtemSessionMessage(op: "release")
             message.binding = binding
-            _ = request(message)
+            sent = request(message, owner: owner)
         }
-        status = "Viewing. Control has been released."
+        status = binding != nil && !sent ? "Viewing. Atem may retain control until the lease expires." : "Viewing. Control has been released."
         changed()
+        return sent
     }
 
     func releaseAll() {
@@ -680,6 +683,8 @@ final class AtemSessionClient {
                 }
             case "error":
                 guard let re = message.re, let operation = pending.removeValue(forKey: re) else { return }
+                // A refusal for a released epoch can arrive after a new owner has acquired control.
+                if operation.message.op == "release", message.code == "stale_lease" { return }
                 // A receipt can outlive its process. Its lookup cannot invalidate a different live target.
                 if operation.message.op == "receipt_query", let queried = operation.message.binding?.target,
                    ["unknown_session", "session_closed", "stale_target"].contains(message.code ?? ""),
@@ -690,7 +695,7 @@ final class AtemSessionClient {
                     if refusal.valid { try journal.update { $0.requests[index].refusal = refusal } }
                 }
                 if let target = operation.message.binding?.target,
-                   ["acquire", "renew", "release"].contains(operation.message.op) { leases.removeValue(forKey: target.session_id) }
+                   ["acquire", "renew"].contains(operation.message.op) { leases.removeValue(forKey: target.session_id) }
                 status = "Atem: " + AtemSessionWire.diagnosticErrorCode(message.code)
                 if !["approval", "approval_rule_revoke"].contains(operation.message.kind ?? "")
                     || ["unauthorized", "forbidden", "paused", "unsupported_version"].contains(message.code ?? "") {

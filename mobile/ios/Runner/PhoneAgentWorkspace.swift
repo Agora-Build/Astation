@@ -565,11 +565,24 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(requestID)
   }
 
-  private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
+  private func controlLease(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
     guard online, selected == target, let row = client.registry[target.session_id], row.capabilities.contains("chat-v1"),
-          ["working", "waiting"].contains(row.activity), let binding = client.binding(for: target, mutation: true),
+          let binding = client.binding(for: target, mutation: true),
           let epoch = binding.lease_epoch else { return nil }
-    return "\(binding.attachment_gen)/\(epoch)/\(row.activity)/\(row.activity_since)"
+    return "\(binding.attachment_gen)/\(epoch)"
+  }
+
+  func releaseControl(_ input: [String: Any], lease: String) throws {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, controlLease(target, client: client) == lease,
+          matches(try membership()) else { throw RemoteChannelError.staleLink }
+    guard client.release(target) else { throw RemoteChannelError.notReady }
+  }
+
+  private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
+    guard let lease = controlLease(target, client: client), let row = client.registry[target.session_id],
+          ["working", "waiting"].contains(row.activity) else { return nil }
+    return "\(lease)/\(row.activity)/\(row.activity_since)"
   }
 
   func interrupt(_ input: [String: Any], review: String) async throws -> [String: Any] {
@@ -720,6 +733,7 @@ final class PhoneAgentWorkspace {
       "canLoadEarlier": welcome?.features.contains("chat.history") == true && snapshot.loaded && !failed
         && snapshot.page?.end == false && !snapshot.locally_truncated && messages.count < 500
         && reply?.pending != true && !messages.isEmpty]
+    result["controlLease"] = controlLease(selected, client: client)
     result["interruptReview"] = interruptReview(selected, client: client)
     result["requests"] = client.activityRequests(selected).prefix(16).map { item in
       self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }

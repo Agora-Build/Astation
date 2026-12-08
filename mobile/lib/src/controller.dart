@@ -752,6 +752,17 @@ class WorkspaceController extends ChangeNotifier {
     return result;
   }
 
+  Future<void> releaseControl(AgentTarget target, String lease) async {
+    if (selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.controlLease != lease) {
+      return;
+    }
+    await _perform(
+      () => gateway.releaseControl(snapshot!.context, target, lease),
+    );
+  }
+
   Future<CommandResult?> interruptTurn(
     AgentTarget target,
     String review,

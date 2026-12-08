@@ -453,6 +453,7 @@ class Conversation {
     this.loading = false,
     this.canLoadEarlier = false,
     this.canRetryChat = false,
+    this.controlLease,
     this.interruptReview,
     this.notice,
   });
@@ -462,6 +463,7 @@ class Conversation {
   final bool loading;
   final bool canLoadEarlier;
   final bool canRetryChat;
+  final String? controlLease;
   final String? interruptReview;
   final String? notice;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
@@ -476,6 +478,7 @@ class Conversation {
     canLoadEarlier: _bool(json, 'canLoadEarlier'),
     canRetryChat:
         json.containsKey('canRetryChat') && _bool(json, 'canRetryChat'),
+    controlLease: json['controlLease'] as String?,
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
   );
