@@ -21,11 +21,18 @@ internal class MobileHostStorage(private val host: String, log: MembershipLog, p
     private val account = log.accountId()
     private val pin = requireNotNull(verifiedPin(host, state, log))
     private val binding = hashFields(listOf(host.toByteArray(), bytes(pin, "device", 32)))
-    private val storage = state.optJSONObject("host_storage") ?: JSONObject()
-    private val keys = storage.optJSONObject(binding) ?: JSONObject().put("acknowledged", JSONArray())
+    private val storage = state.record("host_storage") ?: JSONObject()
+    private val keys = storage.record(binding) ?: JSONObject().put("acknowledged", JSONArray())
     private val acknowledged = keys.getJSONArray("acknowledged")
-    private val current get() = keys.optJSONObject("current")
-    private val pending get() = keys.optJSONObject("pending")
+    private val current get() = keys.record("current")
+    private val pending get() = keys.record("pending")
+
+    fun status(): String = when {
+        current != null && pending != null -> "replacementPending"
+        pending != null -> "awaitingConfirmation"
+        current != null -> "confirmed"
+        else -> "awaitingKey"
+    }
 
     init {
         for (i in 0 until acknowledged.length()) require(kid.matches(acknowledged.getString(i)))
@@ -160,8 +167,10 @@ internal class MobileHostStorage(private val host: String, log: MembershipLog, p
     }
 
     companion object {
+        private fun JSONObject.record(name: String): JSONObject? = if (isNull(name)) null else getJSONObject(name)
+
         fun verifiedPin(host: String, state: JSONObject, log: MembershipLog): JSONObject? {
-            val pin = state.optJSONObject("host_pins")?.optJSONObject(host) ?: return null
+            val pin = state.record("host_pins")?.record(host) ?: return null
             val registered = log.host(host) ?: return null
             return pin.takeIf { state.get("account") == log.accountId() && log.frozen() == null &&
                 registered.hostTrustGen == pin.getLong("generation").toULong() && registered.hostKey.alg == KeyAlg.ED25519 &&

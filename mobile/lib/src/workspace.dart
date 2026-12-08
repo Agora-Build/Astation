@@ -1648,14 +1648,35 @@ class AccountHome extends StatelessWidget {
                           host,
                           reviewedContext: state.context,
                         ),
-                  trailing: TextButton(
-                    onPressed:
-                        controller.busy ||
-                            !controller.foreground ||
-                            host.trustGeneration == null
-                        ? null
-                        : () => controller.removeHost(state, host),
-                    child: const Text('Remove'),
+                  trailing: PopupMenuButton<String>(
+                    tooltip: 'Options for ${host.displayName}',
+                    enabled:
+                        !controller.busy &&
+                        controller.canReviewPairedHost(state, host),
+                    onSelected: (action) {
+                      if (action == 'storage') {
+                        unawaited(
+                          showHostStorageStatus(
+                            context,
+                            controller,
+                            state,
+                            host,
+                          ),
+                        );
+                      } else if (action == 'remove') {
+                        unawaited(controller.removeHost(state, host));
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'storage',
+                        child: Text('Storage key status'),
+                      ),
+                      PopupMenuItem(
+                        value: 'remove',
+                        child: Text('Remove host'),
+                      ),
+                    ],
                   ),
                 ),
             ],

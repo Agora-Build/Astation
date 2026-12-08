@@ -4,6 +4,43 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 
+Future<void> showHostStorageStatus(
+  BuildContext context,
+  WorkspaceController controller,
+  WorkspaceSnapshot reviewed,
+  HostSummary host,
+) async {
+  final status = await controller.hostStorageStatus(reviewed, host);
+  if (!context.mounted ||
+      status == null ||
+      controller.tab != WorkspaceTab.account ||
+      !controller.canReviewPairedHost(reviewed, host) ||
+      ModalRoute.of(context)?.isCurrent != true) {
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (context) => ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => AlertDialog(
+        title: const Text('Storage key status'),
+        scrollable: true,
+        content: Text(
+          controller.canReviewPairedHost(reviewed, host)
+              ? '${host.displayName}\n\n${status.description}'
+              : 'Close this check and reopen the current host.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class HostConnectionsTile extends StatefulWidget {
   const HostConnectionsTile({
     super.key,

@@ -442,6 +442,33 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "hostStorageStatus" -> {
+                val active = account
+                val owner = active?.subject
+                val context = call.argument<String>("context")
+                val trust = call.argument<Number>("trustGeneration")
+                fun current() = foreground && !isDestroyed && !isFinishing && managerSetupAvailable && managesList &&
+                    contextId == context && account === active && active?.subject == owner && call.argument<String>("account") == owner
+                if (active == null || owner == null || !current() || managerJob != null || (trust !is Long && trust !is Int)) {
+                    result.error("context_changed", "Reopen the paired host to check its storage key.", null); return
+                }
+                accountScope.launch {
+                    try {
+                        val status = identityLock.withLock {
+                            require(current())
+                            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                MobileHomeManager(this@MainActivity, active, owner, identity).hostStorageStatus(
+                                    requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                    requireNotNull(call.argument<String>("host")), trust.toLong(), ::current)
+                            }
+                        }
+                        require(current())
+                        result.success(status)
+                    } catch (_: Exception) {
+                        result.error("storage_status_unavailable", "Refresh the device list and check the storage key again.", null)
+                    }
+                }
+            }
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
             "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
@@ -1369,7 +1396,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
                                 current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                         })
-                        notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup."
+                        notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."
                     }
                 }
                 result.success(null)

@@ -890,6 +890,20 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
         }
       }
+    case "hostStorageStatus":
+      do {
+        guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+              args["account"] as? String == owner, args["context"] as? String == contextID,
+              let genesis = args["genesis"] as? String, let head = args["head"] as? String, let host = args["host"] as? String,
+              let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]),
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+          throw RemoteRecoveryError.requiresReview
+        }
+        let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        reply(try device.hostStorageStatus(genesis: genesis, head: head, host: host, trust: trust).rawValue)
+      } catch {
+        reply(FlutterError(code: "storage_status_unavailable", message: "Refresh the device list and check the storage key again.", details: nil))
+      }
     case "requestTransportPolicy":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,

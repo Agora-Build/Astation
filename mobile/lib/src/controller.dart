@@ -335,40 +335,49 @@ class WorkspaceController extends ChangeNotifier {
     (context, account) => gateway.removeTrustedDevice(context, account, device),
   );
 
+  bool canReviewPairedHost(WorkspaceSnapshot reviewed, HostSummary machine) {
+    final state = snapshot;
+    return foreground &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        reviewed.account != null &&
+        state.account?.id == reviewed.account!.id &&
+        state.context == reviewed.context &&
+        state.station == reviewed.station &&
+        state.deviceId == reviewed.deviceId &&
+        reviewed.deviceListGenesis != null &&
+        state.deviceListGenesis == reviewed.deviceListGenesis &&
+        reviewed.deviceListHead != null &&
+        state.deviceListHead == reviewed.deviceListHead &&
+        machine.trustGeneration != null &&
+        host(machine.id)?.trustGeneration == machine.trustGeneration;
+  }
+
+  Future<HostStorageStatus?> hostStorageStatus(
+    WorkspaceSnapshot reviewed,
+    HostSummary machine,
+  ) async {
+    if (busy || !canReviewPairedHost(reviewed, machine)) return null;
+    final result = await _result(
+      () => gateway.hostStorageStatus(reviewed, machine),
+    );
+    return canReviewPairedHost(reviewed, machine) ? result : null;
+  }
+
   Future<void> removeHost(
     WorkspaceSnapshot reviewed,
     HostSummary machine,
   ) async {
-    final state = snapshot;
-    final account = reviewed.account?.id;
-    final genesis = reviewed.deviceListGenesis;
-    final head = reviewed.deviceListHead;
-    final trust = machine.trustGeneration;
-    if (!foreground ||
-        busy ||
-        state == null ||
-        !state.enrolled ||
-        !state.managesDeviceList ||
-        account == null ||
-        state.account?.id != account ||
-        state.context != reviewed.context ||
-        state.deviceId != reviewed.deviceId ||
-        genesis == null ||
-        state.deviceListGenesis != genesis ||
-        head == null ||
-        state.deviceListHead != head ||
-        trust == null ||
-        host(machine.id)?.trustGeneration != trust) {
-      return;
-    }
+    if (busy || !canReviewPairedHost(reviewed, machine)) return;
     await _perform(() async {
       await gateway.removeHost(
-        state.context,
-        account,
-        genesis,
-        head,
+        reviewed.context,
+        reviewed.account!.id,
+        reviewed.deviceListGenesis!,
+        reviewed.deviceListHead!,
         machine.id,
-        trust,
+        machine.trustGeneration!,
       );
       _accept(await gateway.readState());
     });

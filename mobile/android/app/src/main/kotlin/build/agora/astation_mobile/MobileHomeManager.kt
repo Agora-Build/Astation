@@ -817,6 +817,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return satisfied
     }
 
+    suspend fun hostStorageStatus(genesis: String, head: String, host: String, trust: Long, current: () -> Boolean): String =
+        withList(current, refresh = false) { state, log ->
+            require(trust >= 0 && log.genesisHash() == genesis && log.head().hash == head && log.host(host)?.hostTrustGen == trust.toULong())
+            if (MobileHostStorage.verifiedPin(host, state, log) == null) "unpairedHere"
+            else identity.storage(station, host, log, state).status()
+        }
+
     suspend fun encryptionRecoveryKey(genesis: String, mode: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
         val (head, reviewed) = withList(current) { state, log ->
             require(log.genesisHash() == genesis)

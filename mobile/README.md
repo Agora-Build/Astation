@@ -145,8 +145,13 @@ To revoke the device's access entirely, choose **Remove device** under its
 ID and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
-To remove a paired Atem, open **Account → Paired hosts**, choose **Remove** beside
-its name, and confirm on the phone. The signed removal ends that host's current
+Under **Account → Paired hosts**, open the menu beside a host and choose
+**Storage key status** to check the handoff after pairing or reopening the app.
+The phone reads its saved verification and key records, including whether a
+replacement key still needs confirmation from Atem. The host can be offline.
+
+To remove a paired Atem, choose **Remove host** from that menu and confirm on
+the phone. The signed removal ends that host's current
 membership in every messaging project. Pairing it again requires a fresh
 verification and new project grants.
 

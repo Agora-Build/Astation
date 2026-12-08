@@ -3,6 +3,10 @@ import CryptoKit
 import Foundation
 import Security
 
+public enum RemoteHostStorageStatus: String {
+    case unpairedHere, awaitingKey, awaitingConfirmation, confirmed, replacementPending
+}
+
 /// The phone's protected journal for host verification. A signed append is saved before it leaves the phone.
 @MainActor
 final class RemotePhoneHostAuthority {
@@ -140,6 +144,29 @@ final class RemotePhoneHostAuthority {
     func hasVerifiedPolicyPin(host: String, in log: MembershipLog) throws -> Bool {
         do { _ = try verifiedPin(in: log, host: host); return true }
         catch AtemStorageKeyError.unverifiedDevice { return false }
+    }
+
+    func storageStatus(host: String, trust: UInt64, in log: MembershipLog) throws -> RemoteHostStorageStatus {
+        try requireManager(in: log)
+        guard let registered = log.host(hostId: host), registered.hostTrustGen == trust else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        let saved = try load()
+        let pin: Pin
+        do { pin = try verifiedPin(in: log, host: host, saved: saved) }
+        catch AtemStorageKeyError.unverifiedDevice { return .unpairedHere }
+        let binding = try AtemDeviceStorageKeys.binding(deviceId: host, devicePub: pin.deviceKey)
+        guard let keys = saved.storage?[binding] else { return .awaitingKey }
+        guard keys.account == account, keys.deviceId == host, keys.devicePub == pin.deviceKey else {
+            throw RemoteRecoveryError.invalidCheckpoint
+        }
+        try keys.validate(signingPublicKey: identity.publicIdentity.authKey.raw)
+        switch (keys.current, keys.pending) {
+        case (nil, nil): return .awaitingKey
+        case (nil, _?): return .awaitingConfirmation
+        case (_?, nil): return .confirmed
+        case (_?, _?): return .replacementPending
+        }
     }
 
     func acceptedRoute(_ route: RemoteStationRoute.Context, _ receipt: RemoteStationRoute.Acceptance) throws -> Bool {
@@ -327,8 +354,8 @@ final class RemotePhoneHostAuthority {
         return try verifiedPin(in: membership, host: host)
     }
 
-    private func verifiedPin(in membership: MembershipLog, host: String) throws -> Pin {
-        guard let pin = try load().pins[host], let registered = membership.host(hostId: host),
+    private func verifiedPin(in membership: MembershipLog, host: String, saved: Saved? = nil) throws -> Pin {
+        guard let pin = try (saved ?? load()).pins[host], let registered = membership.host(hostId: host),
               registered.hostTrustGen == pin.generation,
               registered.hostKey == PublicKeyData(alg: .ed25519, raw: pin.channelKey) else {
             throw AtemStorageKeyError.unverifiedDevice

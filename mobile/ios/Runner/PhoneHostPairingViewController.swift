@@ -126,7 +126,7 @@ final class PhoneHostPairingViewController: UIViewController {
   @objc private func advance() {
     let id = generation
     guard valid(id) else { return }
-    if verificationSent, case .confirmed? = storageStatus {
+    if verificationSent {
       if navigationController?.viewControllers.dropLast().last is PhoneTaskReplyViewController {
         navigationController?.popViewController(animated: true)
       } else {
@@ -224,7 +224,10 @@ final class PhoneHostPairingViewController: UIViewController {
       action.setTitle("Done", for: .normal)
       action.isHidden = false
     case .abandoned: message.text = "Atem cancelled its pending storage key."
-    case .disconnected: message.text = "The connection closed. Check the storage key status in Atem."
+    case .disconnected:
+      message.text = "The connection closed. Open Account → Paired hosts and choose Storage key status from the host’s menu."
+      action.setTitle("Close", for: .normal)
+      action.isHidden = false
     case .refused(let reason): message.text = "Could not save Atem's storage key. " + reason
     }
   }

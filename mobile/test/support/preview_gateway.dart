@@ -89,6 +89,12 @@ class PreviewGateway implements AstationGateway {
     'Open host sending access on an enrolled manager.',
   );
   @override
+  Future<HostStorageStatus> hostStorageStatus(
+    WorkspaceSnapshot reviewed,
+    HostSummary host,
+  ) async => HostStorageStatus.unpairedHere;
+
+  @override
   Future<HostMessagingSetting> checkHostMessaging(
     String context,
     String account,

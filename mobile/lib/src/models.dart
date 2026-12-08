@@ -146,6 +146,23 @@ class AccountSummary {
       AccountSummary(id: _string(json, 'id'), name: _string(json, 'name'));
 }
 
+enum HostStorageStatus {
+  unpairedHere('This phone has no verified pairing for this host.'),
+  awaitingKey(
+    'This phone is paired. It has no saved storage key for this host.',
+  ),
+  awaitingConfirmation(
+    'This phone saved the storage key and is waiting for Atem to confirm it.',
+  ),
+  confirmed('Atem confirmed the storage key saved on this phone.'),
+  replacementPending(
+    'Atem confirmed the current key. This phone has saved a replacement and is waiting for Atem to confirm it.',
+  );
+
+  const HostStorageStatus(this.description);
+  final String description;
+}
+
 @immutable
 class HostSummary {
   const HostSummary({

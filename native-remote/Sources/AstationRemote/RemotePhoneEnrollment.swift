@@ -244,6 +244,12 @@ public final class RemotePhoneEnrollment {
         return try authority(for: log).encryptionMode(in: log)
     }
 
+    public func hostStorageStatus(genesis: String, head: String, host: String, trust: UInt64) throws -> RemoteHostStorageStatus {
+        let log = try localMembership()
+        guard log.genesisHash() == genesis, log.head().hash == head else { throw RemoteRecoveryError.requiresReview }
+        return try authority(for: log).storageStatus(host: host, trust: trust, in: log)
+    }
+
     public func encryptionRecoveryKey(genesis: String, from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws -> String {
         let log = try localMembership()
