@@ -5,11 +5,12 @@ import Security
 
 public enum AccountLoginError: Error, LocalizedError, Equatable {
     case configuration, unavailable, invalidResponse, rejected, cancelled, signInRequired, storage, changed, busy, freshProofUnavailable
-    case cancelledAfterSwitch, switchUnconfirmed, invalidTarget
+    case cancelledAfterSwitch, switchUnconfirmed, invalidTarget, integrationAccessUnavailable
     public var errorDescription: String? {
         switch self {
         case .configuration: return "Check the agora.build server URLs and client registration in Settings > General."
         case .invalidTarget: return "This account cannot access the requested resource."
+        case .integrationAccessUnavailable: return "Agora.Build did not grant Portal integration access for this phone and Station. You can return to Chats or Agents."
         case .unavailable: return "The agora.build account service is unavailable. Try again later."
         case .invalidResponse, .rejected: return "The account service returned an invalid or rejected sign-in."
         case .cancelledAfterSwitch: return "Your previous account was signed out. Sign in to continue."

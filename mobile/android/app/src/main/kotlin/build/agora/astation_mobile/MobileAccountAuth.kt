@@ -48,6 +48,7 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "integration_changed" -> "The integration or device list changed. Reopen integrations."
     "host_work_not_verified" -> "Agent launch and messaging are not enabled on this Station yet."
     "invalid_target" -> "This account cannot access the selected Station. Check its registered address in Portal."
+    "integration_access_unavailable" -> "Agora.Build did not grant Portal integration access for this phone and Station. You can return to Chats or Agents."
     "ownership_unavailable" -> "Ownership requests are unavailable on this Station. Try again later."
     "ownership_expired" -> "The ownership request expired. Ask the manager to start a new request."
     "ownership_refused" -> "Station could not match this ownership change. Check the last receipt and try again."
@@ -312,7 +313,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                 catch (error: MobileLoginFailure) { cleanCancel = error.code == "cancelled"; throw error }
             } else null
             val response = data?.let(AuthorizationResponse::fromIntent) ?: run {
-                if (data?.let(AuthorizationException::fromIntent)?.error == "invalid_target") throw MobileLoginFailure("invalid_target")
+                if (data?.let(AuthorizationException::fromIntent)?.error == "invalid_target") {
+                    throw MobileLoginFailure(if (integrationOwner != null) "integration_access_unavailable" else "invalid_target")
+                }
                 throw MobileLoginFailure("cancelled")
             }
             if (response.state != attempt.state || response.request.redirectUri.toString() != config.redirect ||

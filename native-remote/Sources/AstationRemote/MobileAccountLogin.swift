@@ -141,6 +141,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             let code: String
             do { code = try attempt.mobileCallbackCode(url: callback, configuration: configuration, selectingAccount: selectAccount) }
             catch AccountLoginError.cancelled { cancelledByIssuer = true; throw AccountLoginError.cancelled }
+            catch AccountLoginError.invalidTarget where integrationOwner != nil { throw AccountLoginError.integrationAccessUnavailable }
             let owner: String
             if grouped {
                 let grants = try await portalClient.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: configuration)

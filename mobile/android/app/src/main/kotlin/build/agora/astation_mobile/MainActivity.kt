@@ -1607,7 +1607,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     notice = null; publish(); refreshHosts(); result.success(null); return@launch
                 }
                 if (account === active) { notice = safeError(error); publish(accountSelection && active.subject == null) }
-                result.error("account_error", safeError(error), null)
+                val code = if ((error as? MobileLoginFailure)?.code == "integration_access_unavailable") error.code else "account_error"
+                result.error(code, safeError(error), null)
             }
         }
     }

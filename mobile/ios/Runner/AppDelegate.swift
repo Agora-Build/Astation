@@ -1284,7 +1284,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           notice = nil; publish(); reply(nil); return
         }
         if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
-        reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
+        let code = error as? AccountLoginError == .integrationAccessUnavailable ? "integration_access_unavailable" : "account_error"
+        reply(FlutterError(code: code, message: error.localizedDescription, details: nil))
       }
     }
   }

@@ -178,6 +178,9 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       }
     } catch (failure) {
       if (mounted && current) {
+        needsConsent =
+            failure is GatewayFailure &&
+            failure.code == 'integration_access_unavailable';
         error = failure is GatewayFailure
             ? failure.message
             : 'Could not read integrations. Try again.';
