@@ -157,9 +157,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
           Expanded(
-            child: ListView(
-              key: PageStorageKey(agent.target.key),
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+            child: _ChatTimeline(
               children: [
                 if (conversation?.canLoadEarlier ?? false)
                   TextButton(
@@ -211,6 +209,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                   ),
                 for (final message in conversation?.messages ?? <ChatMessage>[])
                   MessageView(
+                    key: ValueKey(('message', message.id)),
                     message: message,
                     provider: agent.provider,
                     controller: controller,
@@ -221,6 +220,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         ) ??
                         <ApprovalRequest>[])
                   Padding(
+                    key: ValueKey(('approval', request.id)),
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: ApprovalCard(
                       controller: controller,
@@ -427,6 +427,104 @@ class EmptyConversation extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _ChatTimeline extends StatefulWidget {
+  const _ChatTimeline({required this.children});
+  final List<Widget> children;
+
+  @override
+  State<_ChatTimeline> createState() => _ChatTimelineState();
+}
+
+class _ChatTimelineState extends State<_ChatTimeline> {
+  static const center = ValueKey('newer-chat-messages');
+  final scroll = ScrollController(keepScrollOffset: false);
+  Key? anchor;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && scroll.hasClients) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.children;
+    var index = anchor == null
+        ? -1
+        : rows.indexWhere((row) => row.key == anchor);
+    if (index < 0) {
+      index = rows.lastIndexWhere((row) => row is MessageView);
+      if (index < 0) index = rows.indexWhere((row) => row.key != null);
+      anchor = index < 0 ? null : rows[index].key;
+    }
+    // Keep one message at the scroll origin. Older pages grow upward and
+    // new replies grow downward without moving a reader between them.
+    final split = index < 0 ? rows.length : index;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: CustomScrollView(
+        primary: false,
+        controller: scroll,
+        anchor: 1,
+        center: center,
+        semanticChildCount: rows.length,
+        physics: const _ChatScrollPhysics(),
+        slivers: [
+          SliverList(
+            delegate: SliverChildListDelegate(
+              [...rows.sublist(0, split).reversed, const SizedBox(height: 18)],
+              semanticIndexCallback: (_, i) => i < split ? split - 1 - i : null,
+            ),
+          ),
+          SliverList(
+            key: center,
+            delegate: SliverChildListDelegate(
+              rows.sublist(split),
+              semanticIndexOffset: split,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChatScrollPhysics extends ScrollPhysics {
+  const _ChatScrollPhysics({super.parent});
+
+  @override
+  _ChatScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ChatScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    if (!isScrolling && oldPosition.extentAfter == 0) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+  }
 }
 
 class MessageView extends StatelessWidget {

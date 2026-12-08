@@ -293,8 +293,10 @@ device list, sends the endpoint on that connection, and verifies the host's
 receipt. A host with relay-only access keeps that restriction.
 
 On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
-and choose a running agent to read its chat. You can load older messages
-when the host retains more history. Reading leaves the current controller
+and choose a running agent to read its chat. The chat opens at the latest reply
+and follows new output. Scroll up to read earlier messages in place, or tap
+**Load earlier messages** when the host retains more history. Scroll to the
+bottom to follow replies again. Reading leaves the current controller
 in place. With control access on either phone, type a prompt and tap **Send**. If another
 controller holds the session, the phone asks before taking over. To hand control
 to another device while keeping the chat open, tap **Conversation details → Release control**.
