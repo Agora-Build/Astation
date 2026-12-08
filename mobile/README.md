@@ -149,13 +149,16 @@ device list before and after owner confirmation and saves the request in protect
 storage. A host paired to this phone receives the reviewed setting in its signed
 Station route offer. A changed roster or Station requires another review. The
 requested setting and each host's confirmed encrypted policy appear separately.
-Connecting to a reviewed host applies the request on its encrypted agent connection.
+The selected chat host applies the request on its existing encrypted connection.
+The phone contacts the other reviewed hosts in parallel without changing chats.
 The phone saves the mutation ID and expected revision before sending and reuses
 both after a lost reply. If another manager changed the policy, review **Host
 connections** again. When a signed route reports that direct access is still
 blocked, the phone uses encrypted writes to advance past that routing restriction.
-The confirmation count includes only currently attached hosts that answered the
-current request. An offline host is pending until it reconnects.
+Account shows how many hosts have acknowledged the saved request. A saved
+acknowledgment records a previous reply. Opening a host checks its live policy.
+An offline host stays pending. To contact all hosts again, confirm the same
+setting in **Host connections**. This retries outstanding mutations.
 
 During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID

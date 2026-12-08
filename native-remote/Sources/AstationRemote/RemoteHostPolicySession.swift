@@ -48,6 +48,7 @@ public final class RemoteHostPolicySession {
     private let send: (RemoteAgentOperation) throws -> String
     private let now: () -> TimeInterval
     private var request: Request?
+    var awaitingReply: Bool { request != nil }
     private var retryAt: TimeInterval?
     private var retries = 0
     private var refreshAfterReply = false

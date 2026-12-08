@@ -26,6 +26,30 @@ internal object MobileHostVerifierInspection {
         fun receive(event: ClientEvent) { reply?.invoke(event) }
         fun close() { closed?.invoke() }
 
+        suspend fun applyPolicy(decision: String, journal: MobileHostPolicySession.Journal, current: () -> Boolean) {
+            fun applicable(): Boolean {
+                if (!current() || relay.ended || "host.policy" !in welcome.info.features ||
+                    SystemClock.elapsedRealtime() - welcome.receivedAt !in 0 until welcome.info.authorizationMsLeft.toLong()) return false
+                val review = journal.load() ?: return false
+                return review.id == decision && review.verifiedPin
+            }
+            if (reply != null || !applicable()) return
+            val policy = MobileHostPolicySession.connected(welcome.info.head, journal, client, relay, ::applicable)
+            val done = CompletableDeferred<Unit>()
+            closed = { done.complete(Unit) }
+            reply = { event ->
+                if (done.isCompleted || !applicable()) done.complete(Unit)
+                else {
+                    policy.receive(event)
+                    if (!policy.awaitingReply) done.complete(Unit)
+                }
+            }
+            try {
+                policy.read()
+                if (policy.awaitingReply) withTimeoutOrNull(30_000) { done.await() }
+            } finally { closed = null; reply = null }
+        }
+
         private suspend fun <T> query(send: () -> String, read: (String, ClientEvent) -> T?): T {
             check(!relay.ended && reply == null)
             val result = CompletableDeferred<T>()
@@ -68,6 +92,13 @@ internal object MobileHostVerifierInspection {
         private val current: () -> Boolean) {
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
+        }
+        suspend fun applyPolicies(decision: String, journal: (String) -> MobileHostPolicySession.Journal) = coroutineScope {
+            for ((host, link) in live.toMap()) launch {
+                try { link.applyPolicy(decision, journal(host), current) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* A failed host does not cancel the other hosts' requests. */ }
+            }
         }
         fun requireServiceFeatures(review: MobileIntegrationApproval, log: MembershipLog) {
             for (id in review.hosts) {

@@ -110,15 +110,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 val member = log.member(device)
                 if ("host.policy" in info.features && log.frozen() == null && member?.kind == "native" &&
                     member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
-                    policyRead = MobileHostPolicySession(info.head, policyJournal, get = { desired ->
-                        val read = client.hostPolicyGet(desired, now().toULong())
-                        relay.frame(read.frame)
-                        read.id
-                    }, retry = { mutation ->
-                        val write = client.hostPolicyRetry(mutation.value, mutation.id, mutation.revision, now().toULong())
-                        relay.frame(write.frame)
-                        write.id
-                    }).also { it.read() }
+                    policyRead = MobileHostPolicySession.connected(info.head, policyJournal, client, relay, current).also { it.read() }
                 }
                 tasks = MobileHostTasks(info, journal, { online }, { sessions.values }, ::exchange)
                 requestList()

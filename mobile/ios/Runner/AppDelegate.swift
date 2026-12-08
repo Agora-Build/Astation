@@ -184,6 +184,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
           if trustedDevices != nil, let policy = try device.transportPolicy(in: membership) {
             transportPolicy = ["id": policy.id.uuidString, "relayOnly": policy.relayOnly, "conflicts": policy.conflicts,
+              "acknowledged": policy.acknowledged,
               "matches": policy.applies(station: login.configuration.resource, hosts: roster)]
           }
           hosts = roster.map { host in
@@ -872,10 +873,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
         try await device.requestTransportPolicy(station: station, genesis: genesis, head: head, hosts: roster,
-          previous: args["previous"] as? String, relayOnly: only, current: current) {
+          previous: args["previous"] as? String, relayOnly: only, current: current, chatHost: {
+            guard let agents = self.agents, agents.online || agents.connecting else { return nil }
+            return agents.host.atem_device_id
+          }) {
             let mode = only ? "relay-only" : "direct and relay"
-            return await self.confirmManagerAction("Request " + mode + " connections for " + String(roster.count) +
-              " reviewed hosts on " + station + "?", current: current)
+            return await self.confirmManagerAction("Connect to the " + String(roster.count) +
+              " reviewed hosts on " + station + " and request " + mode + " connections?", current: current)
         }
         if current() { self.agents?.refreshPolicy() }
         return nil

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import java.util.UUID
 import org.json.JSONObject
 import uniffi.atem_client_ffi.ClientEvent
+import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.LogHead
 
 /** Policy operations use the admitted agent attachment. Only the reviewed intent and mutation survive reconnect. */
@@ -17,6 +18,8 @@ internal class MobileHostPolicySession(private val head: LogHead, private val jo
         data class Aligned(val revision: ULong) : Progress()
         data class Confirmed(val revision: ULong, val clearedFence: ULong?) : Progress()
         data object Conflict : Progress()
+        fun acknowledges(relayOnly: Boolean, fence: ULong?): Boolean = this is Confirmed &&
+            (relayOnly || fence == null || clearedFence?.let { it >= fence } == true)
         fun json(): JSONObject = when (this) {
             is Pending -> JSONObject().put("phase", "pending").put("request", mutation.id).put("value", mutation.value)
                 .put("revision", mutation.revision.toString()).put("fence", mutation.fence?.toString())
@@ -50,10 +53,45 @@ internal class MobileHostPolicySession(private val head: LogHead, private val jo
     var notice: String? = null
         private set
     private var request: Request? = null
+    val awaitingReply get() = request != null
     private var revisionFloor = 0uL
     private var refreshAfterReply = false
     private var retryAt: Long? = null
     private var retries = 0
+
+    companion object {
+        fun reviewedPolicy(previous: JSONObject?, station: String, head: String, hosts: Map<String, Long>, relayOnly: Boolean): JSONObject {
+            val receipts = previous?.optJSONObject("receipts")
+            val sameValue = previous?.getBoolean("relayOnly") == relayOnly
+            if (sameValue && hosts.keys.none { receipts?.optJSONObject(it)?.getString("phase") == "conflict" }) return requireNotNull(previous)
+            val next = JSONObject().put("id", UUID.randomUUID().toString()).put("station", station)
+                .put("head", head).put("hosts", JSONObject(hosts)).put("relayOnly", relayOnly)
+            previous?.optJSONObject("direct_fences")?.let { next.put("direct_fences", it) }
+            if (sameValue && receipts != null) {
+                val unfinished = JSONObject()
+                for (host in hosts.keys) {
+                    val receipt = receipts.optJSONObject(host) ?: continue
+                    if (receipt.getString("phase") in setOf("pending", "aligned")) unfinished.put(host, receipt)
+                }
+                next.put("receipts", unfinished)
+            }
+            return next
+        }
+
+        fun connected(head: LogHead, journal: Journal, client: ClientConnection, relay: MobileMemberRelay,
+            current: () -> Boolean): MobileHostPolicySession =
+            MobileHostPolicySession(head, journal, get = { desired ->
+                check(current())
+                val read = client.hostPolicyGet(desired, SystemClock.elapsedRealtime().toULong())
+                relay.frame(read.frame)
+                read.id
+            }, retry = { mutation ->
+                check(current())
+                val write = client.hostPolicyRetry(mutation.value, mutation.id, mutation.revision, SystemClock.elapsedRealtime().toULong())
+                relay.frame(write.frame)
+                write.id
+            })
+    }
 
     fun read() {
         retries = 0

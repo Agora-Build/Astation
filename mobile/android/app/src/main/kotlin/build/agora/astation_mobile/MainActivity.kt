@@ -678,9 +678,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val policies = MobileHostPolicySession.Journal({ policy(null, null) }, { review, next ->
                             policy(review, next)
                             val shown = transportPolicy
-                            if (next == MobileHostPolicySession.Progress.Conflict && shown?.get("id") == review.id) {
-                                val conflicts = (shown["conflicts"] as? List<*>)?.filterIsInstance<String>().orEmpty()
-                                transportPolicy = shown + ("conflicts" to (conflicts + host).distinct())
+                            if (shown?.get("id") == review.id) {
+                                fun hostsWith(key: String, include: Boolean): List<String> {
+                                    val others = (shown[key] as? List<*>)?.filterIsInstance<String>().orEmpty() - host
+                                    return if (include) others + host else others
+                                }
+                                transportPolicy = shown + mapOf(
+                                    "conflicts" to hostsWith("conflicts", next == MobileHostPolicySession.Progress.Conflict),
+                                    "acknowledged" to hostsWith("acknowledged", next.acknowledges(review.value, review.fence)))
                             }
                         })
                         workspace.serve(relay, log, device, journal, policies) { request ->
@@ -964,10 +969,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               val only = requireNotNull(call.argument<Boolean>("relayOnly"))
                               manager.requestTransportPolicy(requireNotNull(call.argument<String>("station")),
                                   requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
-                                  hosts, call.argument<String>("previous"), only, ::current) {
+                                  hosts, call.argument<String>("previous"), only, ::current,
+                                  agentWorkspace?.takeIf { it.online || it.connecting }?.host) {
                                   val mode = if (only) "relay-only" else "direct and relay"
                                   current() && foreground && confirmOwner("Confirm host connections",
-                                      "Request $mode connections for ${hosts.size} reviewed hosts on ${active.config.station}?")
+                                      "Connect to the ${hosts.size} reviewed hosts on ${active.config.station} and request $mode connections?")
                               }
                               null
                           }

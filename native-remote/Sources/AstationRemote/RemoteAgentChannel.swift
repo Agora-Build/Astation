@@ -63,6 +63,9 @@ public final class RemoteAgentChannel {
     public let route: RemoteChannelRoute
     public private(set) var phase = Phase.new
     public var hostPolicyReady: Bool { phase == .ready && core.hostPolicyReady }
+    func supportsHostPolicy(at head: LogHead) -> Bool {
+        verifierWelcome?.info.head == head && advertises("host.policy") == true
+    }
     public func advertises(_ feature: String) -> Bool? {
         guard phase == .ready, let deadline, clock() < deadline else { return nil }
         return core.welcomeFeatures?.contains(feature)

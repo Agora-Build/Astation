@@ -19,7 +19,7 @@ public final class RemoteRelayClient {
     private var connected = false
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
-    private var messagingReply: ((RemoteAgentChannel.Event) -> Void)?
+    private var operationReply: ((RemoteAgentChannel.Event) -> Void)?
     public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
@@ -62,7 +62,7 @@ public final class RemoteRelayClient {
             channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
-                    self.messagingReply?(event)
+                    self.operationReply?(event)
                     if case .closed = event,
                        let response = self.socket.response as? HTTPURLResponse, response.statusCode != 101 {
                         self.observe(.closed(RemoteRelayHandshakeError(statusCode: response.statusCode)))
@@ -127,10 +127,10 @@ public final class RemoteRelayClient {
     private func queryMessaging<T: Sendable>(send: () throws -> String,
         read: @escaping (String, ClientEvent) throws -> T?) async throws -> T {
         try Task.checkCancellation()
-        guard connected, messagingReply == nil else { throw RemoteChannelError.notReady }
+        guard connected, operationReply == nil else { throw RemoteChannelError.notReady }
         let id = try send()
         let (answers, reply) = AsyncThrowingStream<T, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        messagingReply = { event in
+        operationReply = { event in
             switch event {
             case .closed, .update(.fenced):
                 reply.finish(throwing: RemoteChannelError.staleLink)
@@ -145,10 +145,44 @@ public final class RemoteRelayClient {
             try await Task.sleep(for: .seconds(30))
             reply.finish(throwing: RemoteChannelError.deadlineExceeded)
         }
-        defer { messagingReply = nil; timeout.cancel(); reply.finish() }
+        defer { operationReply = nil; timeout.cancel(); reply.finish() }
         for try await value in answers { try Task.checkCancellation(); return value }
         try Task.checkCancellation()
         throw RemoteChannelError.staleLink
+    }
+
+    func applyHostPolicy(head: LogHead, decision: UUID, journal: RemoteHostPolicySession.Journal,
+        current: @escaping () -> Bool) async {
+        func applicable() -> Bool {
+            guard current(), !Task.isCancelled, connected, channel?.supportsHostPolicy(at: head) == true,
+                  let review = try? journal.load() else { return false }
+            return review.id == decision && review.verifiedPin
+        }
+        guard operationReply == nil, applicable() else { return }
+        let policy = RemoteHostPolicySession(head: head, journal: journal) { operation in
+            guard applicable() else { throw RemoteChannelError.staleLink }
+            return try self.perform(operation)
+        }
+        let (completion, done) = AsyncStream<Void>.makeStream()
+        var finished = false
+        func finish() { finished = true; done.finish() }
+        operationReply = { event in
+            guard !finished, applicable() else { finish(); return }
+            switch event {
+            case .closed, .update(.fenced): finish()
+            case .update(.membershipHead(_, let next, _)) where next != head: finish()
+            case .update(let reply):
+                do { _ = try policy.receive(reply) } catch { finish() }
+                if !policy.awaitingReply { finish() }
+            default: break
+            }
+        }
+        defer { operationReply = nil; done.finish() }
+        policy.read()
+        guard policy.awaitingReply else { return }
+        let timeout = Task { try await Task.sleep(for: .seconds(30)); finish() }
+        defer { timeout.cancel() }
+        for await _ in completion {}
     }
 
     public func disconnect() {

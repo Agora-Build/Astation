@@ -905,11 +905,13 @@ class TransportPolicyRequest {
     this.relayOnly,
     this.matches, [
     this.conflicts = const [],
+    this.acknowledged = const [],
   ]);
   final String id;
   final bool relayOnly;
   final bool matches;
   final List<String> conflicts;
+  final List<String> acknowledged;
 
   factory TransportPolicyRequest.fromJson(Map<String, Object?> row) =>
       TransportPolicyRequest(
@@ -917,6 +919,7 @@ class TransportPolicyRequest {
         _bool(row, 'relayOnly'),
         _bool(row, 'matches'),
         List<String>.from(row['conflicts'] as List? ?? []),
+        List<String>.from(row['acknowledged'] as List? ?? []),
       );
 }
 

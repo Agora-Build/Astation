@@ -19,6 +19,7 @@ class HostConnectionsTile extends StatefulWidget {
 
 class _HostConnectionsTileState extends State<HostConnectionsTile> {
   bool busy = false;
+  bool applying = false;
   String? error;
 
   bool current(WorkspaceSnapshot reviewed) {
@@ -70,7 +71,7 @@ class _HostConnectionsTileState extends State<HostConnectionsTile> {
                     SelectableText(reviewed.station),
                     const SizedBox(height: 12),
                     const Text(
-                      'This request includes offline hosts. Each host confirms its policy when connected.',
+                      'Your phone will contact these hosts. Offline hosts keep the request for their next connection.',
                     ),
                     const SizedBox(height: 12),
                     for (final host in reviewed.hosts)
@@ -118,6 +119,7 @@ class _HostConnectionsTileState extends State<HostConnectionsTile> {
         ),
       );
       if (!mounted || choice == null || !current(reviewed)) return;
+      setState(() => applying = true);
       await controller.gateway.requestTransportPolicy(reviewed, choice);
     } catch (failure) {
       if (mounted && current(reviewed)) {
@@ -128,7 +130,12 @@ class _HostConnectionsTileState extends State<HostConnectionsTile> {
         );
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          applying = false;
+        });
+      }
     }
   }
 
@@ -143,21 +150,29 @@ class _HostConnectionsTileState extends State<HostConnectionsTile> {
         status = 'Another manager changed a host policy. Review again.';
       } else {
         final hosts = widget.reviewed.hosts;
-        final confirmed = hosts
+        final acknowledged = hosts
             .where(
               (host) =>
-                  host.online == true && host.confirmedPolicyID == request.id,
+                  request.acknowledged.contains(host.id) ||
+                  (host.online == true && host.confirmedPolicyID == request.id),
             )
             .length;
         final mode = request.relayOnly ? 'Relay only' : 'Direct and relay';
         status =
-            '$mode requested · $confirmed of ${hosts.length} confirmed now';
+            '$mode requested · $acknowledged of ${hosts.length} acknowledged';
       }
     }
     return ListTile(
       title: const Text('Host connections'),
-      subtitle: Text(error ?? status),
-      trailing: const Icon(Icons.chevron_right),
+      subtitle: Text(
+        applying ? 'Requesting the setting on your hosts…' : error ?? status,
+      ),
+      trailing: applying
+          ? const SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.chevron_right),
       onTap: busy ? null : review,
     );
   }

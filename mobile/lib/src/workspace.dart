@@ -1603,6 +1603,12 @@ class AccountHome extends StatelessWidget {
                           (true, false) => 'Relay-only policy off',
                           (true, null) => 'Host policy unconfirmed',
                           _ when host.connecting => 'Connecting…',
+                          _
+                              when state.transportPolicy?.matches == true &&
+                                  state.transportPolicy!.acknowledged.contains(
+                                    host.id,
+                                  ) =>
+                            'Acknowledged the last request',
                           _ => 'Connect to check policy',
                         },
                   ),

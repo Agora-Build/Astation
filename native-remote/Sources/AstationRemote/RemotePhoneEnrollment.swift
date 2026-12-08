@@ -676,11 +676,13 @@ public final class RemotePhoneEnrollment {
     }
 
     private func withHostVerifierLinks<T>(current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
+        targets: Set<String>? = nil, reviewedHead: String? = nil,
         keep: (([String: RemoteRelayClient]) -> Void)? = nil,
         use: (MembershipLog, [String: RemoteRelayClient]) async throws -> T) async throws -> T {
         let log = try await refreshMembership(current: current)
         try requireHomeManager(in: log)
-        let hosts = try Self.hosts(in: log).map(\.atem_device_id).sorted()
+        if let reviewedHead, log.head().hash != reviewedHead { throw RemoteVerifierGateError.staleMembership }
+        let hosts = try Self.hosts(in: log).map(\.atem_device_id).filter { targets?.contains($0) ?? true }.sorted()
         guard !hosts.isEmpty else { return try await use(log, [:]) }
         let head = log.head(), genesis = log.genesisHash()
         func check(_ latest: MembershipLog) throws {
@@ -1404,9 +1406,27 @@ public final class RemotePhoneEnrollment {
 
         public var conflicts: [String] { (receipts ?? [:]).compactMap { $0.value == .conflict ? $0.key : nil }.sorted() }
 
+        public var acknowledged: [String] {
+            (receipts ?? [:]).compactMap { host, progress in
+                guard case .confirmed(_, let cleared) = progress else { return nil }
+                if !relayOnly, let fence = directFences?[host], cleared.map({ $0 >= fence }) != true { return nil }
+                return host
+            }.sorted()
+        }
+
         public func applies(station: String, hosts: [RemoteWorkHost]) -> Bool {
             self.station == station && self.hosts == Dictionary(uniqueKeysWithValues:
                 hosts.map { ($0.atem_device_id, $0.host_trust_gen) })
+        }
+
+        func reviewedAgain(at newHead: String, relayOnly value: Bool) -> Self {
+            if value == relayOnly && conflicts.isEmpty { return self }
+            // A new review can resolve a conflict on one host while another still owes a reply.
+            let unfinished = receipts?.filter { _, progress in
+                switch progress { case .aligned, .pending: return true; default: return false }
+            }
+            return Self(id: UUID(), station: station, head: newHead, hosts: hosts, relayOnly: value,
+                receipts: value == relayOnly ? unfinished : nil, directFences: directFences)
         }
     }
 
@@ -1471,7 +1491,8 @@ public final class RemotePhoneEnrollment {
     }
 
     public func requestTransportPolicy(station reviewedStation: String, genesis: String, head: String,
-        hosts: [String: UInt64], previous: String?, relayOnly: Bool, current: () -> Bool,
+        hosts: [String: UInt64], previous: String?, relayOnly: Bool, current: @escaping () -> Bool,
+        chatHost: @escaping () -> String?,
         confirm: () async -> Bool) async throws {
         guard !hosts.isEmpty, hosts.count <= 64, reviewedStation == station else { throw RemoteRecoveryError.requiresReview }
         func checkedStore() async throws -> RemoteRecoveryStore {
@@ -1486,13 +1507,41 @@ public final class RemotePhoneEnrollment {
         _ = try await checkedStore()
         guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
         let confirmed = ProcessInfo.processInfo.systemUptime
+        let decision: TransportPolicy
         do {
             let store = try await checkedStore()
             guard ProcessInfo.processInfo.systemUptime - confirmed < 30 else { throw RemoteRecoveryError.requiresReview }
-            let decision = TransportPolicy(id: UUID(), station: station, head: head, hosts: hosts, relayOnly: relayOnly)
-            try store.write(PropertyListEncoder().encode(decision))
+            let saved = try savedPolicy(store)
+            if let saved, saved.station == station, saved.hosts == hosts {
+                decision = saved.reviewedAgain(at: head, relayOnly: relayOnly)
+            } else {
+                decision = TransportPolicy(id: UUID(), station: station, head: head, hosts: hosts, relayOnly: relayOnly)
+            }
+            if decision != saved { try store.write(PropertyListEncoder().encode(decision)) }
         }
         homeLink?.selectionChanged()
+        let selected = chatHost()
+        let targets = Set(hosts.keys.filter { $0 != selected })
+        guard !targets.isEmpty else { return }
+        func deliveryCurrent() -> Bool {
+            current() && chatHost() == selected && ProcessInfo.processInfo.systemUptime - confirmed < 90
+        }
+        // The decision is durable. Hosts that cannot answer this pass retain their pending work.
+        try? await withHostVerifierLinks(current: deliveryCurrent, confirm: {
+            deliveryCurrent() && ProcessInfo.processInfo.systemUptime - confirmed < 30
+        }, targets: targets, reviewedHead: head) { log, links in
+            guard deliveryCurrent(), log.genesisHash() == genesis, try self.transportPolicy(in: log)?.id == decision.id else { return }
+            let roster = try Self.hosts(in: log)
+            await withTaskGroup(of: Void.self) { group in
+                for host in roster {
+                    guard let link = links[host.atem_device_id] else { continue }
+                    let journal = self.hostPolicyJournal(host: host, head: log.head())
+                    group.addTask { @MainActor in
+                        await link.applyHostPolicy(head: log.head(), decision: decision.id, journal: journal, current: deliveryCurrent)
+                    }
+                }
+            }
+        }
     }
 
     public func savedHosts() throws -> [RemoteWorkHost] {

@@ -261,7 +261,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun requestTransportPolicy(reviewedStation: String, genesis: String, head: String, reviewed: Map<String, Long>,
-        previous: String?, relayOnly: Boolean, current: () -> Boolean, confirm: suspend () -> Boolean) {
+        previous: String?, relayOnly: Boolean, current: () -> Boolean, chatHost: String?, confirm: suspend () -> Boolean) {
         require(reviewed.size in 1..64 && station == reviewedStation)
         fun checkReview(log: MembershipLog) {
             require(log.genesisHash() == genesis && log.head().hash == head && hosts(log) == reviewed &&
@@ -273,8 +273,26 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         withList(current) { _, log ->
             checkReview(log)
             require(current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 30_000)
-            identity.transportPolicy(genesis, JSONObject().put("id", java.util.UUID.randomUUID().toString())
-                .put("station", station).put("head", head).put("hosts", JSONObject(reviewed)).put("relayOnly", relayOnly))
+            val previousPolicy = identity.transportPolicy(genesis)
+            val saved = MobileHostPolicySession.reviewedPolicy(previousPolicy?.takeIf { policyMatches(it, station, reviewed) },
+                station, head, reviewed, relayOnly)
+            if (previousPolicy !== saved) identity.transportPolicy(genesis, saved)
+            val targets = reviewed.filterKeys { it != chatHost }
+            if (targets.isEmpty()) return@withList
+            val decision = saved.getString("id")
+            fun authorized() = current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 90_000
+            // An unreachable host retains its saved decision and mutation for the next connection.
+            try {
+                withHostVerifierLinks(log, ::authorized, { authorized() && SystemClock.elapsedRealtime() - approvedAt < 30_000 },
+                    targets) { links ->
+                    links.applyPolicies(decision) { host ->
+                        val trust = targets.getValue(host)
+                        MobileHostPolicySession.Journal({ hostPolicyCheckpoint(log, host, trust, null, null) },
+                            { review, next -> hostPolicyCheckpoint(log, host, trust, review, next) })
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The review was already saved. */ }
         }
     }
 
@@ -493,6 +511,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (manages) identity.transportPolicy(log.genesisHash())?.let { saved ->
                 mapOf("id" to saved.getString("id"), "relayOnly" to saved.getBoolean("relayOnly"),
                     "matches" to policyMatches(saved, station, hosts),
+                    "acknowledged" to hosts.keys.filter { host ->
+                        val receipt = saved.optJSONObject("receipts")?.optJSONObject(host) ?: return@filter false
+                        val fences = saved.optJSONObject("direct_fences")
+                        val fence = fences?.takeIf { it.has(host) }?.let { MobileDeviceEnrollment.number(it, host).toULong() }
+                        MobileHostPolicySession.Progress.parse(receipt).acknowledges(saved.getBoolean("relayOnly"), fence)
+                    },
                     "conflicts" to hosts.keys.filter { saved.optJSONObject("receipts")?.optJSONObject(it)?.getString("phase") == "conflict" })
             } else null, manages && hasSavedKit(state))
     }
@@ -696,7 +720,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     return sign(evidence, links)
                 }
                 if (reviewedLinks != null) withEvidence(reviewedLinks)
-                else withHostVerifierLinks(log, current, requireNotNull(confirmConnections), ::withEvidence)
+                else withHostVerifierLinks(log, current, requireNotNull(confirmConnections), use = ::withEvidence)
             }
         } ?: return
         operation.ensureActive()
@@ -851,9 +875,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
 
     private suspend fun <T> withHostVerifierLinks(log: MembershipLog, current: () -> Boolean, confirm: suspend () -> Boolean,
+        targets: Map<String, Long> = hosts(log),
         use: suspend (MobileHostVerifierInspection.Links) -> T): T {
-        val hosts = hosts(log)
-        if (hosts.isEmpty()) return use(MobileHostVerifierInspection.Links(emptySet(), emptyMap(), identity.deviceId, current))
+        if (targets.isEmpty()) return use(MobileHostVerifierInspection.Links(emptySet(), emptyMap(), identity.deviceId, current))
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
         val approvedAt = SystemClock.elapsedRealtime()
         suspend fun refresh() {
@@ -865,7 +889,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         fun approved() = current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
         val signer = identity.channelSigner(SystemClock::elapsedRealtime, current, ::approved)
         return try {
-            MobileHostVerifierInspection.withLinks(hosts, log, identity.deviceId, current, ::refresh,
+            MobileHostVerifierInspection.withLinks(targets, log, identity.deviceId, current, ::refresh,
                 open = { host -> auth.memberRelay(owner, log.genesisHash(), host) },
                 sign = { request -> check(approved()); signer.sign(request, current) },
                 use = use)
