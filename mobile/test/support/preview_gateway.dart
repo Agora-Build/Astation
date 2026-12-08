@@ -43,6 +43,15 @@ class PreviewGateway implements AstationGateway {
   );
 
   @override
+  Future<IntegrationCleanup> readIntegrationRevocation(
+    WorkspaceSnapshot state,
+    PhoneIntegration removed,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open integrations on an enrolled manager.',
+  );
+
+  @override
   Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,

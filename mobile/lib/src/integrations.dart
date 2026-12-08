@@ -26,6 +26,15 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   bool needsConsent = false;
   int? removalOperation;
   Timer? grantExpiry;
+  final expandedIntegrations = <String>{};
+  String? get expandedIntegration => expandedIntegrations.lastOrNull;
+  String? cleanupNotice;
+  String? cleanupHead;
+  int cleanupGeneration = 0;
+  Timer? cleanupTimer;
+  Future<void> lastCleanupRead = Future.value();
+  bool wasForeground = true;
+  final confirmedCleanup = <PhoneIntegration, IntegrationCleanup>{};
 
   bool get current {
     final state = widget.controller.snapshot;
@@ -44,11 +53,14 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(checkCleanupContext);
     load();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(checkCleanupContext);
+    stopCleanup();
     grantExpiry?.cancel();
     final id = removalOperation;
     if (id != null) {
@@ -60,6 +72,86 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     }
     super.dispose();
+  }
+
+  void stopCleanup() {
+    cleanupGeneration++;
+    cleanupTimer?.cancel();
+    cleanupHead = null;
+    cleanupNotice = null;
+  }
+
+  void checkCleanupContext() {
+    final foreground = widget.controller.foreground;
+    final resumed = !wasForeground && foreground;
+    wasForeground = foreground;
+    if (cleanupHead != null &&
+        (!current ||
+            !foreground ||
+            widget.controller.snapshot?.deviceListHead != cleanupHead)) {
+      stopCleanup();
+    } else if (resumed && current && !busy) {
+      followCleanup();
+    }
+  }
+
+  void followCleanup() {
+    stopCleanup();
+    final record = overview?.records
+        .where((row) => row.id == expandedIntegration)
+        .firstOrNull;
+    if (record == null ||
+        record.state != 'revoking' ||
+        confirmedCleanup.containsKey(record) ||
+        record.removedServiceKey == null ||
+        record.changeHead == null ||
+        record.changeHead != widget.controller.snapshot?.deviceListHead) {
+      return;
+    }
+    cleanupHead = record.changeHead;
+    final generation = cleanupGeneration;
+    bool watching() =>
+        mounted &&
+        generation == cleanupGeneration &&
+        current &&
+        widget.controller.foreground &&
+        !busy &&
+        widget.controller.snapshot?.deviceListHead == record.changeHead &&
+        ModalRoute.of(context)?.isCurrent == true;
+    const delays = [1, 2, 4, 8, 15, 30, 30, 30];
+    void schedule(int attempt) {
+      cleanupTimer = Timer(Duration(seconds: delays[attempt]), () {
+        // Rapid selection changes share one outstanding Portal read.
+        lastCleanupRead = lastCleanupRead.then((_) async {
+          if (!watching()) return;
+          try {
+            final status = await widget.controller.gateway
+                .readIntegrationRevocation(widget.reviewed, record);
+            if (!watching()) return;
+            if (status != IntegrationCleanup.revoking) {
+              setState(() {
+                confirmedCleanup[record] = status;
+                stopCleanup();
+              });
+            } else if (attempt + 1 < delays.length) {
+              schedule(attempt + 1);
+            } else {
+              setState(
+                () => cleanupNotice = 'Station cleanup is still pending. Refresh integrations to check again.',
+              );
+            }
+          } on Exception {
+            if (watching()) {
+              setState(
+                () => cleanupNotice = 'Could not confirm Station cleanup. Refresh integrations to check again.',
+              );
+            }
+          }
+        });
+      });
+    }
+
+    schedule(0);
   }
 
   void scheduleGrantExpiry() {
@@ -104,6 +196,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       busy = true;
       error = null;
       removalOperation = id;
+      stopCleanup();
     });
     try {
       await widget.controller.gateway.removeRevokedIntegration(
@@ -141,6 +234,8 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     setState(() {
       busy = true;
       error = null;
+      stopCleanup();
+      confirmedCleanup.clear();
       overview = null;
       needsConsent = false;
     });
@@ -186,7 +281,10 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
             : 'Could not read integrations. Try again.';
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        if (current && widget.controller.foreground) followCleanup();
+      }
     }
   }
 
@@ -239,15 +337,26 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                     for (final record
                         in overview?.records ?? const <PhoneIntegration>[])
                       ExpansionTile(
+                        key: ValueKey(record.id),
+                        initiallyExpanded: expandedIntegrations.contains(
+                          record.id,
+                        ),
+                        onExpansionChanged: (open) {
+                          final previous = expandedIntegration;
+                          setState(() {
+                            if (open) {
+                              expandedIntegrations.add(record.id);
+                            } else {
+                              expandedIntegrations.remove(record.id);
+                            }
+                            if (previous != expandedIntegration) {
+                              followCleanup();
+                            }
+                          });
+                        },
                         tilePadding: EdgeInsets.zero,
                         title: Text(record.name),
-                        subtitle: Text(
-                          record.pendingHostRevocation
-                              ? 'Revoked · waiting for host confirmation'
-                              : record.stationRemoved
-                              ? 'Station removed'
-                              : record.state.replaceAll('_', ' '),
-                        ),
+                        subtitle: Text(statusLabel(record)),
                         children: [
                           ListTile(
                             title: const Text('Requested access'),
@@ -295,11 +404,16 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             ),
                           ],
                           if (record.removalComplete)
-                            const ListTile(
-                              leading: Icon(Icons.check),
-                              title: Text(
+                            ListTile(
+                              leading: const Icon(Icons.check),
+                              title: const Text(
                                 'Access removed from this device list',
                               ),
+                              subtitle:
+                                  expandedIntegration == record.id &&
+                                      cleanupNotice != null
+                                  ? Text(cleanupNotice!)
+                                  : null,
                             ),
                           for (final change in changesFor(record))
                             TextButton(
@@ -308,6 +422,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                                 if (!current || state?.deviceListHead == null) {
                                   return;
                                 }
+                                stopCleanup();
                                 await Navigator.of(context).push<void>(
                                   MaterialPageRoute(
                                     builder: (_) => _IntegrationAccessPage(
@@ -354,6 +469,18 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
       );
     },
   );
+
+  String statusLabel(PhoneIntegration record) {
+    if (record.changeHead == widget.controller.snapshot?.deviceListHead) {
+      final confirmed = confirmedCleanup[record];
+      if (confirmed != null) return confirmed.label;
+    }
+    if (record.pendingHostRevocation) {
+      return IntegrationCleanup.awaitingHost.label;
+    }
+    if (record.stationRemoved) return IntegrationCleanup.stationRemoved.label;
+    return record.state.replaceAll('_', ' ');
+  }
 
   Iterable<IntegrationChange> changesFor(PhoneIntegration record) sync* {
     if (record.pendingApproval != null) {

@@ -217,6 +217,10 @@ abstract class AstationGateway {
     HostSender row,
     int id,
   );
+  Future<IntegrationCleanup> readIntegrationRevocation(
+    WorkspaceSnapshot state,
+    PhoneIntegration removed,
+  );
   Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,
@@ -479,6 +483,22 @@ class NativeGateway implements AstationGateway {
       );
     }
     return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value));
+  }
+
+  @override
+  Future<IntegrationCleanup> readIntegrationRevocation(
+    WorkspaceSnapshot state,
+    PhoneIntegration removed,
+  ) async {
+    final row = await _invoke<Map>('readIntegrationRevocation', {
+      'context': state.context,
+      'account': state.account!.id,
+      'genesis': state.deviceListGenesis!,
+      'head': removed.changeHead!,
+      'integration': removed.id,
+      'fingerprint': removed.removedServiceKey!,
+    });
+    return IntegrationCleanup.fromJson(row);
   }
 
   @override

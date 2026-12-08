@@ -79,8 +79,12 @@ After Portal marks an integration as revoking or revoked, open it under
 phone. Astation matches the service key to the signed device list before
 removal. If the reply is lost, refresh Integrations. When the signed list
 confirms removal, the integration shows **Access removed from this device
-list**. If the removal is still pending, tap **Remove revoked access** to
-retry the saved signature.
+list**. Keep the integration expanded while it says **revoking**. Astation
+checks Portal automatically and shows **revoked** when Station cleanup
+finishes. **Revoked · waiting for host confirmation** means a host still owes
+confirmation. If the checks stop, refresh Integrations. If the signed removal
+itself is still pending, tap **Remove revoked access** to retry the saved
+signature.
 
 If a Station was removed while its hosts were offline, **Account → Integrations**
 shows the integration name and the removed Station under **Awaiting host

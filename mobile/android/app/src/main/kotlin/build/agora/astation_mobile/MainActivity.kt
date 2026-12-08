@@ -469,6 +469,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
             }
+            "readIntegrationRevocation" -> accountScope.launch {
+                try {
+                    val active = requireNotNull(account)
+                    val owner = requireNotNull(active.subject)
+                    val id = requireNotNull(call.argument<String>("integration"))
+                    val key = requireNotNull(call.argument<String>("fingerprint"))
+                    fun current() = foreground && !isDestroyed && !isFinishing && account === active && active.subject == owner &&
+                        active.hasIntegrationAccess && managerSetupAvailable && managesList && managerAccess == "enrolled" &&
+                        contextId == call.argument<String>("context") && owner == call.argument<String>("account") &&
+                        deviceListGenesis != null && deviceListGenesis == call.argument<String>("genesis") &&
+                        deviceListHead != null && deviceListHead == call.argument<String>("head")
+                    val row = active.ownedIntegrations(owner, ::current).single { it["id"] == id && it["r9Svc"] == key }
+                    require(current() && row["state"] in setOf("revoking", "revoked"))
+                    result.success(mapOf("state" to row.getValue("state"), "pendingHostRevocation" to (row["pendingHostRevocation"] == true),
+                        "stationRemoved" to (row["stationRemoved"] == true)))
+                } catch (_: Exception) {
+                    result.error("revocation_unavailable", "Refresh integrations to check Station cleanup.", null)
+                }
+            }
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
             "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",

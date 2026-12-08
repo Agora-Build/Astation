@@ -246,12 +246,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             guard let self else { throw AccountLoginError.changed }
             return try await self.enrollmentToken(owner: owner, epoch: epoch)
         }
-        let portalConfig = portalConfiguration
-        let portal = try PortalIntegrationRecord.validAccountID(owner) ? PortalIntegrationHTTP(
-            configuration: portalConfig, portalOrigin: portalConfig.resource, ownerAccount: owner) { [weak self] in
-            guard let self else { throw AccountLoginError.changed }
-            return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
-        } : nil
+        let portal = try integrationPortal(for: owner)
         return try RemotePhoneEnrollment(issuer: configuration.issuer, owner: owner,
             station: configuration.resource, transport: http, existingOnly: existingOnly, stationTransport: { [weak self] origin in
                 guard let self, self.generation == epoch, self.subject == owner else { throw AccountLoginError.changed }
@@ -263,6 +258,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
                     catch AccountLoginError.signInRequired { throw VerifierStationSignIn(origin: origin) }
                 }
             }, custodyPortal: portal)
+    }
+
+    public func integrationPortal(for owner: String) throws -> PortalIntegrationHTTP? {
+        guard subject == owner else { throw AccountLoginError.changed }
+        let epoch = generation
+        let portalConfig = portalConfiguration
+        return try PortalIntegrationRecord.validAccountID(owner) ? PortalIntegrationHTTP(
+            configuration: portalConfig, portalOrigin: portalConfig.resource, ownerAccount: owner) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.authorizedResourceToken(portalConfig, owner: owner, epoch: epoch)
+        } : nil
     }
 
     public func hasIntegrationAccess(for owner: String) async throws -> Bool {

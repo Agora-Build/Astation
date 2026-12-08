@@ -414,6 +414,33 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
+    case "readIntegrationRevocation":
+      guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
+            let epoch = args["context"] as? String, let genesis = args["genesis"] as? String,
+            let head = args["head"] as? String, let id = args["integration"] as? String,
+            let key = args["fingerprint"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Reopen integrations on the current account.", details: nil)); return
+      }
+      func current() throws -> Bool {
+        guard enrollmentAvailable, enrollment == nil, contextID == epoch, accountLogin === login, login.subject == owner,
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else { return false }
+        let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        let log = try device.localMembership()
+        return try log.genesisHash() == genesis && log.head().hash == head && device.trustedDevices() != nil
+      }
+      Task {
+        do {
+          guard try current(), try await login.hasIntegrationAccess(for: owner),
+                let portal = try login.integrationPortal(for: owner) else { throw AccountLoginError.changed }
+          let rows = try await portal.owned(stationOrigin: login.configuration.resource)
+          guard try current(), let row = rows.first(where: { $0.id == id && $0.r9Svc == key }),
+                ["revoking", "revoked"].contains(row.state) else { throw AccountLoginError.changed }
+          reply(["state": row.state, "pendingHostRevocation": row.pendingHostRevocation == true,
+                 "stationRemoved": row.stationRemoved == true])
+        } catch {
+          reply(FlutterError(code: "revocation_unavailable", message: "Refresh integrations to check Station cleanup.", details: nil))
+        }
+      }
     case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration":
       let removing = call.method == "removeRevokedIntegration"
       let signing = removing || call.method == "approveIntegrationAccess"
@@ -521,7 +548,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if let removal = removals[record.id] {
             row["removal"] = ["service": removal.device, "fingerprint": removal.fingerprint, "head": log.head().hash]
           }
-          if completed.contains(record.id) { row["removalComplete"] = true }
+          if completed.contains(record.id) {
+            row["removalComplete"] = true
+            row["r9Svc"] = record.r9Svc
+          }
           return row
         }]
       }

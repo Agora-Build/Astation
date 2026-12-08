@@ -837,6 +837,31 @@ enum IntegrationChange {
   bool get enrolls => this == approve || this == enrollSDK;
 }
 
+enum IntegrationCleanup {
+  revoking('revoking'),
+  revoked('revoked'),
+  awaitingHost('Revoked · waiting for host confirmation'),
+  stationRemoved('Station removed');
+
+  const IntegrationCleanup(this.label);
+  final String label;
+
+  factory IntegrationCleanup.fromJson(Map? data) {
+    if (data == null ||
+        data['pendingHostRevocation'] is! bool ||
+        data['stationRemoved'] is! bool) {
+      throw const FormatException('Invalid revocation status.');
+    }
+    if (data['state'] == 'revoking') return revoking;
+    if (data['state'] != 'revoked') {
+      throw const FormatException('Invalid revocation status.');
+    }
+    if (data['pendingHostRevocation'] == true) return awaitingHost;
+    if (data['stationRemoved'] == true) return stationRemoved;
+    return revoked;
+  }
+}
+
 @immutable
 class IntegrationOverview {
   IntegrationOverview.fromJson(Map<String, Object?> json)
@@ -875,6 +900,7 @@ class PhoneIntegration {
     this.approvedAccess,
     this.removal,
     this.removalComplete = false,
+    this.removedServiceKey,
     this.pendingHostRevocation = false,
     this.stationRemoved = false,
   });
@@ -891,6 +917,7 @@ class PhoneIntegration {
   final ApprovedIntegrationAccess? approvedAccess;
   final IntegrationRemoval? removal;
   final bool removalComplete;
+  final String? removedServiceKey;
   final bool pendingHostRevocation, stationRemoved;
 
   factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
@@ -915,6 +942,9 @@ class PhoneIntegration {
                 _object(json['approvedAccess']),
               ),
         removalComplete: json['removalComplete'] == true,
+        removedServiceKey: json['removalComplete'] == true
+            ? json['r9Svc'] as String?
+            : null,
         pendingHostRevocation: json['pendingHostRevocation'] == true,
         stationRemoved: json['stationRemoved'] == true,
         removal: json['removal'] == null
