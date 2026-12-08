@@ -20,6 +20,7 @@ internal class MobileDeviceInvitations(
         data object Choose : Step
         data class Scan(val invitation: MobileEnrollmentInvitation) : Step
         data class Review(val request: String, val body: String) : Step
+        data class DeviceIdAlreadyUsed(val device: String) : Step
         data class ExpiredPending(val entryHash: String, val device: String, val roles: List<String>) : Step
         data class ExpiredRecorded(val device: String) : Step
         data object Approved : Step
@@ -71,6 +72,10 @@ internal class MobileDeviceInvitations(
         }
         invite.validate(issuer, owner, station, clock())
         val box = try { mailbox.read(invite, clock()) } catch (e: MobileEnrollmentTransportFailure) {
+            if (e.reason == "closed" && !journal.has("entry")) {
+                save(null)
+                return Step.Choose
+            }
             if (e.reason != "not_found") throw e
             check()
             mailbox.create(invite, clock())
@@ -91,6 +96,8 @@ internal class MobileDeviceInvitations(
             if (pending != null && (pending.expected == list.head() || MobileDecisionJournal.contains(list, pending))) {
                 return@use Step.Review(request, journal.getString("body"))
             }
+            val device = JSONObject(request).getJSONObject("body").getString("device")
+            if (list.member(device) != null) return@use Step.DeviceIdAlreadyUsed(device)
             val draft = MobileDeviceEnrollment.addBody(invite, request, list, clock())
             journal.remove("entry")
             journal.remove("response")

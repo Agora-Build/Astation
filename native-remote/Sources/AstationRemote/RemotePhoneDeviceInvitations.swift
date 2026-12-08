@@ -8,6 +8,7 @@ public final class RemotePhoneDeviceInvitations {
         case chooseAccess
         case scan(RemoteDeviceEnrollmentInvitation)
         case compare(RemoteDeviceEnrollmentRequest, RemoteNativeEnrollment)
+        case deviceIDAlreadyUsed(String)
         case approved
         case expiredPending(RemoteNativeEnrollment)
         case expiredRecorded(String)
@@ -141,6 +142,10 @@ public final class RemotePhoneDeviceInvitations {
         let result: RemoteDeviceEnrollmentMailbox
         do {
             result = try await mailbox.readEnrollment(invitation, now: now().wallMs)
+        } catch RemoteDeviceEnrollmentTransportError.closed where journal.entry == nil {
+            try check(current)
+            try save(Journal())
+            return .chooseAccess
         } catch RemoteDeviceEnrollmentTransportError.notFound {
             try check(current)
             _ = try session.qrJSON(now: now())
@@ -164,6 +169,7 @@ public final class RemotePhoneDeviceInvitations {
                 return .compare(request, saved)
             }
         }
+        if log.member(deviceId: request.deviceID) != nil { return .deviceIDAlreadyUsed(request.deviceID) }
         let review = try session.review(log: log, now: now())
         var next = journal
         next.review = review

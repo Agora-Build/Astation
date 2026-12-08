@@ -135,6 +135,9 @@ the saved request. After approval, open **Agents** to choose a paired host.
 If the invitation closes while the phone is waiting, choose **Clear request and
 return to setup** on iPhone or **Cancel setup** on Android. If the manager
 already approved this phone, its access is listed under **Trusted devices**.
+If a fresh invitation receives a device ID already used on the list, the
+manager can close that invitation immediately. A fresh invitation to the
+same ID cannot deliver keys missed after an earlier approval expired.
 
 On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
 or view and control, show the setup QR to the other device, compare the two

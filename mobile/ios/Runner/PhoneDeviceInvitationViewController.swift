@@ -135,7 +135,7 @@ final class PhoneDeviceInvitationViewController: UIViewController {
     case .chooseAccess: start(roles: roles.selectedSegmentIndex == 0 ? ["view"] : ["control", "view"])
     case .compare(_, let review): start(approval: review)
     case .expiredPending(let review): start(expiredApproval: review)
-    case .approved, .expiredRecorded: start(cancelExisting: true)
+    case .approved, .expiredRecorded, .deviceIDAlreadyUsed: start(cancelExisting: true)
     case nil: start()
     case .scan: break
     }
@@ -232,6 +232,10 @@ final class PhoneDeviceInvitationViewController: UIViewController {
       message.text = "Access approved. Finish setup on the other device."
       action.isHidden = false
       action.setTitle("Add another device", for: .normal)
+    case .deviceIDAlreadyUsed(let device):
+      message.text = "Device ID " + device + " was used on this list before. Check its access in Account > Trusted devices."
+      action.isHidden = false
+      action.setTitle("Close invitation", for: .normal)
     case .expiredPending(let review):
       message.text = "The setup code expired before Station confirmed the approval. Retry to record the signed " +
         review.roles.joined(separator: " and ") + " access for " + review.deviceID +

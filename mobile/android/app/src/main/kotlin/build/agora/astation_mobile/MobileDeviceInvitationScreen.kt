@@ -60,6 +60,11 @@ internal class MobileDeviceInvitationScreen(private val activity: Activity,
                         manager.cancel() // Keeps the sealed response available until its original expiry.
                         return@coroutineScope "Access approved. Finish setup on the other device."
                     }
+                    is MobileDeviceInvitations.Step.DeviceIdAlreadyUsed -> {
+                        val detail = "Device ID " + step.device + " was used on this list before. Check its access in Account > Trusted devices."
+                        if (review("Device ID already used", detail, "Close invitation")) manager.cancel()
+                        return@coroutineScope null
+                    }
                     is MobileDeviceInvitations.Step.ExpiredPending -> {
                         val detail = "The code expired before Station confirmed " + step.roles.joinToString(" and ") + " access for " +
                             step.device + ". Retry to record the saved approval. The expired code can no longer deliver setup keys."
