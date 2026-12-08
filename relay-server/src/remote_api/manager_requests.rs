@@ -105,13 +105,15 @@ fn expired() -> Reply {
 }
 
 fn current(request: &Request, log: &Membership, origin: &str, now: u64) -> bool {
+    request.created <= now && now < request.expires && matches_list(request, log, origin)
+}
+
+fn matches_list(request: &Request, log: &Membership, origin: &str) -> bool {
     request.station == origin
         && request.account == log.account_id()
         && request.genesis == log.genesis_hash().to_hex()
         && request.head == log.head().hash.to_hex()
         && log.frozen().is_none()
-        && request.created <= now
-        && now < request.expires
         && log.member(&request.target).is_some_and(|m| {
             m.status == MemberStatus::Active && m.member.is_native() && !m.member.is_manager()
         })
@@ -182,13 +184,20 @@ pub(super) fn apply(
     collect(records, now);
     let id = match &command {
         Command::Inbox => {
-            let requests: Vec<_> = records.values().filter_map(|r| {
-                let b = &r.request.body;
-                (r.decision.is_none() && current(b, log, origin, now)).then(|| {
-                    json!({"id":b.id,"target":b.target,"name":b.name,"created":b.created,"expires":b.expires})
-                })
-            }).collect();
-            return Ok((StatusCode::OK, Json(json!({"requests":requests}))));
+            let mut requests = Vec::new();
+            let mut recently_expired = false;
+            for record in records.values() {
+                let b = &record.request.body;
+                if record.decision.is_some() || b.created > now || !matches_list(b, log, origin) {
+                    continue;
+                }
+                if now >= b.expires {
+                    recently_expired = true;
+                } else {
+                    requests.push(json!({"id":b.id,"target":b.target,"name":b.name,"created":b.created,"expires":b.expires}));
+                }
+            }
+            return Ok((StatusCode::OK, Json(json!({"requests": requests, "recently_expired": recently_expired}))));
         }
         Command::Get(id) | Command::Create(id, _) | Command::Decide(id, _) => id,
     };
