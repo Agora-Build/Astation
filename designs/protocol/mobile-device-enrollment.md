@@ -277,8 +277,10 @@ own exact durably saved ciphertext cannot make the window report approval.
   key ID and signing epoch before pairing an additional host. This applies to
   restoration from a kit. A fresh first manager establishes its own initial
   policy. [Recovery contract question](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7500534029)
-- Verify production mobile OAuth registration. The dev registrations and
-  callbacks have been exercised on both platforms. [Dev sign-in evidence](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628)
+- Verify both mobile OAuth registrations after production Auth launches. On
+  December 8, 2026, the authoritative nameservers returned `NXDOMAIN` for
+  the phones' configured production issuer, `auth.agora.build`. Both dev
+  clients have completed sign-in. [Production Auth plan](https://github.com/Agora-Build/Auth/blob/323bea8548a5f6978a03b5b1219a809a8dbd7e90/docs/design.md#L530) · [Dev sign-in evidence](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628)
 - Complete membership-bound offline push registration and physical APNs/FCM
   delivery. Foreground agent and approval actions use the enrolled R9 channel.
   [Offline push contract](https://github.com/Agora-Build/Atem/issues/111)

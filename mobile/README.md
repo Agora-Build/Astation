@@ -106,7 +106,8 @@ Station and opens it with the Recovery Kit before showing the kit to save.
 Choose **Save to Files** on iPhone or **Save to file** on Android to export
 the complete kit as a text file. Keep a copy you can reach if the phone is
 lost, then tap **I saved the kit** to finish setup. Canceling the file picker
-returns to the kit.
+returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
+first host. You can also open pairing later from Chats or Agents.
 Later, use **Account → Show Recovery Kit** on the phone that created the list
 or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before

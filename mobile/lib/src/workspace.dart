@@ -118,8 +118,6 @@ class ChatsHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final chats = controller.recentChats;
     final state = controller.snapshot!;
-    final pairFirstHost =
-        state.enrolled && state.hostPairingAvailable && state.hosts.isEmpty;
     return RefreshIndicator(
       onRefresh: controller.refresh,
       child: ListView(
@@ -140,7 +138,7 @@ class ChatsHome extends StatelessWidget {
               ),
             ],
           ),
-          if (pairFirstHost) ...[
+          if (state.canPairFirstHost) ...[
             const Text(
               'Pair the machine where you want to run your first agent.',
               style: TextStyle(color: AppColors.muted, fontSize: 12),
@@ -205,7 +203,7 @@ class ChatsHome extends StatelessWidget {
               ),
             ),
           ),
-          if (chats.isEmpty && !pairFirstHost)
+          if (chats.isEmpty && !state.canPairFirstHost)
             QuietCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -1061,6 +1061,9 @@ class WorkspaceSnapshot {
       access == DeviceAccess.view ||
       access == DeviceAccess.control;
 
+  bool get canPairFirstHost =>
+      enrolled && hostPairingAvailable && hosts.isEmpty;
+
   factory WorkspaceSnapshot.fromJson(Map<String, Object?> json) {
     if (json['bridgeVersion'] != 1) {
       throw const FormatException('Update Astation to use this native bridge.');

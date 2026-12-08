@@ -286,8 +286,10 @@ final class PhoneEnrollmentViewController: UIViewController {
           if saved {
             try applicant.confirmHomeKitSaved(kit)
             enrollmentChanged?()
+            close()
+          } else {
+            resume()
           }
-          resume()
         } catch { showHomeError(error) }
       }
     })
