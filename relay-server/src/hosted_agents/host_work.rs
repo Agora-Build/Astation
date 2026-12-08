@@ -6,6 +6,7 @@ use atem_client::session::{
     host_work::{HostTarget, Request as WorkRequest, Resolution},
     messages::{Destination, Message as AgentMessage},
     new_id,
+    workspace::WorkspaceSpec,
 };
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
@@ -79,6 +80,7 @@ struct Launch {
     profile_id: String,
     profile_revision: u64,
     expires_at: u64,
+    workspace: WorkspaceSpec,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +159,7 @@ async fn launch(
         profile_id: call.profile_id,
         profile_revision: call.profile_revision,
         expires_at: call.expires_at,
+        workspace: call.workspace,
     };
     execute(state.0, id, host, headers, Operation::Launch, Some(request))
         .await
@@ -363,7 +366,8 @@ mod tests {
                 "POST",
                 "launches",
                 json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1},
-                "request_id":new_id(),"profile_id":"backend","profile_revision":1,"expires_at":100}),
+                "request_id":new_id(),"profile_id":"backend","profile_revision":1,"expires_at":100,
+                "workspace":{"id":"ws-aaaaaaaaaaaa"}}),
             ),
             (
                 "POST",
@@ -437,8 +441,10 @@ mod tests {
 
     #[test]
     fn http_launch_rejects_commands_paths_environment_and_unrelated_fields() {
-        let valid = json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1},
+        let mut valid = json!({"host":{"account_id":"account","atem_device_id":"host","host_trust_gen":1},
             "request_id":new_id(),"profile_id":"approved","profile_revision":1,"expires_at":1_793_620_860_000_u64});
+        assert!(serde_json::from_value::<Launch>(valid.clone()).is_err());
+        valid["workspace"] = json!({"id":"ws-aaaaaaaaaaaa"});
         assert!(serde_json::from_value::<Launch>(valid.clone()).is_ok());
         for field in ["command", "cwd", "args", "env", "takeover", "text"] {
             let mut bad = valid.clone();

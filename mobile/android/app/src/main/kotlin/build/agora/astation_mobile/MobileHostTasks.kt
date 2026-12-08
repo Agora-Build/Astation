@@ -8,6 +8,7 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.SessionInfo
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultId
+import uniffi.atem_client_ffi.hostWorkWorkspaceRoutesAllowed
 
 /** One native task sender on an authenticated host attachment. Only original task IDs and session IDs are journaled. */
 internal class MobileHostTasks(private val welcome: WelcomeInfo, private val journal: MobilePromptJournal,
@@ -31,6 +32,7 @@ internal class MobileHostTasks(private val welcome: WelcomeInfo, private val jou
         checkSession(session)
         check(discoversRoutes)
         val fields = JSONObject().put("session_id", session.sessionId).put("process_gen", session.processGen)
+        if (hostWorkWorkspaceRoutesAllowed(welcome.features)) fields.put("include_workspace", true)
         val rows = exchange("host_routes", fields) {}.getJSONArray("routes")
         checkSession(session)
         return (0 until rows.length()).map { i ->

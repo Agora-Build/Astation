@@ -246,11 +246,16 @@ public final class RemoteHostWork {
     }
     public var canReadReply: Bool { canQueryReceipts && features.contains("host.reply") }
     public var canDiscoverTaskRoutes: Bool { canSubmitDelegatedTask && features.contains("host.routes") }
+    public var workspaceAttachment: String? {
+        available && !needsReconnect && !storageFailed && features.contains("host.workspaces") ? attachment : nil
+    }
 
     public func discoverTaskRoutes(for session: SessionInfo,
         completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
+        var fields: [String: Any] = ["session_id": session.sessionId, "process_gen": session.processGen]
+        if hostWorkWorkspaceRoutesAllowed(features: Array(features)) { fields["include_workspace"] = true }
         guard canDiscoverTaskRoutes, session.state == "running",
-              request("host_routes", fields: ["session_id": session.sessionId, "process_gen": session.processGen],
+              request("host_routes", fields: fields,
                       onRead: { reply in
                           completion(reply.flatMap { result in
                               guard let rows = result["routes"], let routes = try? Self.decode([RemoteHostRoute].self, rows) else {
@@ -265,7 +270,7 @@ public final class RemoteHostWork {
     }
     public func readWorkspaces(folder: (root: String, path: String)?,
         completion: @escaping (Result<[String: Any], RemoteHostRouteError>) -> Void) {
-        guard available, features.contains("host.workspaces"), !loadingProfiles, !profiles.isEmpty, !storageFailed,
+        guard workspaceAttachment != nil, !loadingProfiles, !profiles.isEmpty,
               request(folder == nil ? "workspace_list" : "workspace_browse",
                   fields: folder.map { ["root": $0.root, "path": $0.path] } ?? [:], onRead: completion) else {
             completion(.failure(.unavailable)); return
@@ -303,16 +308,14 @@ public final class RemoteHostWork {
     }
 
     @discardableResult
-    public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String]? = nil) -> String? {
-        guard available, !storageFailed, let host, profiles.contains(profile), launches.count < 4096,
-              !needsReconnect, !currentLaunches.contains(where: \.awaitingResult) else { return nil }
-        guard (workspace != nil) == features.contains("host.workspaces") else { return nil }
+    public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String]) -> String? {
+        guard workspaceAttachment != nil, let host, profiles.contains(profile), launches.count < 4096,
+              !currentLaunches.contains(where: \.awaitingResult) else { return nil }
         let record = RemoteLaunchRecord(host: host, requestID: makeID(), profile: profile,
             expiresAt: clock() + 5 * 60_000, status: nil, refusal: nil)
         guard Self.uuid(record.requestID) else { return nil }
-        var fields: [String: Any] = ["request_id": record.requestID, "profile_id": profile.id,
-            "profile_revision": profile.revision, "expires_at": record.expiresAt]
-        fields["workspace"] = workspace
+        let fields: [String: Any] = ["request_id": record.requestID, "profile_id": profile.id,
+            "profile_revision": profile.revision, "expires_at": record.expiresAt, "workspace": workspace]
         // Validate before journaling. Once persisted, even a failed write to the socket needs a lookup.
         var recorded = false
         _ = request("host_launch", identity: record.requestID, fields: fields, beforeSend: {

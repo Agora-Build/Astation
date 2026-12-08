@@ -297,8 +297,9 @@ replies with the original request on the authenticated host connection.
 The iPhone simulator and Android emulator exercised the Stage 1 candidate
 at `a7d6eacf` with the Swift and Kotlin bindings. Through a simulated Station,
 each launched two scripted agents on a Linux Atem host, one by folder and one
-by saved workspace ID, and opened both chats. Physical discovery, launch and
-chat with the Mac offline still need the published SDK and a compatible host.
+by saved workspace ID, and opened both chats. The phone apps now use the published
+Stage 1 SDK. Physical discovery, launch and chat with the Mac offline still need
+verification on both phones.
 
 On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
 pending launch** to recover a saved launch. The phone checks its original
@@ -320,7 +321,7 @@ the original task ID to read its status and saved reply.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`23faea080378c14daedd6580f490f06958ebf581`** on both platforms.
+- Atem SDK **`caa75156e9adf47ee0b58e22e3556a36bcdc65d2`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license
