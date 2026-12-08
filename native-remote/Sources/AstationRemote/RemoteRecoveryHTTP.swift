@@ -734,13 +734,19 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     }
 
     @MainActor public func managerAccessInbox(log: MembershipLog, manager: String, now: () -> UInt64,
-        check: () throws -> Void) async throws -> [RemoteManagerAccessReview] {
-        struct Listing: Decodable { struct Item: Decodable { let id: String }; let requests: [Item] }
+        check: () throws -> Void) async throws -> (requests: [RemoteManagerAccessReview], recentlyExpired: Bool) {
+        struct Listing: Decodable {
+            struct Item: Decodable { let id: String }
+            let requests: [Item]
+            let recently_expired: Bool?
+        }
         try check()
         let genesis = log.genesisHash()
         let (_, data) = try await perform(url: managerRequestURL(genesis: genesis), method: "GET")
         try check()
-        let ids = try JSONDecoder().decode(Listing.self, from: data).requests.map(\.id)
+        let listing = try JSONDecoder().decode(Listing.self, from: data)
+        let ids = listing.requests.map(\.id)
+        var recentlyExpired = listing.recently_expired == true
         guard ids.count <= 32, Set(ids).count == ids.count else { throw RemoteRecoveryTransportError.invalidResponse }
         var reviews = [RemoteManagerAccessReview]()
         // Inbox names are discovery hints. Only display a device after verifying its own signature.
@@ -749,14 +755,15 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             do {
                 let record = try await readManagerRecord(genesis: genesis, id: id)
                 try check()
+                if try record.resolution(in: log) != nil { continue }
                 let review = try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
                     manager: manager, log: log, now: now())
-                if try record.resolution(in: log) == nil { reviews.append(review) }
-            } catch RemoteDeviceEnrollmentTransportError.closed { continue }
+                reviews.append(review)
+            } catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true }
               catch RemoteDeviceEnrollmentTransportError.conflict { continue }
               catch RemoteDeviceEnrollmentTransportError.notFound { continue }
         }
-        return reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) }
+        return (reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) }, recentlyExpired)
     }
 
     private func readManagerRecord(genesis: String, id: String) async throws -> RemoteManagerAccessRequest.Record {

@@ -272,7 +272,10 @@ and keys from the verified list alongside the requester's display name.
 
 The Station inbox is scoped to the same account and signed device list as
 enrollment. `GET /api/remote/v1/logs/{genesis}/manager-requests` returns
-summaries of open requests. Under that path, `PUT /{id}` creates a signed
+summaries of open requests. The `recently_expired` flag is true while Station
+retains an unanswered request whose code expired on the same account, Station
+and current list head. The UI uses this hint to explain an empty inbox.
+Under that path, `PUT /{id}` creates a signed
 request, `GET /{id}` reads the signed request and winning decision, and
 `POST /{id}` records the first valid signed decision. A change to the signed
 list head invalidates pending requests. A client that loses a reply can read

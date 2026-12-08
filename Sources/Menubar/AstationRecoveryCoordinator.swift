@@ -777,7 +777,7 @@ final class AstationRecoveryCoordinator {
         return (station, log)
     }
 
-    func managerAccessInbox(current: () -> Bool) async throws -> [RemoteManagerAccessReview] {
+    func managerAccessInbox(current: () -> Bool) async throws -> (requests: [RemoteManagerAccessReview], recentlyExpired: Bool) {
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
         return try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs }) {
