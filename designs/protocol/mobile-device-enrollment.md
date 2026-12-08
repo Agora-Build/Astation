@@ -1,21 +1,29 @@
 # Mobile trusted-device enrollment
 
-Status: account login and the mobile foundation are merged in Astation PR #72
-(`7d9975c`). Protected identity and manager-review primitives are merged in
-PR #74 (`0d9c3fd`). `feat/mobile-enrollment-ceremony` adds the native ceremony,
-sealed key handoff, authenticated Station mailbox and Mac manager window described
-below. Phone screen/coordinator wiring and live independent R9 access remain incomplete;
-both mobile bridges keep
-`enrollmentAvailable: false`. This document adds no Atem host wire revision.
+Account login shipped in Astation PR #72 (`7d9975c`), followed by protected
+identities and manager review in PR #74 (`0d9c3fd`). The iOS and Android dev
+builds now connect their native setup screens to the selected Station.
+An owner can create a device list, join an existing one by invitation or
+recover it on a replacement device. Each uses the shared Atem SDK's R9
+membership log. [Phone manager implementation](https://github.com/Agora-Build/Astation/pull/326)
 
-## Existing authority
+## How a phone establishes trust
 
-Use the accepted R9 account membership log and published Atem SDK. A phone signs
-in through Auth, but only an existing native member with `manage` can add it to
-the signed device list. Its initial roles are `view` or `control, view` in that
-exact sorted order. Granting account management is a separate explicit action.
-An enrolled phone connects directly to the selected Station and Atem; the Mac
-does not have to remain online.
+Sign in to Agora.Build with the selected Station as the token audience. The
+account token admits the client to Station's APIs. The source of trust for
+the signed device list depends on the choice in **Set up access**.
+
+| Choice | How the phone gets its trusted list and role |
+| --- | --- |
+| Create a device list | Station verifies the phone's room key and returns the data account. With owner confirmation, the phone signs the first entry as the first manager. It verifies the stored list, uploads an encrypted account-key backup and opens the fetched backup with the new Recovery Kit. The owner saves the kit before setup finishes. Existing lists keep their own hosts and members. |
+| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can grant `manage` later through **Trusted devices**. |
+| Restore from Recovery Kit | The kit identifies the original list and recovery key. The replacement checks the current head with a host from that list and, after owner confirmation, submits its recovery entry. It follows the SDK's manager decision or recovery wait and verifies its membership before enabling access. |
+
+The first manager can then pair a host and use the ordinary encrypted member
+channel to launch an agent in a workspace and open its chat. The phone can
+serve as home manager while its app is open. [First phone to a running agent](../mobile-app.md#from-a-first-phone-to-a-running-agent)
+
+## Joining an existing list by invitation
 
 ```mermaid
 sequenceDiagram
@@ -33,7 +41,7 @@ sequenceDiagram
     Manager->>Manager: Verify proof and durably bind first request
     Manager->>Manager: Save exact signed-log draft and review context
     Manager->>Owner: Show device, fingerprint and permissions
-    Owner->>Manager: Fresh Touch ID / password confirmation
+    Owner->>Manager: Confirm with manager device credential
     Manager->>Station: Append signed R9 add at expected head
     Station-->>Manager: Stored entry or conflict
     Manager->>Manager: Verify reply and commit local log
@@ -90,8 +98,8 @@ the same published CFRG/RFC 9180 vector with nonempty info and AAD.
 Routine channel signatures use the existing five-minute owner-presence rule,
 monotonic time, foreground checks and lifecycle invalidation. They accept only
 the SDK's exact channel-signature request; the cached confirmation cannot sign
-an enrollment or another membership mutation. Native owner-prompt presentation
-and lifecycle wiring are still required in the actual phone coordinator.
+an enrollment or another membership mutation. The phone coordinators present
+the native owner prompt and invalidate channel authorization on backgrounding.
 
 ### Manager approval
 
@@ -254,33 +262,28 @@ window says to finish setup on the phone; it does not claim that a phone saved
 the checkpoint or opened an R9 channel. A carrier response without the manager's
 own exact durably saved ciphertext cannot make the window report approval.
 
-## Remaining implementation
+## Current acceptance and remaining work
 
-1. Add the phone's native scan/confirmation UI and connect both phone coordinators.
-   Reuse existing owner authentication and account trust coordinators; do not
-   place a signing key or account key in a browser form or Flutter channel.
-2. Wire durable ceremony state, authenticated transport, polling cancellation
-   and lifecycle invalidation into those screens and both native coordinators.
-   The implemented primitives alone do not enroll a real phone.
-3. Connect iOS through the existing `RemoteRelayClient` and SDK. Add the matching
-   native Android socket/SDK adapter; use the current Station channels and log
-   APIs, not integration service keys or a Mac proxy.
-4. Wire registry, activity, prompt/takeover, approval/rules, launch and receipts
-   to the existing Flutter intents. Verify physical owner prompts, revocation,
-   reconnect and uncertain-outcome recovery with the Mac offline. Then enable
-   enrollment capability. APNs/FCM remains a separate real-provider gate.
-5. Verify interrupted setup after a committed add but before the phone's save,
-   including expiry. Cancelling a mailbox does not remove a committed member.
-   Do not silently roll back the log or replace the phone's identity. Finish
-   explicit cleanup/resume handling before enabling enrollment for users.
+- Exercise a fresh first manager on each physical phone against dev with the
+  Mac manager offline. Save the Recovery Kit, verify a host, launch an agent
+  in a selected workspace and receive its reply in chat. The simulator and
+  emulator exercised workspace launch against a real Atem using a simulated
+  Station. [Workspace evidence](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970)
+- Verify physical interruption and recovery of invitation setup, including
+  expiry after the signed add was accepted and before the applicant saved
+  the handoff. Cancellation closes the mailbox. Removing an accepted member
+  requires its own signed list change.
+- Reconcile a restored manager's authoritative account encryption mode, active
+  key ID and signing epoch before pairing an additional host. This applies to
+  restoration from a kit. A fresh first manager establishes its own initial
+  policy. [Recovery contract question](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7500534029)
+- Verify production mobile OAuth registration. The dev registrations and
+  callbacks have been exercised on both platforms. [Dev sign-in evidence](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628)
+- Complete membership-bound offline push registration and physical APNs/FCM
+  delivery. Foreground agent and approval actions use the enrolled R9 channel.
+  [Offline push contract](https://github.com/Agora-Build/Atem/issues/111)
 
-Auth/Portal's dev registration is complete. No new Auth client, token scope or
-host permission scheme is required for native enrollment. The unfinished
-screen/lifecycle wiring and mobile coordinators are Astation work. If the
-ceremony needs an additional shared SDK helper, publish its contract and ask
-the Atem agent to release it; do not rebuild an Atem checkout here.
-
-## Evidence and limits
+## Evidence from the original invitation implementation
 
 - Both real dev phone account sign-ins, rotated refresh and Station token
   admission: [Portal #30](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628).
@@ -308,5 +311,3 @@ the Atem agent to release it; do not rebuild an Atem checkout here.
 - All 62 Mac recovery/coordinator tests pass, including real QR decoding, exact
   manager confirmation, the shared-writer interlock, head movement during a
   prompt, account changes, and restart after lost append/handoff replies.
-- No phone has been enrolled by this increment, no live agent operation was
-  sent, and no hosted-execution or production-admission gate changed.

@@ -1,24 +1,19 @@
 # Astation mobile
 
-Status: the owner approved [the mobile UI](mobile-ui/mobile-ui.md) on 2026-11-03
-and authorized implementation. The first Flutter foundation now builds for
-Android and the iOS simulator. Native SDK loading, typed presentation models,
-Chats / Agents / Account, rich replies, approval/rule UI, profile selection and
-adaptive panes are implemented. Real dev account sign-in, rotated refresh and
-authenticated Station HTTP admission passed on both platforms on 2026-11-08.
-Protected membership enrollment, live host dispatch and offline push are not
-complete. Protected Apple/Android identity and exact manager-review primitives
-are being built on `feat/mobile-device-enrollment`; see
-[the enrollment implementation](protocol/mobile-device-enrollment.md) for its
-completed parts and remaining ceremony/channel work. The native entry point uses
-the real saved account and displays no
-sample connections. Until enrollment is implemented, it advertises no enrollment
-capability and opens an explicit setup-status sheet instead of an unfinished
-setup action. The separate
-preview entry point exercises the interface with clearly labeled sample data.
-This is the shared iOS/Android application;
-the existing macOS app remains native Swift. Phones, tablets, resizable windows,
-foldables and dual-screen devices are in scope on both operating systems.
+The owner approved the [mobile UI](mobile-ui/mobile-ui.md) on 2026-11-03.
+The shared Flutter app supports phones, tablets, resizable windows, foldables
+and dual-screen layouts on iOS and Android. The Mac app uses native Swift.
+The dev builds in [PR #326](https://github.com/Agora-Build/Astation/pull/326)
+let either phone create a signed device list as its first manager, pair an
+Atem, select a workspace and launch into chat through the selected Station.
+The installed app starts with `NativeGateway`. Widget tests and the design
+preview share sample data from `mobile/test/support/preview_gateway.dart`.
+
+Dev sign-in, rotated refresh and authenticated Station HTTP admission passed
+on both platforms. An iPhone simulator and an Android emulator each launched
+agents by folder and by saved workspace ID on an isolated Linux Atem through
+a simulated Station. The full first-manager workflow with the Mac offline
+still needs a run on each physical phone. [Workspace exercise](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970)
 
 ## Technology decision
 
@@ -100,32 +95,31 @@ No physical iPhone, iPad, Android or folding-hardware acceptance is implied by
 synthetic viewport tests. Hinge information depends on what the device OS and
 Flutter expose; add a native metrics adapter if hardware testing identifies a gap.
 
-## First useful workflow
+## From a first phone to a running agent
 
-1. Sign in through Agora.Build using an external system browser and native PKCE.
-   Auth must register the exact mobile client/redirect URIs; never embed an app
-   secret or reuse a service integration's key. Native token storage and refresh
-   follow the existing issuer/Station audience contract.
-2. Enroll this device with a trusted manager, compare the code, and perform the
-   required native owner confirmation. Verify and durably pin the membership
-   log and account key before connecting to a host.
-3. List authorized hosts and sessions directly through the selected Station.
-   Open Chats by default, with pending approval cards above conversations ordered
-   by latest activity. Agents provides host browsing and approved-profile launch.
-   View formatted activity, session rules and request status in each conversation.
-4. Send with the existing atomic acquire/takeover contract. Confirm the exact
-   current holder before takeover. Approval answers and rule revoke remain
-   lease-free. Retain request IDs before effects; uncertain results are queried,
-   never silently replayed.
-5. Register membership-bound push destinations. Push wakes the app; it does not
-   create actionable approvals. Refresh authoritative state before offering
-   Allow once / exact Always allow / Deny. On iOS, sealed preview decryption
-   belongs in a native notification service extension with an appropriately
-   limited shared Keychain group, separate from the Flutter runtime.
+1. Select the built-in or registered custom Station and sign in to Agora.Build
+   in the system browser. Auth issues a token for that Station.
+2. In **Set up access**, create a device list. Confirm its first entry and
+   encrypted backup on the phone. The app reads the backup back from Station
+   and opens it with the Recovery Kit. Save the kit and confirm **I saved the
+   kit**. This list has its own hosts. To use an existing list, join by manager
+   invitation or restore with its kit. [Enrollment and recovery](protocol/mobile-device-enrollment.md)
+3. Open **Agents → Pair an Atem**. On the host, select the same Station and
+   run `atem pair`. Enter its pairing code on the phone, compare the separate
+   safety code, and confirm on both devices. Keep the phone app open until
+   Atem confirms that it has handed the phone its storage key.
+4. Select the paired host and open **New agent**. Choose an approved profile
+   and either a ready saved workspace or a folder beneath a configured host
+   root. The phone sends the profile revision and workspace over its encrypted
+   host connection. It keeps the launch request ID across reconnects and checks
+   the receipt for the exact session and process before opening chat.
+5. Type a prompt and tap **Send**. If another controller holds the session,
+   confirm the takeover. Read the reply in the conversation. After a disconnect,
+   reopen the chat to read history and check outstanding requests by ID.
 
-The foundation build is explicit about unavailable enrollment and live host
-operations. It must not display sample agents as real
-connections, claim verification from login or use fixtures as a production backend.
+The physical acceptance run repeats these steps independently on iPhone and
+Android, each with its own fresh list and host profile. Keep the Mac manager
+offline throughout and verify a reply in each newly launched conversation.
 
 ## Reuse existing services and modules
 
@@ -144,8 +138,8 @@ The Flutter method/event channels are local platform interfaces, not HTTP APIs.
 | Agent registry, chat, approvals, profiles and durable receipts | Existing typed R9 SDK operations over the encrypted channel. Do not invent an unimplemented Station REST host-list endpoint or route native membership through integration service keys. |
 | Portal integration APIs | Retain the existing third-party/service path. Native Astation uses its own enrolled member identity. |
 
-Both native platforms consume SDK revision
-`2b0c384e7213e5d4637cdba1f0a78ccbc53a2083`.
+Both native platforms consume the published Stage 1 workspace SDK from Atem
+revision `caa75156e9adf47ee0b58e22e3556a36bcdc65d2`.
 `Config/atem-client-apple.json` pins the iOS device/simulator/macOS XCFramework;
 `Config/atem-client-android.json` pins the matching Kotlin source and ARM64,
 ARMv7 and x86-64 native libraries. The Android installer verifies source, payload
@@ -162,6 +156,21 @@ client IDs are `astation-ios` / `astation-android`, with exact redirects
 dev; production client registration has not been verified here. No app secret
 is embedded.
 
+### Reusing the manager protocol on Linux or Windows
+
+Manager authority comes from the active native member's keys and roles in the
+SDK-verified device list. A desktop client can use the same Station manager
+room, signed log, recovery storage and encrypted R9 host channel as a phone.
+The workspace operations are host features. Paths are relative to a configured
+root on the **Atem host**, even when the manager runs a different OS.
+[Workspace wire contract](https://github.com/Agora-Build/Atem/blob/caa75156e9adf47ee0b58e22e3556a36bcdc65d2/designs/agent-workspaces.md)
+
+Each new platform needs its own registered OAuth client and callback, native
+browser sign-in, protected keys and checkpoints, an owner-confirmation prompt
+and SDK bindings for its target. Station validates the issuer, Station
+audience and scope for native clients. Its token admission test also covers
+an additional native client ID. [Station test](../relay-server/src/account_identity.rs)
+
 ## Presentation and lifecycle
 
 Preserve Markdown paragraphs, headings, emphasis, lists, links, code and tables.
@@ -173,10 +182,12 @@ history behavior in `designs/protocol/remote-agent-api.md`.
 
 Foreground transport starts with WebSocket, using whole-message updates. A later
 Agora Signaling adapter must preserve the same SDK and encrypted channel. Mobile
-suspension closes/suspends the channel and releases control; APNs/FCM supplies
-offline wake-up. Resume reauthenticates, catches up and queries receipts without
-renewing an expired lease or replaying input. Push scheduling remains governed
-by the signed shared contract; this app does not invent a new timer.
+suspension closes/suspends the channel and releases control. Resume
+reauthenticates, catches up and queries receipts. Offline wake-up still needs
+membership-bound destination registration and physical APNs/FCM delivery.
+After a push, fetch the current approval before showing actions. On iOS the
+planned notification service extension opens sealed previews using a limited
+shared Keychain group. [Offline push contract](https://github.com/Agora-Build/Atem/issues/111)
 
 Production uses `https://agora.build` and built-in `https://station.agora.build`.
 Development uses `https://dev.agora.build` and `https://station-dev.agora.build`,
@@ -192,7 +203,7 @@ attachment, grant or pending operation into a new security context.
 | --- | --- | --- |
 | 1. Foundation | Flutter iOS/Android projects, native bridge, adaptive workspace, safe activity renderer, environment settings. | Static analysis, unit/widget layout tests, Android APK and iOS simulator build. |
 | 2. Native identity | Mobile OAuth registration, token refresh, protected keys/checkpoints, manager enrollment and recovery. | Real device biometric/lock/removal tests; independent connection with Mac off. |
-| 3. Agent workflow | Registry/activity, send/takeover, approval/rules, receipt recovery and launch profiles. | Actual Atem 0.8.2+ session tests and revocation/reconnect cases. |
+| 3. Agent workflow | Registry and chat, send/takeover, approval rules, receipt recovery, profile and workspace selection. | Pair each physical phone's host, launch into a workspace, send a prompt and receive a reply with the Mac offline. Check revocation and reconnect separately. |
 | 4. Offline | APNs/FCM registration, sealed previews, tap/catch-up and seen detection. | Actual provider delivery, resolution, expiry, late tap and revoked-device tests. |
 | 5. Device polish | Hardware fold transitions, iPad multitasking, keyboard, accessibility and distribution. | Physical platform/device matrix, including foldables on either OS where available. |
 
