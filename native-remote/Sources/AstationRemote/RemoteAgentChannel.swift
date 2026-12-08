@@ -46,6 +46,7 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case receipts(session: String, requests: [String])
     case hostPolicyGet(desired: Bool)
     case hostSendersStatus
+    case newHostMessagingKey(requestID: String)
     case hostPolicyRetry(relayOnly: Bool, request: String, expectedRevision: UInt64)
 }
 
@@ -350,6 +351,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
         case let .hostPolicyGet(desired): return try connection.hostPolicyGet(desired: desired, nowMs: now)
         case .hostSendersStatus: return try connection.hostSendersStatus(nowMs: now)
+        case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
         case let .hostPolicyRetry(value, request, revision):
             return try connection.hostPolicyRetry(relayOnly: value, requestId: request, expectedRevision: revision, nowMs: now)
         }

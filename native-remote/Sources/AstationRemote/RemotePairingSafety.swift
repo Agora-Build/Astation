@@ -38,26 +38,38 @@ public struct RemotePairingHostKey: Codable, Equatable, Sendable {
     }
 
     /// Called after the r9 SDK has authenticated the channel and correlated this get.
-    public init(sessionReply raw: String, requestID: String) throws {
+    public init(sessionReply raw: String, requestID: String, rotationID: String? = nil) throws {
         guard raw.utf8.count <= 65_536,
               let root = try JSONSerialization.jsonObject(with: Data(try canonicalJson(json: raw).utf8)) as? [String: Any],
               root["type"] as? String == "session", var fields = root["data"] as? [String: Any],
               fields.removeValue(forKey: "op") as? String == "host_enc_key",
               fields.removeValue(forKey: "re") as? String == requestID,
-              fields.removeValue(forKey: "v") as? UInt64 == 1,
+              let version = fields.removeValue(forKey: "v") as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version.stringValue == "1",
               fields.removeValue(forKey: "id") is String else { throw RemoteChannelError.invalidInput }
+        if let rotationID {
+            guard fields.removeValue(forKey: "request_id") as? String == rotationID,
+                  fields.removeValue(forKey: "state") as? String == "pending" else { throw RemoteChannelError.invalidInput }
+        }
         try self.init(fields: fields)
     }
 
     public func initialAction(in log: MembershipLog, signedAt: UInt64) throws -> String {
+        try action(in: log, replacing: nil, retirePrevious: false, signedAt: signedAt)
+    }
+
+    func action(in log: MembershipLog, replacing currentKey: String?, retirePrevious: Bool, signedAt: UInt64) throws -> String {
+        let installed = log.hostEncKey(hostId: hostID)?.current
         guard let host = log.host(hostId: hostID), host.hostTrustGen == generation,
-              log.hostEncKey(hostId: hostID) == nil,
+              installed?.encKid == currentKey, installed == nil || installed?.hostTrustGen == generation,
+              currentKey != nil || !retirePrevious,
+              try currentKey != encKid(encKey: publicKey),
               try verifyHostEncSig(hostKey: host.hostKey, accountId: log.accountId(), genesisHash: log.genesisHash(),
                   hostId: hostID, hostTrustGen: generation, encKey: publicKey, encSigB64u: signature) else {
             throw RemoteRecoveryError.requiresReview
         }
         return try hostEncKeyAction(hostId: hostID, hostTrustGen: generation, encKey: publicKey,
-            encSigB64u: signature, retirePrevious: false, signedAt: signedAt)
+            encSigB64u: signature, retirePrevious: retirePrevious, signedAt: signedAt)
     }
 }
 

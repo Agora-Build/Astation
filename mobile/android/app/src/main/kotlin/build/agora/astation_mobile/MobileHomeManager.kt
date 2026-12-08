@@ -475,7 +475,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),
                 "removed" to (entry == null), "keyId" to key?.encKid, "projects" to log.hostProjects(host), "hasMessagingPeer" to peer) }
         }
-        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let(MobileDecisionJournal::hostChange)
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let { MobileDecisionJournal.hostChange(it, state) }
         mapOf("genesis" to log.genesisHash(), "head" to log.head().hash, "rows" to rows, "pending" to pending)
     }
 
@@ -483,7 +483,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         require(log.genesisHash() == genesis)
         MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
         val signed = requireNotNull(MobileDecisionJournal.saved(state, log, identity.deviceId))
-        require(signed.entryHash == entryHash && MobileDecisionJournal.hostChange(signed) != null)
+        require(signed.entryHash == entryHash && MobileDecisionJournal.hostChange(signed, state) != null)
         if (log.head() == signed.expected) appendDecision(genesis, signed, current)
         else reconcileDecision(state, log, signed)
     }
@@ -649,20 +649,51 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun confirmHostMessagingKey(host: String, genesis: String, head: String, current: () -> Boolean,
+        replacing: String? = null, retirePrevious: Boolean = false,
         confirmConnections: suspend () -> Boolean, confirmKey: suspend (String) -> Boolean) = withList(current) { state, log ->
         require(genesis == log.genesisHash())
         val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.takeIf { it.expected.hash == head }
         val saved = pending?.let { JSONObject(signedObjectInfo(it.entryJson).bodyJcs) }
-        if (saved?.opt("action") == "host_enc_key" && saved.opt("host_id") == host) {
+        if (replacing == null && !retirePrevious && !state.has("key_rotation_from") &&
+            saved?.opt("action") == "host_enc_key" && saved.opt("host_id") == host) {
             decideMembership(MobileHostKeyReview(genesis, head, MobileHostMessagingKey.fields(saved)), true, current) { false }
             return@withList
         }
-        require(log.head().hash == head && log.host(host) != null && log.hostEncKey(host) == null)
+        val generation = requireNotNull(log.host(host)).hostTrustGen
+        val installed = log.hostEncKey(host)?.current
+        require(log.head().hash == head && installed?.encKid == replacing && (installed == null || installed.hostTrustGen == generation) &&
+            (replacing != null || !retirePrevious) && pending == null)
         auth.requireHostMessagingEnrollment(owner, current)
         withHostVerifierLinks(log, current, confirmConnections) { links ->
-            val key = links.messagingKey(host, log)
+            val rotation = replacing?.let { previous ->
+                withList(current) { latestState, latest ->
+                    require(latest.head() == log.head() && latest.genesisHash() == genesis)
+                    MobileHostMessagingKey.rotationRequest(latestState, latest, host, generation, previous) {
+                        identity.homeCheckpoint(station, latestState)
+                    }
+                }
+            }
+            val key = links.messagingKey(host, log, rotation)
             val kid = uniffi.atem_client_ffi.encKid(key.publicKey)
-            decideMembership(MobileHostKeyReview(genesis, head, key), true, current, reviewedLinks = links) { confirmKey(kid) }
+            val review = MobileHostKeyReview(genesis, head, key, replacing, retirePrevious, rotation)
+            decideMembership(review, true, current, reviewedLinks = links) {
+                if (replacing == null) confirmKey("Confirm messaging key $kid for $host?")
+                else {
+                    val stamp = now().wallMs
+                    val change = log.changeAdvisories(review.action(stamp), stamp)
+                    require(change.refusal == null)
+                    val question = buildString {
+                        append("Rotate the messaging key for $host from $replacing to $kid?")
+                        if (retirePrevious) append(" Atem will immediately refuse messages and replies sealed to $replacing.")
+                        else append(" Atem can accept messages for $replacing for up to 24 hours.")
+                        for (advisory in change.advisories) when (advisory) {
+                            is uniffi.atem_client_ffi.ChangeAdvisoryInfo.PreviousKeyWindow ->
+                                append(" Rotating now also ends the remaining delivery window for ${advisory.previousEncKid}.")
+                        }
+                    }
+                    confirmKey(question)
+                }
+            }
         }
     }
 
@@ -678,7 +709,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (saved != null) {
                 val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
                 val sameRemoval = MobileServiceRemoval.saved(state) == (review as? MobileServiceRemoval)
-                val same = sameRemoval && saved.expected.hash == review.head && (review !is MobileMessagingProject ||
+                val sameKey = review !is MobileHostKeyReview || review.replacing == state.opt("key_rotation_from")
+                val same = sameRemoval && sameKey && saved.expected.hash == review.head && (review !is MobileMessagingProject ||
                     state.optString("project_decision_kind") == review.kind) && review.matches(fields, allow)
                 if (saved.expected == log.head()) {
                     if (!same) throw MobileDeviceIdentityFailure("decision_pending")
@@ -697,7 +729,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
                 val confirmed = now()
                 if (evidence != null) withList(current) { _, latest ->
-                    if (review is MobileHostKeyReview) require(requireNotNull(reviewedLinks).messagingKey(review.device, latest) == review.key)
+                    if (review is MobileHostKeyReview) require(requireNotNull(reviewedLinks).messagingKey(review.device, latest, review.rotationId) == review.key)
                     evidence.refresh(latest)
                     if (review is MobileMessagingProject && review.kind == "create") requireNotNull(links).requireMessagingEnabled(review.hosts, latest)
                 }
@@ -716,6 +748,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                                 time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
                         }
                         publisher.sign(signer, identity.deviceId, null).also {
+                            if (review is MobileHostKeyReview && review.replacing != null) freshState.put("key_rotation_from", review.replacing)
                             if (review is MobileServiceRemoval) freshState.put("integration_removal", review.checkpoint())
                             if (review is MobileMessagingProject) freshState.put("project_decision_kind", review.kind)
                             if (review is MobileIntegrationApproval) {

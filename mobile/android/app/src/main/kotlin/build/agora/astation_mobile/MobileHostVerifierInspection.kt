@@ -80,16 +80,23 @@ internal object MobileHostVerifierInspection {
                 throw MobileDeviceIdentityFailure("messaging_unavailable")
         }
 
-        suspend fun messagingKey(): MobileHostMessagingKey {
-            requireMessagingEnabled()
+        suspend fun messagingKey(rotationId: String? = null): MobileHostMessagingKey {
+            if (rotationId == null) requireMessagingEnabled()
             return query(send = {
-                val id = UUID.randomUUID().toString()
-                val data = JSONObject().put("v", 1).put("op","host_enc_key_get").put("id", id)
-                relay.frame(client.sendJson(JSONObject().put("type","session").put("data", data).toString(), SystemClock.elapsedRealtime().toULong()))
-                id
+                val now = SystemClock.elapsedRealtime().toULong()
+                if (rotationId != null) {
+                    val outgoing = client.sendHostEncKeyNew(rotationId, now)
+                    relay.frame(outgoing.frame)
+                    outgoing.id
+                } else {
+                    val id = UUID.randomUUID().toString()
+                    val data = JSONObject().put("v", 1).put("op","host_enc_key_get").put("id", id)
+                    relay.frame(client.sendJson(JSONObject().put("type","session").put("data", data).toString(), now))
+                    id
+                }
             }) { id, event ->
                 if (event is ClientEvent.Family && event.family == "session" && event.op == "host_enc_key")
-                    MobileHostMessagingKey.reply(event.json, id) else null
+                    MobileHostMessagingKey.reply(event.json, id, rotationId) else null
             }
         }
     }
@@ -123,9 +130,9 @@ internal object MobileHostVerifierInspection {
                 require(inventory(id, log) != null)
             }
         }
-        suspend fun messagingKey(host: String, log: MembershipLog): MobileHostMessagingKey {
+        suspend fun messagingKey(host: String, log: MembershipLog, rotationId: String? = null): MobileHostMessagingKey {
             require(inventory(host, log) != null)
-            val key = requireNotNull(live[host]).messagingKey()
+            val key = requireNotNull(live[host]).messagingKey(rotationId)
             require(inventory(host, log) != null && key.host == host)
             return key
         }

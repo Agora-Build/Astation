@@ -210,6 +210,14 @@ Under **Previously confirmed change**, tap **Finish**. The phone checks the
 device list and retries the original signed entry if Station still needs it.
 This also works for a confirmed messaging key.
 
+To replace an enrolled host's messaging key, tap **Rotate messaging key**.
+Choose **Allow messages in transit** to let Atem accept mail for the current
+key for up to 24 hours. Choose **Retire the current key immediately** if that
+key is compromised. Review the host and both key IDs on the phone. If an older
+key still has a delivery window, the confirmation names the key whose window
+will close. After a lost connection, reopening the action asks the host for
+the same pending key. A signed change can be completed with **Finish**.
+
 This action requires fresh compatibility reports from the paired hosts,
 reviewed device processes, Station replicas, and any services whose keys a
 Station holds. Each previously reviewed Station needs its own authorized

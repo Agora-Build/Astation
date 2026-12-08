@@ -802,31 +802,74 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    private struct HostKeyRequest: Codable {
+        let generation: UInt64
+        let previous: String
+        let request: UUID
+    }
+
+    private func rotationRequest(host: String, genesis: String, generation: UInt64, previous: String) throws -> String {
+        let fields = [issuer, owner, station, deviceID, genesis, host]
+        let scope = hashFields(fields: fields.map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-host-key-rotation")
+        if let data = try store.read() {
+            let saved = try PropertyListDecoder().decode(HostKeyRequest.self, from: data)
+            if saved.previous == previous && saved.generation == generation { return saved.request.uuidString.lowercased() }
+        }
+        let next = HostKeyRequest(generation: generation, previous: previous, request: UUID())
+        try store.write(PropertyListEncoder().encode(next))
+        return next.request.uuidString.lowercased()
+    }
+
     public func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
         confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String) async -> Bool) async throws {
+        try await changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: nil, retirePrevious: false,
+            current: current, confirmConnections: confirmConnections) { kid, _ in await confirmKey(kid) }
+    }
+
+    public func changeHostMessagingKey(host: String, genesis: String, head: String, replacing previous: String?,
+        retirePrevious: Bool, current: @escaping () -> Bool,
+        confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String, String) async -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
         guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
-        if let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
+        if previous == nil, !retirePrevious, let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
             try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current) { _ in false }
             return
         }
-        guard log.head().hash == head, log.host(hostId: host) != nil, log.hostEncKey(hostId: host) == nil,
+        let installed = log.hostEncKey(hostId: host)?.current
+        guard log.head().hash == head, let memberHost = log.host(hostId: host), installed?.encKid == previous,
+              installed == nil || installed?.hostTrustGen == memberHost.hostTrustGen, previous != nil || !retirePrevious,
+              try !decisionPublisher(genesis: genesis).hasOutstanding(in: log),
               try await transport.offersHostMessagingEnrollment() else { throw RemoteRecoveryError.requiresReview }
         try await withHostVerifierLinks(current: current, confirm: confirmConnections) { latest, links in
             guard latest.head() == log.head(), latest.genesisHash() == genesis, let target = links[host],
                   target.hostVerifierInventory(member: deviceID, log: latest) != nil else { throw RemoteChannelError.staleLink }
-            let key = try await target.messagingKey()
+            let rotationID = try previous.map { try rotationRequest(host: host, genesis: genesis, generation: memberHost.hostTrustGen, previous: $0) }
+            let key = try await target.messagingKey(rotationID: rotationID)
             guard key.hostID == host else { throw RemoteRecoveryError.requiresReview }
             let kid = try encKid(encKey: key.publicKey)
-            try await publishDecision(.hostKey(key), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
+            try await publishDecision(.hostKey(key, replacing: previous, retirePrevious: retirePrevious), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
                 let evidence = try await hostGrantEvidence(request, log: pinned, links: links, current: current)
                 return RemoteHostMembershipEvidence(check: evidence.check, refresh: { verified in
-                    guard try await target.messagingKey() == key else { throw RemoteRecoveryError.requiresReview }
+                    guard try await target.messagingKey(rotationID: rotationID) == key else { throw RemoteRecoveryError.requiresReview }
                     return try await evidence.refresh(verified)
                 })
-            }, confirm: { _ in await confirmKey(kid) })
+            }, confirm: { reviewed in
+                guard let previous else { return await confirmKey(kid, "Confirm messaging key " + kid + " for " + host + "?") }
+                let stamp = self.now().wallMs
+                let action = try key.action(in: reviewed, replacing: previous, retirePrevious: retirePrevious, signedAt: stamp)
+                let change = try reviewed.changeAdvisories(actionJson: action, nowMs: stamp)
+                guard change.refusal == nil else { throw RemoteRecoveryError.requiresReview }
+                var message = "Rotate the messaging key for " + host + " from " + previous + " to " + kid + "?"
+                message += retirePrevious ? " Atem will immediately refuse messages and replies sealed to " + previous + "."
+                    : " Atem can accept messages for " + previous + " for up to 24 hours."
+                for case .previousKeyWindow(_, let older, _, _) in change.advisories {
+                    message += " Rotating now also ends the remaining delivery window for " + older + "."
+                }
+                return await confirmKey(kid, message)
+            })
         }
     }
 

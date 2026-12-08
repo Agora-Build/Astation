@@ -103,8 +103,9 @@ class PreviewGateway implements AstationGateway {
     String context,
     String account,
     HostSender row,
-    int id,
-  ) async => throw const GatewayFailure(
+    int id, {
+    bool retirePrevious = false,
+  }) async => throw const GatewayFailure(
     'preview',
     'Open host sending access on an enrolled manager.',
   );

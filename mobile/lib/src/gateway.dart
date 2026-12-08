@@ -125,7 +125,14 @@ typedef HostSender = ({
 
 enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
 
-enum SavedHostAction { revoke, revokeAndInterrupt, readmit, confirmKey }
+enum SavedHostAction {
+  revoke,
+  revokeAndInterrupt,
+  readmit,
+  confirmKey,
+  rotateKey,
+  rotateAndRetire,
+}
 
 typedef SavedHostChange = ({
   String entryHash,
@@ -247,8 +254,9 @@ abstract class AstationGateway {
     String context,
     String account,
     HostSender row,
-    int id,
-  );
+    int id, {
+    bool retirePrevious = false,
+  });
   Future<void> changeHostSending(
     String context,
     String account,
@@ -613,13 +621,16 @@ class NativeGateway implements AstationGateway {
     String context,
     String account,
     HostSender row,
-    int id,
-  ) => _invoke<void>('confirmHostMessagingKey', {
+    int id, {
+    bool retirePrevious = false,
+  }) => _invoke<void>('confirmHostMessagingKey', {
     'context': context,
     'account': account,
     'host': row.host,
     'genesis': row.genesis,
     'head': row.head,
+    if (row.keyId != null) 'previousKey': row.keyId,
+    if (retirePrevious) 'retirePrevious': true,
     'id': id,
   });
 

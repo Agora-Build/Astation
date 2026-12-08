@@ -154,15 +154,19 @@ internal data class MobileHostSenderReview(override val genesis: String, overrid
 }
 
 internal object MobileDecisionJournal {
-    fun hostChange(request: AppendRequest): Map<String, String?>? {
+    fun hostChange(request: AppendRequest, state: JSONObject): Map<String, String?>? {
         val fields = JSONObject(signedObjectInfo(request.entryJson).bodyJcs)
         val action = when (fields.getString("action")) {
             "host_sender_revoke" -> if (fields.getBoolean("interrupt_running")) "revokeAndInterrupt" else "revoke"
             "host_sender_readmit" -> "readmit"
-            "host_enc_key" -> "confirmKey"
+            "host_enc_key" -> when {
+                fields.opt("retire_previous") == true -> "rotateAndRetire"
+                state.has("key_rotation_from") -> "rotateKey"
+                else -> "confirmKey"
+            }
             else -> return null
         }
-        val keyID = if (action == "confirmKey") uniffi.atem_client_ffi.encKid(MobileHostMessagingKey.fields(fields).publicKey) else null
+        val keyID = if (fields.getString("action") == "host_enc_key") uniffi.atem_client_ffi.encKid(MobileHostMessagingKey.fields(fields).publicKey) else null
         return mapOf("entryHash" to request.entryHash, "host" to fields.getString("host_id"), "action" to action, "keyId" to keyID)
     }
 
@@ -199,7 +203,7 @@ internal object MobileDecisionJournal {
                 "host_enc_key" -> {
                     val key = MobileHostMessagingKey.fields(fields)
                     val installed = log.hostEncKey(key.host)?.current
-                    installed?.hostTrustGen == key.generation && installed.key.alg == key.publicKey.alg &&
+                    !state.has("key_rotation_from") && installed?.hostTrustGen == key.generation && installed.key.alg == key.publicKey.alg &&
                         installed.key.raw.contentEquals(key.publicKey.raw)
                 }
                 "host_sender_readmit" -> sender is HostSenderStateInfo.Authorized
@@ -207,6 +211,7 @@ internal object MobileDecisionJournal {
             }
         }
         state.remove("project_decision_kind")
+        state.remove("key_rotation_from")
         state.remove("integration_removal")
         state.remove("recovery_decision")
         return satisfied
@@ -227,7 +232,8 @@ internal object MobileDecisionJournal {
             "project_set", "project_remove" -> MobileMessagingProject.fromSigned(log.genesisHash(), body.getString("prev_hash"),
                 state.getString("project_decision_kind"), body)
             "host_enc_key" -> {
-                require(!body.has("retire_previous"))
+                if (body.has("retire_previous")) require(body.get("retire_previous") == true && state.has("key_rotation_from"))
+                if (state.has("key_rotation_from")) require(Regex("[0-9a-f]{16}").matches(state.getString("key_rotation_from")))
                 MobileHostMessagingKey.fields(body)
             }
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->

@@ -123,17 +123,18 @@ public final class RemoteRelayClient {
         }
     }
 
-    func messagingKey() async throws -> RemotePairingHostKey {
-        try await requireMessagingEnabled()
+    func messagingKey(rotationID: String? = nil) async throws -> RemotePairingHostKey {
+        if rotationID == nil { try await requireMessagingEnabled() }
         let id = UUID().uuidString.lowercased()
         return try await queryMessaging(send: {
+            if let rotationID { return try perform(.newHostMessagingKey(requestID: rotationID)) }
             try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))
             return id
         }) { request, event in
             guard case .family("session", "host_enc_key", let json) = event,
                   let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   (root["data"] as? [String: Any])?["re"] as? String == request else { return nil }
-            return try RemotePairingHostKey(sessionReply: json, requestID: request)
+            return try RemotePairingHostKey(sessionReply: json, requestID: request, rotationID: rotationID)
         }
     }
 

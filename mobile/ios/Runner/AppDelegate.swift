@@ -700,9 +700,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
         }
         if call.method == "confirmHostMessagingKey" {
-          try await device.confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
-            confirmConnections: confirmConnections, confirmKey: { kid in
-              await self.confirmManagerAction("Confirm messaging key " + kid + " for " + host + "?", current: current)
+          let previous = args["previousKey"] as? String
+          try await device.changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: previous,
+            retirePrevious: args["retirePrevious"] as? Bool ?? false, current: current,
+            confirmConnections: {
+              guard previous != nil else { return await confirmConnections() }
+              return await self.confirmManagerAction("Request a replacement messaging key from " + host + " and connect to your hosts to check compatibility?", current: current)
+            }, confirmKey: { _, question in
+              await self.confirmManagerAction(question, current: current)
             })
           return nil
         }

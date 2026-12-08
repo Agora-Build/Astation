@@ -158,7 +158,53 @@ class _HostSendingPageState extends State<HostSendingPage> {
     SavedHostAction.readmit => 'Readmit ${saved.host} to send messages',
     SavedHostAction.confirmKey =>
       'Confirm messaging key ${saved.keyId} for ${saved.host}',
+    SavedHostAction.rotateKey =>
+      'Rotate the messaging key for ${saved.host} to ${saved.keyId}',
+    SavedHostAction.rotateAndRetire =>
+      'Rotate to ${saved.keyId} and retire the previous key for ${saved.host}',
   };
+
+  Future<void> rotateKey(HostSender row) async {
+    if (busy || !matches(row) || row.keyId == null) return;
+    final retire = await showDialog<bool>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Rotate messaging key'),
+        children: [
+          ListTile(
+            title: const Text('Allow messages in transit'),
+            subtitle: const Text(
+              'Atem keeps the current key for up to 24 hours.',
+            ),
+            onTap: () => Navigator.pop(context, false),
+          ),
+          ListTile(
+            title: const Text('Retire the current key immediately'),
+            subtitle: const Text(
+              'Messages and replies encrypted for this key can be lost.',
+            ),
+            onTap: () => Navigator.pop(context, true),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (retire == null || busy || !matches(row) || access?.pending != null) {
+      return;
+    }
+    await load(
+      (id) => gateway.confirmHostMessagingKey(
+        contextId,
+        owner,
+        row,
+        id,
+        retirePrevious: retire,
+      ),
+    );
+  }
 
   Future<void> checkSetting(HostSender row) async {
     if (busy || !matches(row)) return;
@@ -343,9 +389,18 @@ class _HostSendingPageState extends State<HostSendingPage> {
                                 'A second host needs a confirmed key and shared message, notify and prompt permissions.',
                               ),
                             if (!row.removed)
-                              if (row.keyId != null)
-                                SelectableText('Messaging key ${row.keyId}')
-                              else
+                              if (row.keyId != null) ...[
+                                SelectableText('Messaging key ${row.keyId}'),
+                                TextButton(
+                                  onPressed:
+                                      busy ||
+                                          list.pending != null ||
+                                          !matches(row)
+                                      ? null
+                                      : () => rotateKey(row),
+                                  child: const Text('Rotate messaging key'),
+                                ),
+                              ] else
                                 TextButton(
                                   onPressed: busy || list.pending != null
                                       ? null

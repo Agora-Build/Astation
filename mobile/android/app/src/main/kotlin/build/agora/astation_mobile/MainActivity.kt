@@ -1045,11 +1045,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                           }
                           "confirmHostMessagingKey" -> {
                             val host = requireNotNull(call.argument<String>("host"))
+                            val previous = call.argument<String>("previousKey")
                             manager.confirmHostMessagingKey(host, requireNotNull(call.argument<String>("genesis")),
-                                requireNotNull(call.argument<String>("head")), ::current, confirmConnections = {
-                                    current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
-                                }, confirmKey = { kid ->
-                                    current() && foreground && confirmOwner("Confirm messaging key", "Confirm key $kid for $host?")
+                                requireNotNull(call.argument<String>("head")), ::current,
+                                replacing = previous, retirePrevious = call.argument<Boolean>("retirePrevious") ?: false,
+                                confirmConnections = {
+                                    val question = if (previous == null) "Connect to your paired Atem hosts."
+                                        else "Request a replacement messaging key from $host and connect to your hosts to check compatibility?"
+                                    current() && foreground && confirmOwner("Check host compatibility", question)
+                                }, confirmKey = { question ->
+                                    current() && foreground && confirmOwner("Confirm messaging key", question)
                                 })
                             null
                           }
