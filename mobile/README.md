@@ -301,7 +301,9 @@ phone SDK that support `host.workspaces`, choose a profile and a ready recorded 
 to choose an existing directory on the host. Open a root, choose a subfolder
 and tap **Use this folder**, then **Create agent**. Ready workspaces appear
 in order of last use. For a longer list, tap **Choose saved workspace** and
-search by folder or root. When browsing identifies a saved workspace, the
+search by folder or root. If Atem lists only the first 256 subfolders, enter
+the exact name in **Open a subfolder by name**. The phone asks Atem to open
+that directory before offering **Use this folder**. When browsing identifies a saved workspace, the
 phone launches it by its host-issued ID even if it fell outside the recent list.
 The phone waits when Atem needs to read a folder's project on first use. Each
 retry keeps the selected profile, workspace, launch ID and original expiry.

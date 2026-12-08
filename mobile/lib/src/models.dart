@@ -578,11 +578,13 @@ class WorkspaceCatalog {
     this.workspaces, {
     this.more = false,
     this.unavailableIds = const {},
+    this.unavailablePaths = const {},
   });
   final WorkspaceBrowseScope scope;
   final List<String> roots;
   final List<LaunchWorkspace> workspaces;
   final Set<String> unavailableIds;
+  final Set<(String, String)> unavailablePaths;
   final bool more;
 
   factory WorkspaceCatalog.fromJson(
@@ -619,13 +621,17 @@ class WorkspaceCatalog {
           path: _string(row, 'path'),
         ),
     ];
+    final unavailable = rows.where((row) => row['state'] != 'ready');
     return WorkspaceCatalog(
       scope,
       List.unmodifiable(roots.cast<String>()),
       List.unmodifiable(choices),
       unavailableIds: Set.unmodifiable({
-        for (final row in rows)
-          if (row['state'] != 'ready') _string(row, 'id'),
+        for (final row in unavailable) _string(row, 'id'),
+      }),
+      unavailablePaths: Set.unmodifiable({
+        for (final row in unavailable)
+          (_string(row, 'root'), _string(row, 'path')),
       }),
       more: _bool(json, 'more'),
     );
@@ -644,9 +650,16 @@ class WorkspaceFolder {
   final String? workspaceId;
   final bool inUse;
 
+  static bool validName(String name) =>
+      name.isNotEmpty &&
+      !name.startsWith('.') &&
+      !name.contains('/') &&
+      !name.contains(RegExp(r'[\x00-\x1f\x7f-\x9f]')) &&
+      utf8.encode(name).length <= 255;
+
   factory WorkspaceFolder.fromJson(Map<String, Object?> json) {
     final name = _string(json, 'name');
-    if (name.startsWith('.') || name.contains('/') || name.contains('\u0000')) {
+    if (!validName(name)) {
       throw const FormatException('Invalid workspace folder.');
     }
     return WorkspaceFolder(
@@ -676,6 +689,26 @@ class WorkspaceDirectory {
     workspace.path.isEmpty ? folder.name : '${workspace.path}/${folder.name}',
     folder.workspaceId,
   );
+
+  LaunchWorkspace? childNamed(String name, WorkspaceCatalog catalog) {
+    if (!more ||
+        catalog.scope != workspace.browseScope ||
+        !WorkspaceFolder.validName(name)) {
+      return null;
+    }
+    final listed = folders.where((folder) => folder.name == name).firstOrNull;
+    final childWorkspace = child(listed ?? WorkspaceFolder(name));
+    if (utf8.encode(childWorkspace.path).length > 1024) return null;
+    if (listed != null) return childWorkspace;
+    return catalog.workspaces
+            .where(
+              (saved) =>
+                  saved.root == childWorkspace.root &&
+                  saved.path == childWorkspace.path,
+            )
+            .firstOrNull ??
+        childWorkspace;
+  }
 
   factory WorkspaceDirectory.fromJson(
     WorkspaceBrowseScope scope,

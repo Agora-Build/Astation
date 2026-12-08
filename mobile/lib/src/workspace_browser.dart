@@ -127,6 +127,8 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
   String get path => trail.lastOrNull?.path ?? '';
   Future<WorkspaceDirectory?>? listing;
   bool retired = false;
+  String folderName = '';
+  String? nameError;
 
   List<String> get roots =>
       widget.controller.catalogFor(widget.scope)?.roots ?? const [];
@@ -156,8 +158,28 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
     setState(() {
       root = nextRoot;
       trail = nextTrail;
+      folderName = '';
+      nameError = null;
       listing = nextRoot == null ? null : read(nextRoot, path);
     });
+  }
+
+  void openNamed(WorkspaceDirectory page) {
+    final catalog = widget.controller.catalogFor(widget.scope);
+    if (retired ||
+        !current ||
+        catalog == null ||
+        page.workspace.root != root ||
+        page.workspace.path != path) {
+      return;
+    }
+    final child = page.childNamed(folderName, catalog);
+    if (child == null) {
+      setState(() => nameError = 'Enter one valid subfolder name.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    open(root, [...trail, child]);
   }
 
   Future<WorkspaceDirectory?> read(String root, String path) async {
@@ -264,6 +286,32 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                           ),
                         ),
                       ),
+                      if (page != null && page.more)
+                        SliverToBoxAdapter(
+                          child: TextField(
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            textInputAction: TextInputAction.go,
+                            decoration: InputDecoration(
+                              labelText: 'Open a subfolder by name',
+                              helperText:
+                                  'Atem lists the first 256 subfolders.',
+                              errorText: nameError,
+                              suffixIcon: IconButton(
+                                tooltip: 'Open folder',
+                                icon: const Icon(Icons.arrow_forward),
+                                onPressed: () => openNamed(page),
+                              ),
+                            ),
+                            onChanged: (value) {
+                              folderName = value;
+                              if (nameError != null) {
+                                setState(() => nameError = null);
+                              }
+                            },
+                            onSubmitted: (_) => openNamed(page),
+                          ),
+                        ),
                       if (!loaded)
                         const SliverToBoxAdapter(
                           child: Center(child: CircularProgressIndicator()),
@@ -301,12 +349,6 @@ class _WorkspaceBrowserState extends State<WorkspaceBrowser> {
                                   open(root, [...trail, page.child(folder)]),
                             );
                           },
-                        ),
-                      if (page?.more == true)
-                        const SliverToBoxAdapter(
-                          child: Text(
-                            'Atem returned the first 256 matching subfolders.',
-                          ),
                         ),
                     ],
                   ],

@@ -978,7 +978,10 @@ class WorkspaceController extends ChangeNotifier {
       // A directory can identify a saved workspace outside the recent list.
       return choice;
     }
-    return atPath.isEmpty ? choice : null;
+    return atPath.isEmpty &&
+            !catalog.unavailablePaths.contains((choice.root, choice.path))
+        ? choice
+        : null;
   }
 
   Future<LaunchReceipt?> launch(
