@@ -20,7 +20,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var next: String? = null
     private val pageIDs = mutableListOf<String>()
     private val order = mutableListOf<String>()
-    private data class Row(val value: Map<String, Any>, val bytes: Int)
+    private data class Row(val value: Map<String, Any>, val bytes: Int, val predecessor: String?)
     private val messages = mutableMapOf<String, Row>()
     private var total = 0
     private var received = 0
@@ -90,12 +90,20 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     if (pageID != null || (!loaded && data.opt("history") == true && !data.has("after_message_id"))) {
                         received++; pageBytes += size; require(received <= 50 && pageBytes <= 1_048_576)
                     }
-                    val row = Row(presentMessage(id, data), size)
-                    val old = messages.put(id, row)
+                    val old = messages[id]
+                    val recovered = data.has("after_message_id")
+                    val predecessor = if (recovered) data.opt("after_message_id") as? String else old?.predecessor
+                    messages[id] = Row(presentMessage(id, data), size, predecessor)
                     total += size - (old?.bytes ?: 0)
                     if (pageID != null) pageIDs.add(id)
-                    if (old == null && pageID == null) {
-                        if (data.has("after_message_id")) order.add(order.indexOf(data.opt("after_message_id")) + 1, id) else order.add(id)
+                    val moved = recovered && id in order && (predecessor != old?.predecessor ||
+                        (predecessor == null && id != order.firstOrNull()))
+                    if (pageID == null && (old == null || moved)) {
+                        if (recovered) {
+                            order.remove(id)
+                            order.add(order.indexOf(predecessor) + 1, id)
+                        } else order.add(id)
+                        reconcileRecoveredMessages()
                     }
                     while ((messages.size > 500 || total > 8_388_608) && order.isNotEmpty()) {
                         total -= messages.remove(order.removeAt(0))?.bytes ?: 0
@@ -113,6 +121,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
                             if (existing >= 0) position = existing + 1
                             else if (messages.containsKey(id)) order.add(position++, id)
                         }
+                        reconcileRecoveredMessages()
                     }
                     loaded = true; deadline = 0; ended = end.getBoolean("end")
                     val cursor = end.opt("next") as? String
@@ -126,6 +135,39 @@ internal class MobileAgentChat(val session: String, val process: String, private
             }
         } catch (_: Exception) { finishWithNotice() }
         return true
+    }
+
+    private fun reconcileRecoveredMessages() {
+        val retained = order.toHashSet()
+        val followers = mutableMapOf<String, MutableList<String>>()
+        for (id in order) {
+            val predecessor = messages.getValue(id).predecessor ?: continue
+            if (predecessor in retained) followers.getOrPut(predecessor) { mutableListOf() }.add(id)
+        }
+        if (followers.isEmpty()) return
+
+        // Expand chains from their retained roots. A cycle has no root, so its rows keep their positions.
+        val chains = mutableMapOf<String, List<String>>()
+        val moved = mutableSetOf<String>()
+        for (root in order) {
+            if (root !in followers || messages.getValue(root).predecessor in retained) continue
+            val chain = mutableListOf<String>()
+            val pending = ArrayDeque(followers.getValue(root).asReversed())
+            while (pending.isNotEmpty()) {
+                val id = pending.removeLast()
+                chain.add(id)
+                followers[id]?.let { pending.addAll(it.asReversed()) }
+            }
+            chains[root] = chain
+            moved.addAll(chain)
+        }
+        val previous = order.toList()
+        order.clear()
+        for (id in previous) {
+            if (id in moved) continue
+            order.add(id)
+            chains[id]?.let(order::addAll)
+        }
     }
 
     private fun presentMessage(id: String, data: JSONObject): Map<String, Any> {
