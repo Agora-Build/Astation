@@ -80,7 +80,7 @@ internal data class MobileStationServers(val revision: Long, val replicas: List<
 }
 
 internal class MobileStationServerReview(val station: String, val member: String, log: MembershipLog,
-    val previous: MobileStationServers?, val candidate: MobileStationServers) {
+    val previous: MobileStationServers?, val candidate: MobileStationServers, val otherStations: List<String> = emptyList()) {
     val id = UUID.randomUUID().toString()
     private val account = log.accountId()
     private val genesis = log.genesisHash()
@@ -96,5 +96,6 @@ internal class MobileStationServerReview(val station: String, val member: String
     }
 
     fun presentation() = mapOf("id" to id, "station" to station, "revision" to candidate.revision,
-        "servers" to candidate.replicas, "previous" to previous?.replicas, "accepted" to (candidate == previous))
+        "servers" to candidate.replicas, "previous" to previous?.replicas, "accepted" to (candidate == previous),
+        "otherStations" to otherStations)
 }

@@ -5,10 +5,8 @@ import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ContentResolver
 import android.content.Intent
-import android.net.Uri
 import android.view.WindowManager
 import java.io.IOException
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,15 +15,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
-internal class MobileRecoveryKitExport(private val activity: Activity) {
+internal class MobileRecoveryKitExport(private val activity: Activity, private val external: MobileActivityResult) {
     private enum class Choice { FILE, SAVED, LATER }
-    private class Picker(val request: Int, val waiter: CancellableContinuation<Uri?>) {
-        var returned = false
-        var destination: Uri? = null
-    }
-    private var picker: Picker? = null
-    val choosingFile get() = picker != null
-
     suspend fun review(text: String, current: () -> Boolean, alreadySaved: Boolean = false): Boolean {
         fun checkReview() {
             if (!current() || activity.getSystemService(KeyguardManager::class.java).isDeviceLocked)
@@ -40,7 +31,9 @@ internal class MobileRecoveryKitExport(private val activity: Activity) {
                 Choice.FILE -> {
                     checkReview()
                     try {
-                        val destination = selectDestination() ?: continue
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "Astation Recovery Kit.txt")
+                        val destination = external.open(intent)?.data ?: continue
                         checkReview()
                         require(destination.scheme == ContentResolver.SCHEME_CONTENT && !destination.authority.isNullOrBlank())
                         withContext(Dispatchers.IO) {
@@ -71,38 +64,5 @@ internal class MobileRecoveryKitExport(private val activity: Activity) {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
         waiter.invokeOnCancellation { activity.runOnUiThread { dialog.dismiss() } }
-    }
-
-    @Suppress("DEPRECATION")
-    private suspend fun selectDestination(): Uri? = suspendCancellableCoroutine { waiter ->
-        check(picker == null)
-        val pending = Picker(nextRequest, waiter)
-        nextRequest = if (nextRequest == 3099) 2000 else nextRequest + 1
-        picker = pending
-        waiter.invokeOnCancellation { activity.runOnUiThread { if (picker === pending) picker = null } }
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "Astation Recovery Kit.txt")
-        try { activity.startActivityForResult(intent, pending.request) }
-        catch (error: Exception) { picker = null; throw error }
-    }
-
-    fun onResult(request: Int, result: Int, data: Intent?): Boolean {
-        val pending = picker ?: return false
-        if (pending.request != request || pending.returned) return false
-        pending.returned = true
-        pending.destination = if (result == Activity.RESULT_OK) data?.data else null
-        return true
-    }
-
-    // Android delivers the result while the activity can still be stopped.
-    fun onPostResume() {
-        val pending = picker?.takeIf { it.returned } ?: return
-        picker = null
-        if (pending.waiter.isActive) pending.waiter.resume(pending.destination)
-    }
-
-    private companion object {
-        // Distinct from the login, camera and device-credential request codes.
-        var nextRequest = 2000
     }
 }

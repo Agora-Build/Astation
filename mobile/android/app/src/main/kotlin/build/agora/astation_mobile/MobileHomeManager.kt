@@ -707,12 +707,17 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 }
                 enrollment()
                 suspend fun withEvidence(links: MobileHostVerifierInspection.Links): AppendRequest {
+                    val sameGrants = auth.verifierSession(owner)
                     val evidence = MobileHostGrantEvidence(station, identity, log, exact, links.hosts, links::inventory, ::now,
-                        { current() && auth.subject == owner }, enrollment = ::enrollment,
-                        post = { path, payload -> auth.verifierRequest(owner, log.genesisHash(), path, payload, current) },
+                        { current() && sameGrants() }, enrollment = ::enrollment,
+                        post = { origin, path, payload ->
+                            auth.verifierRequestAt(origin, owner, log.genesisHash(), path, payload) { current() && sameGrants() }
+                        },
                         service = service, selectedHosts = { latest -> if (service != null) links.requireServiceFeatures(service, latest) },
-                        custodyRecords = if (station == MobileOAuthConfig.builtInStation(auth.config.development) && auth.hasIntegrationAccess)
-                            suspend { auth.ownedIntegrations(owner, current) } else null)
+                        custodyOrigin = MobileOAuthConfig.builtInStation(auth.config.development),
+                        custodyRecords = if (auth.hasIntegrationAccess) suspend {
+                            auth.ownedIntegrations(owner, current, MobileOAuthConfig.builtInStation(auth.config.development))
+                        } else null)
                     evidence.refresh(log)
                     if (service != null && !requireNotNull(reviewParticipants)(evidence.participants()))
                         throw MobileDeviceIdentityFailure("confirmation_required")
@@ -861,7 +866,18 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun reviewStationServers(current: () -> Boolean): MobileStationServerReview = withList(current) { state, log ->
         val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
         MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
-            MobileStationServers.snapshot(snapshot, station, log).roster)
+            MobileStationServers.snapshot(snapshot, station, log).roster, identity.verifierOrigins(log.genesisHash(), station).filter { it != station })
+    }
+
+    suspend fun authorizeVerifierStation(review: MobileStationServerReview, origin: String, current: () -> Boolean,
+        browser: suspend (android.content.Intent) -> android.content.Intent?) {
+        require(origin in review.otherStations && origin != station)
+        auth.authorizeVerifierStation(origin, owner, review = {
+            withList(current) { state, log ->
+                review.check(station, identity.deviceId, log, state)
+                require(origin in identity.verifierOrigins(log.genesisHash(), station))
+            }
+        }, browser = browser)
     }
 
     suspend fun inspectHostVerifiers(current: () -> Boolean, confirm: suspend () -> Boolean): List<Map<String, Any?>> =

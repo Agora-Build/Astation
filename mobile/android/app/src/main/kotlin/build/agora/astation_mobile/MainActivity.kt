@@ -43,7 +43,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var notice: String? = null
     private var managerJob: Job? = null
     private var managerDialog: AlertDialog? = null
-    private val recoveryKitExport = MobileRecoveryKitExport(this)
+    private val managerActivity = MobileActivityResult(this)
+    private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
     private var credential: CancellableContinuation<Boolean>? = null
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
@@ -443,7 +444,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -942,7 +943,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val inspectingHosts = call.method == "inspectHostVerifiers"
         val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
         val changeId = if (changingSender) call.argument<Int>("id") else null
-        val accepting = call.method == "acceptStationServers"
+        val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
         val reviewed = stationServerReview
         val processes = processReview
         val inspection = if (call.method == "checkMemberProcesses") call.argument<Int>("id") else null
@@ -951,7 +952,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
             (changingSender && changeId == null) ||
             (call.method == "checkMemberProcesses" && inspection == null) ||
-            (accepting && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
+            (needsReview && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
             (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
             result.error("context_changed", "Reopen the compatibility review.", null); return
         }
@@ -1070,6 +1071,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             manager.inspectHostVerifiers(::current) {
                                 current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
                             }
+                          "authorizeVerifierStation" -> {
+                            manager.authorizeVerifierStation(requireNotNull(reviewed), requireNotNull(call.argument<String>("station")), ::current) { intent ->
+                                if (!current() || !foreground || getSystemService(KeyguardManager::class.java).isDeviceLocked)
+                                    throw MobileDeviceIdentityFailure("context_changed")
+                                managerActivity.open(intent)
+                            }
+                            null
+                          }
                           "reviewStationServers" -> {
                             val review = manager.reviewStationServers(::current)
                             if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
@@ -1101,7 +1110,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
                     reason == "messaging_unavailable" -> "Check that the selected Atem is online and has host messaging enabled."
                     reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
-                    reason == "station_sign_in_required" -> "This change needs verifier access to each reviewed Station."
+                    reason == "station_sign_in_required" -> "Open Account, review Station servers and sign in to each listed Station."
+                    call.method == "authorizeVerifierStation" -> (error as? MobileLoginFailure)?.message ?: "Reopen the Station server review and sign in again."
                     reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
                     reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
                     call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
@@ -1539,7 +1549,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     override fun onPostResume() {
         super.onPostResume()
-        recoveryKitExport.onPostResume()
+        managerActivity.onPostResume()
         if (credentialApproved) {
             credentialApproved = false
             val waiter = credential
@@ -1559,7 +1569,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         directoryJob?.cancel()
         if (credential == null) {
             homeJob?.cancel()
-            if (!recoveryKitExport.choosingFile) managerJob?.cancel()
+            if (!managerActivity.waiting) managerJob?.cancel()
         }
         super.onStop()
     }
@@ -1597,6 +1607,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun cancelPendingLogin() {
+        if (account?.authorizingVerifier == true) managerJob?.cancel()
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null)
         loginResult = null
         loginRequest = null
@@ -1605,7 +1616,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (recoveryKitExport.onResult(requestCode, resultCode, data)) return
+        if (managerActivity.onResult(requestCode, resultCode, data)) return
         if (requestCode == credentialRequest) {
             if (resultCode == RESULT_OK) credentialApproved = true
             else {

@@ -407,7 +407,7 @@ internal class MobileDeviceIdentity private constructor(
         val previous = checkpoint(slot, null)?.let { MobileDeviceEnrollment.strings(it.getJSONArray("origins")) }.orEmpty()
         require(previous == previous.distinct().sorted())
         val origins = (previous + station).toSortedSet()
-        require(origins.size <= 64)
+        require(origins.size <= 64 && origins.all(MobileOAuthConfig::validOrigin))
         if (retain && station !in previous) checkpoint(slot, JSONObject().put("origins", JSONArray(origins.toList())))
         return origins
     }

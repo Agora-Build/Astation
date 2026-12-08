@@ -127,10 +127,19 @@ private data class MobileLoginSession(
 )
 
 /** Refresh credentials are device-bound and encrypted; no token is passed to Flutter. */
-private class MobileTokenStorage(context: Context, private val config: MobileOAuthConfig) {
+private class MobileTokenStorage(context: Context, private val config: MobileOAuthConfig, verifierHome: MobileOAuthConfig?) {
     private val preferences = context.getSharedPreferences("mobile.oidc.v1", Context.MODE_PRIVATE)
-    private val slot = (if (config.development) "development" else "production") +
-        (if (config.station == MobileOAuthConfig.builtInStation(config.development)) "" else "|" + config.station)
+    private val slot = if (verifierHome != null) verifierPrefix(verifierHome) + config.station else {
+        val environment = if (config.development) "development" else "production"
+        if (config.station == MobileOAuthConfig.builtInStation(config.development)) environment else environment + "|" + config.station
+    }
+    private fun verifierPrefix(home: MobileOAuthConfig) = "verifier|" + home.issuer + "|" + home.station + "|"
+
+    fun clearVerifierGrants() {
+        val edit = preferences.edit()
+        for (key in preferences.all.keys.filter { it.startsWith(verifierPrefix(config)) }) edit.remove(key)
+        if (!edit.commit()) throw MobileLoginFailure("storage")
+    }
     private fun key(): SecretKey {
         val alias = "build.agora.astation.mobile.oidc.v1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -172,9 +181,12 @@ private class MobileTokenStorage(context: Context, private val config: MobileOAu
     }
 }
 
-internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig) {
+internal class MobileAccountAuth(private val context: Context, val config: MobileOAuthConfig,
+    private val verifierHome: MobileOAuthConfig? = null) {
     private val service = AuthorizationService(context)
-    private val storage = MobileTokenStorage(context, config)
+    private val storage = MobileTokenStorage(context, config, verifierHome)
+    private val verifierAccounts = mutableMapOf<String, MobileAccountAuth>()
+    private var verifierGrantGeneration = UUID.randomUUID()
     private val rotation = Mutex()
     private var generation = UUID.randomUUID()
     private var request: AuthorizationRequest? = null
@@ -185,7 +197,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
     private var integrationOwner: String? = null
     val upgradingAccess get() = integrationOwner != null
     val hasIntegrationAccess get() = accountConfirmed && session?.portalGranted == true
-    val authorizing get() = preparing || request != null
+    private var verifierConsent: UUID? = null
+    val authorizingVerifier get() = verifierConsent != null
+    val authorizing get() = preparing || request != null || authorizingVerifier
     private var session: MobileLoginSession? = null
     private var uncertain = false
     private var accountConfirmed = false
@@ -288,7 +302,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
             return intent
         } finally { if (generation == epoch) preparing = false }
     }
-    suspend fun finishSignIn(data: Intent?) {
+    suspend fun finishSignIn(data: Intent?, beforeSave: suspend (String) -> Unit = {}) {
         val epoch = generation
         val attempt = request ?: throw MobileLoginFailure("changed")
         var cleanCancel = false
@@ -323,6 +337,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
                 rotated(second, first, portal = false).copy(portalGranted = true, portalAccess = first.access, portalExpires = first.expires)
             } else first
             checked(epoch)
+            beforeSave(next.subject)
+            checked(epoch)
+            if (verifierHome == null && subject != next.subject) clearVerifierAccess()
             storage.write(next)
             session = next; uncertain = false; accountConfirmed = true
         } catch (error: Exception) {
@@ -354,14 +371,91 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         }
     }
     fun signOut() {
+        verifierConsent = null
         selectingAccount = false; heldLogin = null; integrationOwner = null
         generation = UUID.randomUUID(); request = null; preparing = false; session = null; accountConfirmed = false; uncertain = true
+        if (verifierHome == null) clearVerifierAccess()
         storage.write(null)
         uncertain = false
     }
     fun dispose() {
+        verifierConsent = null
         generation = UUID.randomUUID(); request = null; preparing = false; selectingAccount = false
+        verifierAccounts.values.forEach { it.dispose() }
+        verifierAccounts.clear()
         heldLogin = null; session = null; accountConfirmed = false; service.dispose()
+    }
+
+    private fun clearVerifierAccess() {
+        verifierAccounts.values.forEach { it.dispose() }
+        verifierAccounts.clear()
+        storage.clearVerifierGrants()
+    }
+
+    private fun verifierAccount(origin: String): MobileAccountAuth {
+        require(verifierHome == null && origin != config.station && MobileOAuthConfig.validOrigin(origin))
+        return verifierAccounts.getOrPut(origin) {
+            require(verifierAccounts.size < 64)
+            MobileAccountAuth(context, config.copy(station = origin), verifierHome = config)
+        }
+    }
+
+    fun verifierSession(owner: String): () -> Boolean {
+        val epoch = generation
+        val grants = verifierGrantGeneration
+        return { subject == owner && generation == epoch && verifierGrantGeneration == grants && !authorizing }
+    }
+
+    suspend fun authorizeVerifierStation(origin: String, owner: String, review: suspend () -> Unit,
+        browser: suspend (Intent) -> Intent?) {
+        if (authorizing) throw MobileLoginFailure("busy")
+        val epoch = generation
+        val consent = UUID.randomUUID()
+        verifierConsent = consent
+        fun checkOwner() {
+            checked(epoch)
+            if (subject != owner || verifierConsent != consent) throw MobileLoginFailure("changed")
+        }
+        try {
+            checkOwner()
+            review()
+            checkOwner()
+            val account = verifierAccount(origin)
+            val intent = account.signInIntent()
+            try {
+                checkOwner()
+                val result = browser(intent)
+                checkOwner()
+                account.finishSignIn(result) { approvedOwner ->
+                    if (approvedOwner != owner) throw MobileLoginFailure("changed")
+                    review()
+                    checkOwner()
+                }
+                verifierGrantGeneration = UUID.randomUUID()
+            } finally { account.cancelSignIn() }
+        } finally { if (verifierConsent == consent) verifierConsent = null }
+    }
+
+    suspend fun verifierRequestAt(origin: String, owner: String, genesis: String, endpoint: String,
+        body: JSONObject?, current: () -> Boolean): JSONObject {
+        if (origin == config.station) return verifierRequest(owner, genesis, endpoint, body, current)
+        val epoch = generation
+        fun sameAccount() = generation == epoch && subject == owner && current()
+        if (!sameAccount()) throw MobileLoginFailure("changed")
+        val account = verifierAccount(origin)
+        if (account.session == null && !account.uncertain) {
+            val grant = account.storage.read()
+            if (grant != null && !grant.second && grant.first.subject == owner && !grant.first.portalGranted) {
+                account.session = grant.first
+                account.accountConfirmed = true
+            }
+        }
+        if (account.subject != owner) throw MobileDeviceIdentityFailure("station_sign_in_required")
+        return try { account.verifierRequest(owner, genesis, endpoint, body, ::sameAccount) }
+        catch (error: MobileLoginFailure) {
+            if (error.code == "sign_in_required") throw MobileDeviceIdentityFailure("station_sign_in_required")
+            throw error
+        }
     }
     suspend fun restore() {
         val epoch = generation
@@ -538,7 +632,9 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         if (body == null) require(endpoint == "verifiers" || report)
         else require(endpoint in setOf("verifier-requests", "verifier-reports", "verifiers/services") || report)
         val prefix = if (endpoint == "verifiers/services") "/agora-build/v1" else "/api/remote/v1"
-        return stationJSON(owner, "$prefix/logs/$genesis/$endpoint", body, current)
+        return stationJSON(owner, "$prefix/logs/$genesis/$endpoint", body, current) { status, _ ->
+            if (status !in 200..299) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
+        }
     }
 
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
@@ -578,7 +674,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         require(current() && subject == owner)
         response
     }
-    suspend fun ownedIntegrations(owner: String, current: () -> Boolean): List<Map<String, Any>> {
+    suspend fun ownedIntegrations(owner: String, current: () -> Boolean, station: String = config.station): List<Map<String, Any>> {
         val epoch = generation
         fun check() {
             checked(epoch)
@@ -590,7 +686,7 @@ internal class MobileAccountAuth(context: Context, val config: MobileOAuthConfig
         val (status, reply) = http(config.portal + "/api/v1/integrations", token = access, maximumBytes = 262_144)
         check()
         if (status != 200) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
-        return MobilePortalIntegrations.owned(reply, config.station)
+        return MobilePortalIntegrations.owned(reply, station)
     }
 
     suspend fun provisionIntegration(owner: String, choice: MobileServiceAccess, body: JSONObject,
