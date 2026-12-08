@@ -462,6 +462,16 @@ class PreviewGateway implements AstationGateway {
     'Open Station settings on an enrolled manager.',
   );
   @override
+  Future<void> authorizeVerifierStation(
+    String context,
+    String account,
+    String id,
+    String station,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Open Station settings on an enrolled manager.',
+  );
+  @override
   Future<void> showRecoveryKit(
     String context,
     String account,

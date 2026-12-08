@@ -203,7 +203,11 @@ Station saved the signed entry before sending it again.
 This action requires fresh compatibility reports from the paired hosts,
 reviewed device processes, Station replicas, and any services whose keys a
 Station holds. Each previously reviewed Station needs its own authorized
-connection. A service whose grant has expired can also require proof of
+connection. On iPhone, open **Account → Station → Review Station servers** and
+tap the other Station's address to sign in for its compatibility checks. Use
+the same Agora.Build account. The app keeps its selected Station. The phone
+stores the additional grant in Keychain and clears it on sign-out. A service
+whose grant has expired can also require proof of
 custody from the Portal.
 
 To let agents on two machines exchange messages, first enable host sending on

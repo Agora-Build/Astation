@@ -52,6 +52,7 @@ class _StationServersTileState extends State<StationServersTile> {
       final row = await gateway.reviewStationServers(epoch, owner);
       if (!mounted || !current) return;
       setState(() => message = null);
+      String? selectedStation;
       final approved = await showDialog<bool>(
         context: context,
         builder: (context) => ListenableBuilder(
@@ -94,6 +95,25 @@ class _StationServersTileState extends State<StationServersTile> {
                           const SizedBox(height: 12),
                           const Text('This list is already approved.'),
                         ],
+                        if (row.otherStations.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Other Stations reviewed for this device list',
+                          ),
+                          for (final origin in row.otherStations)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(origin),
+                              subtitle: const Text(
+                                'Sign in for compatibility checks',
+                              ),
+                              trailing: const Icon(Icons.open_in_new),
+                              onTap: () {
+                                selectedStation = origin;
+                                Navigator.pop(context, false);
+                              },
+                            ),
+                        ],
                       ],
                     ),
               actions: [
@@ -111,7 +131,15 @@ class _StationServersTileState extends State<StationServersTile> {
           },
         ),
       );
-      if (approved != true || !current) return;
+      if (!current) return;
+      if (selectedStation case final origin?) {
+        await gateway.authorizeVerifierStation(epoch, owner, row.id, origin);
+        if (current) {
+          setState(() => message = 'Verifier access approved for $origin.');
+        }
+        return;
+      }
+      if (approved != true) return;
       setState(() => message = 'Confirm the list on this phone.');
       await gateway.acceptStationServers(epoch, owner, row.id);
       if (current) setState(() => message = 'Station server list approved.');

@@ -1,6 +1,37 @@
 import AtemClient
 import Foundation
 
+/// A retained Station has its own OAuth audience, refresh owner and storage slot.
+@MainActor
+struct RemotePhoneVerifierAccount {
+    let client: AccountOIDCClient
+    let provider: AccountTokenProvider
+
+    init(selected: AccountOIDCConfiguration, client: AccountOIDCClient, storage: AccountSessionStorage) throws {
+        let target = client.configuration
+        guard target.issuer == selected.issuer, target.clientID == selected.clientID, target.resource != selected.resource,
+              target.apiScopes == ["astation.remote"], PortalIntegrationRecord.validOrigin(target.resource)
+        else { throw AccountLoginError.configuration }
+        self.client = client
+        provider = AccountTokenProvider(configuration: target, client: client, storage: storage)
+    }
+
+    func authorize(owner: String, review: () async throws -> Void, signIn: () async throws -> AccountLoginSession) async throws {
+        try await review()
+        let attempt = try await provider.beginAccountSelection()
+        do {
+            let session = try await signIn()
+            guard session.configuration == client.configuration, session.subject == owner else { throw AccountLoginError.changed }
+            try await review()
+            try Task.checkCancellation()
+            try await provider.finishLogin(session, attempt: attempt)
+        } catch {
+            await provider.cancelLogin(attempt)
+            throw error
+        }
+    }
+}
+
 /// Station reviews are stored separately per origin. Retain their origins across Station changes.
 @MainActor
 struct RemotePhoneVerifierOrigins {

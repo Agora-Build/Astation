@@ -79,13 +79,15 @@ class StationServerReview {
     this.revision,
     this.servers,
     this.previous,
-    this.accepted,
-  );
+    this.accepted, {
+    this.otherStations = const [],
+  });
   final String id, station;
   final int revision;
   final List<String> servers;
   final List<String>? previous;
   final bool accepted;
+  final List<String> otherStations;
 }
 
 class ProcessMember {
@@ -257,6 +259,12 @@ abstract class AstationGateway {
     String account,
   );
   Future<void> acceptStationServers(String context, String account, String id);
+  Future<void> authorizeVerifierStation(
+    String context,
+    String account,
+    String id,
+    String station,
+  );
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
   Future<void> changeManagerAccess(
@@ -822,6 +830,9 @@ class NativeGateway implements AstationGateway {
       List<String>.from(row['servers'] as List),
       (row['previous'] as List?)?.cast<String>(),
       row['accepted'] as bool,
+      otherStations: List<String>.from(
+        row['otherStations'] as List? ?? const [],
+      ),
     );
   }
 
@@ -834,6 +845,18 @@ class NativeGateway implements AstationGateway {
     'context': context,
     'account': account,
     'id': id,
+  });
+  @override
+  Future<void> authorizeVerifierStation(
+    String context,
+    String account,
+    String id,
+    String station,
+  ) => _invoke<void>('authorizeVerifierStation', {
+    'context': context,
+    'account': account,
+    'id': id,
+    'station': station,
   });
   @override
   Future<void> inviteDevice(String context, String account) =>

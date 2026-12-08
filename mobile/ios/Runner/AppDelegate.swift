@@ -768,13 +768,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
       if checking, let checkID, let task { processInspection = (checkID, task) }
-    case "reviewStationServers", "acceptStationServers":
+    case "reviewStationServers", "acceptStationServers", "authorizeVerifierStation":
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reopen the Station server review.", details: nil)); return
       }
       let starting = call.method == "reviewStationServers"
+      let authorizing = call.method == "authorizeVerifierStation"
       let reviewed = stationServerReview
       guard starting || (reviewed != nil && args["id"] as? String == reviewed?.id) else {
         reply(FlutterError(code: "context_changed", message: "Review the current Station servers again.", details: nil)); return
@@ -793,12 +794,28 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         if starting {
           let review = try await device.reviewStationServers(current: current)
           guard current() else { throw AccountLoginError.changed }
+          let others = try device.otherVerifierStations(in: device.localMembership())
           self.stationServerReview = review
           return ["id": review.id, "station": review.candidate.origin, "revision": Int(review.candidate.generation),
                   "servers": review.candidate.replicas, "previous": review.previous?.replicas as Any? ?? NSNull(),
-                  "accepted": review.previous == review.candidate] as [String: Any]
+                  "otherStations": others, "accepted": review.previous == review.candidate] as [String: Any]
         }
         guard let reviewed else { throw RemoteRecoveryError.requiresReview }
+        if authorizing {
+          guard let origin = args["station"] as? String, try device.otherVerifierStations(in: device.localMembership()).contains(origin)
+          else { throw RemoteRecoveryError.requiresReview }
+          // The system browser may background Astation and retire the original UI review.
+          // Recheck the account, signed head, manager and retained origin on return.
+          let sameAccount = {
+            !Task.isCancelled && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
+              self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+          }
+          try await login.authorizeVerifierStation(origin, owner: owner) {
+            guard sameAccount() else { throw AccountLoginError.changed }
+            try await device.checkVerifierStation(origin, review: reviewed, current: sameAccount)
+          }
+          return nil
+        }
         try await device.acceptStationServers(reviewed, current: current) {
           await self.confirmManagerAction("Approve the reviewed servers for " + reviewed.candidate.origin + "?", current: current)
         }

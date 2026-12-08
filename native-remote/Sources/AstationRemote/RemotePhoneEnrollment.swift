@@ -981,6 +981,19 @@ public final class RemotePhoneEnrollment {
         return RemotePhoneVerifierOrigins(read: store.read, write: store.write)
     }
 
+    public func otherVerifierStations(in log: MembershipLog) throws -> [String] {
+        try requireHomeManager(in: log)
+        return try verifierOrigins(log).including(station).filter { $0 != station }
+    }
+
+    public func checkVerifierStation(_ origin: String, review: RemotePhoneStationServers, current: () -> Bool) async throws {
+        let log = try await currentMembership(current: current)
+        guard current(), review.candidate.origin == station, try otherVerifierStations(in: log).contains(origin)
+        else { throw RemoteRecoveryError.requiresReview }
+        try review.check(log: log, member: deviceID, previous: acceptedServers(stationServerStore(genesis: log.genesisHash())),
+            now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+    }
+
     private func processRosterStore(_ log: MembershipLog, origin: String? = nil) throws -> RemoteRecoveryStore {
         let scope = hashFields(fields: [issuer, owner, origin ?? station, log.genesisHash(), deviceID, "member-processes"].map { Data($0.utf8) })
         return try RemoteRecoveryStore(accountID: scope, operation: "phone-member-processes")
