@@ -519,7 +519,7 @@ class ApprovalPreview extends StatelessWidget {
               unawaited(controller.markApprovalSeen(request));
               final navigator = Navigator.of(context);
               beforeOpen?.call();
-              if (agent?.chatAvailable == true) {
+              if (agent?.canOpenChat == true) {
                 controller.selectConversation(request.target);
               } else if (agent != null) {
                 showAgentDetails(navigator.context, controller, agent);
@@ -649,7 +649,7 @@ class AgentListTile extends StatelessWidget {
               ),
             )
           : const Icon(Icons.chevron_right, size: 17),
-      onTap: agent.chatAvailable
+      onTap: agent.canOpenChat
           ? () => controller.selectConversation(agent.target)
           : controller.snapshot!.rules.any(
                   (row) => row.target == agent.target,
@@ -934,9 +934,7 @@ Future<void> showLaunchAgent(
         target.account == reviewed.account?.id &&
         target.host == host.id &&
         target.trustGeneration == host.trustGeneration &&
-        agent?.connected == true &&
-        agent?.chatAvailable == true &&
-        agent?.lifecycle == AgentLifecycle.running;
+        agent?.canOpenChat == true;
   }
 
   if (host.online != true && !host.connecting) {

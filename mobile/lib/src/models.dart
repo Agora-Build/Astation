@@ -283,6 +283,10 @@ class AgentSummary {
   final bool connected;
   final bool chatAvailable;
   final bool canControl;
+
+  bool get canOpenChat =>
+      connected && lifecycle == AgentLifecycle.running && chatAvailable;
+
   factory AgentSummary.fromJson(Map<String, Object?> json) => AgentSummary(
     target: AgentTarget.fromJson(_object(json['target'])),
     name: _string(json, 'name'),

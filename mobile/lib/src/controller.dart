@@ -71,7 +71,8 @@ class WorkspaceController extends ChangeNotifier {
         if (!attached.contains(chat.target.host) &&
             !listed.contains(chat.target))
           chat,
-      for (final agent in state.agents) RecentChat.fromAgent(agent),
+      for (final agent in state.agents)
+        if (agent.canOpenChat) RecentChat.fromAgent(agent),
     ]..sort((a, b) {
       final byActivity = b.activitySince.compareTo(a.activitySince);
       return byActivity == 0
@@ -177,8 +178,7 @@ class WorkspaceController extends ChangeNotifier {
         if (!_reopenChat) _watchGeneration++;
         _reopenChat = true;
       } else if (!next.enrolled ||
-          row?.chatAvailable != true ||
-          row?.lifecycle != AgentLifecycle.running ||
+          row?.canOpenChat != true ||
           machine?.trustGeneration != target.trustGeneration) {
         if (_reopenChat && machine?.online == true) {
           error = 'The original agent session is no longer available.';
@@ -605,7 +605,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> selectConversation(AgentTarget target) async {
-    if (!foreground || agent(target)?.chatAvailable != true) return;
+    if (!foreground || agent(target)?.canOpenChat != true) return;
     _reopenChat = false;
     selected = target;
     notifyListeners();
