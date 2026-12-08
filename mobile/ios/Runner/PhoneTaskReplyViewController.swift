@@ -14,6 +14,8 @@ final class PhoneTaskReplyViewController: UIViewController {
   private let newTask = UIButton(type: .system)
   private let editRefused = UIButton(type: .system)
   private let savedTasks = UIButton(type: .system)
+  private let outcomes = UIButton(type: .system)
+  private let outcomeReceipt = UILabel()
   private let result = UITextView()
   private var generation = UUID()
   private var active = false
@@ -74,12 +76,18 @@ final class PhoneTaskReplyViewController: UIViewController {
     editRefused.isHidden = true
     savedTasks.setTitle("Recent tasks", for: .normal)
     savedTasks.showsMenuAsPrimaryAction = true
+    outcomes.isHidden = true
+    outcomes.showsMenuAsPrimaryAction = true
+    outcomeReceipt.font = .preferredFont(forTextStyle: .footnote)
+    outcomeReceipt.adjustsFontForContentSizeCategory = true
+    outcomeReceipt.numberOfLines = 0
+    outcomeReceipt.isHidden = true
     result.font = .preferredFont(forTextStyle: .body)
     result.adjustsFontForContentSizeCategory = true
     result.isEditable = false
     result.backgroundColor = .clear
     result.accessibilityLabel = "Task reply"
-    let stack = UIStackView(arrangedSubviews: [picker, status, newTask, editRefused, savedTasks, taskID, read, result])
+    let stack = UIStackView(arrangedSubviews: [picker, status, newTask, editRefused, savedTasks, outcomes, outcomeReceipt, taskID, read, result])
     stack.axis = .vertical
     stack.spacing = 12
     stack.translatesAutoresizingMaskIntoConstraints = false
@@ -147,6 +155,10 @@ final class PhoneTaskReplyViewController: UIViewController {
     newTask.isHidden = true
     savedTasks.menu = nil
     savedTasks.isHidden = true
+    outcomes.menu = nil
+    outcomes.isHidden = true
+    outcomeReceipt.text = nil
+    outcomeReceipt.isHidden = true
     if let form = presentedViewController as? UIAlertController { form.dismiss(animated: false) }
     welcomeHead = nil
     result.text = nil
@@ -195,10 +207,22 @@ final class PhoneTaskReplyViewController: UIViewController {
     taskID.text = nil
     picker.setTitle(host.atem_device_id, for: .normal)
     status.text = "Connecting securely..."
-    let client = RemoteHostWork(load: { [] }, save: { _ in throw RemoteRecoveryError.notCommitted }, send: { [weak self] json in
-      guard let self, valid(id), let relay else { return false }
-      return (try? relay.perform(.message(json))) != nil
-    })
+    let client = RemoteHostWork(load: { [] }, save: { _ in throw RemoteRecoveryError.notCommitted },
+      resolutionAuthority: { [weak self] target in
+        #if DEBUG || ASTATION_DEV_PHONE_MANAGER
+        guard let self, valid(id), connectedHost == target, let head = welcomeHead,
+              applicant.station == MobileAccountLogin.builtInStation(development: true),
+              ProcessInfo.processInfo.environment["ASTATION_OUTCOME_TEST_HOST"] == target.atem_device_id,
+              let log = try? applicant.localMembership(), log.head() == head, log.accountId() == target.account_id,
+              log.host(hostId: target.atem_device_id)?.hostTrustGen == target.host_trust_gen else { return nil }
+        return id
+        #else
+        return nil
+        #endif
+      }, send: { [weak self] json in
+        guard let self, valid(id), let relay else { return false }
+        return (try? relay.perform(.message(json))) != nil
+      })
     work = client
     client.onChange = { [weak self] in self?.render(id) }
     client.onTaskRefused = { [weak self] task, code in
@@ -235,6 +259,7 @@ final class PhoneTaskReplyViewController: UIViewController {
       guard welcome.clientKind == "native", welcome.accountId == host.account_id,
             welcome.atemDeviceId == host.atem_device_id, welcome.hostTrustGen == host.host_trust_gen,
             let membership = try? applicant.localMembership(), membership.accountId() == host.account_id,
+            membership.head() == welcome.head, membership.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen,
             welcome.principal == "member:" + applicant.deviceID else {
         clearConnection()
         status.text = "The host identity changed. Refresh the signed device list."
@@ -245,7 +270,7 @@ final class PhoneTaskReplyViewController: UIViewController {
       connectedHost = host
       let control = welcome.permissions.contains("control")
       work.connected(host: host, attachment: welcome.attachmentGen,
-        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated", "host.routes", "host.workspaces"]) : [],
+        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated", "host.routes", "host.workspaces", "host.alerts"]) : [],
         control: control)
       guard control else { status.text = "This phone needs control access to send tasks and read their replies."; return }
       status.text = work.canReadReply ? "Connected to " + host.atem_device_id : "This Atem does not support reading task replies."
@@ -287,8 +312,11 @@ final class PhoneTaskReplyViewController: UIViewController {
       retryPicker()
     case .closed(let error):
       let wasConnected = connectedHost != nil
+      let awaitingResolution = work.awaitingResolution
       clearConnection()
-      if let refusal = error as? RemoteRelayHandshakeError {
+      if awaitingResolution {
+        status.text = "Atem disconnected before confirming the outcome. Reconnect and check this host's unknown outcomes."
+      } else if let refusal = error as? RemoteRelayHandshakeError {
         status.text = "Could not connect to " + host.atem_device_id + ". Station returned HTTP " + String(refusal.statusCode) + "."
       } else if wasConnected {
         status.text = "Disconnected from " + host.atem_device_id + ". Reconnect to check your tasks."
@@ -432,6 +460,65 @@ final class PhoneTaskReplyViewController: UIViewController {
     })
   }
 
+  private func updateOutcomes(_ work: RemoteHostWork, generation id: UUID) {
+    outcomeReceipt.text = work.resolutionStatus
+    outcomeReceipt.isHidden = work.resolutionStatus == nil
+    outcomes.isHidden = !work.canReviewOutcomes
+    guard !outcomes.isHidden else { outcomes.menu = nil; return }
+    outcomes.setTitle(work.alertsLoaded ? "Unknown outcomes (\(work.alerts.count))" : "Unknown outcomes", for: .normal)
+    var choices = work.alerts.map { alert in
+      UIAction(title: alert.reason, subtitle: alert.session_id + " · " + alert.task_id,
+        attributes: work.alertsLoaded ? [] : .disabled) { [weak self, weak work] _ in
+        guard let self, let work, valid(id), self.work === work, work.alertsLoaded, work.alerts.contains(alert) else { return }
+        showOutcome(alert, work: work, generation: id)
+      }
+    }
+    if let message = work.alertStatus ?? (work.loadingAlerts ? "Checking the host..." :
+      work.alertsLoaded && work.alerts.isEmpty ? "No unresolved outcomes on this host" : nil) {
+      choices.append(UIAction(title: message, attributes: .disabled) { _ in })
+    }
+    choices.append(UIAction(title: "Refresh outcomes") { [weak self, weak work] _ in
+      guard let self, let work, valid(id), self.work === work else { return }
+      work.refreshAlerts()
+    })
+    outcomes.menu = UIMenu(children: choices)
+  }
+
+  private func showOutcome(_ alert: RemoteOutcomeAlert, work: RemoteHostWork, generation id: UUID) {
+    let details = "\(alert.reason)\n\nHost: \(alert.host_id)\nSession: \(alert.session_id)\nTask: \(alert.task_id)\nSender: \(alert.sender)"
+    let sheet = UIAlertController(title: "Task outcome", message: details, preferredStyle: .alert)
+    if let review = work.reviewOutcome(alert) {
+      sheet.message = details + "\n\nCheck what happened on the host before recording the result."
+      for done in [false, true] {
+        sheet.addAction(UIAlertAction(title: done ? "Mark done" : "Mark failed", style: .default) { [weak self, weak work] _ in
+          guard let self, let work, valid(id), self.work === work else { return }
+          guard work.canResolve(review) else { status.text = "Refresh the outcome and review it again."; return }
+          let prompt = done ? "Paste the published memory or vault result snapshot." : "Describe why the task failed."
+          let form = UIAlertController(title: done ? "Record completed task" : "Record failed task",
+            message: prompt + "\n\n" + details, preferredStyle: .alert)
+          form.addTextField { field in
+            field.placeholder = done ? "Published result snapshot" : "Failure detail"
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+          }
+          form.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+          form.addAction(UIAlertAction(title: done ? "Confirm done" : "Confirm failed", style: .default) { [weak self, weak work, weak form] _ in
+            guard let self, let work, valid(id), self.work === work else { return }
+            guard work.canResolve(review), let value = form?.textFields?.first?.text,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              status.text = "Refresh the outcome and review its details again."
+              return
+            }
+            _ = done ? work.resolve(review, done: value) : work.resolve(review, failed: value)
+          })
+          present(form, animated: true)
+        })
+      }
+    }
+    sheet.addAction(UIAlertAction(title: "Close", style: .cancel))
+    present(sheet, animated: true)
+  }
+
   @objc private func taskIDEdited() {
     result.text = nil
     work?.selectTaskReceipt(UUID(uuidString: taskID.text ?? "")?.uuidString.lowercased())
@@ -456,6 +543,7 @@ final class PhoneTaskReplyViewController: UIViewController {
   }
   private func render(_ id: UUID) {
     guard valid(id), let work else { return }
+    updateOutcomes(work, generation: id)
     for progress in work.work { submittedDrafts.removeValue(forKey: progress.task_id) }
     updateReadButton()
     if work.needsReconnect {

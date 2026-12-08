@@ -58,7 +58,10 @@ internal class MobileHostTasksScreen(private val activity: Activity) {
             val inputs = hints.map { label ->
                 EditText(activity).apply {
                     hint = label
-                    if (label == "Message") { minLines = 2; maxLines = 5 }
+                    if (label in setOf("Message", "Published result snapshot", "Failure detail")) {
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        minLines = 2; maxLines = 5
+                    }
                     else {
                         setSingleLine()
                         inputType = if (label == "Route revision") InputType.TYPE_CLASS_NUMBER
@@ -71,7 +74,7 @@ internal class MobileHostTasksScreen(private val activity: Activity) {
         }
 
     suspend fun run(tasks: MobileHostTasks, host: String) {
-        if (!(tasks.canReadReply || tasks.canReadStatus || tasks.canSend)) {
+        if (!(tasks.canReadReply || tasks.canReadStatus || tasks.canSend || tasks.outcomes.available)) {
             message("Tasks", "This host and phone need a task-capable connection with control access.")
             return
         }
@@ -80,10 +83,13 @@ internal class MobileHostTasksScreen(private val activity: Activity) {
             val actions = buildList {
                 if (tasks.canSend) add("Send a task")
                 if (recent.isNotEmpty()) add("Recent tasks")
-                add("Look up a task ID")
+                if (tasks.canReadStatus || tasks.canReadReply) add("Look up a task ID")
+                if (tasks.outcomes.available) add("Unknown outcomes")
             }
+            if (actions.isEmpty()) return
             val chosen = choose("Tasks on $host", actions) ?: return
             val id = when (actions[chosen]) {
+                "Unknown outcomes" -> { reviewOutcomes(tasks.outcomes, host); continue }
                 "Recent tasks" -> {
                     val index = choose("Recent tasks", recent.map { (id, session) -> "$id\n$session" }) ?: continue
                     recent[index].first
@@ -115,6 +121,45 @@ internal class MobileHostTasksScreen(private val activity: Activity) {
                     setNegativeButton("Back") { _, _ -> done(false) }
                 }
             } while (refresh == true)
+        }
+    }
+
+    private suspend fun reviewOutcomes(outcomes: MobileHostOutcomes, host: String) {
+        if (outcomes.needsReconnect) {
+            message("Task outcome", "Reopen Tasks and reconnect to check this host's last resolution.")
+            return
+        }
+        try {
+            val alerts = waiting("Checking outcomes on $host…") { outcomes.list() }
+            if (alerts.isEmpty()) {
+                message("Unknown outcomes", "This host reports no unresolved outcomes.")
+                return
+            }
+            val index = choose("Unknown outcomes", alerts.map { "${it.reason}\n${it.session} · ${it.task}" }) ?: return
+            val alert = alerts[index]
+            val details = "${alert.reason}\n\nHost: $host\nSession: ${alert.session}\nTask: ${alert.task}\nSender: ${alert.sender}"
+            if (!outcomes.canResolve) { message("Task outcome", details); return }
+            val action = dialog<Boolean>("Record task outcome") { answer ->
+                setMessage("$details\n\nCheck what happened on the host before recording the result.")
+                setNeutralButton("Mark failed") { _, _ -> answer(false) }
+                setPositiveButton("Mark done") { _, _ -> answer(true) }
+            } ?: return
+            val field = if (action) "Published result snapshot" else "Failure detail"
+            val explanation = if (action) "Paste the published memory or vault result snapshot."
+                else "Describe why the task failed."
+            val value = fields(if (action) "Record completed task" else "Record failed task",
+                "$explanation\n\n$details", listOf(field), if (action) "Confirm done" else "Confirm failed")?.single() ?: return
+            if (value.isBlank()) { message("Task outcome", explanation); return }
+            val receipt = waiting("Checking the host's receipt…") { outcomes.record(alert, action, value) }
+            message("Task outcome", receipt)
+        } catch (_: TimeoutCancellationException) {
+            val detail = if (outcomes.needsReconnect) "Atem did not confirm the resolution. Reopen Tasks to check the host."
+                else "The host did not finish listing its outcomes. Open Unknown outcomes to try again."
+            message("Task outcome", detail)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            message("Task outcome", "Could not confirm this outcome. Check the details and refresh the host's list.")
         }
     }
 

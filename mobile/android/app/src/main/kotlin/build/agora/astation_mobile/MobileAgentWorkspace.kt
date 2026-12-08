@@ -93,7 +93,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private fun now() = SystemClock.elapsedRealtime()
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        policyJournal: MobileHostPolicySession.Journal, sign: suspend (SignRequest) -> ByteArray) {
+        policyJournal: MobileHostPolicySession.Journal, mayResolveOutcome: () -> Boolean, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -112,7 +112,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
                     policyRead = MobileHostPolicySession.connected(info.head, policyJournal, client, relay, current).also { it.read() }
                 }
-                tasks = MobileHostTasks(info, journal, { online }, { sessions.values }, ::exchange)
+                tasks = MobileHostTasks(info, journal, { online }, { sessions.values }, mayResolveOutcome, ::exchange)
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
                     profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }

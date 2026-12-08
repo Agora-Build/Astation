@@ -31,6 +31,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "build.agora.astation.android"
         resValue("string", "astation_enrollment_test_station", "")
+        resValue("string", "astation_outcome_test_host", "")
     }
 
     buildTypes {
@@ -38,6 +39,9 @@ android {
             val station = providers.environmentVariable("ASTATION_ENROLLMENT_TEST_STATION").orNull.orEmpty()
             require(station.isEmpty() || station.matches(Regex("https://[a-z0-9.-]+(:[0-9]{1,5})?")))
             resValue("string", "astation_enrollment_test_station", station)
+            val outcomeHost = providers.environmentVariable("ASTATION_OUTCOME_TEST_HOST").orNull.orEmpty()
+            require(outcomeHost.isEmpty() || outcomeHost.matches(Regex("[A-Za-z0-9._-]{1,128}")))
+            resValue("string", "astation_outcome_test_host", outcomeHost)
         }
         release {
             // Distribution signing is configured separately; never ship a debug-signed release.

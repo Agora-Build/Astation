@@ -688,7 +688,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                     "acknowledged" to hostsWith("acknowledged", next.acknowledges(review.value, review.fence)))
                             }
                         })
-                        workspace.serve(relay, log, device, journal, policies) { request ->
+                        workspace.serve(relay, log, device, journal, policies, mayResolveOutcome = {
+                            current() && managerSetupAvailable && managerAccess == "enrolled" &&
+                                workspace.head == deviceListHead && hostDirectory[host] == trust &&
+                                active.config.station == MobileOAuthConfig.builtInStation(true) && host == getString(R.string.astation_outcome_test_host)
+                        }) { request ->
                             identityLock.withLock {
                                 check(current())
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
@@ -727,6 +731,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val screen = MobileHostTasksScreen(this)
         tasksHead = head
         tasksJob = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var outcomes: MobileHostOutcomes? = null
             try {
                 if (roster.isEmpty()) screen.message("Tasks", "Pair an Atem host to use tasks on this phone.")
                 else {
@@ -736,6 +741,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val host = hosts[index]
                         val trust = roster.getValue(host)
                         check(current() && hostDirectory[host] == trust)
+                        if (agentWorkspace?.let { it.host == host && it.tasks?.outcomes?.needsReconnect == true } == true) disconnectAgents()
                         val workspace = connectAgents(context, host, trust)
                         kotlinx.coroutines.withTimeout(120_000) {
                             while (agentWorkspace === workspace && workspace.connecting) kotlinx.coroutines.delay(100)
@@ -743,14 +749,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         check(current() && agentWorkspace === workspace && workspace.online &&
                             workspace.head == head && hostDirectory[host] == trust)
                         tasksHost = workspace
-                        screen.run(requireNotNull(workspace.tasks), host)
+                        val tasks = requireNotNull(workspace.tasks)
+                        outcomes = tasks.outcomes
+                        screen.run(tasks, host)
                     }
                 }
                 result.success(null)
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 result.error("tasks_timeout", "Atem did not answer in time. Reopen Tasks to check the saved task ID.", null)
             } catch (_: kotlinx.coroutines.CancellationException) {
-                result.success(null)
+                if (current() && outcomes?.needsReconnect == true) {
+                    result.error("outcome_unconfirmed", "Reconnect to the same host and check its unknown outcomes.", null)
+                } else result.success(null)
             } catch (_: Exception) {
                 result.error("tasks_unavailable", "Check the host connection and reopen Tasks.", null)
             } finally {

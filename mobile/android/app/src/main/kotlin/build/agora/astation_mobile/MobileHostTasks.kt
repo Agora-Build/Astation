@@ -13,6 +13,7 @@ import uniffi.atem_client_ffi.hostWorkWorkspaceRoutesAllowed
 /** One native task sender on an authenticated host attachment. Only original task IDs and session IDs are journaled. */
 internal class MobileHostTasks(private val welcome: WelcomeInfo, private val journal: MobilePromptJournal,
     private val current: () -> Boolean, private val sessions: () -> Collection<SessionInfo>,
+    mayResolve: () -> Boolean,
     private val exchange: suspend (String, JSONObject, () -> Unit) -> JSONObject) {
     data class Route(val id: String, val revision: Long, val label: String)
     data class Submission(val id: String, val description: String)
@@ -22,6 +23,8 @@ internal class MobileHostTasks(private val welcome: WelcomeInfo, private val jou
     val canReadStatus get() = authorized && "host.work" in welcome.features
     val canReadReply get() = authorized && "host.reply" in welcome.features
     val discoversRoutes get() = authorized && "host.routes" in welcome.features
+    val outcomes = MobileHostOutcomes(welcome.atemDeviceId, { authorized && "host.alerts" in welcome.features },
+        { "host.delegated" in welcome.features && mayResolve() }, exchange)
     val recent get() = if (authorized) journal.recentTasks.asReversed() else emptyList()
     val running get() = if (canSend) sessions().filter { it.state == "running" }.sortedBy { it.sessionId } else emptyList()
     private fun checkSession(session: SessionInfo) {
