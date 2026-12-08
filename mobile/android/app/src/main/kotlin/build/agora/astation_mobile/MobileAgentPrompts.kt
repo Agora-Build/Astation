@@ -145,12 +145,26 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         if (previous != null && previous.session == target.session && previous.process == target.process) {
             return lookup(target.session, target.process, previous.id)
         }
+        return submitProcessAction(target, "interrupt", interruptReview = review)
+    }
+
+    suspend fun stopAgent(row: SessionInfo, reviewedLease: String): Map<String, Any?> {
+        require(controlLease(row) == reviewedLease)
+        val target = Target(row.sessionId, row.processGen)
+        val previous = journal.forTarget(target.session, target.process).lastOrNull { it.kind == "stop" }
+        if (previous != null && (!previous.final || previous.status == "completed")) {
+            return lookup(target.session, target.process, previous.id)
+        }
+        return submitProcessAction(target, "stop")
+    }
+
+    private suspend fun submitProcessAction(target: Target, kind: String, interruptReview: String? = null): Map<String, Any?> {
         check(calls.size < 64)
         val epoch = requireNotNull(lease).epoch
         val payload = JSONObject()
-        val body = JSONObject().put("binding", binding(target, epoch)).put("kind", "interrupt").put("payload", payload)
-        val record = journal.newRecord(target.session, target.process, MobilePromptJournal.digest(payload)).copy(kind = "interrupt")
-        lastInterrupt = review to record.id
+        val body = JSONObject().put("binding", binding(target, epoch)).put("kind", kind).put("payload", payload)
+        val record = journal.newRecord(target.session, target.process, MobilePromptJournal.digest(payload)).copy(kind = kind)
+        if (interruptReview != null) lastInterrupt = interruptReview to record.id
         return submitRecorded(target, record, body, epoch)
     }
 

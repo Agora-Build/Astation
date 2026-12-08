@@ -579,6 +579,14 @@ final class PhoneAgentWorkspace {
     guard client.release(target) else { throw RemoteChannelError.notReady }
   }
 
+  func stopAgent(_ input: [String: Any], lease: String) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, controlLease(target, client: client) == lease,
+          matches(try membership()) else { throw RemoteChannelError.staleLink }
+    guard let id = client.stop(target) else { throw RemoteChannelError.notReady }
+    return await firstAnswer(id)
+  }
+
   private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
     guard let lease = controlLease(target, client: client), let row = client.registry[target.session_id],
           ["working", "waiting"].contains(row.activity) else { return nil }

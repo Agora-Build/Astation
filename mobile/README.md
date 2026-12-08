@@ -309,6 +309,9 @@ status** to see recent receipts from this phone.
 When an agent is working or waiting and this phone holds control, tap
 **Interrupt response** beside **Send**. The chat stays open. Activity shows
 the host's receipt, including whether it observed the interruption.
+To end the agent process, open **Conversation details → Stop agent**, check the
+agent and host, and confirm. The phone must already hold control of that
+process. A delayed answer is checked using the original stop request ID.
 
 With a host connected, open **Chats → Needs your approval → Review request**.
 On hosts that advertise `approval.seen`, this tap tells Atem which request

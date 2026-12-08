@@ -356,6 +356,11 @@ abstract class AstationGateway {
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> leaveConversation(String context, AgentTarget target);
   Future<void> releaseControl(String context, AgentTarget target, String lease);
+  Future<CommandResult> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  );
   Future<void> loadEarlier(String context, AgentTarget target);
   Future<CommandResult> sendPrompt(
     String context,
@@ -1138,6 +1143,12 @@ class NativeGateway implements AstationGateway {
     ..._target(context, target),
     'lease': lease,
   });
+  @override
+  Future<CommandResult> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) => _command('stopAgent', {..._target(context, target), 'lease': lease});
   @override
   Future<CommandResult> interruptTurn(
     String context,

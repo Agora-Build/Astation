@@ -1162,7 +1162,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try? agents.markApprovalSeen(args)
       }
       reply(nil)
-    case "sendPrompt", "interruptTurn", "releaseControl", "lookupReceipt", "answerApproval", "revokeRule":
+    case "sendPrompt", "interruptTurn", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1179,6 +1179,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           } else if call.method == "releaseControl", let lease = args["lease"] as? String {
             try agents.releaseControl(target, lease: lease)
             reply(nil)
+          } else if call.method == "stopAgent", let lease = args["lease"] as? String {
+            reply(try await agents.stopAgent(target, lease: lease))
           } else if call.method == "lookupReceipt", let id = args["requestId"] as? String {
             reply(try await agents.lookup(target, requestID: id))
           } else if call.method == "answerApproval" || call.method == "revokeRule" {

@@ -363,6 +363,12 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return requireNotNull(prompts).interrupt(row, review)
     }
 
+    suspend fun stopAgent(input: Map<*, *>, lease: String): Map<String, Any?> {
+        val row = checkTarget(input)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen)
+        return requireNotNull(prompts).stopAgent(row, lease)
+    }
+
     suspend fun lookup(input: Map<*, *>, id: String): Map<String, Any?> {
         val row = checkTarget(input)
         require(MobileHostPairing.uuid(id))

@@ -267,7 +267,7 @@ final class RemoteTerminalController {
     func stop() {
         guard canInput, let stream, let leaseId else { return }
         if let client = sessionClient, let target = protocolTarget {
-            guard client.submit(target, kind: "stop") != nil else { return }
+            guard client.stop(target) != nil else { return }
             phase = .stopping
             stopSince = now()
             status = "Stopping this agent. Waiting for its durable receipt..."

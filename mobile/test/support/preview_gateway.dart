@@ -614,6 +614,19 @@ class PreviewGateway implements AstationGateway {
     String lease,
   ) async {}
   @override
+  Future<CommandResult> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) async {
+    commandCount++;
+    return CommandResult(
+      requestId: 'preview-stop-$commandCount',
+      status: 'completed',
+    );
+  }
+
+  @override
   Future<void> loadEarlier(String context, AgentTarget target) async {}
   @override
   Future<CommandResult> sendPrompt(

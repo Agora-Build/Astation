@@ -417,6 +417,16 @@ final class AtemSessionClient {
         return submitDurably(message, owner: owner)
     }
 
+    func stop(_ target: AtemSessionTarget) -> String? {
+        guard binding(for: target, mutation: true) != nil else { return nil }
+        if let previous = journal.snapshot.requests.last(where: { $0.target == target && $0.kind == "stop" }),
+           !previous.canEvict || previous.receipt?.state == .completed {
+            refreshReceipt(previous.requestId, target: target)
+            return previous.requestId
+        }
+        return submit(target, kind: "stop")
+    }
+
     func canAnswer(_ approval: AtemApprovalRequest) -> Bool {
         guard canReviewApprovals, features.contains("approval.lease_free"), approvals[approval.approval_id] == approval,
               let target = target(sessionId: approval.session_id, process: approval.process_gen),

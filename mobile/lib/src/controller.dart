@@ -777,6 +777,20 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  Future<CommandResult?> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) async {
+    if (snapshot?.context != context ||
+        selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.controlLease != lease) {
+      return null;
+    }
+    return _result(() => gateway.stopAgent(context, target, lease));
+  }
+
   ApprovalRequest? _pendingReview(ApprovalRequest request) {
     final state = snapshot;
     if (_disposed || state == null || !canReview(request.target)) return null;

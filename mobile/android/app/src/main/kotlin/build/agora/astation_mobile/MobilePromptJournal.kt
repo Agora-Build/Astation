@@ -104,7 +104,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
                     && record.session.isNotEmpty() && (record.final || record.status in listOf("pending","accepted","executing"))
                     && when (record.kind) {
                         "prompt" -> record.subject == null
-                        "interrupt" -> record.subject == null && record.status != "takeoverRequired"
+                        "interrupt", "stop" -> record.subject == null && record.status != "takeoverRequired"
                         "approval", "approval_rule_revoke" -> !record.subject.isNullOrEmpty() && record.status != "takeoverRequired"
                         else -> false
                     }

@@ -898,7 +898,7 @@ Future<void> showAgentDetails(
             ),
           const SizedBox(height: 14),
           if (controller.conversation(agent.target)?.controlLease
-              case final lease?)
+              case final lease?) ...[
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.pan_tool_outlined, size: 20),
@@ -912,6 +912,17 @@ Future<void> showAgentDetails(
                   ? () => controller.releaseControl(agent.target, lease)
                   : null,
             ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.stop_circle_outlined, size: 20),
+              title: const Text('Stop agent'),
+              onTap:
+                  controller.selected == agent.target &&
+                      controller.canOperate(agent.target)
+                  ? () => _confirmStop(sheetContext, controller, agent, lease)
+                  : null,
+            ),
+          ],
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.history, size: 20),
@@ -943,6 +954,64 @@ Future<void> showAgentDetails(
     ),
   ),
 );
+
+Future<void> _confirmStop(
+  BuildContext sheet,
+  WorkspaceController controller,
+  AgentSummary agent,
+  String lease,
+) async {
+  final scope = controller.snapshot?.context;
+  if (scope == null) return;
+  final messenger = ScaffoldMessenger.of(sheet);
+  final host =
+      controller.host(agent.target.host)?.displayName ?? agent.target.host;
+  final confirmed = await showDialog<bool>(
+    context: sheet,
+    builder: (context) => AlertDialog(
+      title: Text('Stop ${agent.name}?'),
+      content: Text(
+        'This ends the running agent process on $host and any work it is doing.',
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Stop agent'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true ||
+      !sheet.mounted ||
+      ModalRoute.of(sheet)?.isCurrent != true) {
+    return;
+  }
+  final answer = await controller.stopAgent(scope, agent.target, lease);
+  if (!sheet.mounted ||
+      !messenger.mounted ||
+      controller.snapshot?.context != scope ||
+      ModalRoute.of(sheet)?.isCurrent != true) {
+    return;
+  }
+  Navigator.pop(sheet);
+  final message = answer == null
+      ? controller.error ?? 'Control changed. Review the agent again.'
+      : [
+          'Stop agent',
+          ChatRequestStatus(
+            answer.requestId,
+            answer.status,
+            answer.detail,
+          ).label,
+          ?answer.detail,
+        ].join(' · ');
+  messenger.showSnackBar(SnackBar(content: Text(message)));
+}
 
 Future<void> _activity(
   BuildContext context,
@@ -1001,11 +1070,11 @@ Future<void> _activity(
                   for (final item in conversation!.requests)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        item.kind == 'interrupt'
-                            ? 'Interrupt · ${item.label}'
-                            : item.label,
-                      ),
+                      title: Text(switch (item.kind) {
+                        'interrupt' => 'Interrupt · ${item.label}',
+                        'stop' => 'Stop agent · ${item.label}',
+                        _ => item.label,
+                      }),
                       subtitle: Text(
                         item.id,
                         style: const TextStyle(
