@@ -26,6 +26,7 @@ internal class MobileAgentChat(val session: String, val process: String, private
     private var received = 0
     private var pageBytes = 0
     private var deadline = 0L
+    private var retryOpenAt: Long? = null
     private var reopens = 0
 
     companion object {
@@ -47,14 +48,21 @@ internal class MobileAgentChat(val session: String, val process: String, private
         page = id; pageIDs.clear(); pageBytes = 0; received = 0; deadline = now() + 10_000
     }
     private fun finishWithNotice() {
+        retryOpenAt = null
         deadline = 0; notice = "Chat history could not be confirmed. Reopen this conversation to retry."
     }
     fun tick(): Boolean {
-        if (deadline == 0L || now() < deadline) return false
-        finishWithNotice()
+        val time = now()
+        if (deadline != 0L && time >= deadline) { finishWithNotice(); return true }
+        val retry = retryOpenAt ?: return false
+        if (time < retry) return false
+        retryOpenAt = null
+        conversation = UUID.randomUUID().toString()
+        emit(packet("open"))
         return true
     }
     private fun reopen() {
+        retryOpenAt = null
         close()
         if (++reopens > 2) { finishWithNotice(); return }
         conversation = UUID.randomUUID().toString()
@@ -73,7 +81,13 @@ internal class MobileAgentChat(val session: String, val process: String, private
                 else finishWithNotice()
                 return true
             }
-            if (op == "error" && !data.has("sequence")) { finishWithNotice(); return true }
+            if (op == "error" && !data.has("sequence")) {
+                if (data.opt("code") == "busy" && !data.has("page_id") && sequence == -1L &&
+                    (!data.has("generation") || data.opt("generation") == process)) {
+                    if (retryOpenAt == null) retryOpenAt = now() + 1_000
+                } else finishWithNotice()
+                return true
+            }
             if (data.opt("generation") != process) return false
             val incoming = MobileDeviceEnrollment.number(data, "sequence")
             if (incoming <= sequence) return false
@@ -130,7 +144,8 @@ internal class MobileAgentChat(val session: String, val process: String, private
                     page = null; pageIDs.clear(); received = 0; pageBytes = 0
                 }
                 "error" -> finishWithNotice()
-                "opened", "coverage", "status", "rules", "complete", "heartbeat" -> Unit
+                "opened" -> retryOpenAt = null
+                "coverage", "status", "rules", "complete", "heartbeat" -> Unit
                 else -> finishWithNotice()
             }
         } catch (_: Exception) { finishWithNotice() }

@@ -47,6 +47,7 @@ final class AtemSessionChat {
         var initialContent = 0
         var historyTimes: [TimeInterval] = []
         var openedAt: TimeInterval = 0
+        var retryOpenAt: TimeInterval?
     }
     private var views: [String: View] = [:]
     private var requested: [String: TimeInterval] = [:]
@@ -179,6 +180,14 @@ final class AtemSessionChat {
             if !view.snapshot.loaded, !view.snapshot.closed, now() - view.openedAt >= 10 {
                 view.snapshot.closed = true; view.snapshot.error = "history_unconfirmed"
                 changed = true
+            } else if !view.snapshot.closed, let retry = view.retryOpenAt, now() >= retry {
+                // Atem can publish a new session before its provider is ready to stream chat.
+                views.removeValue(forKey: id)
+                open(view.snapshot.binding)
+                views[id]?.openedAt = view.openedAt
+                views[id]?.snapshot.reopens = view.snapshot.reopens
+                changed = true
+                continue
             }
             for (pageID, time) in view.pageTimes where now() - time >= 10 && view.replies[pageID]?.pending == true {
                 view.replies[pageID]?.pending = false; view.replies[pageID]?.error = "history_unconfirmed"
@@ -208,8 +217,16 @@ final class AtemSessionChat {
         }
         guard event.generation == view.snapshot.binding.target.process_gen,
               let sequence = event.sequence, sequence <= AtemSessionWire.maximumCounter else {
-            if event.op == "error" { view.snapshot.closed = true; view.snapshot.error = event.code ?? "chat_unavailable"; views[event.agentId] = view }
-            return false
+            guard event.op == "error" else { return false }
+            if event.code == "busy", event.sequence == nil, event.page_id == nil, view.snapshot.sequence == nil,
+               event.generation == nil || event.generation == view.snapshot.binding.target.process_gen {
+                view.retryOpenAt = view.retryOpenAt ?? now() + 1
+            } else {
+                view.snapshot.closed = true
+                view.snapshot.error = event.code ?? "chat_unavailable"
+            }
+            views[event.agentId] = view
+            return true
         }
         if event.op == "opened" {
             guard view.snapshot.sequence == nil, sequence == 0, event.status?.isValid == true,
@@ -217,6 +234,7 @@ final class AtemSessionChat {
                   event.unavailable?.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) != false else { return false }
             view.snapshot.status = event.status
             view.snapshot.unavailable = event.unavailable ?? []
+            view.retryOpenAt = nil
         } else {
             guard let previous = view.snapshot.sequence, sequence > previous else { return false }
             guard sequence == previous + 1 else { resync(view); return true }

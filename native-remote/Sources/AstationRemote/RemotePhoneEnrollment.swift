@@ -53,6 +53,7 @@ public final class RemotePhoneEnrollment {
     private let stationTransport: (String) throws -> RemoteRecoveryHTTP
     private let custodyPortal: PortalIntegrationHTTP?
     private var busy = false
+    private var membershipRefresh: DispatchGroup?
     private weak var activeHostPairing: RemotePhonePairing?
     private var hostAuthority: RemotePhoneHostAuthority?
     private var invitations: RemotePhoneDeviceInvitations?
@@ -490,10 +491,23 @@ public final class RemotePhoneEnrollment {
         return log
     }
 
-    func currentMembership(current: () -> Bool) async throws -> MembershipLog {
+    func currentMembership(current: () -> Bool, waitForPreviousRefresh: Bool = false) async throws -> MembershipLog {
+        // A newly paired host can reconnect and refresh its list as the owner opens Agents.
+        while waitForPreviousRefresh, let previous = membershipRefresh {
+            await withCheckedContinuation { done in previous.notify(queue: .main) { done.resume() } }
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
-        defer { busy = false }
+        let refresh = DispatchGroup()
+        refresh.enter()
+        membershipRefresh = refresh
+        defer {
+            membershipRefresh = nil
+            busy = false
+            refresh.leave()
+        }
         return try await refreshMembership(current: current)
     }
 
@@ -1697,7 +1711,7 @@ public final class RemotePhoneEnrollment {
         let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
             active: current, confirm: confirm)
         try await signer.prepare(isCurrent: current)
-        let log = try await currentMembership(current: current)
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
