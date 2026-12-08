@@ -31,10 +31,15 @@ internal object MobileManagerStation {
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
         }
         suspend fun frame(type: String): JSONObject {
-            val body = requireNotNull(controlFrame(room.receive()))
-            check()
-            require(body.getString("type") == type)
-            return body
+            while (true) {
+                val body = requireNotNull(controlFrame(room.receive()))
+                check()
+                val received = body.getString("type")
+                // Room authentication announces encryption before the account registration acknowledgment.
+                if (type == "relayAck" && received == "relayEncryptionState") continue
+                require(received == type)
+                return body
+            }
         }
         val challenge = frame("relayAuthChallenge")
         require(challenge.getString("protocol") == "relay-auth-1")

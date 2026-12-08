@@ -36,7 +36,11 @@ enum RemoteManagerRegistration {
                 let raw = try await receive()
                 try check()
                 guard let fields = try controlFrame(raw) else { try hostFrame(raw); continue }
-                guard fields["type"] as? String == type else { throw RemoteRecoveryTransportError.invalidResponse }
+                let received = fields["type"] as? String
+                // Station announces room encryption after relayAuth, before the registration acknowledgment.
+                // Bootstrap reads the registered account's encryption state separately below.
+                if type == "relayAck", received == "relayEncryptionState" { continue }
+                guard received == type else { throw RemoteRecoveryTransportError.invalidResponse }
                 return fields
             }
         }
