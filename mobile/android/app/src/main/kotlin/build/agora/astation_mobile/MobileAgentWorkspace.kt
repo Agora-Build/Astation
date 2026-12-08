@@ -65,6 +65,8 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var listRequest: String? = null
     private var listDeadline = 0L
     private var authorizedUntil = 0L
+    private var credentialReturn: CompletableDeferred<Unit>? = null
+    val awaitingManagerCredential get() = credentialReturn != null
     private var ready = false
     private var finished = false
     private var chat: MobileAgentChat? = null
@@ -91,6 +93,19 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     val connecting get() = !finished && !ready
     val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
     private fun now() = SystemClock.elapsedRealtime()
+
+    // Android covers this activity with the system credential screen. Hold incoming work until the owner returns.
+    suspend fun confirmWhileConnected(confirm: suspend () -> Boolean): Boolean {
+        if (!online) return confirm()
+        check(credentialReturn == null)
+        val resumed = CompletableDeferred<Unit>()
+        credentialReturn = resumed
+        return try { confirm() } finally { credentialReturn = null; resumed.complete(Unit) }
+    }
+
+    private suspend fun awaitManagerCredential() {
+        credentialReturn?.let { withTimeout((authorizedUntil - now()).coerceAtLeast(1)) { it.await() } }
+    }
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
         policyJournal: MobileHostPolicySession.Journal, mayResolveOutcome: () -> Boolean, sign: suspend (SignRequest) -> ByteArray) {
@@ -125,6 +140,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     launch {
                         while (true) {
                             delay(250)
+                            awaitManagerCredential()
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
                             if (policyRead?.tick() == true) changed()
@@ -135,6 +151,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     }
                     while (true) {
                         val frame = relay.receive()
+                        awaitManagerCredential()
                         check(current() && now() < authorizedUntil)
                         val events = client.onFrame(frame, now().toULong())
                         check(events.none { it is ClientEvent.Fenced || (it is ClientEvent.MembershipHead && it.head != info.head) })

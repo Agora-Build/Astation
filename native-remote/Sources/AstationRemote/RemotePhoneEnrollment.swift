@@ -766,14 +766,26 @@ public final class RemotePhoneEnrollment {
         return result
     }
 
-    public func hostSenders(current: () -> Bool) async throws -> [(host: String, revoked: Bool, removed: Bool, keyID: String?, genesis: String, head: String)] {
+    public func hostSenders(current: () -> Bool) async throws -> (rows: [RemoteHostSenderAccess], genesis: String, head: String) {
         let log = try await currentMembership(current: current)
         try requireHomeManager(in: log)
-        return try RemoteMembershipCheckpoint.historicalHostIDs(in: log).compactMap { host in
-            guard let state = log.hostSenderState(hostId: host) else { return nil }
-            let revoked: Bool
-            switch state { case .revoked: revoked = true; case .authorized: revoked = false }
-            return (host, revoked, log.host(hostId: host) == nil, log.hostEncKey(hostId: host)?.current.encKid, log.genesisHash(), log.head().hash)
+        return (try RemoteHostSenderAccess.rows(in: log), log.genesisHash(), log.head().hash)
+    }
+
+    public func checkHostMessaging(host: String, genesis: String, head: String, current: @escaping () -> Bool,
+        confirm: @escaping () async -> Bool) async throws -> String {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        return try await withHostVerifierLinks(current: current, confirm: confirm, targets: [host], reviewedHead: head) { log, links in
+            guard log.genesisHash() == genesis, let link = links[host],
+                  link.hasAuthenticatedWelcome(member: deviceID, log: log) else { throw RemoteChannelError.staleLink }
+            let setting = try await link.messagingSetting()
+            let latest = try await refreshMembership(current: current)
+            try requireHomeManager(in: latest)
+            guard current(), latest.genesisHash() == genesis, latest.head() == log.head(),
+                  link.hasAuthenticatedWelcome(member: deviceID, log: latest) else { throw RemoteChannelError.staleLink }
+            return setting
         }
     }
 

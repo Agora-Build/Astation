@@ -196,8 +196,12 @@ authenticated channel to each Atem on your signed device list. After device
 confirmation, the phone shows the verifier version and supported actions
 each host reported. Hosts without a current report remain in the list.
 
-On a managing iPhone or Android, open **Account → Station → Host sending access**. Choose
-**Revoke** on a host to cancel queued work from it. You can also request an
+On a managing iPhone or Android, open **Account → Station → Host sending access**.
+Each host shows its signed project memberships and whether it has a messaging peer.
+Tap **Check messaging setting** to ask that host whether messaging is on, off, or paused.
+Older hosts can advertise messaging without reporting their setting.
+
+Choose **Revoke** on a host to cancel queued work from it. You can also request an
 interruption of its running work. **Readmit** allows future messages under
 the host's project grants. The list includes removed hosts with a retained
 sending status. Review the change and confirm with your device credential.

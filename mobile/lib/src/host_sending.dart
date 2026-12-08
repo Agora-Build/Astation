@@ -21,6 +21,8 @@ class HostSendingPage extends StatefulWidget {
 
 class _HostSendingPageState extends State<HostSendingPage> {
   List<HostSender>? rows;
+  final observations =
+      <String, ({HostMessagingSetting setting, TimeOfDay at})>{};
   String? message;
   bool busy = false;
   int? activeChange;
@@ -35,18 +37,30 @@ class _HostSendingPageState extends State<HostSendingPage> {
         state.account?.id == widget.reviewed.account?.id &&
         state.deviceListGenesis == widget.reviewed.deviceListGenesis &&
         state.context == widget.reviewed.context &&
+        state.station == widget.reviewed.station &&
         state.deviceId == widget.reviewed.deviceId &&
         widget.controller.foreground;
+  }
+
+  bool matches(HostSender row) =>
+      current &&
+      row.head == widget.controller.snapshot?.deviceListHead &&
+      row.genesis == widget.controller.snapshot?.deviceListGenesis;
+
+  void discardStaleObservations() {
+    if (rows?.any((row) => !matches(row)) == true) observations.clear();
   }
 
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(discardStaleObservations);
     load();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(discardStaleObservations);
     final id = activeChange;
     if (id != null) {
       unawaited(
@@ -70,6 +84,7 @@ class _HostSendingPageState extends State<HostSendingPage> {
     setState(() {
       busy = true;
       message = null;
+      observations.clear();
     });
     try {
       if (change != null) {
@@ -104,6 +119,63 @@ class _HostSendingPageState extends State<HostSendingPage> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  Future<void> checkSetting(HostSender row) async {
+    if (busy || !matches(row)) return;
+    final id = nextHostSendingOperation();
+    setState(() {
+      activeChange = id;
+      busy = true;
+      message = null;
+      observations.remove(row.host);
+    });
+    try {
+      final setting = await widget.controller.gateway.checkHostMessaging(
+        widget.reviewed.context,
+        widget.reviewed.account!.id,
+        row,
+        id,
+      );
+      if (matches(row)) {
+        setState(
+          () =>
+              observations[row.host] = (setting: setting, at: TimeOfDay.now()),
+        );
+      }
+    } catch (_) {
+      if (matches(row)) {
+        setState(
+          () => message =
+              'Could not confirm the messaging setting for ${row.host}.',
+        );
+      }
+    } finally {
+      activeChange = null;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  String enrollmentLabel(HostSender row) {
+    if (row.removed) {
+      return row.revoked ? 'Host removed · Sending revoked' : 'Host removed';
+    }
+    if (row.revoked) return 'Sending revoked';
+    if (row.keyId == null) return 'Needs a messaging key';
+    if (row.projects.isEmpty) return 'Needs a messaging project';
+    return row.hasMessagingPeer
+        ? 'Enrolled for host messaging'
+        : 'Needs a messaging peer';
+  }
+
+  String settingLabel(HostMessagingSetting setting) => switch (setting) {
+    HostMessagingSetting.enabled => 'Messaging on',
+    HostMessagingSetting.disabled => 'Messaging off',
+    HostMessagingSetting.paused => 'Host work paused',
+    HostMessagingSetting.advertised =>
+      'Messaging advertised. Update Atem to check its setting.',
+    HostMessagingSetting.unavailable =>
+      'Messaging unavailable on this connection.',
+  };
 
   Future<void> choose(HostSender row) async {
     bool interrupt = false;
@@ -164,7 +236,12 @@ class _HostSendingPageState extends State<HostSendingPage> {
           IconButton(
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh),
-            onPressed: current && !busy ? () => load() : null,
+            onPressed: current && !busy
+                ? () async {
+                    await widget.controller.refresh();
+                    await load();
+                  }
+                : null,
           ),
         ],
       ),
@@ -188,39 +265,60 @@ class _HostSendingPageState extends State<HostSendingPage> {
                     ),
                   if (rows?.isEmpty == true)
                     const Text('No paired Atem hosts on this device list.'),
-                  for (final row in rows ?? const <HostSender>[])
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(row.host),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            row.removed
-                                ? (row.revoked
-                                      ? 'Host removed · Sending revoked'
-                                      : 'Host removed')
-                                : row.revoked
-                                ? 'Sending revoked'
-                                : 'Sending allowed by device list',
-                          ),
-                          if (!row.removed)
-                            if (row.keyId != null)
-                              SelectableText('Messaging key ${row.keyId}')
-                            else
-                              TextButton(
-                                onPressed: busy
-                                    ? null
-                                    : () => load(change: row, confirmKey: true),
-                                child: const Text('Confirm messaging key'),
+                  if (rows?.isNotEmpty == true && !matches(rows!.first))
+                    const Text(
+                      'The device list changed. Refresh to review host sending access.',
+                    )
+                  else
+                    for (final row in rows ?? const <HostSender>[])
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(row.host),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(enrollmentLabel(row)),
+                            if (row.projects.isNotEmpty)
+                              Text('Projects: ${row.projects.join(', ')}'),
+                            if (!row.removed &&
+                                !row.revoked &&
+                                row.keyId != null &&
+                                row.projects.isNotEmpty &&
+                                !row.hasMessagingPeer)
+                              const Text(
+                                'A second host needs a confirmed key and shared message, notify and prompt permissions.',
                               ),
-                        ],
+                            if (!row.removed)
+                              if (row.keyId != null)
+                                SelectableText('Messaging key ${row.keyId}')
+                              else
+                                TextButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () =>
+                                            load(change: row, confirmKey: true),
+                                  child: const Text('Confirm messaging key'),
+                                ),
+                            if (!row.removed) ...[
+                              if (matches(row) &&
+                                  observations.containsKey(row.host))
+                                Text(
+                                  '${settingLabel(observations[row.host]!.setting)} · Checked ${observations[row.host]!.at.format(context)}',
+                                ),
+                              TextButton(
+                                onPressed: busy || !matches(row)
+                                    ? null
+                                    : () => checkSetting(row),
+                                child: const Text('Check messaging setting'),
+                              ),
+                            ],
+                          ],
+                        ),
+                        trailing: TextButton(
+                          onPressed: busy ? null : () => choose(row),
+                          child: Text(row.revoked ? 'Readmit' : 'Revoke'),
+                        ),
                       ),
-                      trailing: TextButton(
-                        onPressed: busy ? null : () => choose(row),
-                        child: Text(row.revoked ? 'Readmit' : 'Revoke'),
-                      ),
-                    ),
                 ],
               ],
             ),

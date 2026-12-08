@@ -99,15 +99,28 @@ public final class RemoteRelayClient {
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)
     }
 
+    func hasAuthenticatedWelcome(member: String, log: MembershipLog) -> Bool {
+        connected && channel?.authenticatedWelcome(hostID: hostID, member: member, log: log) != nil
+    }
+
+    func messagingSetting() async throws -> String {
+        guard let reports = channel?.advertises("host.senders.status"), let sends = channel?.advertises("host.senders") else {
+            throw RemoteChannelError.staleLink
+        }
+        guard reports else { return sends ? "advertised" : "unavailable" }
+        let setting: String = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
+            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
+            guard ["enabled", "paused", "disabled"].contains(state) else { throw RemotePhoneMessagingError.unavailable }
+            return state
+        }
+        guard channel?.advertises("host.senders.status") == true else { throw RemoteChannelError.staleLink }
+        return setting
+    }
+
     func requireMessagingEnabled() async throws {
-        guard channel?.advertises("host.senders") == true, channel?.advertises("host.senders.status") == true else {
+        guard channel?.advertises("host.senders") == true, try await messagingSetting() == "enabled" else {
             throw RemotePhoneMessagingError.unavailable
         }
-        let enabled: Bool = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
-            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
-            return state == "enabled"
-        }
-        guard enabled else { throw RemotePhoneMessagingError.unavailable }
     }
 
     func messagingKey() async throws -> RemotePairingHostKey {

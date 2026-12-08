@@ -637,18 +637,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         hostSendingAction?.task.cancel()
       }
       reply(nil)
-    case "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
-      let changing = call.method != "hostSenders" && call.method != "messagingProjects"
+    case "hostSenders", "checkHostMessaging", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
+      let needsConfirmation = call.method != "hostSenders" && call.method != "messagingProjects"
       let actionID = args["id"] as? Int
       guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
-            !changing || actionID != nil, let login = accountLogin, let owner = login.subject,
+            !needsConfirmation || actionID != nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
       }
       let generation = homeGeneration
       let task = accountOperation(reply: reply) { selected in
-        defer { if changing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        defer { if needsConfirmation, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
         let current = {
           !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
             selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
@@ -667,11 +667,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                   "projects": snapshot.projects.map { ["name": $0.name, "hosts": $0.members, "ops": $0.ops] as [String: Any] },
                   "pending": pending as Any? ?? NSNull()] as [String: Any]
         }
-        if !changing {
-          let rows = try await device.hostSenders(current: current)
+        if call.method == "hostSenders" {
+          let list = try await device.hostSenders(current: current)
           guard current() else { throw AccountLoginError.changed }
-          return rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed,
-                             "keyId": $0.keyID as Any? ?? NSNull(), "genesis": $0.genesis, "head": $0.head] as [String: Any] }
+          return list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
+            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull(), "genesis": list.genesis, "head": list.head] as [String: Any] }
         }
         guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
           throw RemoteRecoveryError.requiresReview
@@ -687,6 +687,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           return nil
         }
         guard let host = args["host"] as? String else { throw RemoteRecoveryError.requiresReview }
+        if call.method == "checkHostMessaging" {
+          return try await device.checkHostMessaging(host: host, genesis: genesis, head: head, current: current) {
+            await self.confirmManagerAction("Connect to " + host + " to check its messaging setting.", current: current)
+          }
+        }
         if call.method == "confirmHostMessagingKey" {
           try await device.confirmHostMessagingKey(host: host, genesis: genesis, head: head, current: current,
             confirmConnections: confirmConnections, confirmKey: { kid in
@@ -706,7 +711,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           })
         return nil
       }
-      if changing, let actionID, let task { hostSendingAction = (actionID, task) }
+      if needsConfirmation, let actionID, let task { hostSendingAction = (actionID, task) }
     case "cancelMemberProcessCheck":
       if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
         processInspection?.task.cancel()

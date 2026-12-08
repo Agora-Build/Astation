@@ -444,7 +444,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "requestTransportPolicy" -> stationCompatibility(call, result)
             "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
-            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
             "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
             "cancelMemberProcessCheck" -> {
                 val id = call.argument<Int>("id")
@@ -942,7 +942,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val epoch = call.argument<String>("context")
         val inspectingHosts = call.method == "inspectHostVerifiers"
         val changingSender = call.method in setOf("changeHostSending", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
-        val changeId = if (changingSender) call.argument<Int>("id") else null
+        val checkingMessaging = call.method == "checkHostMessaging"
+        val changeId = if (changingSender || checkingMessaging) call.argument<Int>("id") else null
         val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
         val reviewed = stationServerReview
         val processes = processReview
@@ -950,7 +951,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
         if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
             managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
-            (changingSender && changeId == null) ||
+            ((changingSender || checkingMessaging) && changeId == null) ||
             (call.method == "checkMemberProcesses" && inspection == null) ||
             (needsReview && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
             (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
@@ -1019,6 +1020,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                               null
                           }
                           "hostSenders" -> manager.hostSenders(::current)
+                          "checkHostMessaging" -> {
+                              val host = requireNotNull(call.argument<String>("host"))
+                              manager.checkHostMessaging(host, requireNotNull(call.argument<String>("genesis")),
+                                  requireNotNull(call.argument<String>("head")), ::current) {
+                                  val confirm: suspend () -> Boolean = {
+                                      current() && foreground && confirmOwner("Check messaging setting", "Connect to $host to read its setting.")
+                                  }
+                                  agentWorkspace?.confirmWhileConnected(confirm) ?: confirm()
+                              }
+                          }
                           "messagingProjects" -> manager.messagingProjects(::current)
                           "changeMessagingProject" -> {
                             val review = MobileMessagingProject(requireNotNull(call.argument<String>("genesis")),
@@ -1099,6 +1110,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val reason = (error as? MobileDeviceIdentityFailure)?.reason
                 val message = when {
                     reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
+                    checkingMessaging -> "Could not check this host. Refresh host sending access and try again."
                     reason == "integration_pending" -> "Finish the saved integration approval first."
                     (error as? MobileLoginFailure)?.code == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
                     reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
@@ -1565,7 +1577,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         processReview = null
         retireVerifierCheck()
         foreground = false
-        if (!agentConfirming || credential == null) { tasksJob?.cancel(); disconnectAgents(); publish() }
+        if (credential == null || (!agentConfirming && agentWorkspace?.awaitingManagerCredential != true)) {
+            tasksJob?.cancel(); disconnectAgents(); publish()
+        }
         directoryJob?.cancel()
         if (credential == null) {
             homeJob?.cancel()

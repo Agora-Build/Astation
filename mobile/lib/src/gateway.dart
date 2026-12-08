@@ -117,9 +117,13 @@ typedef HostSender = ({
   bool revoked,
   bool removed,
   String? keyId,
+  List<String> projects,
+  bool hasMessagingPeer,
   String genesis,
   String head,
 });
+
+enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
 
 enum ProjectChangeKind { create, restrict, remove }
 
@@ -174,6 +178,12 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<List<HostSender>> hostSenders(String context, String account);
+  Future<HostMessagingSetting> checkHostMessaging(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  );
   Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,
@@ -509,11 +519,31 @@ class NativeGateway implements AstationGateway {
             revoked: row['revoked'] as bool,
             removed: row['removed'] as bool,
             keyId: row['keyId'] as String?,
+            projects: List<String>.from(row['projects'] as List),
+            hasMessagingPeer: row['hasMessagingPeer'] as bool,
             genesis: row['genesis'] as String,
             head: row['head'] as String,
           ),
         )
         .toList();
+  }
+
+  @override
+  Future<HostMessagingSetting> checkHostMessaging(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  ) async {
+    final setting = await _invoke<String>('checkHostMessaging', {
+      'context': context,
+      'account': account,
+      'host': row.host,
+      'genesis': row.genesis,
+      'head': row.head,
+      'id': id,
+    });
+    return HostMessagingSetting.values.byName(setting!);
   }
 
   @override

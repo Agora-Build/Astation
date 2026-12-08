@@ -196,15 +196,20 @@ public final class RemoteAgentChannel {
         } catch { finish(error) }
     }
 
-    /// Read the current channel without changing its verifier connection or renewing its welcome.
-    func hostVerifierInventory(hostID: String, member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
+    func authenticatedWelcome(hostID: String, member: String, log: MembershipLog) -> WelcomeInfo? {
         let now = clock()
         guard phase == .ready, let (welcome, receivedAt) = verifierWelcome, log.frozen() == nil,
               welcome.clientKind == "native", welcome.principal == "member:" + member,
-              requiredControlFeatures.isEmpty || (welcome.permissions.contains("control") && requiredControlFeatures.isSubset(of: welcome.features)),
               let deadline = RemoteVerifierSigningGate.hostDeadline(welcome, id: hostID, account: log.accountId(),
                 head: log.head(), trust: log.host(hostId: hostID)?.hostTrustGen, receivedAt: receivedAt, current: now),
-              now < deadline, let inventory = welcome.verifier,
+              now < deadline else { return nil }
+        return welcome
+    }
+
+    func hostVerifierInventory(hostID: String, member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
+        guard let welcome = authenticatedWelcome(hostID: hostID, member: member, log: log),
+              requiredControlFeatures.isEmpty || (welcome.permissions.contains("control") && requiredControlFeatures.isSubset(of: welcome.features)),
+              let inventory = welcome.verifier,
               (try? RemoteVerifierSigningGate.validateInventory(inventory)) != nil else { return nil }
         return inventory
     }

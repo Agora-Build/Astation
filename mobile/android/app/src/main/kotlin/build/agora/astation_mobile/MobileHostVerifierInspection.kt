@@ -64,14 +64,20 @@ internal object MobileHostVerifierInspection {
             finally { reply = null; closed = null }
         }
 
-        suspend fun requireMessagingEnabled() {
+        suspend fun messagingSetting(): String {
             fun now() = SystemClock.elapsedRealtime().toULong()
-            if (!welcome.info.features.containsAll(listOf("host.senders", "host.senders.status")))
-                throw MobileDeviceIdentityFailure("messaging_unavailable")
-            val enabled = query(send = { client.hostSendersStatus(now()).let { relay.frame(it.frame); it.id } }) { id, event ->
-                (event as? ClientEvent.HostSendersStatus)?.takeIf { it.re == id }?.let { it.state == "enabled" }
+            if ("host.senders.status" !in welcome.info.features)
+                return if ("host.senders" in welcome.info.features) "advertised" else "unavailable"
+            return query(send = { client.hostSendersStatus(now()).let { relay.frame(it.frame); it.id } }) { id, event ->
+                (event as? ClientEvent.HostSendersStatus)?.takeIf { it.re == id }?.state?.also {
+                    require(it in setOf("enabled", "paused", "disabled"))
+                }
             }
-            if (!enabled) throw MobileDeviceIdentityFailure("messaging_unavailable")
+        }
+
+        suspend fun requireMessagingEnabled() {
+            if ("host.senders" !in welcome.info.features || messagingSetting() != "enabled")
+                throw MobileDeviceIdentityFailure("messaging_unavailable")
         }
 
         suspend fun messagingKey(): MobileHostMessagingKey {
@@ -90,6 +96,9 @@ internal object MobileHostVerifierInspection {
 
     internal class Links(val hosts: Set<String>, private val live: Map<String, Link>, private val member: String,
         private val current: () -> Boolean) {
+        fun authenticated(host: String, log: MembershipLog): Link? = live[host]?.takeIf {
+            current() && !it.relay.ended && matchesWelcome(it.welcome, host, member, log, SystemClock.elapsedRealtime())
+        }
         fun inventory(host: String, log: MembershipLog) = live[host]?.takeUnless { it.relay.ended || !current() }?.let {
             inventory(it.welcome, host, member, log, SystemClock.elapsedRealtime())
         }
@@ -121,15 +130,18 @@ internal object MobileHostVerifierInspection {
             return key
         }
     }
+    private fun matchesWelcome(reply: MobileMemberRelay.Welcome, host: String, member: String, log: MembershipLog, now: Long): Boolean {
+        val info = reply.info
+        return log.frozen() == null && info.accountId == log.accountId() && info.atemDeviceId == host &&
+            info.clientKind == "native" && info.principal == "member:$member" && info.head == log.head() &&
+            log.host(host)?.hostTrustGen == info.hostTrustGen && info.revision == 9uL &&
+            info.authorizationMsLeft in 1uL..86_400_000uL && now - reply.receivedAt in 0 until info.authorizationMsLeft.toLong()
+    }
+
     fun inventory(reply: MobileMemberRelay.Welcome, host: String, member: String, log: MembershipLog,
         now: Long): VerifierInventory? {
-        val info = reply.info
-        if (log.frozen() != null || info.accountId != log.accountId() || info.atemDeviceId != host ||
-            info.clientKind != "native" || info.principal != "member:$member" || info.head != log.head() ||
-            log.host(host)?.hostTrustGen != info.hostTrustGen || info.revision != 9uL ||
-            info.authorizationMsLeft !in 1uL..86_400_000uL || now < reply.receivedAt ||
-            now - reply.receivedAt >= info.authorizationMsLeft.toLong()) return null
-        val inventory = info.verifier ?: return null
+        if (!matchesWelcome(reply, host, member, log, now)) return null
+        val inventory = reply.info.verifier ?: return null
         val actions = inventory.actions
         return inventory.takeIf { it.version > 0u && actions.size in 1..64 && actions == actions.distinct().sorted() &&
             actions.all { action -> action.matches(Regex("[a-z][a-z0-9_]{0,31}")) } }

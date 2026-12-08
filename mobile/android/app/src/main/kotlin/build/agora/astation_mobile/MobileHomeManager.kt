@@ -465,10 +465,30 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun hostSenders(current: () -> Boolean) = withList(current) { _, log ->
+        val peers = log.projects().flatMap { it.members }.toSet().filter { MobileMessagingProject.eligible(it, log) }
         historicalHosts(log).mapNotNull { host ->
+            val entry = log.host(host)
+            val key = log.hostEncKey(host)?.current?.takeIf { it.hostTrustGen == entry?.hostTrustGen }
+            val peer = host in peers && peers.any { other ->
+                other != host && log.projectOpsBetween(host, other).containsAll(MobileMessagingProject.defaultOps)
+            }
             log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),
-                "removed" to (log.host(host) == null), "keyId" to log.hostEncKey(host)?.current?.encKid,
+                "removed" to (entry == null), "keyId" to key?.encKid, "projects" to log.hostProjects(host), "hasMessagingPeer" to peer,
                 "genesis" to log.genesisHash(), "head" to log.head().hash) }
+        }
+    }
+
+    suspend fun checkHostMessaging(host: String, genesis: String, head: String, current: () -> Boolean,
+        confirm: suspend () -> Boolean): String = withList(current) { _, log ->
+        require(log.genesisHash() == genesis && log.head().hash == head)
+        val trust = requireNotNull(log.host(host)).hostTrustGen.toLong()
+        withHostVerifierLinks(log, current, confirm, targets = mapOf(host to trust)) { links ->
+            val link = requireNotNull(links.authenticated(host, log))
+            val setting = link.messagingSetting()
+            withList(current) { _, latest ->
+                require(latest.genesisHash() == genesis && latest.head() == log.head() && links.authenticated(host, latest) === link)
+            }
+            setting
         }
     }
 
