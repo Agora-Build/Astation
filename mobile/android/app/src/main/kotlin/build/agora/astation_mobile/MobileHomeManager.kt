@@ -302,7 +302,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             log.head()
         }
         if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
-        val records = auth.ownedIntegrations(owner, current)
+        val overview = auth.integrationOverview(owner, current)
+        val records = overview.selected
         return withList(current) { state, log ->
             require(log.genesisHash() == genesis && log.head() == head)
             val grants = approvedServiceGrants(records, log, now())
@@ -316,7 +317,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 }
             }
             val pending = pendingIntegration(state, log, records)
-            mapOf("records" to records.map { row ->
+            mapOf("pendingElsewhere" to overview.pendingElsewhere, "records" to records.map { row ->
                 row.toMutableMap().apply {
                     val changes = serviceChangesFor(row, log, now().wallMs)
                     put("changeHead", head.hash)

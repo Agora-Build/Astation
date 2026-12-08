@@ -17,41 +17,58 @@ internal object MobilePortalIntegrations {
         return seconds + match.groupValues[2].take(3).padEnd(3, '0').toInt()
     }
 
-    fun owned(response: JSONObject, station: String): List<Map<String, Any>> {
+    data class Overview(val selected: List<Map<String, Any>>, val pendingElsewhere: List<Map<String, String>>)
+
+    fun owned(response: JSONObject, station: String) = overview(response, station, includeOtherStations = false).selected
+
+    fun overview(response: JSONObject, station: String, includeOtherStations: Boolean): Overview {
         require(response.opt("stale") == false)
         val rows = response.getJSONArray("integrations")
         require(rows.length() <= 500)
         val seen = mutableSetOf<String>()
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.getJSONObject(index)
-                val key = row.get("id") as String
-                require(seen.add(key))
-                if (row.opt("role") != "owner" || row.opt("stationOrigin") != station) continue
-                val name = row.get("name") as String
-                val state = row.get("state") as String
-                val until = row.get("expiresAt") as String
-                expiryMillis(until)
-                val values = row.getJSONArray("scopes")
-                require(id.matches(key) && name.isNotEmpty() && name.toByteArray().size <= 320 &&
-                    name.none(Char::isISOControl) && state.isNotEmpty() && values.length() in 1..8)
-                val scopes = (0 until values.length()).map { values.get(it) as String }
-                require("agent.view" in scopes && allowed.containsAll(scopes) && scopes.distinct().size == scopes.size &&
-                    ("agent.notify" !in scopes || scopes.containsAll(listOf("agent.prompt", "agent.message"))))
-                val canReview = state == "awaiting_approval" && row.isNull("r9Svc") &&
-                    (row.isNull("stationRemoved") || row.get("stationRemoved") == false) &&
-                    (row.isNull("pendingHostRevocation") || row.get("pendingHostRevocation") == false)
-                val record = mutableMapOf<String, Any>("id" to key, "name" to name, "state" to state, "scopes" to scopes,
-                    "expiresAt" to until, "canReview" to canReview)
-                if (!row.isNull("r9Svc")) {
-                    val fingerprint = row.get("r9Svc") as String
-                    require(MobileDeviceEnrollment.hash(fingerprint))
-                    record["r9Svc"] = fingerprint
-                }
-                if (!row.isNull("stationRemoved")) record["stationRemoved"] = row.get("stationRemoved") as Boolean
-                if (!row.isNull("pendingHostRevocation")) record["pendingHostRevocation"] = row.get("pendingHostRevocation") as Boolean
-                add(record)
+        val selected = mutableListOf<Map<String, Any>>()
+        val pending = mutableListOf<Map<String, String>>()
+        for (index in 0 until rows.length()) {
+            val row = rows.getJSONObject(index)
+            val key = row.get("id") as String
+            require(seen.add(key))
+            if (row.opt("role") != "owner") continue
+            if (row.opt("stationOrigin") == station) {
+                selected.add(record(row, key))
+            } else if (includeOtherStations && row.opt("stationRemoved") == true &&
+                row.opt("pendingHostRevocation") == true && row.opt("state") == "revoked" && !row.isNull("r9Svc")) {
+                val origin = row.get("stationOrigin") as String
+                require(MobileOAuthConfig.validOrigin(origin))
+                val validated = record(row, key)
+                pending.add(mapOf("name" to validated.getValue("name") as String, "station" to origin))
             }
         }
+        return Overview(selected, pending)
+    }
+
+    private fun record(row: JSONObject, key: String): Map<String, Any> {
+        val name = row.get("name") as String
+        val state = row.get("state") as String
+        val until = row.get("expiresAt") as String
+        expiryMillis(until)
+        val values = row.getJSONArray("scopes")
+        require(id.matches(key) && name.isNotEmpty() && name.toByteArray().size <= 320 &&
+            name.none(Char::isISOControl) && state.isNotEmpty() && values.length() in 1..8)
+        val scopes = (0 until values.length()).map { values.get(it) as String }
+        require("agent.view" in scopes && allowed.containsAll(scopes) && scopes.distinct().size == scopes.size &&
+            ("agent.notify" !in scopes || scopes.containsAll(listOf("agent.prompt", "agent.message"))))
+        val canReview = state == "awaiting_approval" && row.isNull("r9Svc") &&
+            (row.isNull("stationRemoved") || row.get("stationRemoved") == false) &&
+            (row.isNull("pendingHostRevocation") || row.get("pendingHostRevocation") == false)
+        val record = mutableMapOf<String, Any>("id" to key, "name" to name, "state" to state, "scopes" to scopes,
+            "expiresAt" to until, "canReview" to canReview)
+        if (!row.isNull("r9Svc")) {
+            val fingerprint = row.get("r9Svc") as String
+            require(MobileDeviceEnrollment.hash(fingerprint))
+            record["r9Svc"] = fingerprint
+        }
+        if (!row.isNull("stationRemoved")) record["stationRemoved"] = row.get("stationRemoved") as Boolean
+        if (!row.isNull("pendingHostRevocation")) record["pendingHostRevocation"] = row.get("pendingHostRevocation") as Boolean
+        return record
     }
 }

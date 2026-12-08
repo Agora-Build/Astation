@@ -492,7 +492,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if let previous = approval.previousExpiry { fields["previousExpiryMs"] = Int64(previous) }
           return fields
         }
-        let records = try await device.ownedIntegrations(current: current)
+        let overview = try await device.integrationOverview(current: current)
+        let records = overview.selected
         let log = try device.localMembership()
         guard current(), log.genesisHash() == genesis else { throw AccountLoginError.changed }
         let pending = try device.pendingIntegration(in: records)
@@ -500,9 +501,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let grants = try PortalIntegrationRecord.approvedGrants(for: records, in: log, now: now)
         let removals = try RemoteServiceRemoval.reviews(records, in: log)
         let completed = try RemoteServiceRemoval.completed(records, in: log)
-        return ["records": try records.map { record in
+        return ["pendingElsewhere": overview.pendingElsewhere.map { ["name": $0.name, "station": $0.stationOrigin] },
+          "records": try records.map { record in
           var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
             "expiresAt": record.expiresAt, "canReview": record.canReviewAccess, "changeHead": log.head().hash,
+            "stationRemoved": record.stationRemoved == true, "pendingHostRevocation": record.pendingHostRevocation == true,
             "canEnrollSDK": enrollmentStation == record.stationOrigin && record.acceptsSDKViewKey,
             "canRenew": try record.extendsSignedService(in: log, at: now.wallMs)]
           if let pending, pending.id == record.id {

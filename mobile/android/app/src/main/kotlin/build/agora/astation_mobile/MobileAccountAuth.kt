@@ -674,7 +674,13 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         require(current() && subject == owner)
         response
     }
-    suspend fun ownedIntegrations(owner: String, current: () -> Boolean, station: String = config.station): List<Map<String, Any>> {
+    suspend fun ownedIntegrations(owner: String, current: () -> Boolean, station: String = config.station) =
+        MobilePortalIntegrations.owned(integrationList(owner, current), station)
+
+    suspend fun integrationOverview(owner: String, current: () -> Boolean) =
+        MobilePortalIntegrations.overview(integrationList(owner, current), config.station, includeOtherStations = true)
+
+    private suspend fun integrationList(owner: String, current: () -> Boolean): JSONObject {
         val epoch = generation
         fun check() {
             checked(epoch)
@@ -686,7 +692,7 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         val (status, reply) = http(config.portal + "/api/v1/integrations", token = access, maximumBytes = 262_144)
         check()
         if (status != 200) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
-        return MobilePortalIntegrations.owned(reply, station)
+        return reply
     }
 
     suspend fun provisionIntegration(owner: String, choice: MobileServiceAccess, body: JSONObject,

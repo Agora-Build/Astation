@@ -781,6 +781,26 @@ enum IntegrationChange {
 }
 
 @immutable
+class IntegrationOverview {
+  IntegrationOverview.fromJson(Map<String, Object?> json)
+    : records = _list(json['records'], PhoneIntegration.fromJson, maximum: 500),
+      pendingElsewhere = _list(
+        json['pendingElsewhere'],
+        (row) => (
+          name: _string(row, 'name', maximum: 320),
+          station: _string(row, 'station', maximum: 2048),
+        ),
+        maximum: 500,
+      ) {
+    if (records.length + pendingElsewhere.length > 500) {
+      throw const FormatException('Invalid integration count.');
+    }
+  }
+  final List<PhoneIntegration> records;
+  final List<({String name, String station})> pendingElsewhere;
+}
+
+@immutable
 class PhoneIntegration {
   const PhoneIntegration(
     this.id,
@@ -798,6 +818,8 @@ class PhoneIntegration {
     this.approvedAccess,
     this.removal,
     this.removalComplete = false,
+    this.pendingHostRevocation = false,
+    this.stationRemoved = false,
   });
   final String id;
   final String name;
@@ -812,6 +834,7 @@ class PhoneIntegration {
   final ApprovedIntegrationAccess? approvedAccess;
   final IntegrationRemoval? removal;
   final bool removalComplete;
+  final bool pendingHostRevocation, stationRemoved;
 
   factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
       PhoneIntegration(
@@ -835,6 +858,8 @@ class PhoneIntegration {
                 _object(json['approvedAccess']),
               ),
         removalComplete: json['removalComplete'] == true,
+        pendingHostRevocation: json['pendingHostRevocation'] == true,
+        stationRemoved: json['stationRemoved'] == true,
         removal: json['removal'] == null
             ? null
             : IntegrationRemoval.fromJson(_object(json['removal'])),

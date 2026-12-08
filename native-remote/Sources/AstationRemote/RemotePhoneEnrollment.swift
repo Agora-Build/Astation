@@ -536,10 +536,19 @@ public final class RemotePhoneEnrollment {
     }
 
     public func ownedIntegrations(current: () -> Bool) async throws -> [PortalIntegrationRecord] {
+        try await readIntegrations(current: current) { try await $0.owned(stationOrigin: station) }
+    }
+
+    public func integrationOverview(current: () -> Bool) async throws
+        -> (selected: [PortalIntegrationRecord], pendingElsewhere: [PortalIntegrationRecord]) {
+        try await readIntegrations(current: current) { try await $0.accessOverview(stationOrigin: station) }
+    }
+
+    private func readIntegrations<T>(current: () -> Bool, read: (PortalIntegrationHTTP) async throws -> T) async throws -> T {
         guard let custodyPortal else { throw AccountLoginError.signInRequired }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
-        let records = try await custodyPortal.owned(stationOrigin: station)
+        let records = try await read(custodyPortal)
         let latest = try await currentMembership(current: current)
         try requireHomeManager(in: latest)
         guard current(), latest.genesisHash() == membership.genesisHash(), latest.head() == membership.head() else {

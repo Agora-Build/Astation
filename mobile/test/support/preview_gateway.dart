@@ -43,7 +43,7 @@ class PreviewGateway implements AstationGateway {
   );
 
   @override
-  Future<List<PhoneIntegration>?> reviewIntegrations(
+  Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,
     String genesis, {

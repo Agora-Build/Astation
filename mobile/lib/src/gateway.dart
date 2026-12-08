@@ -174,7 +174,7 @@ abstract class AstationGateway {
   Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<List<HostSender>> hostSenders(String context, String account);
-  Future<List<PhoneIntegration>?> reviewIntegrations(
+  Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,
     String genesis, {
@@ -420,7 +420,7 @@ class NativeGateway implements AstationGateway {
   }
 
   @override
-  Future<List<PhoneIntegration>?> reviewIntegrations(
+  Future<IntegrationOverview?> reviewIntegrations(
     String context,
     String account,
     String genesis, {
@@ -430,13 +430,7 @@ class NativeGateway implements AstationGateway {
     if (authorize) await _invoke<void>('authorizeIntegrations', args);
     final result = await _invoke<Map>('reviewIntegrations', args);
     if (result?['needsConsent'] == true) return null;
-    final records = result?['records'] as List;
-    return records
-        .map(
-          (row) =>
-              PhoneIntegration.fromJson(Map<String, Object?>.from(row as Map)),
-        )
-        .toList(growable: false);
+    return IntegrationOverview.fromJson(Map<String, Object?>.from(result!));
   }
 
   @override

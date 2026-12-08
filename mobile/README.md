@@ -82,6 +82,10 @@ confirms removal, the integration shows **Access removed from this device
 list**. If the removal is still pending, tap **Remove revoked access** to
 retry the saved signature.
 
+If a Station was removed while its hosts were offline, **Account → Integrations**
+shows the integration name and the removed Station under **Awaiting host
+confirmation**. Refresh Integrations to check whether Portal still lists it.
+
 For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
 HTTPS Station origin when launching the iPhone dev app or building the Android
 debug app. Review the listed hosts, servers, service keys and device processes

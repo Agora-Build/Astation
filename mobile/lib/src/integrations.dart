@@ -20,7 +20,7 @@ class IntegrationsPage extends StatefulWidget {
 }
 
 class _IntegrationsPageState extends State<IntegrationsPage> {
-  List<PhoneIntegration>? records;
+  IntegrationOverview? overview;
   String? error;
   bool busy = false;
   bool needsConsent = false;
@@ -66,8 +66,8 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     grantExpiry?.cancel();
     final now = DateTime.now();
     final expirations =
-        records
-            ?.map((record) => record.approvedAccess?.expires)
+        overview?.records
+            .map((record) => record.approvedAccess?.expires)
             .whereType<DateTime>()
             .where((date) => date.isAfter(now))
             .toList() ??
@@ -141,7 +141,8 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     setState(() {
       busy = true;
       error = null;
-      records = null;
+      overview = null;
+      needsConsent = false;
     });
     final original = widget.reviewed;
     try {
@@ -152,7 +153,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         authorize: authorize,
       );
       bool headChanged() =>
-          result?.any((record) {
+          result?.records.any((record) {
             final head =
                 record.changeHead ??
                 record.removal?.head ??
@@ -171,7 +172,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
         }
       }
       if (mounted && current) {
-        records = result;
+        overview = result;
         needsConsent = result == null;
         scheduleGrantExpiry();
       }
@@ -229,14 +230,21 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                     ),
                   ] else if (error != null)
                     TextButton(onPressed: load, child: const Text('Try again'))
-                  else if (records?.isEmpty == true)
+                  else if (overview?.records.isEmpty == true)
                     const Text('No integrations on this Station.')
                   else
-                    for (final record in records ?? const <PhoneIntegration>[])
+                    for (final record
+                        in overview?.records ?? const <PhoneIntegration>[])
                       ExpansionTile(
                         tilePadding: EdgeInsets.zero,
                         title: Text(record.name),
-                        subtitle: Text(record.state.replaceAll('_', ' ')),
+                        subtitle: Text(
+                          record.pendingHostRevocation
+                              ? 'Revoked · waiting for host confirmation'
+                              : record.stationRemoved
+                              ? 'Station removed'
+                              : record.state.replaceAll('_', ' '),
+                        ),
                         children: [
                           ListTile(
                             title: const Text('Requested access'),
@@ -319,6 +327,22 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                             ),
                         ],
                       ),
+                  if (overview?.pendingElsewhere.isNotEmpty == true) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      'Awaiting host confirmation',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const Text(
+                      'These integrations were revoked at removed Stations.',
+                    ),
+                    for (final row in overview!.pendingElsewhere)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(row.name),
+                        subtitle: SelectableText(row.station),
+                      ),
+                  ],
                 ],
               ],
             ],
