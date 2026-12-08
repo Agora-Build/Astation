@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -12,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
 
@@ -21,7 +23,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
     private val encryptionChanged: () -> Unit, private val policyChanged: (String) -> Unit, private val notice: (String) -> Unit) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
-    private class HostFrame(val body: JSONObject, val routeWire: String?)
+    private class HostFrame(val body: JSONObject, val routeWire: String?, val settled: CompletableDeferred<Unit>?)
 
     private suspend fun <T> withManager(operation: suspend (MobileHomeManager, MobileDeviceIdentity) -> T): T = keyLock.withLock {
         currentCoroutineContext().ensureActive()
@@ -81,6 +83,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                                 link.approval = approval
                             }
                         } else link.receive(body)
+                        frame.settled?.complete(Unit)
                     }
                 }
                 return link
@@ -142,7 +145,14 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                                 raw
                             } else null
                             val peer = link ?: connect(host, id)
-                            if (peer.id == id && !peer.inbox.trySend(HostFrame(body, routeWire)).isSuccess) {
+                            if (peer.id != id) continue
+                            // Atem can close its pairing socket immediately after its signed settlement.
+                            // Finish that frame in order before a disconnect can cancel this link's worker.
+                            val settled = if (peer.session != null && (type == "storageKeyConfirm" || type == "storageKeyAbandon"))
+                                CompletableDeferred<Unit>() else null
+                            if (!peer.inbox.trySend(HostFrame(body, routeWire, settled)).isSuccess) {
+                                links.remove(host)?.close()
+                            } else if (settled != null && withTimeoutOrNull(30_000) { settled.await() } == null) {
                                 links.remove(host)?.close()
                             }
                         }
