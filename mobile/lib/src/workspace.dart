@@ -752,18 +752,31 @@ class _AgentsHomeState extends State<AgentsHome> {
                 style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
             ],
-            if (state.enrolled && state.hostPairingAvailable) ...[
+            if (state.enrolled &&
+                (state.enrollmentAvailable || state.hostPairingAvailable)) ...[
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
-                  onPressed: controller.busy || !controller.foreground
+                  onPressed:
+                      !state.hostPairingAvailable ||
+                          controller.busy ||
+                          !controller.foreground
                       ? null
                       : controller.pairHost,
                   icon: const Icon(Icons.add_link_rounded),
                   label: const Text('Pair an Atem'),
                 ),
               ),
+              if (!state.hostPairingAvailable) ...[
+                const SizedBox(height: 8),
+                Text(
+                  state.managesDeviceList
+                      ? 'This phone has manager access. It needs the current account encryption settings before it can pair a host.'
+                      : 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
+                  style: const TextStyle(color: AppColors.muted),
+                ),
+              ],
             ],
             if (controller.snapshot?.notice case final String notice) ...[
               const SizedBox(height: 12),
