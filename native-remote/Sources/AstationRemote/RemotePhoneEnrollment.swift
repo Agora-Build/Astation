@@ -12,6 +12,7 @@ public final class RemotePhoneEnrollment {
     public enum RestoreStatus { case waitingForHost, retryChangedList, awaitingApproval, active }
 
     private enum Checkpoint: Codable {
+        case idle
         case pending(RemoteDeviceEnrollmentInvitation, RemoteDeviceEnrollmentRequest)
         case enrolled(Data)
         case home(Home)
@@ -125,7 +126,9 @@ public final class RemotePhoneEnrollment {
 
     private func saved() throws -> Checkpoint? {
         guard let bytes = try read() else { return nil }
-        return try PropertyListDecoder().decode(Checkpoint.self, from: bytes)
+        let checkpoint = try PropertyListDecoder().decode(Checkpoint.self, from: bytes)
+        if case .idle = checkpoint { return nil }
+        return checkpoint
     }
 
     private func save(_ checkpoint: Checkpoint) throws {
@@ -137,11 +140,24 @@ public final class RemotePhoneEnrollment {
             station: station, now: now())
     }
 
-    public func pendingCode() throws -> String? {
+    public func pendingRequest() throws -> RemoteDeviceEnrollmentRequest? {
         guard case .pending(let invitation, let request) = try saved() else { return nil }
         guard now().wallMs < invitation.expires else { return nil }
         try validate(invitation, request)
-        return try request.safetyCode
+        return request
+    }
+
+    public func pendingCode() throws -> String? {
+        try pendingRequest()?.safetyCode
+    }
+
+    /// Discard only this phone's unfinished request. The manager owns the signed device list.
+    public func discardPendingRequest(_ reviewed: RemoteDeviceEnrollmentRequest) throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        guard case .pending(_, let request) = try saved(), request == reviewed else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        try save(.idle)
     }
 
     public func enrolledDevice() throws -> RemoteEnrolledDevice? {

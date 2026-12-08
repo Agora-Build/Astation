@@ -21,6 +21,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   private let kitEntry = UITextView()
   private var retryKit: RemoteRecoveryKit?
   private var invitation: RemoteDeviceEnrollmentInvitation?
+  private var unavailableRequest: RemoteDeviceEnrollmentRequest?
   private var task: Task<Void, Never>?
   private var auth: LAContext?
   private var backgrounded = false
@@ -78,6 +79,7 @@ final class PhoneEnrollmentViewController: UIViewController {
   }
 
   private func show(_ message: String, button: String? = nil) {
+    unavailableRequest = nil
     homeSetup.isHidden = true
     restore.isHidden = true
     kitEntry.isHidden = true
@@ -97,6 +99,7 @@ final class PhoneEnrollmentViewController: UIViewController {
     auth?.invalidate()
     auth = nil
     invitation = nil
+    unavailableRequest = nil
     retryKit = nil
     kitEntry.text = ""
   }
@@ -142,9 +145,8 @@ final class PhoneEnrollmentViewController: UIViewController {
         show("Finish saving the Recovery Kit for this phone's device list.")
         homeSetup.setTitle("Continue setup", for: .normal)
         homeSetup.isHidden = false
-      } else if let code = try applicant.pendingCode() {
-        show("Compare this code with the one on your trusted device.\n\n" + code)
-        poll(code: code)
+      } else if let request = try applicant.pendingRequest() {
+        try poll(request)
       } else {
         show("Scan an invitation to join an existing device list, or start a new list with this phone as its first manager.",
           button: "Scan invitation")
@@ -304,7 +306,15 @@ final class PhoneEnrollmentViewController: UIViewController {
   }
 
   @objc private func performAction() {
-    guard task == nil, accountCurrent() else { return }
+    guard task == nil, valid(generation) else { return }
+    if let unavailableRequest {
+      do {
+        try applicant.discardPendingRequest(unavailableRequest)
+        enrollmentChanged?()
+        resume()
+      } catch { label.text = error.localizedDescription }
+      return
+    }
     if recoveryKitGenesis != nil { showSavedKit(); return }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
@@ -318,7 +328,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       task = Task { [weak self] in
         guard let self else { return }
         do {
-          let code = try await applicant.apply(invitation, name: UIDevice.current.name,
+          _ = try await applicant.apply(invitation, name: UIDevice.current.name,
             current: { self.valid(id) }, confirm: {
               let context = LAContext()
               self.auth = context
@@ -330,8 +340,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           self.invitation = nil
           task = nil
           enrollmentChanged?()
-          show("Compare this code with the one on your trusted device.\n\n" + code)
-          poll(code: code)
+          resume()
         } catch {
           guard valid(id) else { return }
           auth = nil
@@ -347,7 +356,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       return
     }
     do {
-      if let code = try applicant.pendingCode() { poll(code: code); return }
+      if let request = try applicant.pendingRequest() { try poll(request); return }
     } catch { show(error.localizedDescription); return }
     let id = generation
     let scanner = EnrollmentScanner()
@@ -365,9 +374,10 @@ final class PhoneEnrollmentViewController: UIViewController {
     present(UINavigationController(rootViewController: scanner), animated: true)
   }
 
-  private func poll(code: String) {
+  private func poll(_ request: RemoteDeviceEnrollmentRequest) throws {
     guard task == nil else { return }
     let id = generation
+    let code = try request.safetyCode
     show("Compare this code with the one on your trusted device.\n\n" + code)
     task = Task { [weak self] in
       guard let self else { return }
@@ -385,6 +395,12 @@ final class PhoneEnrollmentViewController: UIViewController {
       } catch RemoteDeviceEnrollmentError.expired {
         guard valid(id) else { return }
         show("The invitation expired. Open a new invitation on your trusted device.", button: "Scan invitation")
+      } catch RemoteDeviceEnrollmentTransportError.closed, RemoteDeviceEnrollmentTransportError.notFound,
+              RemoteDeviceEnrollmentTransportError.conflict {
+        guard valid(id) else { return }
+        show("This invitation is no longer available. If your manager approved this phone, check Trusted devices on the manager.",
+          button: "Clear request and return to setup")
+        unavailableRequest = request
       } catch {
         guard valid(id) else { return }
         show(error.localizedDescription + "\n\n" + code, button: "Retry")

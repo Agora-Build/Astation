@@ -132,6 +132,9 @@ or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed
 access, and compare the safety codes. If the app closes, reopen setup to check
 the saved request. After approval, open **Agents** to choose a paired host.
+If the invitation closes while the phone is waiting, choose **Clear request and
+return to setup** on iPhone or **Cancel setup** on Android. If the manager
+already approved this phone, its access is listed under **Trusted devices**.
 
 On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
 or view and control, show the setup QR to the other device, compare the two
