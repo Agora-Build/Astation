@@ -15,6 +15,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
+import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.HostSenderStateInfo
 import uniffi.atem_client_ffi.AppendRequest
@@ -187,31 +188,39 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
         !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
 
+    private fun savedKit(state: JSONObject, log: MembershipLog): RecoveryKitHandle {
+        require(hasSavedKit(state) && state.getString("account") == log.accountId() &&
+            signedObjectInfo(state.getString("entry")).entryHash == log.genesisHash())
+        if (state.has("restore_kit")) return MobileRecoveryKit.read(state.getString("restore_kit"))
+        val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
+        return try { RecoveryKitHandle.make(secret, log.accountId(), log.genesisHash()) } finally { secret.fill(0) }
+    }
+
+    private suspend fun currentRecoveryKeys(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle,
+        current: () -> Boolean): List<AccountKey> {
+        val envelope = log.kBackup()?.let { canonicalJson(auth.accountBackup(owner, log.genesisHash(), it.blobVersion).second.toString()) }
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        return MobileAccountBackup.currentKeys(state, log, kit, envelope)
+    }
+
     suspend fun exportedRecoveryKit(genesis: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
         fun check(state: JSONObject, log: MembershipLog) {
             require(hasSavedKit(state) && log.genesisHash() == genesis)
         }
         withList(current) { state, log -> check(state, log) }
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-        val (text, hash, recoveryKey) = withList(current) { state, log ->
+        val (text, backup, recoveryKey) = withList(current) { state, log ->
             check(state, log)
-            val kit = if (state.has("restore_kit")) MobileRecoveryKit.read(state.getString("restore_kit")) else {
-                val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
-                try { RecoveryKitHandle.make(secret, log.accountId(), genesis) } finally { secret.fill(0) }
-            }
-            kit.use {
-                val backup = log.kBackup()
-                val envelope = backup?.let { canonicalJson(auth.accountBackup(owner, genesis, it.blobVersion).second.toString()) }
-                currentCoroutineContext().ensureActive()
-                require(current() && auth.subject == owner)
-                MobileAccountBackup.checkExport(state, log, kit, envelope)
-                Triple(MobileRecoveryKit.text(kit, station), backup?.backupHash, kit.recoveryKey().raw)
+            savedKit(state, log).use { kit ->
+                currentRecoveryKeys(state, log, kit, current).forEach { it.k.fill(0) }
+                Triple(MobileRecoveryKit.text(kit, station), log.kBackup(), kit.recoveryKey().raw)
             }
         }
         return withList(current) { state, latest ->
             check(state, latest)
-            require(latest.kBackup()?.backupHash == hash && latest.recoveryKey().raw.contentEquals(recoveryKey) &&
-                (hash != null || latest.head().seq == 1uL))
+            require(MobileAccountBackup.sameCommit(backup, latest.kBackup()) && latest.recoveryKey().raw.contentEquals(recoveryKey) &&
+                (backup != null || latest.head().seq == 1uL))
             text
         }
     }
@@ -533,10 +542,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val manages = isActiveManager(log)
         val matches = manages && MobileAccountBackup.matchesKey(state, log)
         val policy = if (matches) identity.encryption(state, log).policy() else null
+        val hasInvitationKeys = state.has("off_backup") || state.optBoolean("recovery_active") || state.optBoolean("joined")
         Directory(hosts, log.genesisHash(), log.head().hash,
             matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
-            manages && log.kBackup() != null && (matches || state.optBoolean("recovery_active") || state.optBoolean("joined")), manages,
+            manages && log.kBackup() != null && hasInvitationKeys, manages,
             if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
             runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
             if (manages) identity.transportPolicy(log.genesisHash())?.let { saved ->
@@ -568,24 +578,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     val rows = state.getJSONArray("keys")
                     val kids = (0 until rows.length()).map { rows.getJSONObject(it).getString("kid") }
                     require(kids.size in 1..32 && kids.distinct().size == kids.size && kids.sorted() == backup.kids.sorted())
-                    kids.mapIndexed { i, kid -> uniffi.atem_client_ffi.AccountKey(kid,
+                    kids.mapIndexed { i, kid -> AccountKey(kid,
                         MobileDeviceEnrollment.bytes(rows.getJSONObject(i).getString("k"), 32)) }
-                } else if (state.has("restore_kit")) {
-                    require(state.optBoolean("recovery_active"))
-                    MobileRecoveryKit.read(state.getString("restore_kit")).use { kit ->
-                        require(kit.accountId() == list.accountId() && kit.genesisHash() == list.genesisHash() &&
-                            kit.recoveryKey().raw.contentEquals(backup.recoveryKey.raw))
-                        val envelope = canonicalJson(auth.accountBackup(owner, list.genesisHash(), backup.blobVersion).second.toString())
-                        check()
-                        val info = uniffi.atem_client_ffi.parseKBackup(envelope)
-                        require(info.backupHash == backup.backupHash && info.blobVersion == backup.blobVersion &&
-                            info.kids == backup.kids && info.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
-                        uniffi.atem_client_ffi.openKBackup(envelope, kit)
-                    }
-                } else {
-                    require(MobileAccountBackup.matchesKey(state, list))
+                } else if (MobileAccountBackup.matchesKey(state, list)) {
+                    require(hasSavedKit(state) && state.getString("account") == list.accountId() &&
+                        signedObjectInfo(state.getString("entry")).entryHash == list.genesisHash())
                     val raw = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
-                    listOf(uniffi.atem_client_ffi.AccountKey(backup.kids.single(), raw))
+                    listOf(AccountKey(backup.kids.single(), raw))
+                } else {
+                    savedKit(state, list).use { kit -> currentRecoveryKeys(state, list, kit, current) }
                 }
             }, append = { genesis, entry -> auth.appendManagerEntry(owner, genesis, entry) }, now = ::now, check = ::check)
     }

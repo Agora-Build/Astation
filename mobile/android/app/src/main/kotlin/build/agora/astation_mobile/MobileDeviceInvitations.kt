@@ -141,7 +141,7 @@ internal class MobileDeviceInvitations(
                     check()
                     invite.validate(issuer, owner, station, clock())
                     invite.requireManager(latest)
-                    require(latest.kBackup()?.backupHash == list.kBackup()?.backupHash && MobileDecisionJournal.contains(latest, approval))
+                    require(MobileAccountBackup.sameCommit(list.kBackup(), latest.kBackup()) && MobileDecisionJournal.contains(latest, approval))
                     if (journal.has("response")) {
                         val existing = journal.getString("response")
                         val envelope = MobileDeviceEnrollment.validateHandoff(existing, invite, review.request, clock())

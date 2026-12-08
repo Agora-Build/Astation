@@ -189,44 +189,36 @@ public final class RemotePhoneEnrollment {
         try verify(reviewed)
         let log = try await refreshMembership(current: current)
         try verify(log)
-        let kit: RemoteRecoveryKit
-        let checkpoint = try saved()
-        switch checkpoint {
-        case .home(let home):
-            let bootstrap = try homeBootstrap(home)
-            guard bootstrap.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
-            kit = try bootstrap.kit(now: now())
-        case .replacement(let recovery): kit = try RemoteRecoveryKit(text: recovery.kitText)
-        default: throw RemoteRecoveryError.notCommitted
-        }
-        guard kit.accountID == log.accountId(), kit.genesisHash == genesis, kit.recoveryKey == log.recoveryKey() else {
-            throw RemoteRecoveryError.kitNotCurrent
-        }
-        if let backup = log.kBackup() {
-            let envelope = try await transport.backup(log: log)
-            let keys = try kit.openBackup(envelope)
-            guard try parseKBackup(envelopeJson: envelope) == backup, keys.map(\.kid).sorted() == backup.kids.sorted() else {
-                throw RemoteRecoveryError.kitNotCurrent
-            }
-            switch checkpoint {
-            case .home(let home):
-                guard let retained = home.offBackup, keys == [retained.accountKey] else { throw RemoteRecoveryError.kitNotCurrent }
-            case .replacement(let recovery):
-                guard try RemoteRecoveryRestore.matchesPublishedKeys(keys, kit: kit, checkpoint: recovery.operation) else {
-                    throw RemoteRecoveryError.kitNotCurrent
-                }
-            default: throw RemoteRecoveryError.notCommitted
-            }
-        } else {
-            guard case .home(let home) = checkpoint, home.offBackup == nil, log.head().seq == 1 else {
-                throw RemoteRecoveryError.kitNotCurrent
-            }
-        }
+        let (kit, _) = try await recoveryKitAndKeys(for: log, checkpoint: saved())
         let latest = try await refreshMembership(current: current)
         try verify(latest)
         guard latest.kBackup() == log.kBackup(), latest.recoveryKey() == kit.recoveryKey,
               latest.kBackup() != nil || latest.head().seq == 1 else { throw RemoteRecoveryError.kitNotCurrent }
         return try kit.replacingRelayURL(station)
+    }
+
+    private func recoveryKitAndKeys(for log: MembershipLog, checkpoint: Checkpoint?) async throws -> (RemoteRecoveryKit, [AccountKey]) {
+        let kit: RemoteRecoveryKit
+        let retained: [AccountKey]
+        switch checkpoint {
+        case .home(let home):
+            let bootstrap = try homeBootstrap(home)
+            guard home.kitSaved, bootstrap.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
+            kit = try bootstrap.kit(now: now())
+            retained = home.offBackup.map { [$0.accountKey] } ?? []
+        case .replacement(let recovery):
+            guard recovery.active else { throw RemoteRecoveryError.enrollmentPending }
+            kit = try RemoteRecoveryKit(text: recovery.kitText)
+            retained = try RemoteRecoveryRestore.publishedKeys(kit: kit, checkpoint: recovery.operation)
+        default: throw RemoteRecoveryError.notCommitted
+        }
+        if log.kBackup() == nil {
+            guard case .home = checkpoint, retained.isEmpty, log.head().seq == 1, kit.accountID == log.accountId(),
+                  kit.genesisHash == log.genesisHash(), kit.recoveryKey == log.recoveryKey() else { throw RemoteRecoveryError.kitNotCurrent }
+            return (kit, [])
+        }
+        let envelope = try await transport.backup(log: log)
+        return (kit, try kit.currentBackupKeys(envelope, in: log, retaining: retained))
     }
 
     public func canPairHost() throws -> Bool {
@@ -1292,20 +1284,16 @@ public final class RemotePhoneEnrollment {
     private func invitationKeys(for log: MembershipLog) async throws -> [AccountKey] {
         try requireHomeManager(in: log)
         let keys: [AccountKey]
-        switch try saved() {
-        case .home:
+        let checkpoint = try saved()
+        switch checkpoint {
+        case .home(let home) where home.offBackup?.matches(log) == true:
             guard let key = try pairingAccountKey(for: log) else { throw RemoteRecoveryError.requiresReview }
             keys = [key]
         case .enrolled(let data):
             keys = try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner, station: station,
                 identity: identity.publicIdentity, now: now()).accountKeys
-        case .replacement(let replacement):
-            guard replacement.active else { throw RemoteRecoveryError.enrollmentPending }
-            let kit = try RemoteRecoveryKit(text: replacement.kitText)
-            guard kit.accountID == log.accountId(), kit.genesisHash == log.genesisHash(),
-                  kit.recoveryKey == log.recoveryKey() else { throw RemoteRecoveryError.kitNotCurrent }
-            let envelope = try await transport.backup(log: log)
-            keys = try kit.openBackup(envelope)
+        case .home, .replacement:
+            (_, keys) = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint)
         default: throw RemoteRecoveryError.notCommitted
         }
         guard !keys.isEmpty, let backup = log.kBackup(), backup.recoveryKey == log.recoveryKey(),

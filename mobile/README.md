@@ -110,7 +110,9 @@ returns to the kit.
 Later, use **Account → Show Recovery Kit** on the phone that created the list
 or restored it from that kit. Confirm with the phone's device authentication.
 The app checks the current signed device list and the encrypted backup before
-showing the kit again.
+showing the kit again. If another manager has added an account data key, the
+phone checks that the backup still contains each key it retained. A new trusted
+device receives the full current set.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
 signed, a retry submits the saved entry. Account encryption starts off.

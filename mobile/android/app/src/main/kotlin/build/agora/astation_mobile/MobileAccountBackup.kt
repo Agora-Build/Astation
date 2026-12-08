@@ -6,6 +6,7 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.BackupStep
 import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.KBackupInfo
 import uniffi.atem_client_ffi.KBackupWriter
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MembershipLog
@@ -19,6 +20,12 @@ internal object MobileAccountBackup {
     private fun keyId(key: ByteArray) = MessageDigest.getInstance("SHA-256").digest(key)
         .take(4).joinToString("") { "%02x".format(it) }
 
+    fun sameCommit(left: KBackupInfo?, right: KBackupInfo?): Boolean {
+        if (left == null || right == null) return left == null && right == null
+        return left.blobVersion == right.blobVersion && left.backupHash == right.backupHash && left.kids == right.kids &&
+            left.recoveryKey.alg == right.recoveryKey.alg && left.recoveryKey.raw.contentEquals(right.recoveryKey.raw)
+    }
+
     fun matchesKey(state: JSONObject, log: MembershipLog): Boolean {
         if (state.has("restore_kit") || state.optBoolean("joined")) return false // Membership keys alone do not establish this host's encryption policy.
         val backup = log.kBackup()
@@ -31,24 +38,24 @@ internal object MobileAccountBackup {
         finally { key.fill(0) }
     }
 
-    fun checkExport(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle, envelope: String?) {
+    // The caller owns the returned key buffers and clears them after export checks or handoff.
+    fun currentKeys(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle, envelope: String?): List<AccountKey> {
         require(kit.accountId() == log.accountId() && kit.genesisHash() == log.genesisHash() &&
             kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
         val backup = log.kBackup()
         if (backup == null) {
             require(envelope == null && !state.has("restore_kit") && !state.has("off_backup") && log.head().seq == 1uL)
-            return
+            return emptyList()
         }
         val info = parseKBackup(requireNotNull(envelope))
-        require(info.backupHash == backup.backupHash && info.blobVersion == backup.blobVersion &&
-            info.kids == backup.kids && info.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
+        require(sameCommit(info, backup) && backup.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
         val opened = openKBackup(envelope, kit)
         try {
             require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == backup.kids.sorted())
+            val byId = opened.associateBy { it.kid }
             if (state.has("restore_kit")) {
                 val retained = state.getJSONArray("restore_keys")
-                require(retained.length() == opened.size)
-                val byId = opened.associateBy { it.kid }
+                require(retained.length() in 1..opened.size)
                 val seen = mutableSetOf<String>()
                 for (i in 0 until retained.length()) {
                     val row = retained.getJSONObject(i)
@@ -59,10 +66,14 @@ internal object MobileAccountBackup {
                 }
             } else {
                 val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
-                try { require(opened.single().k.contentEquals(bytes) && opened.single().kid == keyId(bytes)) }
+                try { require(bytes.contentEquals(byId.getValue(keyId(bytes)).k)) }
                 finally { bytes.fill(0) }
             }
-        } finally { opened.forEach { it.k.fill(0) } }
+            return opened
+        } catch (failure: Throwable) {
+            opened.forEach { it.k.fill(0) }
+            throw failure
+        }
     }
 
     suspend fun prepare(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle, identity: MobileDeviceIdentity,
