@@ -237,6 +237,15 @@ public final class RemotePhoneEnrollment {
         return (kit, try kit.currentBackupKeys(envelope, in: log, retaining: retained))
     }
 
+    private func managerRequestStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-request-v1")
+    }
+
+    public func managerRequestApproved(in log: MembershipLog) throws -> Bool {
+        try RemoteManagerAccessRequest.isApproved(checkpoint: managerRequestStore(for: log).read(), head: log.head().hash)
+    }
+
     public func managerAccess(_ action: RemoteManagerAccessAction, name: String, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -246,8 +255,7 @@ public final class RemotePhoneEnrollment {
         }
         try check()
         guard try !activeMemberRoles(in: log).contains("manage") else { throw RemoteRecoveryError.requiresReview }
-        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
-        let store = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-request-v1")
+        let store = try managerRequestStore(for: log)
         return try await RemoteManagerAccessRequest.update(action, name: name, station: station, identity: identity,
             log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
     }

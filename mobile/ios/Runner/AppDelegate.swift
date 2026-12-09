@@ -141,6 +141,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var canPair = false
     var canInvite = false
     var canRequestManager = false
+    var managerRequestApproved = false
     var canExportKit = false
     var localDeviceID = ""
     var deviceListGenesis: String?
@@ -176,6 +177,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           canExportKit = try device.canExportRecoveryKit(in: membership)
           if let member = membership.member(deviceId: localDeviceID) {
             canRequestManager = membership.frozen() == nil && member.kind == "native" && member.status == .active && !member.roles.contains("manage")
+            if canRequestManager {
+              managerRequestApproved = (try? device.managerRequestApproved(in: membership)) == true
+            }
           }
           deviceListGenesis = membership.genesisHash()
           deviceListHead = membership.head().hash
@@ -249,7 +253,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "deviceListHead": deviceListHead as Any? ?? NSNull(),
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
-     "managerRequestAvailable": canRequestManager,
+     "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
      "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,

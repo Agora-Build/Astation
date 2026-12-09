@@ -106,7 +106,9 @@ final class PhoneManagerAccessViewController: UIViewController {
       expiryTimer = Timer.scheduledTimer(withTimeInterval: end.timeIntervalSinceNow, repeats: false) { [weak self] _ in
         Task { @MainActor in self?.runAfterExpiry() }
       }
-    case .approved: detail.text = "A manager approved your request. Manager setup is pending."
+    case .approved:
+      detail.text = "Your manager approved this phone. In this version, use the device that created the list to pair an Atem."
+      primary.isHidden = true
     case .denied: detail.text = "A manager denied this request."; primary.setTitle("Request again", for: .normal)
     case .cancelled: detail.text = "You cancelled this request."; primary.setTitle("Request again", for: .normal)
     }

@@ -172,6 +172,14 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
         case resolved(head: String, outcome: Resolution)
     }
 
+    /// A display hint from a previously verified decision for this exact list head.
+    static func isApproved(checkpoint: Data?, head: String) throws -> Bool {
+        guard let checkpoint,
+              case .resolved(let reviewedHead, .approved) = try PropertyListDecoder().decode(Journal.self, from: checkpoint)
+        else { return false }
+        return reviewedHead == head
+    }
+
     @MainActor
     static func update(_ action: RemoteManagerAccessAction, name: String, station: String, identity: RemoteAppleDeviceIdentity,
         log: MembershipLog, transport: RemoteRecoveryHTTP, store: RemoteRecoveryStore, now: () -> UInt64,

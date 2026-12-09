@@ -1065,6 +1065,7 @@ class WorkspaceSnapshot {
     this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
     this.managerRequestAvailable = false,
+    this.managerRequestApproved = false,
     this.recoveryKitAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
@@ -1100,6 +1101,7 @@ class WorkspaceSnapshot {
   final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
   final bool managerRequestAvailable;
+  final bool managerRequestApproved;
   final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
@@ -1137,6 +1139,7 @@ class WorkspaceSnapshot {
       integrationReviewAvailable: json['integrationReviewAvailable'] == true,
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managerRequestAvailable: json['managerRequestAvailable'] == true,
+      managerRequestApproved: json['managerRequestApproved'] == true,
       recoveryKitAvailable: json['recoveryKitAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(
