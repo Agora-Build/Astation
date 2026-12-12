@@ -7,7 +7,7 @@ use crate::AppState;
 use atem_client::{
     canonical::{jcs, StrictValue},
     encoding::{b64u_decode, b64u_decode_array, enc},
-    membership::{MemberStatus, Membership},
+    membership::{Action, MemberStatus, Membership},
 };
 use axum::{
     body::{to_bytes, Body},
@@ -16,7 +16,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 const MAX_BODY: usize = 32 * 1024;
@@ -62,12 +62,21 @@ fn native_manager(log: &Membership, id: &str) -> bool {
         && log.current_manager_key(id).is_some()
 }
 
-/// A handoff stays readable only while both its signer and its target are current managers.
+/// A handoff stays readable only while its signer and target are current managers whose
+/// membership has not changed since `seq`. A device demoted and promoted again needs a new
+/// handoff. Later recovery decisions are treated as changes too; the signer reseals.
 fn current(handoff: &Handoff, log: &Membership) -> bool {
     let c = &handoff.context;
+    let parties = [c.signer.as_str(), c.target.as_str()];
     native_manager(log, &c.signer)
         && native_manager(log, &c.target)
         && log.entry(c.seq).is_some_and(|e| e.hash().to_hex() == c.head)
+        && log.entries().iter().filter(|e| e.seq > c.seq).all(|e| match &e.action {
+            Action::Add { member } | Action::RecoveryAdd { member } => !parties.contains(&member.device_id.as_str()),
+            Action::Remove { device_id } | Action::SetRoles { device_id, .. } => !parties.contains(&device_id.as_str()),
+            Action::RecoveryApprove { .. } | Action::RecoveryVeto { .. } => false,
+            _ => true,
+        })
 }
 
 fn check(handoff: &Handoff, target: &str, log: &Membership) -> Result<(), Reply> {
@@ -100,30 +109,9 @@ fn check(handoff: &Handoff, target: &str, log: &Membership) -> Result<(), Reply>
     .map_err(|_| invalid())
 }
 
-/// Runs whenever the list changes, so a device that loses `manage` can't revive an old copy
-/// by being promoted again before anyone reads it.
+/// Keeps the in-memory store small; `current` alone decides what is served.
 pub(super) fn prune(handoffs: &mut BTreeMap<String, Handoff>, log: &Membership) {
     handoffs.retain(|_, h| current(h, log));
-}
-
-/// `prune` for PostgreSQL, under the caller's list lock. An unreadable row is dropped too:
-/// the signer reseals it.
-pub(super) async fn database_prune(
-    connection: &mut sqlx::PgConnection,
-    log: &Membership,
-) -> Result<(), sqlx::Error> {
-    let genesis = log.genesis_hash().to_hex();
-    let rows: Vec<(String, Value)> =
-        sqlx::query_as("SELECT target, record FROM station_manager_handoffs WHERE genesis_hash=$1")
-            .bind(&genesis)
-            .fetch_all(&mut *connection)
-            .await?;
-    for (target, record) in rows {
-        if !serde_json::from_value::<Handoff>(record).is_ok_and(|h| current(&h, log)) {
-            delete(connection, &genesis, &target).await?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn apply(
@@ -369,7 +357,8 @@ mod tests {
         assert_eq!(put(&mut store, &f.log, "tablet", high), StatusCode::BAD_REQUEST);
         let mut stale_head = handoff(&f, ("phone", PHONE), "tablet", head);
         stale_head.context.head = f.log.entry(1).unwrap().hash().to_hex();
-        assert_eq!(put(&mut store, &f.log, "tablet", stale_head), StatusCode::CONFLICT);
+        let changed = apply(&mut store, &f.log, Command::Put("tablet".into(), stale_head)).unwrap_err();
+        assert_eq!((changed.0, changed.1 .0["error"]["code"].clone()), (StatusCode::CONFLICT, json!("manager_handoff_changed")));
         // A device that does not hold manage cannot receive manager authority.
         promote(&mut f, [Role::View]);
         let latest = f.log.head().seq;
@@ -383,15 +372,41 @@ mod tests {
         let first = handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq);
         let mut store = BTreeMap::new();
         assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), first.clone())).unwrap().0, StatusCode::OK);
-        promote(&mut f, [Role::Manage, Role::View]);
+        // An unrelated device joins, so the first copy stays valid at an older head.
+        let laptop = KeyId::new("laptop");
+        let laptop_encryption = KeyId::new("laptop-encryption");
+        f.keys.insert_p256(laptop.clone(), &[11; 32]).unwrap();
+        f.keys.insert_x25519(laptop_encryption.clone(), &[12; 32]);
+        let member = Member {
+            device_id: "laptop".into(),
+            auth_key: f.keys.public_key(&laptop).unwrap(),
+            kind: MemberKind::Native { enc_key: f.keys.public_key(&laptop_encryption).unwrap(), roles: [Role::View].into() },
+        };
+        append(&mut f, Action::Add { member });
+        assert!(current(&first, &f.log));
         let second = handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq);
         assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), second.clone())).unwrap().0, StatusCode::OK);
         let older = apply(&mut store, &f.log, Command::Put("tablet".into(), first)).unwrap_err();
-        assert_eq!(older.0, StatusCode::CONFLICT);
+        assert_eq!((older.0, older.1 .0["error"]["code"].clone()), (StatusCode::CONFLICT, json!("manager_handoff_superseded")));
         assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap().1 .0, json!(second));
         promote(&mut f, [Role::View]);
         assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_device_demoted_and_promoted_again_needs_a_new_handoff() {
+        let mut f = promoted();
+        let sealed = handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq);
+        let mut store = BTreeMap::new();
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), sealed.clone())).unwrap().0, StatusCode::OK);
+        promote(&mut f, [Role::View]);
+        promote(&mut f, [Role::View, Role::Control, Role::Manage]);
+        assert!(!current(&sealed, &f.log));
+        assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), sealed)).unwrap_err().0, StatusCode::CONFLICT);
+        let fresh = handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq);
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), fresh)).unwrap().0, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -444,12 +459,7 @@ mod tests {
             .perform(&genesis, "alice", Operation::Append { entry: demotion, expected: Head { seq: before.seq, hash: before.hash } })
             .await;
         assert_eq!(appended.0, StatusCode::OK);
-        // The append itself deletes the row; no read is needed to clean it up.
-        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM station_manager_handoffs")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        assert_eq!(rows, 0);
+        // Promoted again before anyone read the old copy: it must not come back.
         let before = f.log.head();
         promote(&mut f, [Role::View, Role::Control, Role::Manage]);
         let promotion = f.log.entry(f.log.head().seq).unwrap().clone();
@@ -458,6 +468,11 @@ mod tests {
             .await;
         assert_eq!(appended.0, StatusCode::OK);
         assert_eq!(restarted.perform(&genesis, "alice", get()).await.0, StatusCode::NOT_FOUND);
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM station_manager_handoffs")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
         drop(restarted);
         database.cleanup().await;
     }

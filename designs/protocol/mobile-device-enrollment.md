@@ -356,8 +356,10 @@ latest copy for each target:
   - `head` is the hash of entry `seq` in the current list
   - the P-256 signature verifies against the signer's `auth_key`
 - An exact retry is idempotent. A newer `seq` replaces an older one. An older
-  `seq` returns `409 manager_handoff_superseded`. Removing `manage` from either
-  device deletes the copy.
+  `seq` returns `409 manager_handoff_superseded`.
+- Station stops serving a copy once a later entry adds, removes or changes the
+  roles of its signer or target, or records a recovery decision. A device that
+  is demoted and promoted again needs a new handoff.
 
 The wire object is `{context, enc, ciphertext, sig}`. `context` is
 `{version: 1, account, genesis, signer, target, seq, head}`. The signer signs
