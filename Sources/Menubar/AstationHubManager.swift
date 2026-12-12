@@ -84,6 +84,16 @@ class AstationHubManager: ObservableObject {
         let account: UUID
         let origin: String
     }
+    private struct StationRegistrationRefusal: LocalizedError {
+        let reason: String?
+
+        var errorDescription: String? {
+            let summary = "The selected Station declined this Mac's account registration."
+            let detail = reason?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+            if detail.isEmpty { return summary + " Review this Mac's registration in Settings > Security." }
+            return summary + " " + String(detail.prefix(512))
+        }
+    }
     private var stationRegistration: StationRegistrationContext?
     private var stationRegistrationPending: StationRegistrationContext?
     private var stationRegistrationGeneration = UUID()
@@ -3336,7 +3346,7 @@ class AstationHubManager: ObservableObject {
                     account: accountGeneration, origin: stationRelayUrl)
                 if pending == current {
                     if ok { stationRegistration = current }
-                    finishStationRegistration(ok ? .success(()) : .failure(RemoteRecoveryTransportError.registrationRequired))
+                    finishStationRegistration(ok ? .success(()) : .failure(StationRegistrationRefusal(reason: message)))
                     MainActor.assumeIsolated { refreshLocalStationProxies() }
                 }
             }
