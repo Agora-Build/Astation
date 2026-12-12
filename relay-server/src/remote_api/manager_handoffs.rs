@@ -326,11 +326,15 @@ mod tests {
             seq,
             head: f.log.entry(seq).unwrap().hash().to_hex(),
         };
+        signed(context, signer.1)
+    }
+
+    fn signed(context: Context, secret: [u8; 32]) -> Handoff {
         let enc_text = b64u(&[8; 32]);
         let ciphertext = b64u(&[9; 48]);
         let canonical = jcs(&serde_json::to_value(&context).unwrap()).unwrap();
         let input = enc(&[LABEL, canonical.as_bytes(), enc_text.as_bytes(), ciphertext.as_bytes()]);
-        let sig: Signature = SigningKey::from_slice(&signer.1).unwrap().sign(&input);
+        let sig: Signature = SigningKey::from_slice(&secret).unwrap().sign(&input);
         let sig = sig.normalize_s().unwrap_or(sig);
         Handoff { context, enc: enc_text, ciphertext, sig: b64u(&sig.to_bytes()) }
     }
@@ -374,6 +378,23 @@ mod tests {
         stale_head.context.head = f.log.entry(1).unwrap().hash().to_hex();
         let changed = apply(&mut store, &f.log, Command::Put("tablet".into(), stale_head)).unwrap_err();
         assert_eq!((changed.0, changed.1 .0["error"]["code"].clone()), (StatusCode::CONFLICT, json!("manager_handoff_changed")));
+        // Validly signed for another account or log, or for a sequence outside the log's range.
+        let resigned = |edit: &dyn Fn(&mut Context)| {
+            let mut context = handoff(&f, ("phone", PHONE), "tablet", head).context;
+            edit(&mut context);
+            signed(context, PHONE)
+        };
+        for h in [
+            resigned(&|c| c.account = "other-account".into()),
+            resigned(&|c| c.genesis = atem_client::Hash32([3; 32]).to_hex()),
+            resigned(&|c| c.seq = 0),
+        ] {
+            assert_eq!(put(&mut store, &f.log, "tablet", h), StatusCode::BAD_REQUEST);
+        }
+        // JCS cannot sign it, so it must be refused before the signature is checked.
+        let mut unsafe_seq = handoff(&f, ("phone", PHONE), "tablet", head);
+        unsafe_seq.context.seq = MAX_INTEGER + 1;
+        assert_eq!(put(&mut store, &f.log, "tablet", unsafe_seq), StatusCode::BAD_REQUEST);
         // A device that does not hold manage cannot receive manager authority.
         promote(&mut f, [Role::View]);
         let latest = f.log.head().seq;
