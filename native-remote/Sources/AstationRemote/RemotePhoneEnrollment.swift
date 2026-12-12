@@ -1,46 +1,98 @@
 import AtemClient
 import CryptoKit
 import Foundation
+import Security
 
 /// The applicant retains its signed request across disconnects and commits the verified
 /// device and account keys together before reporting enrollment.
 @MainActor
 public final class RemotePhoneEnrollment {
     public enum SetupState: String { case notEnrolled, pending, enrolled }
+    public enum HomeApproval { case setup, backup }
+    public enum RestoreStatus { case waitingForHost, retryChangedList, awaitingApproval, active }
 
     private enum Checkpoint: Codable {
+        case idle
         case pending(RemoteDeviceEnrollmentInvitation, RemoteDeviceEnrollmentRequest)
         case enrolled(Data)
+        case home(Home)
+        case replacement(Replacement)
+    }
+
+    private struct Home: Codable {
+        let account: String
+        var bootstrap: Data
+        var membership: String?
+        var kitSaved: Bool
+        var offBackup: RemotePhoneAccountBackup?
+    }
+
+    private struct Replacement: Codable {
+        let kitText: String
+        let member: String
+        var operation: Data?
+        // Set only after the exact recovery_add is acknowledged by the Station.
+        var membership: String?
+        var active = false
+
+        func log(now: HostClock) throws -> MembershipLog {
+            guard let membership else { throw RemoteRecoveryError.enrollmentPending }
+            let kit = try RemoteRecoveryKit(text: kitText)
+            return try MembershipLog.fromStored(accountId: kit.accountID, genesisHash: kit.genesisHash,
+                storedJson: membership, now: now)
+        }
     }
 
     private let issuer: String
     private let owner: String
-    private let station: String
+    public let station: String
     private let identity: RemoteAppleDeviceIdentity
     private let read: () throws -> Data?
     private let write: (Data) throws -> Void
     private let now: () -> HostClock
     private let transport: RemoteRecoveryHTTP
+    private let stationTransport: (String) throws -> RemoteRecoveryHTTP
+    private let custodyPortal: PortalIntegrationHTTP?
     private var busy = false
+    private var membershipRefresh: DispatchGroup?
+    private weak var activeHostPairing: RemotePhonePairing?
+    private var hostAuthority: RemotePhoneHostAuthority?
+    private var invitations: RemotePhoneDeviceInvitations?
+    private var homeEncryptionChanged: (() async -> Void)?
+    private weak var homeLink: RemotePhoneHomeLink?
+    private var homeConnectionID: UUID?
 
-    public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP) throws {
+    public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
+        stationTransport: ((String) throws -> RemoteRecoveryHTTP)? = nil, custodyPortal: PortalIntegrationHTTP? = nil) throws {
         guard PortalIntegrationRecord.validOrigin(issuer), PortalIntegrationRecord.validOrigin(station),
-              RemoteRecoveryKit.validID(owner), transport.controlStationOrigin == station else {
+              RemoteRecoveryKit.validID(owner), transport.controlStationOrigin == station,
+              custodyPortal.map({ $0.ownerAccount == owner && $0.configuration.issuer == issuer }) != false else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         let store = try Self.store(issuer: issuer, owner: owner, station: station)
-        let identity = try RemoteAppleDeviceIdentity(issuer: issuer, accountID: owner)
+        let identity = try existingOnly ? RemoteAppleDeviceIdentity.loadExisting(issuer: issuer, accountID: owner)
+            : RemoteAppleDeviceIdentity(issuer: issuer, accountID: owner)
         self.init(issuer: issuer, owner: owner, station: station, transport: transport, identity: identity,
-            read: store.read, write: store.write, now: RemoteSystemClock.now)
+            read: store.read, write: store.write, now: RemoteSystemClock.now,
+            stationTransport: stationTransport, custodyPortal: custodyPortal)
     }
 
     init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP,
         identity: RemoteAppleDeviceIdentity, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
-        now: @escaping () -> HostClock) {
+        now: @escaping () -> HostClock, stationTransport: ((String) throws -> RemoteRecoveryHTTP)? = nil,
+        custodyPortal: PortalIntegrationHTTP? = nil) {
         self.issuer = issuer
         self.owner = owner
         self.station = station
         self.transport = transport
+        self.stationTransport = { origin in
+            if origin == station { return transport }
+            guard let stationTransport else { throw AccountLoginError.signInRequired }
+            let other = try stationTransport(origin)
+            guard other.controlStationOrigin == origin else { throw AccountLoginError.invalidTarget }
+            return other
+        }
+        self.custodyPortal = custodyPortal
         self.identity = identity
         self.read = read
         self.write = write
@@ -65,6 +117,8 @@ public final class RemotePhoneEnrollment {
     private static func setupState(_ checkpoint: Checkpoint?, now: HostClock) -> SetupState {
         switch checkpoint {
         case .enrolled: return .enrolled
+        case .home(let home): return home.kitSaved ? .enrolled : .pending
+        case .replacement(let recovery): return recovery.active ? .enrolled : .pending
         case .pending(let invitation, _) where now.wallMs < invitation.expires: return .pending
         default: return .notEnrolled
         }
@@ -72,7 +126,9 @@ public final class RemotePhoneEnrollment {
 
     private func saved() throws -> Checkpoint? {
         guard let bytes = try read() else { return nil }
-        return try PropertyListDecoder().decode(Checkpoint.self, from: bytes)
+        let checkpoint = try PropertyListDecoder().decode(Checkpoint.self, from: bytes)
+        if case .idle = checkpoint { return nil }
+        return checkpoint
     }
 
     private func save(_ checkpoint: Checkpoint) throws {
@@ -84,11 +140,24 @@ public final class RemotePhoneEnrollment {
             station: station, now: now())
     }
 
-    public func pendingCode() throws -> String? {
+    public func pendingRequest() throws -> RemoteDeviceEnrollmentRequest? {
         guard case .pending(let invitation, let request) = try saved() else { return nil }
         guard now().wallMs < invitation.expires else { return nil }
         try validate(invitation, request)
-        return try request.safetyCode
+        return request
+    }
+
+    public func pendingCode() throws -> String? {
+        try pendingRequest()?.safetyCode
+    }
+
+    /// Discard only this phone's unfinished request. The manager owns the signed device list.
+    public func discardPendingRequest(_ reviewed: RemoteDeviceEnrollmentRequest) throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        guard case .pending(_, let request) = try saved(), request == reviewed else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        try save(.idle)
     }
 
     public func enrolledDevice() throws -> RemoteEnrolledDevice? {
@@ -98,15 +167,494 @@ public final class RemotePhoneEnrollment {
     }
 
     public func hasEnrollmentCheckpoint() throws -> Bool {
-        if case .enrolled = try saved() { return true }
+        try setupState() == .enrolled
+    }
+
+    public func hasHomeSetup() throws -> Bool {
+        if case .home = try saved() { return true }
         return false
     }
 
-    func currentMembership(current: () -> Bool) async throws -> MembershipLog {
+    public func hasReplacementRequest() throws -> Bool {
+        if case .replacement = try saved() { return true }
+        return false
+    }
+
+    public func canExportRecoveryKit(in log: MembershipLog) throws -> Bool {
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
+        switch try saved() {
+        case .home(let home): return home.kitSaved
+        case .replacement(let recovery): return recovery.active
+        default: return false
+        }
+    }
+
+    public func exportedRecoveryKit(genesis: String, current: () -> Bool, confirm: () async -> Bool) async throws -> RemoteRecoveryKit {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
-        guard case .enrolled(let bytes) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        func verify(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            guard current(), log.genesisHash() == genesis, try canExportRecoveryKit(in: log) else {
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+        }
+        let reviewed = try await refreshMembership(current: current)
+        try verify(reviewed)
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        try verify(reviewed)
+        let log = try await refreshMembership(current: current)
+        try verify(log)
+        let (kit, _) = try await recoveryKitAndKeys(for: log, checkpoint: saved())
+        let latest = try await refreshMembership(current: current)
+        try verify(latest)
+        guard latest.kBackup() == log.kBackup(), latest.recoveryKey() == kit.recoveryKey,
+              latest.kBackup() != nil || latest.head().seq == 1 else { throw RemoteRecoveryError.kitNotCurrent }
+        return try kit.replacingRelayURL(station)
+    }
+
+    private func recoveryKitAndKeys(for log: MembershipLog, checkpoint: Checkpoint?) async throws -> (RemoteRecoveryKit, [AccountKey]) {
+        let kit: RemoteRecoveryKit
+        let retained: [AccountKey]
+        switch checkpoint {
+        case .home(let home):
+            let bootstrap = try homeBootstrap(home)
+            guard home.kitSaved, bootstrap.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
+            kit = try bootstrap.kit(now: now())
+            retained = home.offBackup.map { [$0.accountKey] } ?? []
+        case .replacement(let recovery):
+            guard recovery.active else { throw RemoteRecoveryError.enrollmentPending }
+            kit = try RemoteRecoveryKit(text: recovery.kitText)
+            retained = try RemoteRecoveryRestore.publishedKeys(kit: kit, checkpoint: recovery.operation)
+        default: throw RemoteRecoveryError.notCommitted
+        }
+        if log.kBackup() == nil {
+            guard case .home = checkpoint, retained.isEmpty, log.head().seq == 1, kit.accountID == log.accountId(),
+                  kit.genesisHash == log.genesisHash(), kit.recoveryKey == log.recoveryKey() else { throw RemoteRecoveryError.kitNotCurrent }
+            return (kit, [])
+        }
+        let envelope = try await transport.backup(log: log)
+        return (kit, try kit.currentBackupKeys(envelope, in: log, retaining: retained))
+    }
+
+    private func managerRequestStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-request-v1")
+    }
+
+    public func managerRequestApproved(in log: MembershipLog) throws -> Bool {
+        try RemoteManagerAccessRequest.isApproved(checkpoint: managerRequestStore(for: log).read(), head: log.head().hash)
+    }
+
+    private func managerAuthorityStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-authority-v1")
+    }
+
+    /// A device that became a manager after joining relies on another manager's sealed handoff.
+    private func promotedCheckpoint() throws -> Bool {
+        switch try saved() {
+        case .enrolled: return true
+        case .replacement(let recovery): return recovery.active
+        default: return false
+        }
+    }
+
+    private func promotedAuthority(in log: MembershipLog) throws -> RemoteManagerAuthority? {
+        guard try promotedCheckpoint(), let bytes = try managerAuthorityStore(for: log).read() else { return nil }
+        return try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: bytes)
+    }
+
+    private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
+        guard (try? requireHomeManager(in: log)) != nil, let authority = try promotedAuthority(in: log) else { return nil }
+        return authority.readiness(in: log, identity: identity.publicIdentity)
+    }
+
+    private func inheritedEncryption(for log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
+        guard case .ready(let mode, _) = try promotedReadiness(in: log) else { return nil }
+        return mode
+    }
+
+    /// Presentation only: what a device holding `manage` still needs before it can pair hosts.
+    public func managerActivation(in log: MembershipLog) throws -> RemoteManagerActivation? {
+        guard try promotedCheckpoint(), (try? requireHomeManager(in: log)) != nil else { return nil }
+        guard let readiness = try promotedReadiness(in: log) else { return .waitingForHandoff }
+        return RemoteManagerActivation(readiness)
+    }
+
+    /// Reads this device's latest sealed handoff, verifies it against the signed list and saves it.
+    /// `confirm` runs once, before this device first accepts manager authority.
+    public func activateManager(current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemoteManagerActivation {
+        guard try promotedCheckpoint() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        }
+        try check()
+        guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
+        let store = try managerAuthorityStore(for: log)
+        let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
+        let latest = try await transport.managerHandoff(log: log, target: deviceID)
+        try check()
+        guard let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 else {
+            guard let saved else { return .waitingForHandoff }
+            return RemoteManagerActivation(saved.readiness(in: log, identity: identity.publicIdentity))
+        }
+        try latest.verify(in: log)
+        if saved == nil {
+            guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
+            try check()
+        }
+        let authority = try latest.open(log: log, identity: identity.publicIdentity) {
+            try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+        }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try store.write(encoder.encode(authority))
+        return RemoteManagerActivation(authority.readiness(in: log, identity: identity.publicIdentity))
+    }
+
+    public func hasManagerSetup() throws -> Bool {
+        if case .home = try saved() { return true }
+        return try promotedReadiness(in: localMembership()) != nil
+    }
+
+    public func managerAccess(_ action: RemoteManagerAccessAction, name: String, current: () -> Bool,
+        confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        }
+        try check()
+        // The signed role is published. Activation continues from the manager's sealed handoff.
+        if try activeMemberRoles(in: log).contains("manage") { return .approved }
+        let store = try managerRequestStore(for: log)
+        return try await RemoteManagerAccessRequest.update(action, name: name, station: station, identity: identity,
+            log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
+    }
+
+    public func canPairHost() throws -> Bool {
+        if try promotedCheckpoint() {
+            guard case .ready = try promotedReadiness(in: localMembership()) else { return false }
+            return true
+        }
+        guard case .home(let home) = try saved(), home.kitSaved else { return false }
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
+        if let backup = home.offBackup { return backup.matches(log) }
+        return log.kBackup() == nil
+    }
+
+    private func pairingAccountKey(for log: MembershipLog) throws -> AccountKey? {
+        if try promotedCheckpoint() {
+            guard case .ready(_, let key) = try promotedReadiness(in: log) else { throw RemotePhonePairingError.encryptionStateRequired }
+            return key
+        }
+        guard case .home(let home) = try saved(), home.kitSaved, home.account == log.accountId(),
+              try homeBootstrap(home).genesisHash == log.genesisHash() else { throw RemoteDeviceEnrollmentError.wrongContext }
+        if let backup = home.offBackup, backup.matches(log) { return backup.accountKey }
+        if home.offBackup == nil, log.kBackup() == nil { return nil }
+        throw RemotePhonePairingError.encryptionStateRequired
+    }
+
+    public func homeEncryptionMode() throws -> RemoteAccountEncryptionMode? {
+        guard try hasManagerSetup() else { return nil }
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        return try authority(for: log).encryptionMode(in: log)
+    }
+
+    public func hostStorageStatus(genesis: String, head: String, host: String, trust: UInt64) throws -> RemoteHostStorageStatus {
+        let log = try localMembership()
+        guard log.genesisHash() == genesis, log.head().hash == head else { throw RemoteRecoveryError.requiresReview }
+        return try authority(for: log).storageStatus(host: host, trust: trust, in: log)
+    }
+
+    public func encryptionRecoveryKey(genesis: String, from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws -> String {
+        let log = try localMembership()
+        guard log.genesisHash() == genesis else { throw RemoteDeviceEnrollmentError.wrongContext }
+        return try await authority(for: log).encryptionRecoveryKey(from: mode, current: current, confirm: confirm)
+    }
+
+    public func changeHomeEncryption(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+        confirm: () async -> Bool) async throws {
+        let log = try localMembership()
+        try await authority(for: log).setEncryption(from: mode, current: current, confirm: confirm)
+        await homeEncryptionChanged?()
+    }
+
+    private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
+        try RemoteRecoveryBootstrap(checkpoint: home.bootstrap, accountID: home.account, now: now()) { bytes in
+            var updated = home
+            updated.bootstrap = bytes
+            updated.kitSaved = savingKit || home.kitSaved
+            try self.save(.home(updated))
+        }
+    }
+
+    /// Explicitly creates a separate signed device list, or resumes this phone's exact saved genesis.
+    public func prepareHomeManager(name: String, current: @escaping () -> Bool,
+        confirm: (HomeApproval) async -> Bool) async throws -> RemoteRecoveryKit {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        try check()
+        let previous = try saved()
+        switch previous {
+        case .enrolled, .replacement: throw RemoteDeviceEnrollmentError.alreadyUsed
+        case .pending(let invitation, _) where now().wallMs < invitation.expires: throw RemoteDeviceEnrollmentError.alreadyUsed
+        case .home(let home) where home.kitSaved:
+            try requireHomeManager(in: try await refreshHome(home, check: check))
+        default: break
+        }
+        let requiresInitialOff: Bool
+        if case .home(let home) = previous { requiresInitialOff = home.offBackup?.verifiedHash == nil }
+        else { requiresInitialOff = true }
+        let account = try await transport.registerManager(identity, label: name, requireInitialEncryptionOff: requiresInitialOff, check: check)
+        try check()
+        let operation: RemoteRecoveryBootstrap
+        if case .home(let home) = previous {
+            guard home.account == account else { throw RemoteDeviceEnrollmentError.wrongContext }
+            operation = try homeBootstrap(home)
+        } else {
+            let device = identity.publicIdentity
+            var secret = Data(count: 32)
+            let status = secret.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+            guard status == errSecSuccess else { throw RemoteDeviceIdentityError.invalidIdentity }
+            operation = try RemoteRecoveryBootstrap(accountID: account, managerID: device.deviceID, keyID: device.deviceID,
+                authKey: device.authKey, encryptionKey: device.encryptionKey, recoverySecret: secret, relayURL: station,
+                signedAt: now().wallMs) { bytes in
+                    try self.save(.home(Home(account: account, bootstrap: bytes, membership: nil, kitSaved: false)))
+                }
+        }
+        // Even a resumed append or export reveals the recovery secret, so require presence again.
+        if (try? operation.committedLog(now: now())) == nil {
+            let request: AppendRequest
+            if let outstanding = try operation.outstanding() {
+                guard await confirm(.setup) else { throw RemoteRecoveryError.confirmationRequired }
+                try check()
+                request = outstanding
+            } else {
+                request = try await identity.confirmGenesis(operation, dataAccount: account, now: now,
+                    current: current, confirm: { await confirm(.setup) })
+            }
+            let reply = try await transport.append(genesisHash: operation.genesisHash, request: request)
+            try check()
+            guard case .stored = reply else { throw RemoteRecoveryError.requiresReview }
+            try operation.relayStored(now: now())
+        } else {
+            guard await confirm(.setup) else { throw RemoteRecoveryError.confirmationRequired }
+            try check()
+        }
+        guard case .home(let home) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await refreshHome(home, check: check)
+        try requireHomeManager(in: log)
+        let kit = try operation.kit(now: now())
+        guard case .home(var updated) = try saved() else { throw RemoteRecoveryError.notCommitted }
+        try await RemotePhoneAccountBackup.prepare(saved: updated.offBackup, log: log, kit: kit,
+            identity: identity, transport: transport, now: now, check: check, confirm: { await confirm(.backup) }) { backup in
+                updated.offBackup = backup
+                try self.save(.home(updated))
+            }
+        let currentLog = try await refreshHome(updated, check: check)
+        try requireHomeManager(in: currentLog)
+        guard updated.offBackup?.matches(currentLog) == true else { throw RemoteRecoveryError.requiresReview }
+        return kit
+    }
+
+    public func confirmHomeKitSaved(_ kit: RemoteRecoveryKit) throws {
+        guard !busy, case .home(let home) = try saved(), let membership = home.membership else {
+            throw RemoteRecoveryError.notCommitted
+        }
+        let operation = try homeBootstrap(home, savingKit: true)
+        let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+            storedJson: membership, now: now())
+        try requireHomeManager(in: log)
+        guard log.recoveryKey() == kit.recoveryKey, home.offBackup?.matches(log) == true else {
+            throw RemoteRecoveryError.kitNotCurrent
+        }
+        try operation.markKitSaved(kit, now: now())
+    }
+
+    /// A kit supplies the original root. Its relay hint never selects the destination for the login token.
+    public func restoreManager(kit input: RemoteRecoveryKit?, current: () -> Bool,
+        confirm: (String) async -> Bool) async throws -> RestoreStatus {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), station == transport.controlStationOrigin else { throw AccountLoginError.changed }
+        }
+        try check()
+        var replacement: Replacement
+        let kit: RemoteRecoveryKit
+        let member = try identity.recoveryMember()
+        switch try saved() {
+        case .replacement(let saved):
+            kit = try RemoteRecoveryKit(text: saved.kitText)
+            guard input == nil || input == kit else { throw RemoteRecoveryError.kitNotCurrent }
+            guard saved.member == member else { throw RemoteDeviceIdentityError.invalidIdentity }
+            replacement = saved
+        case nil:
+            guard let input else { throw RemoteRecoveryError.invalidKit }
+            kit = input
+            replacement = Replacement(kitText: kit.text(), member: member)
+        case .pending(let invitation, _) where invitation.expires <= now().wallMs:
+            guard let input else { throw RemoteRecoveryError.invalidKit }
+            kit = input
+            replacement = Replacement(kitText: kit.text(), member: member)
+        default: throw RemoteDeviceEnrollmentError.alreadyUsed
+        }
+        if replacement.membership == nil {
+            let operation = try RemoteRecoveryRestore(kit: kit, checkpoint: replacement.operation, now: now()) { bytes in
+                replacement.operation = bytes
+                try self.save(.replacement(replacement))
+            }
+            try await operation.confirmCurrentHead(on: transport, replacementDeviceID: deviceID, now: now, check: check)
+            if case .waitingForHost = operation.phase { return .waitingForHost }
+            if operation.phase != .published {
+                let request: AppendRequest
+                if let outstanding = try operation.outstanding() { request = outstanding }
+                else {
+                    guard await confirm(kit.accountID) else { throw RemoteRecoveryError.confirmationRequired }
+                    try check()
+                    guard try identity.recoveryMember() == member else { throw RemoteDeviceIdentityError.invalidIdentity }
+                    request = try operation.enroll(confirmedMemberJSON: member, signedAt: now().wallMs)
+                }
+                let reply = try await transport.append(genesisHash: kit.genesisHash, request: request)
+                try check()
+                switch reply {
+                case .stored:
+                    _ = try operation.relayStored(now: now())
+                case .conflict(let page):
+                    let outcome = try operation.relayConflict(head: page.head, entries: page.entries, more: page.more, now: now())
+                    if case .stopped = outcome { throw RemoteRecoveryError.requiresReview }
+                    return .retryChangedList
+                }
+            }
+            guard operation.phase == .published else { throw RemoteRecoveryError.notCommitted }
+            replacement.membership = try operation.verifiedLog().storedJson()
+            try save(.replacement(replacement))
+        }
+        let log = try await refreshReplacement(replacement, check: check)
+        switch log.member(deviceId: deviceID)?.status {
+        case .pending: return .awaitingApproval
+        case .active:
+            _ = try activeMemberRoles(in: log)
+            return .active
+        default: throw RemoteRecoveryError.requiresReview
+        }
+    }
+
+    private func refreshReplacement(_ saved: Replacement, check: () throws -> Void) async throws -> MembershipLog {
+        let log = try saved.log(now: now())
+        var updated = saved
+        func commit(_ log: MembershipLog, refreshed: Bool) throws {
+            let membership = try log.storedJson()
+            let active = (refreshed || updated.active) && (try? activeMemberRoles(in: log)) != nil
+            if updated.membership != membership || updated.active != active {
+                updated.membership = membership
+                updated.active = active
+                try save(.replacement(updated))
+            }
+        }
+        try await RemoteMembershipCheckpoint.refresh(log, from: transport, now: now, check: check) {
+            try commit($0, refreshed: false)
+        }
+        try commit(log, refreshed: true)
+        return log
+    }
+
+    /// Refresh an already published replacement without starting or signing a recovery request.
+    public func refreshPublishedReplacement(current: () -> Bool) async throws {
+        guard case .replacement(let recovery) = try saved(), recovery.membership != nil else { return }
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        _ = try await refreshReplacement(recovery) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    private func activeMemberRoles(in log: MembershipLog) throws -> [String] {
+        let device = identity.publicIdentity
+        guard log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
+              member.kind == "native", member.status == .active,
+              member.authKey == device.authKey, member.encKey == device.encryptionKey else {
+            throw RemoteDeviceEnrollmentError.wrongContext
+        }
+        return member.roles
+    }
+
+    private func requireHomeManager(in log: MembershipLog) throws {
+        guard try activeMemberRoles(in: log).contains("manage") else { throw RemoteDeviceEnrollmentError.wrongContext }
+    }
+
+    private func refreshHome(_ home: Home, check: () throws -> Void) async throws -> MembershipLog {
+        let operation = try homeBootstrap(home)
+        let log: MembershipLog
+        if let saved = home.membership {
+            log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+                storedJson: saved, now: now())
+        } else { log = try operation.committedLog(now: now()) }
+        var updated = home
+        try await RemoteMembershipCheckpoint.refresh(log, from: transport, now: now, check: check) { log in
+            let state = try log.storedJson()
+            if state != updated.membership {
+                updated.membership = state
+                try self.save(.home(updated))
+            }
+        }
+        _ = try activeMemberRoles(in: log)
+        return log
+    }
+
+    func currentMembership(current: () -> Bool, waitForPreviousRefresh: Bool = false) async throws -> MembershipLog {
+        // A newly paired host can reconnect and refresh its list as the owner opens Agents.
+        while waitForPreviousRefresh, let previous = membershipRefresh {
+            await withCheckedContinuation { done in previous.notify(queue: .main) { done.resume() } }
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        let refresh = DispatchGroup()
+        refresh.enter()
+        membershipRefresh = refresh
+        defer {
+            membershipRefresh = nil
+            busy = false
+            refresh.leave()
+        }
+        return try await refreshMembership(current: current)
+    }
+
+    private func refreshMembership(current: () -> Bool) async throws -> MembershipLog {
+        let checkpoint = try saved()
+        if case .replacement(let recovery) = checkpoint {
+            let log = try await refreshReplacement(recovery) {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }
+            _ = try activeMemberRoles(in: log)
+            return log
+        }
+        if case .home(let home) = checkpoint, home.kitSaved {
+            return try await refreshHome(home) {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }
+        }
+        guard case .enrolled(let bytes) = checkpoint else { throw RemoteRecoveryError.notCommitted }
         return try await RemoteEnrolledDevice.refresh(checkpoint: bytes, issuer: issuer, owner: owner,
             station: station, identity: identity.publicIdentity, transport: transport, now: now, check: {
                 try Task.checkCancellation()
@@ -114,25 +662,1272 @@ public final class RemotePhoneEnrollment {
             }, persist: { try self.save(.enrolled($0)) })
     }
 
+    public func ownedIntegrations(current: () -> Bool) async throws -> [PortalIntegrationRecord] {
+        try await readIntegrations(current: current) { try await $0.owned(stationOrigin: station) }
+    }
+
+    public func integrationOverview(current: () -> Bool) async throws
+        -> (selected: [PortalIntegrationRecord], pendingElsewhere: [PortalIntegrationRecord]) {
+        try await readIntegrations(current: current) { try await $0.accessOverview(stationOrigin: station) }
+    }
+
+    private func readIntegrations<T>(current: () -> Bool, read: (PortalIntegrationHTTP) async throws -> T) async throws -> T {
+        guard let custodyPortal else { throw AccountLoginError.signInRequired }
+        let membership = try await currentMembership(current: current)
+        try requireHomeManager(in: membership)
+        let records = try await read(custodyPortal)
+        let latest = try await currentMembership(current: current)
+        try requireHomeManager(in: latest)
+        guard current(), latest.genesisHash() == membership.genesisHash(), latest.head() == membership.head() else {
+            throw AccountLoginError.changed
+        }
+        return records
+    }
+
     public func enrolledHosts(current: () -> Bool) async throws -> [RemoteWorkHost] {
         let log = try await currentMembership(current: current)
+        return try Self.hosts(in: log)
+    }
+
+    public func reviewIntegration(_ id: String, genesis: String, head: String, hosts: [String], sessions: [String]?,
+        projects: [String]?, markTasks: Bool, change: RemoteIntegrationChange = .approve, sdkPublicKey: String? = nil,
+        enrollmentStation: String? = nil, on api: StationIntegrationHTTP, current: () -> Bool) async throws
+        -> (PortalIntegrationRecord, RemoteServiceApproval) {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis, log.head().hash == head, (change == .enrollSDK) == (sdkPublicKey != nil),
+              [sessions, projects].compactMap({ $0 }).allSatisfy({ (1...64).contains($0.count) && Set($0).count == $0.count })
+        else { throw AccountLoginError.changed }
+        let records = try await portal.owned(stationOrigin: station)
+        guard current(), let record = records.first(where: { $0.id == id }),
+              let expiry = record.expiry, expiry.timeIntervalSince1970 > Double(now().wallMs) / 1000 else { throw AccountLoginError.changed }
+        let stamp = now()
+        let approval: RemoteServiceApproval
+        switch change {
+        case .enrollSDK:
+            guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
+            guard let sdkPublicKey, !markTasks else { throw AccountLoginError.changed }
+            approval = try RemoteServiceApproval(sdkPublicKeyJSON: sdkPublicKey, record: record, issuer: issuer,
+                ownerAccount: owner, hosts: hosts, sessions: sessions, projects: projects, log: log, managerID: deviceID, now: stamp)
+        case .approve:
+            guard record.canReviewAccess, (1...64).contains(hosts.count), hosts.allSatisfy({ log.host(hostId: $0) != nil })
+            else { throw AccountLoginError.changed }
+            let draft = try await api.prepare(record: record, ownerAccount: owner, issuer: issuer, log: log, managerID: deviceID,
+                hosts: hosts, sessions: sessions, projects: projects, signedAt: stamp.wallMs, markTasks: markTasks)
+            approval = try RemoteServiceApproval(stationDraft: draft, record: record, issuer: issuer, owner: owner,
+                log: log, manager: deviceID, hosts: hosts, sessions: sessions, projects: projects, markTasks: markTasks,
+                signedAt: stamp.wallMs, now: now())
+        case .renew:
+            guard hosts.isEmpty, sessions == nil, projects == nil, !markTasks else { throw AccountLoginError.changed }
+            let draft = try await api.prepareRenewal(record: record, ownerAccount: owner, issuer: issuer, log: log,
+                managerID: deviceID, signedAt: stamp.wallMs)
+            approval = try RemoteServiceApproval(operationID: UUID().uuidString, integrationID: id, issuer: issuer,
+                ownerAccount: owner, stationOrigin: station, bodyJSON: draft.bodyJSON, log: log, managerID: deviceID,
+                now: now(), renewing: record)
+            guard approval.fingerprint == draft.fingerprint else { throw AccountLoginError.changed }
+        case .restrictSessions:
+            guard hosts.isEmpty, projects == nil, !markTasks, let sessions,
+                  try PortalIntegrationRecord.approvedGrants(for: [record], in: log, now: stamp)[id] != nil
+            else { throw AccountLoginError.changed }
+            approval = try RemoteServiceApproval(restrictingSessions: sessions, record: record, issuer: issuer,
+                ownerAccount: owner, log: log, managerID: deviceID, now: stamp)
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let confirmed = try await portal.owned(stationOrigin: station)
+        guard current(), confirmed.contains(record) else { throw AccountLoginError.changed }
+        let latest = try await refreshMembership(current: current)
+        try requireHomeManager(in: latest)
+        guard current(), latest.genesisHash() == genesis, latest.head() == log.head() else { throw AccountLoginError.changed }
+        _ = try approval.checkedAction(log: latest, managerID: deviceID, now: now())
+        return (record, approval)
+    }
+
+    public func pendingIntegration(in records: [PortalIntegrationRecord]) throws -> (id: String, operation: String, change: RemoteIntegrationChange)? {
+        let log = try localMembership()
+        try requireHomeManager(in: log)
+        let publisher = try decisionPublisher(genesis: log.genesisHash())
+        guard let grant = try publisher.pendingService(in: log) else { return nil }
+        let approval = grant.approval
+        guard approval.stationOrigin == station, approval.issuer == issuer, approval.ownerAccount == owner,
+              approval.genesisHash == log.genesisHash() else { throw RemoteRecoveryError.invalidCheckpoint }
+        let review = try RemoteServiceReview(approval: approval)
+        if log.head().hash != review.predecessor {
+            let record = records.first { $0.id == approval.integrationID }
+            let date = Date(timeIntervalSince1970: Double(now().wallMs) / 1000)
+            guard let record, record.stationRemoved != true, !["revoked", "expired"].contains(record.state) else {
+                try publisher.finishReceipt(grant)
+                return nil
+            }
+            do {
+                try grant.checkCommitted(in: log, now: date)
+            } catch AccountLoginError.changed {
+                try publisher.finishReceipt(grant)
+                return nil
+            }
+        }
+        return (approval.integrationID, approval.operationID, approval.change)
+    }
+
+    public func approveIntegration(_ id: String, operation: String, genesis: String,
+        reviewed: (PortalIntegrationRecord, RemoteServiceApproval)?, enrollmentStation: String?,
+        current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        reviewParticipants: @escaping ([String]) async -> Bool, confirm: @escaping (String) async -> Bool) async throws {
+        guard !busy, let portal = custodyPortal else { throw RemoteRecoveryError.requiresReview }
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis, current() else { throw AccountLoginError.changed }
+        let grant: RemotePhoneIntegrationGrant
+        if let saved = try decisionPublisher(genesis: genesis).pendingService(in: log) { grant = saved }
+        else if let reviewed { grant = RemotePhoneIntegrationGrant(approval: reviewed.1, record: reviewed.0) }
+        else { throw RemoteRecoveryError.requiresReview }
+        let approval = grant.approval
+        guard approval.operationID == operation, approval.integrationID == id, approval.genesisHash == genesis,
+              approval.ownerAccount == owner, approval.issuer == issuer, approval.stationOrigin == station,
+              portal.ownerAccount == owner, portal.configuration.issuer == issuer else { throw AccountLoginError.changed }
+        if approval.change == .enrollSDK, enrollmentStation != station { throw StationIntegrationError.hostWorkNotEnabled }
+        let review = try RemoteServiceReview(approval: approval)
+        var retained: [String: RemoteRelayClient] = [:]
+        defer { for link in retained.values { link.disconnect() } }
+        try await publishDecision(.service(grant), genesis: genesis, head: review.predecessor, current: current,
+            collect: { [self] request, pinned in
+                guard enrollmentStation == station else { throw StationIntegrationError.hostWorkNotEnabled }
+                return try await withHostVerifierLinks(current: current, confirm: confirmConnections, keep: { retained = $0 }) { latest, links in
+                    guard latest.head() == pinned.head() else { throw RemoteVerifierGateError.staleMembership }
+                    return try await hostGrantEvidence(request, log: latest, links: links, service: approval,
+                        reviewParticipants: reviewParticipants, current: current)
+                }
+            }, confirm: { _ in
+                let message: String
+                switch approval.change {
+                case .approve: message = "Approve the reviewed hosts and permissions"
+                case .enrollSDK: message = "Grant view access to the SDK key with fingerprint " + approval.fingerprint
+                case .renew: message = "Renew the reviewed grant until " + review.expiresAt.formatted()
+                case .restrictSessions: message = "Restrict access to these sessions: " + (review.sessions ?? []).joined(separator: ", ")
+                }
+                return await confirm(message + "\n" + grant.record.name + " on " + self.station)
+            })
+    }
+
+    /// The result describes this inspection. Every member channel is closed before it returns.
+    public func inspectHostVerifiers(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) async throws
+        -> [RemotePhoneHostVerifier] {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        return try await withHostVerifierLinks(current: current, confirm: confirm) { log, links in
+            try Self.hosts(in: log).map(\.atem_device_id).sorted().map { id in
+                RemotePhoneHostVerifier(host: id, inventory: links[id]?.hostVerifierInventory(member: self.deviceID, log: log))
+            }
+        }
+    }
+
+    private func withHostVerifierLinks<T>(current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
+        targets: Set<String>? = nil, reviewedHead: String? = nil,
+        keep: (([String: RemoteRelayClient]) -> Void)? = nil,
+        use: (MembershipLog, [String: RemoteRelayClient]) async throws -> T) async throws -> T {
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        if let reviewedHead, log.head().hash != reviewedHead { throw RemoteVerifierGateError.staleMembership }
+        let hosts = try Self.hosts(in: log).map(\.atem_device_id).filter { targets?.contains($0) ?? true }.sorted()
+        guard !hosts.isEmpty else { return try await use(log, [:]) }
+        let head = log.head(), genesis = log.genesisHash()
+        func check(_ latest: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: latest)
+            guard current(), latest.accountId() == log.accountId(), latest.genesisHash() == genesis,
+                  latest.head() == head else { throw RemoteVerifierGateError.staleMembership }
+        }
+        let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
+            active: current, confirm: confirm)
+        defer { signer.invalidate() }
+        try await signer.prepare(isCurrent: current)
+        try check(try await refreshMembership(current: current))
+        let open = try await transport.memberRelayFactory(genesis: genesis)
+        try check(localMembership())
+        let member = deviceID
+        let (events, continuation) = AsyncStream<String>.makeStream()
+        var links: [String: RemoteRelayClient] = [:]
+        defer {
+            continuation.finish()
+            for link in links.values { link.disconnect() }
+        }
+        for host in hosts {
+            do {
+                let link = try open(host) { event in
+                    switch event {
+                    case .ready, .closed: continuation.yield(host)
+                    default: break
+                    }
+                }
+                links[host] = link
+                try link.connect(identity: ClientIdentity(kind: .native, deviceId: member, keyId: member, grantJson: nil),
+                    log: log) { request in
+                        try check(self.localMembership())
+                        return try await signer.sign(request, isCurrent: current)
+                    }
+            } catch { links[host]?.disconnect(); continuation.yield(host) }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(15))
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+        var waiting = Set(hosts)
+        for await host in events {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            waiting.remove(host)
+            if waiting.isEmpty { break }
+        }
+        let latest = try await refreshMembership(current: current)
+        try check(latest)
+        let result = try await use(latest, links)
+        if let keep {
+            keep(links)
+            links.removeAll()
+        }
+        return result
+    }
+
+    public func hostSenders(current: () -> Bool) async throws -> (rows: [RemoteHostSenderAccess], genesis: String, head: String, pending: RemotePendingHostChange?) {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let genesis = log.genesisHash()
+        return try (RemoteHostSenderAccess.rows(in: log), genesis, log.head().hash, decisionPublisher(genesis: genesis).pendingHostChange(in: log))
+    }
+
+    public func resumeHostChange(genesis: String, entryHash: String, current: () -> Bool) async throws -> Bool {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        return try await decisionPublisher(genesis: genesis).resumeHostChange(entryHash: entryHash, verified: {
+            try await decisionMembership(genesis: genesis, current: current)
+        }, check: {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        })
+    }
+
+    public func checkHostMessaging(host: String, genesis: String, head: String, current: @escaping () -> Bool,
+        confirm: @escaping () async -> Bool) async throws -> String {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        return try await withHostVerifierLinks(current: current, confirm: confirm, targets: [host], reviewedHead: head) { log, links in
+            guard log.genesisHash() == genesis, let link = links[host],
+                  link.hasAuthenticatedWelcome(member: deviceID, log: log) else { throw RemoteChannelError.staleLink }
+            let setting = try await link.messagingSetting()
+            let latest = try await refreshMembership(current: current)
+            try requireHomeManager(in: latest)
+            guard current(), latest.genesisHash() == genesis, latest.head() == log.head(),
+                  link.hasAuthenticatedWelcome(member: deviceID, log: latest) else { throw RemoteChannelError.staleLink }
+            return setting
+        }
+    }
+
+    private struct HostKeyRequest: Codable {
+        let generation: UInt64
+        let previous: String
+        let request: UUID
+    }
+
+    private func rotationRequest(host: String, genesis: String, generation: UInt64, previous: String) throws -> String {
+        let fields = [issuer, owner, station, deviceID, genesis, host]
+        let scope = hashFields(fields: fields.map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-host-key-rotation")
+        if let data = try store.read() {
+            let saved = try PropertyListDecoder().decode(HostKeyRequest.self, from: data)
+            if saved.previous == previous && saved.generation == generation { return saved.request.uuidString.lowercased() }
+        }
+        let next = HostKeyRequest(generation: generation, previous: previous, request: UUID())
+        try store.write(PropertyListEncoder().encode(next))
+        return next.request.uuidString.lowercased()
+    }
+
+    public func confirmHostMessagingKey(host: String, genesis: String, head: String, current: @escaping () -> Bool,
+        confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String) async -> Bool) async throws {
+        try await changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: nil, retirePrevious: false,
+            current: current, confirmConnections: confirmConnections) { kid, _ in await confirmKey(kid) }
+    }
+
+    public func changeHostMessagingKey(host: String, genesis: String, head: String, replacing previous: String?,
+        retirePrevious: Bool, current: @escaping () -> Bool,
+        confirmConnections: @escaping () async -> Bool, confirmKey: @escaping (String, String) async -> Bool) async throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+        if previous == nil, !retirePrevious, let saved = try decisionPublisher(genesis: genesis).savedHostKey(host: host, head: head, in: log) {
+            try await publishDecision(.hostKey(saved), genesis: genesis, head: head, current: current) { _ in false }
+            return
+        }
+        let installed = log.hostEncKey(hostId: host)?.current
+        guard log.head().hash == head, let memberHost = log.host(hostId: host), installed?.encKid == previous,
+              installed == nil || installed?.hostTrustGen == memberHost.hostTrustGen, previous != nil || !retirePrevious,
+              try !decisionPublisher(genesis: genesis).hasOutstanding(in: log),
+              try await transport.offersHostMessagingEnrollment() else { throw RemoteRecoveryError.requiresReview }
+        try await withHostVerifierLinks(current: current, confirm: confirmConnections) { latest, links in
+            guard latest.head() == log.head(), latest.genesisHash() == genesis, let target = links[host],
+                  target.hostVerifierInventory(member: deviceID, log: latest) != nil else { throw RemoteChannelError.staleLink }
+            let rotationID = try previous.map { try rotationRequest(host: host, genesis: genesis, generation: memberHost.hostTrustGen, previous: $0) }
+            let key = try await target.messagingKey(rotationID: rotationID)
+            guard key.hostID == host else { throw RemoteRecoveryError.requiresReview }
+            let kid = try encKid(encKey: key.publicKey)
+            try await publishDecision(.hostKey(key, replacing: previous, retirePrevious: retirePrevious), genesis: genesis, head: head, current: current, collect: { [self] request, pinned in
+                let evidence = try await hostGrantEvidence(request, log: pinned, links: links, current: current)
+                return RemoteHostMembershipEvidence(check: evidence.check, refresh: { verified in
+                    guard try await target.messagingKey(rotationID: rotationID) == key else { throw RemoteRecoveryError.requiresReview }
+                    return try await evidence.refresh(verified)
+                })
+            }, confirm: { reviewed in
+                guard let previous else { return await confirmKey(kid, "Confirm messaging key " + kid + " for " + host + "?") }
+                let stamp = self.now().wallMs
+                let action = try key.action(in: reviewed, replacing: previous, retirePrevious: retirePrevious, signedAt: stamp)
+                let change = try reviewed.changeAdvisories(actionJson: action, nowMs: stamp)
+                guard change.refusal == nil else { throw RemoteRecoveryError.requiresReview }
+                var message = "Rotate the messaging key for " + host + " from " + previous + " to " + kid + "?"
+                message += retirePrevious ? " Atem will immediately refuse messages and replies sealed to " + previous + "."
+                    : " Atem can accept messages for " + previous + " for up to 24 hours."
+                for case .previousKeyWindow(_, let older, _, _) in change.advisories {
+                    message += " Rotating now also ends the remaining delivery window for " + older + "."
+                }
+                return await confirmKey(kid, message)
+            })
+        }
+    }
+
+    public func changeHostSending(_ host: String, operation: RemoteHostSenderReview.Operation, genesis: String,
+        head: String, current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        confirmChange: @escaping () async -> Bool) async throws {
+        try await changeMessaging(.hostSending(host, operation), genesis: genesis, head: head, current: current,
+            confirmConnections: confirmConnections, confirmChange: { _ in await confirmChange() })
+    }
+
+    public func messagingProjects(current: () -> Bool) async throws -> (station: String, genesis: String, head: String,
+        hosts: [String], projects: [ProjectInfo], pending: (change: RemoteMessagingProjectChange, head: String)?) {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let hosts = try Self.hosts(in: log).map(\.atem_device_id).filter { RemoteMessagingProjectChange.eligible($0, in: log) }.sorted()
+        let pending = try decisionPublisher(genesis: log.genesisHash()).pendingProject(in: log)
+        return (station, log.genesisHash(), log.head().hash, hosts, log.projects().sorted { $0.name < $1.name }, pending)
+    }
+
+    public func changeMessagingProject(_ change: RemoteMessagingProjectChange, genesis: String, head: String,
+        current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        confirmChange: @escaping (String) async -> Bool) async throws {
+        try await changeMessaging(.project(change), genesis: genesis, head: head, current: current,
+            confirmConnections: confirmConnections, confirmChange: { log in
+                let old = log.projects().first { $0.name == change.name }
+                let hosts = change.kind == .remove ? old?.members ?? [] : change.hosts
+                let ops = change.kind == .remove ? old?.ops ?? [] : change.operations
+                let verb = change.kind.rawValue.capitalized
+                return await confirmChange("\(verb) \(change.name) on \(self.station)? Hosts: \(hosts.joined(separator: ", ")). Permissions: \(ops.joined(separator: ", ")).")
+            })
+    }
+
+    private func changeMessaging(_ decision: RemotePhoneMemberDecision, genesis: String,
+        head: String, current: @escaping () -> Bool, confirmConnections: @escaping () async -> Bool,
+        confirmChange: @escaping (MembershipLog) async -> Bool) async throws {
+        // A lost append is replayed from its signed journal; opening host links is only needed to sign a new entry.
+        var retained: [String: RemoteRelayClient] = [:]
+        defer { for link in retained.values { link.disconnect() } }
+        try await publishDecision(decision, genesis: genesis, head: head, current: current,
+            collect: { [self] request, log in
+                guard try await transport.offersHostMessagingEnrollment() else { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                return try await withHostVerifierLinks(current: current, confirm: confirmConnections, keep: { retained = $0 }) { latest, links in
+                    guard latest.head() == log.head() else { throw RemoteVerifierGateError.staleMembership }
+                    let evidence = try await hostGrantEvidence(request, log: latest, links: links, current: current)
+                    guard case .project(let project) = decision, project.kind == .create else { return evidence }
+                    @MainActor func checkSelected(_ list: MembershipLog) async throws {
+                        for id in project.hosts {
+                            guard current(), let link = links[id], link.hostVerifierInventory(member: self.deviceID, log: list) != nil
+                            else { throw RemoteVerifierGateError.unconfirmedHosts([id]) }
+                            try await link.requireMessagingEnabled()
+                        }
+                    }
+                    try await checkSelected(latest)
+                    return RemoteHostMembershipEvidence(check: evidence.check, refresh: { verified in
+                        let authorize = try await evidence.refresh(verified)
+                        try await checkSelected(verified)
+                        return authorize
+                    })
+                }
+            }, confirm: confirmChange)
+    }
+
+    private func hostGrantEvidence(_ request: SignRequest, log: MembershipLog, links: [String: RemoteRelayClient],
+        service: RemoteServiceApproval? = nil, reviewParticipants: (([String]) async -> Bool)? = nil,
+        current: @escaping () -> Bool) async throws -> RemoteHostMembershipEvidence {
+        guard let body = request.bodyJson, let required = try membershipRequiredVersion(bodyJson: body) else {
+            throw RemoteVerifierGateError.unsupportedEntry
+        }
+        let retained = try verifierOrigins(log)
+        try retained.retain(station)
+        let origins = try retained.including(station)
+        func membership() throws -> MembershipLog {
+            try Task.checkCancellation()
+            let latest = try localMembership()
+            try requireHomeManager(in: latest)
+            guard current(), latest.accountId() == log.accountId(), latest.genesisHash() == log.genesisHash(),
+                  latest.head() == log.head(), try retained.including(station) == origins
+            else { throw RemoteVerifierGateError.staleMembership }
+            return latest
+        }
+
+        let sources = try origins.map { origin in
+            let servers = try stationServerStore(genesis: log.genesisHash(), origin: origin)
+            let processes = try processRosterStore(log, origin: origin)
+            guard let roster = try acceptedServers(servers) else { throw RemoteVerifierGateError.invalidRoster }
+            let members = try processRosters(processes)
+            return try RemotePhoneVerifierStation(origin: origin, selected: origin == station,
+                transport: stationTransport(origin), roster: roster, members: members, manager: deviceID, log: log,
+                current: current, wall: { self.now().wallMs }, membership: membership, checkRoster: { [self] in
+                    guard try acceptedServers(servers) == roster, try processRosters(processes) == members
+                    else { throw RemoteVerifierGateError.invalidRoster }
+                })
+        }
+        let rosters = Dictionary(uniqueKeysWithValues: sources.map { ($0.roster.origin, $0.roster) })
+        let carriers = Dictionary(uniqueKeysWithValues: sources.map { ($0.roster.origin, $0.transport) })
+        let processMembers = Set(sources.flatMap { $0.slots.map(\.memberID) })
+        let hosts = try Self.hosts(in: log).map(\.atem_device_id)
+        let review = try service.map(RemoteServiceReview.init)
+        let services = log.members().filter { $0.kind == "service" && $0.status == .active && $0.deviceId != review?.serviceID }.map(\.deviceId).sorted()
+        var enrollmentPages: [RemoteManagedServiceVerifierEvidence] = []
+        if let service, let review {
+            guard let carrier = sources.first(where: { $0.roster.origin == service.stationOrigin }),
+                  let reviewParticipants else { throw RemoteVerifierGateError.invalidRoster }
+            guard Set(review.hosts).isSubset(of: Set(hosts)) else { throw StationIntegrationError.hostUpgradeRequired }
+            let enrolling = service.change == .approve
+            for start in stride(from: 0, to: max(services.count, 1), by: 63) {
+                let page = (services[start..<min(start + 63, services.count)] + [review.serviceID]).sorted()
+                let gate = try RemoteVerifierSigningGate(log: log, station: carrier.roster, prospectiveServiceID: enrolling ? review.serviceID : nil,
+                    wall: { self.now().wallMs })
+                enrollmentPages.append(try RemoteManagedServiceVerifierEvidence(gate: gate, roster: carrier.roster, log: log,
+                    memberIDs: page, prospectiveRequest: enrolling ? request : nil,
+                    renewalRequest: service.change == .renew ? request : nil,
+                    sessionRestriction: service.restrictedSessions.map { (request, $0) }))
+            }
+            var rows = sources.map { $0.roster.origin + " (revision " + String($0.roster.generation) + "): " + $0.roster.replicas.joined(separator: ", ") }
+            rows += ["Atem hosts: " + hosts.sorted().joined(separator: ", "), "Service keys: " + (services + [review.serviceID]).joined(separator: ", ")]
+            rows += sources.flatMap { source in source.slots.map { source.roster.origin + " / " + $0.memberID + " / " + $0.slot + " / " + $0.process } }
+            guard await reviewParticipants(rows) else { throw RemoteRecoveryError.confirmationRequired }
+        }
+        var issued = false
+        var generations: [String: [UInt64]] = [:]
+        return try await RemoteHostMembershipEvidence.collect(request: request, manager: deviceID, log: log, enrollment: service, current: current,
+            hosts: { latest in
+                _ = try membership()
+                let missing = hosts.filter { host in
+                    let features = review.flatMap { $0.hosts.contains(host) ? $0.requiredHostFeatures : nil } ?? []
+                    guard let inventory = links[host]?.hostVerifierInventory(member: self.deviceID, log: latest,
+                        requiredControlFeatures: features) else { return true }
+                    return inventory.version < required.minimumVersion || !inventory.actions.contains(required.action)
+                }
+                guard missing.isEmpty else { throw RemoteVerifierGateError.unconfirmedHosts(missing) }
+            }, members: { [self] latest in
+                if !issued {
+                    for source in sources {
+                        try await source.poller?.pollSlots(source.slots, issue: true)
+                        if source.answersLocally {
+                            let local = try RemotePhoneVerifierCheck(log: latest, origin: source.roster.origin, identity: identity.publicIdentity)
+                            _ = try await answerLocalVerifierCheck(local, log: latest, using: source.transport, current: current)
+                        }
+                    }
+                    let waitsForAnotherProcess = sources.contains { source in
+                        source.slots.contains { $0.memberID != deviceID || $0.slot != RemotePhoneVerifierCheck.slot || !source.answersLocally }
+                    }
+                    if waitsForAnotherProcess { try await Task.sleep(for: .seconds(5)) }
+                    issued = true
+                }
+                for source in sources { try await source.poller?.pollSlots(source.slots, issue: false) }
+                return { verified in
+                    for source in sources {
+                        try source.check()
+                        try source.process?.requireSupport(required, log: verified, wallMs: self.now().wallMs)
+                    }
+                }
+            }, stations: { [self] _ in
+                if service == nil, try await !transport.offersHostMessagingEnrollment() { throw RemoteVerifierGateError.unconfirmedVerifiers }
+                for source in sources {
+                    generations[source.roster.origin] = try await source.replicas.refreshApproval(using: source.transport, requirement: required) {
+                        _ = try membership()
+                        try source.check()
+                    }
+                }
+                return { latest in
+                    for source in sources { try source.replicas.requireApproval(log: latest) }
+                }
+            }, services: { [self] latest, validate in
+                if let service, let review {
+                    guard let carrier = carriers[service.stationOrigin] else { throw RemoteVerifierGateError.invalidRoster }
+                    let custody = custodyPortal.flatMap { $0.confirmsBuiltInOrigin(for: service) ? (approval: service, portal: $0) : nil }
+                    for page in enrollmentPages {
+                        let live = try await page.refreshEnrollment(using: carrier, custody: custody, current: validate)
+                        guard live == generations[service.stationOrigin] else { throw RemoteVerifierGateError.staleConnection }
+                    }
+                    return ([service.stationOrigin: Set(services + [review.serviceID])], enrollmentPages)
+                }
+                return try await RemoteHostMembershipEvidence.serviceCustody(request: request, log: latest, rosters: rosters,
+                    processMembers: processMembers, generations: generations, portal: custodyPortal,
+                    transport: { origin in
+                        guard let carrier = carriers[origin] else { throw RemoteVerifierGateError.invalidRoster }
+                        return carrier
+                    }, wall: { self.now().wallMs }, now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, validate: validate)
+            })
+    }
+
+    private func binding(log: MembershipLog) throws -> RemotePhoneStationOwnership {
+        let fields = [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID]
+        let store = try RemoteRecoveryStore(accountID: hashFields(fields: fields.map { Data($0.utf8) }), operation: "phone-station-binding")
+        return try RemotePhoneStationOwnership(origin: station, identity: identity, client: RemoteStationBindingApproval(origin: station),
+            read: store.read, write: store.write, now: now)
+    }
+
+    public func stationOwnership(current: () -> Bool) async throws -> RemotePhoneOwnershipView? {
+        let log = try await currentMembership(current: current)
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        return try binding(log: log).status(log: log, subject: owner)
+    }
+
+    private func verifierOrigins(_ log: MembershipLog) throws -> RemotePhoneVerifierOrigins {
+        let scope = hashFields(fields: [issuer, owner, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-verifier-origins")
+        return RemotePhoneVerifierOrigins(read: store.read, write: store.write)
+    }
+
+    public func otherVerifierStations(in log: MembershipLog) throws -> [String] {
+        try requireHomeManager(in: log)
+        return try verifierOrigins(log).including(station).filter { $0 != station }
+    }
+
+    public func checkVerifierStation(_ origin: String, review: RemotePhoneStationServers, current: () -> Bool) async throws {
+        let log = try await currentMembership(current: current)
+        guard current(), review.candidate.origin == station, try otherVerifierStations(in: log).contains(origin)
+        else { throw RemoteRecoveryError.requiresReview }
+        try review.check(log: log, member: deviceID, previous: acceptedServers(stationServerStore(genesis: log.genesisHash())),
+            now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+    }
+
+    private func processRosterStore(_ log: MembershipLog, origin: String? = nil) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, origin ?? station, log.genesisHash(), deviceID, "member-processes"].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-member-processes")
+    }
+
+    private func processRosters(_ store: RemoteRecoveryStore) throws -> [String: RemoteMemberProcessRoster] {
+        guard let bytes = try store.read() else { return [:] }
+        let rows = try JSONDecoder().decode([String: RemoteMemberProcessRoster].self, from: bytes)
+        guard !rows.isEmpty, rows.allSatisfy({ $0.key == $0.value.member }) else { throw RemoteRecoveryError.invalidCheckpoint }
+        return rows
+    }
+
+    public func processMembers(current: () -> Bool) async throws -> [(member: String, status: String)] {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let rosters = try processRosters(processRosterStore(log))
+        return try log.members().filter { $0.status == .active }.map { member in
+            let status: String
+            if member.kind == "service", (member.expiresAt ?? 0) <= now().wallMs { status = "expired" }
+            else if let row = rosters[member.deviceId] {
+                try row.requireAncestor(in: log, member: member.deviceId, station: station)
+                if row.sequence != log.head().seq { status = "listChanged" }
+                else if member.deviceId == deviceID,
+                        !row.lines.contains(RemotePhoneVerifierCheck.slot + " " + verifierReportProcess()) { status = "processChanged" }
+                else { status = "reviewed" }
+            } else { status = "needsReview" }
+            return (member.deviceId, status)
+        }.sorted { $0.0 < $1.0 }
+    }
+
+    /// Check each owner-reviewed process with the same signed report reader and protected history used on Mac.
+    public func checkMemberProcesses(_ member: String, current: @escaping () -> Bool) async throws
+        -> [(slot: String, process: String, answered: Bool)] {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        let rows = try processRosterStore(log)
+        let servers = try stationServerStore(genesis: log.genesisHash())
+        guard let row = try processRosters(rows)[member], let roster = try acceptedServers(servers),
+              roster.origin == station, row.sequence == log.head().seq else { throw RemoteRecoveryError.requiresReview }
+        try row.requireAncestor(in: log, member: member, station: station)
+        try RemotePhoneProcessReview.requireTarget(member, in: log, wall: now().wallMs)
+        let slots = try row.slots()
+        func check(_ latest: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: latest)
+            guard current(), latest.accountId() == log.accountId(), latest.genesisHash() == log.genesisHash(),
+                  latest.head() == log.head(), try processRosters(rows)[member] == row,
+                  try acceptedServers(servers) == roster else { throw RemoteVerifierGateError.staleMembership }
+        }
+        let gate = try RemoteVerifierSigningGate(log: log, station: roster)
+        let journal = try RemoteMemberVerifierJournal(log: log, origin: station)
+        let evidence = try RemoteMemberVerifierEvidence(gate: gate, log: log, origin: station, slots: slots,
+            journal: journal, current: current)
+        let poller = RemoteMemberVerifierPoller(evidence: evidence, transport: transport, membership: { [self] in
+            let latest = try localMembership()
+            try check(latest)
+            return latest
+        }, wall: { self.now().wallMs })
+        defer { poller.retire() }
+        let local = member == deviceID && row.localReporterSlot == RemotePhoneVerifierCheck.slot
+            ? try RemotePhoneVerifierCheck(log: log, origin: station, identity: identity.publicIdentity) : nil
+        var results: [(String, String, Bool)] = []
+        for start in stride(from: 0, to: slots.count, by: 8) {
+            let batch = Array(slots[start..<min(start + 8, slots.count)])
+            try await poller.pollSlots(batch, issue: true)
+            if let local, batch.contains(where: { $0.slot == RemotePhoneVerifierCheck.slot }) {
+                _ = try await answerLocalVerifierCheck(local, log: log, current: current)
+            }
+            try await Task.sleep(for: .seconds(5))
+            let answered = try await poller.pollSlots(batch, issue: false)
+            results.append(contentsOf: batch.map { ($0.slot, $0.process, answered.contains($0)) })
+        }
+        try check(try await refreshMembership(current: current))
+        return results
+    }
+
+    public func reviewMemberProcesses(_ member: String, current: () -> Bool) async throws -> RemotePhoneProcessReview {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let rosters = try processRosters(processRosterStore(log))
+        try RemotePhoneProcessReview.requireTarget(member, in: log, wall: now().wallMs)
+        let journal = try RemoteMemberVerifierJournal(log: log, origin: station, creating: rosters.isEmpty)
+        let incidents = try journal.reviewIncidents(member: member, log: log, origin: station)
+        return try RemotePhoneProcessReview(member: member, manager: deviceID, station: station, log: log,
+            previous: rosters[member], incidents: incidents, wall: now().wallMs)
+    }
+
+    public func acceptMemberProcesses(_ review: RemotePhoneProcessReview, lines: [String], current: () -> Bool,
+        confirm: () async -> Bool) async throws {
+        guard !busy, current(), review.station == station, review.manager == deviceID else { throw RemoteRecoveryError.requiresReview }
+        busy = true
+        defer { busy = false }
+        let candidate = try review.candidate(lines: lines)
+        let initial = try await refreshMembership(current: current)
+        try review.requireCurrent(initial, wall: now().wallMs)
+        try requireHomeManager(in: initial)
+        let store = try processRosterStore(initial)
+        var rosters = try processRosters(store)
+        let journal = try RemoteMemberVerifierJournal(log: initial, origin: station)
+        func check(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            try requireHomeManager(in: log)
+            try review.requireCurrent(log, wall: now().wallMs)
+            guard current(),
+                  try processRosters(store)[review.member] == review.previous,
+                  try journal.reviewIncidents(member: review.member, log: log, origin: station) == review.incidents
+            else { throw RemoteRecoveryError.requiresReview }
+        }
+        try check(initial)
+        rosters[review.member] = candidate
+        guard rosters.values.reduce(0, { $0 + $1.lines.count }) <= 4096,
+              rosters.values.reduce(0, { $0 + ($1.earlier?.count ?? 0) }) <= 4096 else { throw RemoteVerifierGateError.invalidRoster }
+        let start = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmed = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        try check(try await refreshMembership(current: current))
+        let end = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard start <= confirmed, confirmed <= end, end - start < 300_000, end - confirmed < 30_000
+        else { throw RemoteRecoveryError.requiresReview }
+        try verifierOrigins(initial).retain(station)
+        try store.write(JSONEncoder().encode(rosters))
+    }
+
+    private func stationServerStore(genesis: String, origin: String? = nil) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, origin ?? station, genesis, deviceID, "station-servers"].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-station-servers")
+    }
+
+    private func acceptedServers(_ store: RemoteRecoveryStore) throws -> RemoteStationVerifierRoster? {
+        try store.read().map { try JSONDecoder().decode(RemoteStationVerifierRoster.self, from: $0) }
+    }
+
+    public func reviewStationServers(current: () -> Bool) async throws -> RemotePhoneStationServers {
+        let log = try await currentMembership(current: current)
+        try requireHomeManager(in: log)
+        let snapshot = try await transport.stationVerifiers(genesisHash: log.genesisHash())
+        guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        return try RemotePhoneStationServers(snapshot: snapshot, log: log, member: deviceID, origin: station,
+            previous: acceptedServers(stationServerStore(genesis: log.genesisHash())),
+            now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+    }
+
+    public func acceptStationServers(_ review: RemotePhoneStationServers, current: () -> Bool,
+        confirm: () async -> Bool) async throws {
+        guard !busy, current(), review.candidate.origin == station else { throw RemoteRecoveryError.requiresReview }
+        busy = true
+        defer { busy = false }
+        let store = try stationServerStore(genesis: review.genesis)
+        func check(_ log: MembershipLog) throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            try requireHomeManager(in: log)
+            try review.check(log: log, member: deviceID, previous: acceptedServers(store),
+                now: RemoteVerifierSigningGate.evidenceTimeMilliseconds())
+        }
+        try check(try await refreshMembership(current: current))
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmedAt = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        let log = try await refreshMembership(current: current)
+        try check(log)
+        let snapshot = try await transport.stationVerifiers(genesisHash: review.genesis)
+        try check(localMembership())
+        let end = RemoteVerifierSigningGate.evidenceTimeMilliseconds()
+        guard end >= confirmedAt, end - confirmedAt < 30_000, snapshot.roster == review.candidate,
+              snapshot.head == review.head, snapshot.accountID == review.account, snapshot.genesisHash == review.genesis
+        else { throw RemoteRecoveryError.requiresReview }
+        try verifierOrigins(log).retain(station)
+        try store.write(JSONEncoder().encode(review.candidate))
+    }
+
+    func changeStationOwnership(action: String, revision: String, reference: String?, session: AccountLoginSession,
+        current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemotePhoneOwnershipView {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let pinned = try localMembership()
+        try requireHomeManager(in: pinned)
+        guard session.subject == owner, session.configuration.issuer == issuer, session.configuration.resource == station
+        else { throw AccountLoginError.changed }
+        func verified() async throws -> MembershipLog {
+            let log = try await refreshMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), log.genesisHash() == pinned.genesisHash() else { throw AccountLoginError.changed }
+            return log
+        }
+        return try await binding(log: pinned).change(action: action, revision: revision, reference: reference, session: session,
+            verified: verified, current: current, confirm: confirm)
+    }
+
+    public func recoveryRequests() throws -> [RemotePhoneRecoveryRequest] {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return [] }
+        return try RemotePhoneRecoveryRequest.pending(in: log, now: now())
+    }
+
+    public func canInviteDevice() throws -> Bool {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return false }
+        return log.kBackup() != nil
+    }
+
+    private func invitationKeys(for log: MembershipLog) async throws -> [AccountKey] {
+        try requireHomeManager(in: log)
+        let keys: [AccountKey]
+        let checkpoint = try saved()
+        switch checkpoint {
+        case .home(let home) where home.offBackup?.matches(log) == true:
+            guard let key = try pairingAccountKey(for: log) else { throw RemoteRecoveryError.requiresReview }
+            keys = [key]
+        case .enrolled(let data):
+            keys = try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner, station: station,
+                identity: identity.publicIdentity, now: now()).accountKeys
+        case .home, .replacement:
+            (_, keys) = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint)
+        default: throw RemoteRecoveryError.notCommitted
+        }
+        guard !keys.isEmpty, let backup = log.kBackup(), backup.recoveryKey == log.recoveryKey(),
+              keys.map(\.kid).sorted() == backup.kids.sorted() else { throw RemoteRecoveryError.requiresReview }
+        return keys
+    }
+
+    public func deviceInvitations() throws -> RemotePhoneDeviceInvitations {
+        try makeInvitations(for: localMembership())
+    }
+
+    private func makeInvitations(for log: MembershipLog) throws -> RemotePhoneDeviceInvitations {
+        if let invitations { return invitations }
+        let scope = hashFields(fields: [issuer, owner, station, log.accountId(), log.genesisHash(), deviceID, "device-invitations"].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-device-invitations")
+        let manager = try RemotePhoneDeviceInvitations(identity: identity, issuer: issuer, owner: owner, station: station,
+            mailbox: transport, append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
+            membership: { [weak self] current in
+                guard let self else { throw AccountLoginError.changed }
+                let latest = try await self.currentMembership(current: current)
+                try self.requireHomeManager(in: latest)
+                return latest
+            }, accountKeys: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try await self.invitationKeys(for: log)
+            }, canSign: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                guard try !self.authority(for: log).hasOutstanding(in: log),
+                      try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
+                    throw RemoteRecoveryError.busy
+                }
+            })
+        invitations = manager
+        return manager
+    }
+
+    private func decisionPublisher(genesis: String) throws -> RemotePhoneDecisionPublisher {
+        let scope = hashFields(fields: [issuer, owner, station, genesis, deviceID, "recovery-decisions"].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-recovery-decisions")
+        let receipt = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-integration-receipt")
+        return RemotePhoneDecisionPublisher(identity: identity, appendEntry: transport.append(genesisHash:request:), now: now,
+            read: store.read, write: store.write, readServiceReceipt: receipt.read, writeServiceReceipt: receipt.write, archiveSupersededHostEntry: { bytes in
+                let archive = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "phone-superseded-host-decisions")
+                var entries = try archive.read().map { try PropertyListDecoder().decode([Data].self, from: $0) } ?? []
+                if entries.contains(bytes) { return }
+                guard entries.count < 16 else { throw RemoteRecoveryError.requiresReview }
+                entries.append(bytes)
+                try archive.write(PropertyListEncoder().encode(entries))
+            })
+    }
+
+    public func decideRecovery(genesis: String, head: String, target: String, allow: Bool,
+        current: () -> Bool, confirm: (RemotePhoneRecoveryRequest) async -> Bool) async throws {
+        try await publishDecision(.recovery(target: target, allow: allow), genesis: genesis, head: head, current: current) { log in
+            guard let row = try RemotePhoneRecoveryRequest.pending(in: log, now: self.now()).first(where: { $0.target == target }) else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            return await confirm(row)
+        }
+    }
+
+    public func beginVerifierCheck(current: () -> Bool) async throws -> RemotePhoneVerifierCheck {
+        let log = try await currentMembership(current: current)
+        guard current() else { throw AccountLoginError.changed }
+        return try RemotePhoneVerifierCheck(log: log, origin: station, identity: identity.publicIdentity)
+    }
+
+    public func answerVerifierCheck(_ run: RemotePhoneVerifierCheck, current: () -> Bool) async throws -> Int {
+        let log = try await currentMembership(current: current)
+        return try await answerLocalVerifierCheck(run, log: log, current: current)
+    }
+
+    private func answerLocalVerifierCheck(_ run: RemotePhoneVerifierCheck, log: MembershipLog, using route: RemoteRecoveryHTTP? = nil,
+        current: () -> Bool) async throws -> Int {
+        let carrier = route ?? transport
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), run.member == deviceID, run.origin == carrier.controlStationOrigin else { throw AccountLoginError.changed }
+            let local = try localMembership()
+            try run.anchor.require(local)
+            guard local.head() == run.head else { throw RemoteVerifierGateError.staleMembership }
+        }
+        return try await run.answer(log: log, transport: carrier, now: { self.now().wallMs },
+            current: check, sign: { challenge, wall in
+                try self.identity.verifierReport(log: log, anchor: run.anchor, challengeJSON: challenge,
+                    slot: RemotePhoneVerifierCheck.slot, origin: carrier.controlStationOrigin, wallMs: wall, current: current)
+            })
+    }
+
+    public func trustedDevices() throws -> [RemotePhoneTrustedDevice]? {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        return RemotePhoneTrustedDevice.active(in: log, excluding: deviceID)
+    }
+
+    public func changeManagerAccess(genesis: String, head: String, device: String, roles: [String],
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        try await publishDecision(.setRoles(device: device, roles: roles), genesis: genesis, head: head,
+            current: current) { _ in await confirm() }
+    }
+
+    public func changeDeviceRole(_ role: RemotePhoneTrustedDevice.Role, on row: RemotePhoneTrustedDevice, allow: Bool,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        guard row.roles.contains(role.rawValue) != allow else { throw RemoteRecoveryError.requiresReview }
+        let roles = allow ? (row.roles + [role.rawValue]).sorted() : row.roles.filter { $0 != role.rawValue }
+        try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
+            head: row.head, current: current) { _ in await confirm() }
+    }
+
+    public func removeRevokedIntegration(_ id: String, genesis: String, head: String, device: String, fingerprint: String,
+        current: () -> Bool, confirm: (String) async -> Bool) async throws {
+        let records = try await ownedIntegrations(current: current)
+        let removal = RemoteServiceRemoval(integration: id, device: device, fingerprint: fingerprint)
+        guard current(), let record = records.first(where: removal.matches) else { throw AccountLoginError.changed }
+        try await publishDecision(.removeService(removal), genesis: genesis, head: head, current: current) { _ in
+            await confirm("Remove revoked access for \(record.name) on \(self.station)?\nService: \(device)\nKey: \(fingerprint)")
+        }
+    }
+
+    public func removeTrustedDevice(genesis: String, head: String, device: String,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
+            current: current) { _ in await confirm() }
+    }
+
+    public func removeHost(genesis: String, head: String, host: String, generation: UInt64,
+        current: () -> Bool, confirm: () async -> Bool) async throws {
+        try await publishDecision(.removeHost(host), genesis: genesis, head: head, current: current) { log in
+            guard log.host(hostId: host)?.hostTrustGen == generation else { throw RemoteRecoveryError.requiresReview }
+            return await confirm()
+        }
+    }
+
+    private func decisionMembership(genesis: String, current: () -> Bool) async throws -> MembershipLog {
+        let log = try await refreshMembership(current: current)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+        guard try !makeInvitations(for: log).hasOutstanding(in: log),
+              try !authority(for: log).hasOutstanding(in: log) else { throw RemoteRecoveryError.busy }
+        return log
+    }
+
+    private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
+        current: () -> Bool, collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
+        confirm: (MembershipLog) async throws -> Bool) async throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        func verified() async throws -> MembershipLog {
+            try check()
+            return try await decisionMembership(genesis: genesis, current: current)
+        }
+        let decision = try decisionPublisher(genesis: genesis)
+        if case .service(let grant) = change {
+            guard let portal = custodyPortal else { throw AccountLoginError.signInRequired }
+            let approval = grant.approval
+            func currentRecord() async throws -> PortalIntegrationRecord {
+                let records = try await portal.owned(stationOrigin: station)
+                try check()
+                guard let record = records.first(where: { $0.id == approval.integrationID }) else { throw AccountLoginError.changed }
+                return record
+            }
+            func date() -> Date { Date(timeIntervalSince1970: Double(now().wallMs) / 1000) }
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect,
+                validatePolicy: {
+                    let record = try await currentRecord()
+                    guard record == grant.record else { throw AccountLoginError.changed }
+                    if approval.change == .enrollSDK { try approval.checkSDKEnrollment(record: record, now: now().wallMs) }
+                    else if approval.previousExpiry != nil { try approval.checkExistingGrant(record: record, now: now().wallMs) }
+                    else {
+                        guard try RemoteServiceReview(approval: approval).expiresAt > date()
+                        else { throw AccountLoginError.changed }
+                    }
+                }, confirm: confirm)
+            let record = try await currentRecord()
+            let latest = try await verified()
+            try await grant.finish(record, in: latest, now: date()) {
+                _ = try await portal.approve(approval, committedLog: latest, current: current, now: date())
+            }
+            let final = try await verified()
+            try grant.checkCommitted(in: final, now: date())
+            try decision.finishReceipt(grant)
+        } else if case .removeService(let removal) = change {
+            guard let portal = custodyPortal, portal.ownerAccount == owner, portal.configuration.issuer == issuer
+            else { throw AccountLoginError.signInRequired }
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, validatePolicy: {
+                let records = try await portal.owned(stationOrigin: self.station)
+                try check()
+                guard records.contains(where: removal.matches) else { throw AccountLoginError.changed }
+            }, confirm: confirm)
+            let latest = try await verified()
+            guard let member = latest.member(deviceId: removal.device), member.kind == "service", member.status == .removed,
+                  try RemoteServiceKeyFingerprint.compute(member.authKey) == removal.fingerprint else {
+                throw RemoteRecoveryError.notCommitted
+            }
+        } else {
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect, confirm: confirm)
+        }
+    }
+
+    public struct TransportPolicy: Codable, Equatable {
+        public let id: UUID
+        public let station: String
+        public let head: String
+        public let hosts: [String: UInt64]
+        public let relayOnly: Bool
+        var receipts: [String: RemoteHostPolicySession.Progress]?
+        var directFences: [String: UInt64]?
+
+        public var conflicts: [String] { (receipts ?? [:]).compactMap { $0.value == .conflict ? $0.key : nil }.sorted() }
+
+        public var acknowledged: [String] {
+            (receipts ?? [:]).compactMap { host, progress in
+                guard case .confirmed(_, let cleared) = progress else { return nil }
+                if !relayOnly, let fence = directFences?[host], cleared.map({ $0 >= fence }) != true { return nil }
+                return host
+            }.sorted()
+        }
+
+        public func applies(station: String, hosts: [RemoteWorkHost]) -> Bool {
+            self.station == station && self.hosts == Dictionary(uniqueKeysWithValues:
+                hosts.map { ($0.atem_device_id, $0.host_trust_gen) })
+        }
+
+        func reviewedAgain(at newHead: String, relayOnly value: Bool) -> Self {
+            if value == relayOnly && conflicts.isEmpty { return self }
+            // A new review can resolve a conflict on one host while another still owes a reply.
+            let unfinished = receipts?.filter { _, progress in
+                switch progress { case .aligned, .pending: return true; default: return false }
+            }
+            return Self(id: UUID(), station: station, head: newHead, hosts: hosts, relayOnly: value,
+                receipts: value == relayOnly ? unfinished : nil, directFences: directFences)
+        }
+    }
+
+    private func policyStore(_ log: MembershipLog) throws -> RemoteRecoveryStore {
+        // One decision per account and manager, including when the owner selects another Station.
+        let scope = hashFields(fields: ["astation-phone-transport-policy-v1", issuer, owner, log.accountId(),
+            log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(accountID: scope, operation: "phone-transport-policy")
+    }
+
+    private func savedPolicy(_ store: RemoteRecoveryStore) throws -> TransportPolicy? {
+        try store.read().map { try PropertyListDecoder().decode(TransportPolicy.self, from: $0) }
+    }
+
+    public func transportPolicy(in log: MembershipLog) throws -> TransportPolicy? {
+        try requireHomeManager(in: log)
+        return try savedPolicy(policyStore(log))
+    }
+
+    /// This journal is opened afresh for each event. Another host or a newer review can update the same account record.
+    public func hostPolicyJournal(host: RemoteWorkHost, head: LogHead) -> RemoteHostPolicySession.Journal {
+        func checked() throws -> (RemoteRecoveryStore, TransportPolicy?, Bool) {
+            let log = try localMembership()
+            try requireHomeManager(in: log)
+            guard log.accountId() == host.account_id, log.head() == head,
+                  log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else { throw RemoteChannelError.staleLink }
+            let store = try policyStore(log)
+            guard let policy = try savedPolicy(store), try policy.applies(station: station, hosts: Self.hosts(in: log)) else {
+                return (store, nil, false)
+            }
+            return (store, policy, try authority(for: log).hasVerifiedPolicyPin(host: host.atem_device_id, in: log))
+        }
+        let id = host.atem_device_id
+        return .init(load: {
+            let (_, policy, verified) = try checked()
+            return policy.map { .init(id: $0.id, value: $0.relayOnly, verifiedPin: verified, progress: $0.receipts?[id], fence: $0.directFences?[id]) }
+        }, save: { previous, next in
+            let (store, saved, verified) = try checked()
+            guard verified, var policy = saved, policy.id == previous.id, policy.receipts?[id] == previous.progress else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            var receipts = policy.receipts ?? [:]
+            receipts[id] = next
+            policy.receipts = receipts
+            try store.write(PropertyListEncoder().encode(policy))
+        })
+    }
+
+    private func recordDirectFence(in log: MembershipLog, host: String, revision: UInt64) throws -> Bool {
+        let store = try policyStore(log)
+        guard var policy = try savedPolicy(store), !policy.relayOnly, try policy.applies(station: station, hosts: Self.hosts(in: log)),
+              policy.directFences?[host].map({ $0 >= revision }) != true else { return false }
+        var fences = policy.directFences ?? [:]
+        fences[host] = revision
+        policy.directFences = fences
+        try store.write(PropertyListEncoder().encode(policy))
+        return true
+    }
+
+    private static func policyHosts(_ log: MembershipLog) throws -> [String: UInt64] {
+        try Dictionary(uniqueKeysWithValues: hosts(in: log).map { ($0.atem_device_id, $0.host_trust_gen) })
+    }
+
+    public func requestTransportPolicy(station reviewedStation: String, genesis: String, head: String,
+        hosts: [String: UInt64], previous: String?, relayOnly: Bool, current: @escaping () -> Bool,
+        chatHost: @escaping () -> String?,
+        confirm: () async -> Bool) async throws {
+        guard !hosts.isEmpty, hosts.count <= 64, reviewedStation == station else { throw RemoteRecoveryError.requiresReview }
+        func checkedStore() async throws -> RemoteRecoveryStore {
+            let log = try await currentMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), !Task.isCancelled, log.genesisHash() == genesis, log.head().hash == head,
+                  try Self.policyHosts(log) == hosts else { throw RemoteRecoveryError.requiresReview }
+            let store = try policyStore(log)
+            guard try savedPolicy(store)?.id.uuidString == previous else { throw RemoteRecoveryError.requiresReview }
+            return store
+        }
+        _ = try await checkedStore()
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let confirmed = ProcessInfo.processInfo.systemUptime
+        let decision: TransportPolicy
+        do {
+            let store = try await checkedStore()
+            guard ProcessInfo.processInfo.systemUptime - confirmed < 30 else { throw RemoteRecoveryError.requiresReview }
+            let saved = try savedPolicy(store)
+            if let saved, saved.station == station, saved.hosts == hosts {
+                decision = saved.reviewedAgain(at: head, relayOnly: relayOnly)
+            } else {
+                decision = TransportPolicy(id: UUID(), station: station, head: head, hosts: hosts, relayOnly: relayOnly)
+            }
+            if decision != saved { try store.write(PropertyListEncoder().encode(decision)) }
+        }
+        homeLink?.selectionChanged()
+        let selected = chatHost()
+        let targets = Set(hosts.keys.filter { $0 != selected })
+        guard !targets.isEmpty else { return }
+        func deliveryCurrent() -> Bool {
+            current() && chatHost() == selected && ProcessInfo.processInfo.systemUptime - confirmed < 90
+        }
+        // The decision is durable. Hosts that cannot answer this pass retain their pending work.
+        try? await withHostVerifierLinks(current: deliveryCurrent, confirm: {
+            deliveryCurrent() && ProcessInfo.processInfo.systemUptime - confirmed < 30
+        }, targets: targets, reviewedHead: head) { log, links in
+            guard deliveryCurrent(), log.genesisHash() == genesis, try self.transportPolicy(in: log)?.id == decision.id else { return }
+            let roster = try Self.hosts(in: log)
+            await withTaskGroup(of: Void.self) { group in
+                for host in roster {
+                    guard let link = links[host.atem_device_id] else { continue }
+                    let journal = self.hostPolicyJournal(host: host, head: log.head())
+                    group.addTask { @MainActor in
+                        await link.applyHostPolicy(head: log.head(), decision: decision.id, journal: journal, current: deliveryCurrent)
+                    }
+                }
+            }
+        }
+    }
+
+    public func savedHosts() throws -> [RemoteWorkHost] {
+        try Self.hosts(in: localMembership())
+    }
+
+    public static func hosts(in log: MembershipLog) throws -> [RemoteWorkHost] {
         return try RemoteMembershipCheckpoint.hosts(in: log).map {
             RemoteWorkHost(account: log.accountId(), device: $0.hostId, trust: $0.hostTrustGen)
         }
+    }
+
+    private func authority(for pinned: MembershipLog) throws -> RemotePhoneHostAuthority {
+        if let hostAuthority { return hostAuthority }
+        let scope = hashFields(fields: ["astation-phone-host-authority-v1", issuer, owner, station, pinned.accountId(),
+            pinned.genesisHash(), deviceID].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
+        let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
+            append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
+            accountKey: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.pairingAccountKey(for: log)
+            }, inheritedEncryption: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.inheritedEncryption(for: log)
+            }, canSignMembership: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                guard try !self.makeInvitations(for: log).hasOutstanding(in: log),
+                      try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
+                    throw RemoteRecoveryError.busy
+                }
+            }, routePolicy: { [weak self] log, host in
+                guard let self else { throw AccountLoginError.changed }
+                guard let policy = try self.transportPolicy(in: log),
+                      try policy.applies(station: self.station, hosts: Self.hosts(in: log)) else { return false }
+                return policy.relayOnly && policy.receipts?[host] != .conflict
+            }, recordDirectFence: { [weak self] log, host, revision in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.recordDirectFence(in: log, host: host, revision: revision)
+            }, localMembership: { [weak self] in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.localMembership()
+            }, refresh: { [weak self] current in
+                guard let self else { throw AccountLoginError.changed }
+                return try await self.currentMembership(current: current)
+            })
+        hostAuthority = authority
+        return authority
+    }
+
+    public func beginHostPairing(code: String, label: String, current: @escaping () -> Bool,
+        observe: @escaping (NativePairingState) -> Void, review: @escaping (RemotePhonePairing.Request) -> Void,
+        compare: @escaping (RemotePhonePairing.SafetyCode) -> Void,
+        storageChanged: @escaping (RemotePhonePairing.StorageStatus) -> Void,
+        confirmUnlock: @escaping (RemotePhoneUnlockRequest) async -> Bool
+    ) throws -> RemotePhonePairing {
+        guard current() else { throw AccountLoginError.changed }
+        let pinned = try localMembership()
+        try requireHomeManager(in: pinned)
+        _ = try pairingAccountKey(for: pinned)
+        activeHostPairing?.cancel()
+        let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
+            station: station, astationID: identity.publicIdentity.deviceID)
+        let authority = try authority(for: pinned)
+        let pairing = RemotePhonePairing(context: context, transport: transport, authority: authority, register: { [self] in
+            let log = try await currentMembership(current: current)
+            try requireHomeManager(in: log)
+            guard current(), log.accountId() == context.account, log.genesisHash() == pinned.genesisHash() else {
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+            let (account, socket, _) = try await transport.openManagerRoom(identity, label: label) {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }
+            guard account == context.account else {
+                socket.cancel(with: .goingAway, reason: nil)
+                throw RemoteDeviceEnrollmentError.wrongContext
+            }
+            return socket
+        }, current: current, observe: observe, review: review, compare: compare,
+           storageChanged: storageChanged, confirmUnlock: confirmUnlock)
+        activeHostPairing = pairing
+        pairing.start(code: code)
+        return pairing
+    }
+
+    /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
+    public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
+        confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
+        guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
+        let membership = try await currentMembership(current: current)
+        try requireHomeManager(in: membership)
+        let authority = try authority(for: membership)
+        if try await authority.finishAcceptedEncryption(current: current) { encryptionChanged() }
+        let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label, knownHost: authority.hasPin(host:)) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        guard account == membership.accountId() else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let connectionID = UUID()
+        homeConnectionID = connectionID
+        let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
+        let link = RemotePhoneHomeLink(authority: authority, context: context,
+            current: { current() && self.homeConnectionID == connectionID }, room: { socket },
+            policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
+        homeLink = link
+        homeEncryptionChanged = {
+            do { try await link.synchronizeEncryption() }
+            catch { socket.cancel(with: .goingAway, reason: nil) }
+        }
+        defer {
+            if homeConnectionID == connectionID { homeEncryptionChanged = nil; homeConnectionID = nil }
+            link.close()
+        }
+        func receive(_ text: String) async throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+            let frame = try RawFields.read(Data(text.utf8))
+            if let host = frame.string("atem_id"), let connection = frame.string("connection_id") {
+                try await link.receive(frame, host: host, connection: connection)
+            } else { try await link.receiveStation(frame) }
+        }
+        try await withTaskCancellationHandler {
+            if authority.hasEncryptionOperation { try await link.synchronizeEncryption() }
+            for frame in waiting { try await receive(frame) }
+            while !Task.isCancelled {
+                guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }
+                try await receive(text)
+            }
+        } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
     }
 
     /// Open the phone's own Station socket after checking the selected host against the current signed list.
     public func connect(to host: RemoteWorkHost, current: @escaping () -> Bool, confirm: @escaping () async -> Bool,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
-        guard current(), let device = try enrolledDevice(), device.accountID == host.account_id,
-              try device.membership(now: now()).host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
+        let pinned = try localMembership()
+        guard current(), pinned.accountId() == host.account_id,
+              pinned.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
             active: current, confirm: confirm)
         try await signer.prepare(isCurrent: current)
-        let log = try await currentMembership(current: current)
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
@@ -144,6 +1939,28 @@ public final class RemotePhoneEnrollment {
             try await signer.sign(request, isCurrent: current)
         }
         return relay
+    }
+
+    public var deviceID: String { identity.publicIdentity.deviceID }
+
+    public func localMembership() throws -> MembershipLog {
+        let checkpoint = try saved()
+        if case .replacement(let replacement) = checkpoint {
+            guard replacement.active else { throw RemoteRecoveryError.enrollmentPending }
+            let log = try replacement.log(now: now())
+            _ = try activeMemberRoles(in: log)
+            return log
+        }
+        if case .home(let home) = checkpoint, home.kitSaved, let membership = home.membership {
+            let operation = try homeBootstrap(home)
+            guard operation.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
+            let log = try MembershipLog.fromStored(accountId: home.account, genesisHash: operation.genesisHash,
+                storedJson: membership, now: now())
+            _ = try activeMemberRoles(in: log)
+            return log
+        }
+        guard let device = try enrolledDevice() else { throw RemoteRecoveryError.notCommitted }
+        return try device.membership(now: now())
     }
 
     private func validate(_ invitation: RemoteDeviceEnrollmentInvitation, _ request: RemoteDeviceEnrollmentRequest) throws {
@@ -210,26 +2027,9 @@ public final class RemotePhoneEnrollment {
 
     static func membership(for invitation: RemoteDeviceEnrollmentInvitation, transport: RemoteRecoveryTransport,
         now: () -> HostClock, check: () throws -> Void) async throws -> MembershipLog {
-        var entries: [String] = []
-        var bytes = 0
-        for _ in 0..<128 {
-            try check()
-            let page = try await transport.entries(genesisHash: invitation.genesis, after: UInt64(entries.count))
-            try check()
-            bytes += page.entries.reduce(0) { $0 + $1.utf8.count }
-            guard !page.entries.isEmpty, bytes <= 8_388_608, entries.count + page.entries.count <= 8_192 else {
-                throw RemoteRecoveryTransportError.invalidResponse
-            }
-            entries.append(contentsOf: page.entries)
-            if !page.more {
-                let now = now()
-                let log = try MembershipLog.verify(accountId: invitation.account, genesisHash: invitation.genesis,
-                    entries: entries, now: now)
-                guard log.head() == page.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
-                try invitation.checkManager(log: log, now: now)
-                return log
-            }
-        }
-        throw RemoteRecoveryTransportError.invalidResponse
+        let log = try await RemoteMembershipCheckpoint.fetch(accountID: invitation.account, genesisHash: invitation.genesis,
+            from: transport, now: now, check: check)
+        try invitation.checkManager(log: log, now: now())
+        return log
     }
 }

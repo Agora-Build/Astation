@@ -105,11 +105,15 @@ void main() {
               'summary': 'Run tests',
               'command': 'npm test',
               'expiresAt': '2026-11-03T12:05:00Z',
+              'reviewId': 'first-review',
+              'canAnswer': true,
               'state': 'pending',
               'rules': [],
             },
             'rules' => {
               'target': stale,
+              'reviewId': 'rule-review',
+              'canRevoke': true,
               'rule': {'id': 'rule-a', 'label': 'npm test', 'scope': 'session'},
             },
             _ => {

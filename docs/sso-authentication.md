@@ -80,8 +80,8 @@ customer-credential payloads are deleted so the user signs in again through SSO.
 - `AgoraAPIClient` uses the access token as a Bearer token for the Agora BFF.
 - `ConvoAIClient` uses a minted RTC token with `Authorization: agora token=...`;
   it does not reuse the BFF Bearer header for that API.
-- The hub sends the SSO-shaped `credentialSync` payload to authenticated Atem
-  clients. Device authentication controls who can receive account credentials.
+- No account token reaches an Atem. `credentialSync` is retired (Atem #234); a host
+  that needs the Agora tools runs `atem login` itself, which also works over SSH.
 - Android sharing uses a separate raw ADB TCP endpoint; SSO login and Atem pairing
   do not authenticate clients of that endpoint.
 

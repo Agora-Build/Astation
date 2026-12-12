@@ -1,10 +1,11 @@
-import 'package:astation_mobile/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
 
 void main() {
   testWidgets('rich replies render without loading tracking images or HTML', (

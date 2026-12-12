@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
-    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled
+    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled, approvalPending
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +13,7 @@ public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
         case .invalidProof: return "The device keys or setup code do not match. Nothing was approved."
         case .alreadyUsed: return "This setup code is already being used by another device. Start a new setup."
         case .cancelled: return "Device setup was cancelled."
+        case .approvalPending: return "Check the signed device approval before closing this invitation."
         }
     }
 }
@@ -37,6 +38,14 @@ enum RemoteEnrollmentCoding {
     static func text(_ data: Data) -> String { RemoteRecoveryKit.base64URL(data) }
     static func bytes(_ text: String, count: Int) throws -> Data {
         guard let data = RemoteRecoveryKit.decodeBase64URL(text, count: count) else {
+            throw RemoteDeviceEnrollmentError.invalidMessage
+        }
+        return data
+    }
+    static func bytes(_ text: String, maximum: Int) throws -> Data {
+        let length = text.utf8.count * 3 / 4
+        guard text.utf8.count <= (maximum * 4 + 2) / 3, length >= 1,
+              let data = RemoteRecoveryKit.decodeBase64URL(text, count: length) else {
             throw RemoteDeviceEnrollmentError.invalidMessage
         }
         return data

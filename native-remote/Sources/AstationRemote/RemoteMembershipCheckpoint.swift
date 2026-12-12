@@ -4,14 +4,18 @@ import Foundation
 /// The shared reader owns clock, recovery-decision and signature validation.
 /// Callers commit the returned state immediately, before using its effects.
 public enum RemoteMembershipCheckpoint {
-    static func hosts(in log: MembershipLog) throws -> [HostInfo] {
-        var hosts: [String: HostInfo] = [:]
+    /// Revocation can outlive a host's enrollment. Manager screens also need those historical IDs.
+    public static func historicalHostIDs(in log: MembershipLog) throws -> [String] {
+        var ids = Set<String>()
         for entry in log.entries() {
             let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String,
-               let current = log.host(hostId: id) { hosts[id] = current }
+            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String { ids.insert(id) }
         }
-        return hosts.values.sorted { $0.hostId < $1.hostId }
+        return ids.sorted()
+    }
+
+    static func hosts(in log: MembershipLog) throws -> [HostInfo] {
+        try historicalHostIDs(in: log).compactMap { log.host(hostId: $0) }
     }
 
     public static func load(accountID: String, genesisHash: String, entries: [String],
@@ -23,6 +27,28 @@ public enum RemoteMembershipCheckpoint {
             storedJson: storedJSON, now: now)
         guard log.entries() == entries else { throw RemoteRecoveryError.invalidCheckpoint }
         return log
+    }
+
+    @MainActor static func fetch(accountID: String, genesisHash: String, from transport: RemoteRecoveryTransport,
+        now: () -> HostClock, check: () throws -> Void) async throws -> MembershipLog {
+        var entries: [String] = []
+        var bytes = 0
+        for _ in 0..<128 {
+            try check()
+            let page = try await transport.entries(genesisHash: genesisHash, after: UInt64(entries.count))
+            try check()
+            bytes += page.entries.reduce(0) { $0 + $1.utf8.count }
+            guard !page.entries.isEmpty, bytes <= 8_388_608, entries.count + page.entries.count <= 8_192 else {
+                throw RemoteRecoveryTransportError.invalidResponse
+            }
+            entries.append(contentsOf: page.entries)
+            if !page.more {
+                let log = try MembershipLog.verify(accountId: accountID, genesisHash: genesisHash, entries: entries, now: now())
+                guard log.head() == page.head, log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+                return log
+            }
+        }
+        throw RemoteRecoveryTransportError.invalidResponse
     }
 
     /// Persist recovery decisions and verified entries, including a freeze, before using the new head.

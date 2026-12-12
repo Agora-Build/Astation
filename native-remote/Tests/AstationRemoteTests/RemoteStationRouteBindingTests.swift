@@ -3,6 +3,40 @@ import XCTest
 
 @MainActor
 final class RemoteStationRouteBindingTests: XCTestCase {
+    func testPhoneStagesItsSelectedStationAndOnlyAcceptsTheCurrentLinksReceipt() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "phone-station-route-v1", withExtension: "json", subdirectory: "Fixtures"))
+        let vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let token = try XCTUnwrap(vector["test_session_token"] as? String)
+        let request = try JSONSerialization.data(withJSONObject: XCTUnwrap(vector["request"]))
+        let ack = try JSONSerialization.data(withJSONObject: XCTUnwrap(vector["accepted"]))
+        let home = NativePairingContext(accountGeneration: UUID(), account: "account-test",
+            station: "https://custom.example:8443", astationID: "astation-test")
+        let peer = NativePairingSession.Peer(device: "atem-test", session: "session-test", connection: UUID().uuidString)
+        let pin = RemoteStationRoute.Anchor(account: home.account, genesis: String(repeating: "12", count: 32), host: peer.device, trust: 15)
+        func context() throws -> RemoteStationRoute.Context {
+            try XCTUnwrap(RemotePhoneHomeLink.stationRouteContext(home: home, peer: peer, link: UUID(), anchor: pin))
+        }
+        var current = try context()
+        var offers: [Data] = []
+        var revisions: [UInt64] = []
+        let controller = RemoteStationRouteController(codec: .shared, current: { $0 == current }, token: { _ in token },
+            send: { bytes, _ in offers.append(bytes) }, accepted: { _, value in revisions.append(value.revision) })
+        controller.receive(request, context: current)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(offers.first)) as? NSDictionary, vector["offer"] as? NSDictionary)
+        controller.receive(ack, context: current)
+        XCTAssertEqual(controller.stagedSelection(current), .init(revision: 8, policyRevision: 3, directBlocked: true, relayOnly: false))
+        controller.invalidate()
+        controller.receive(request, context: current)
+        let old = current
+        current = try context()
+        controller.receive(ack, context: old)
+        controller.receive(ack, context: current)
+        XCTAssertNil(controller.stagedSelection(current))
+        XCTAssertEqual(revisions, [8])
+        let other = RemoteStationRoute.Anchor(account: "other-account", genesis: pin.genesis, host: peer.device, trust: 15)
+        XCTAssertNil(RemotePhoneHomeLink.stationRouteContext(home: home, peer: peer, link: UUID(), anchor: other))
+    }
+
     func testProductionCodecCompletesTheIndependentVectorOnlyOnce() throws {
         let f = try BindingRouteFixture()
         f.controller.receive(f.request, context: f.context)

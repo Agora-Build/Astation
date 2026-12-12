@@ -24,7 +24,7 @@ internal object MobileTokenValidator {
         return raw.toLong()
     }
     fun verify(jwt: String, jwks: JSONObject, config: MobileOAuthConfig, id: Boolean, now: Long,
-               canonical: (String) -> String): JSONObject {
+               portal: Boolean = false, canonical: (String) -> String): JSONObject {
         try {
             if (jwt.length > 16384) fail()
             val parts = jwt.split('.')
@@ -78,8 +78,9 @@ internal object MobileTokenValidator {
                 val array = claims.getJSONArray("aud")
                 (0 until array.length()).map { array.getString(it) }
             }
+            val expectedAudience = if (portal) config.portal else config.station
             if (claims.getString("iss") != config.issuer ||
-                (if (id) config.clientId else config.station) !in audiences ||
+                (if (id) config.clientId !in audiences else audiences != listOf(expectedAudience)) ||
                 (id && (audiences.size > 1 || claims.has("azp")) && claims.optString("azp") != config.clientId)) fail()
             val subject = claims.getString("sub")
             if (!Regex("ab[0-9A-HJKMNP-TV-Z]{26}").matches(subject)) fail()
@@ -87,8 +88,12 @@ internal object MobileTokenValidator {
             if (exp <= now || iat > now + 30 || exp <= iat || exp - iat > if (id) 3600 else 900) fail()
             if (claims.has("nbf") && integer(claims, "nbf") > now) fail()
             if (integer(claims, "auth_time") > iat + 30) fail()
-            if (!id && (claims.getString("client_id") != config.clientId ||
-                "astation.remote" !in claims.getString("scope").split(' '))) fail()
+            if (!id) {
+                val scopes = claims.getString("scope").split(' ').filter(String::isNotEmpty).toSet() -
+                    setOf("openid", "profile", "offline_access")
+                val required = if (portal) setOf("integrations:read", "integrations:approve") else setOf("astation.remote")
+                if (claims.getString("client_id") != config.clientId || scopes != required) fail()
+            }
             return claims
         } catch (e: MobileLoginFailure) { throw e }
         catch (_: Exception) { fail() }

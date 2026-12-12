@@ -2,11 +2,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 
 import 'adaptive.dart';
 import 'controller.dart';
 import 'models.dart';
+import 'station_selection.dart';
 import 'theme.dart';
 
 class WelcomeScreen extends StatelessWidget {
@@ -172,6 +172,14 @@ class _WelcomeCopy extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (controller.snapshot?.loginAvailable == true &&
+                    controller.snapshot?.preview == false)
+                  TextButton(
+                    onPressed: controller.busy
+                        ? null
+                        : () => controller.signIn(chooseAccount: true),
+                    child: const Text('Use another account'),
+                  ),
                 const SizedBox(height: 12),
                 const SizedBox(
                   width: 340,
@@ -196,7 +204,27 @@ class _WelcomeCopy extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (kDebugMode && controller.snapshot != null) ...[
+                if (controller.snapshot case final state?)
+                  TextButton.icon(
+                    onPressed: controller.busy
+                        ? null
+                        : () async {
+                            final selected = await chooseStation(
+                              context,
+                              state,
+                            );
+                            if (selected != null) {
+                              await controller.selectStation(state, selected);
+                            }
+                          },
+                    icon: const Icon(Icons.hub_outlined, size: 16),
+                    label: Text(
+                      state.station == state.environment.station
+                          ? 'Choose Station'
+                          : state.station,
+                    ),
+                  ),
+                if (controller.snapshot?.canChangeEnvironment == true) ...[
                   const SizedBox(height: 20),
                   Wrap(
                     spacing: 8,

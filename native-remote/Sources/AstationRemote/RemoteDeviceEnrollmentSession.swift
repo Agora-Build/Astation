@@ -17,6 +17,7 @@ public final class RemoteDeviceEnrollmentSession {
     private var writing = false
     public private(set) var storageUncertain = false
     public var invitation: RemoteDeviceEnrollmentInvitation { saved.invitation }
+    var hasHandoff: Bool { saved.response != nil }
 
     public init(invitation: RemoteDeviceEnrollmentInvitation, now: HostClock, persist: @escaping (Data) throws -> Void) throws {
         try invitation.validate(issuer: invitation.issuer, owner: invitation.owner, station: invitation.station, now: now)
@@ -73,7 +74,19 @@ public final class RemoteDeviceEnrollmentSession {
     public func handoff(committedLog: MembershipLog, keys: [AccountKey], now: HostClock) throws -> String {
         let request = try boundRequest(now: now)
         _ = try RemoteDeviceEnrollmentHandoff.acceptedEntry(invitation: invitation, request: request, log: committedLog, now: now)
-        if let response = saved.response { return response }
+        if let response = saved.response {
+            let sealed = try RemoteDeviceEnrollmentHandoff(json: response, invitation: invitation, request: request, now: now)
+            if sealed.context.head != committedLog.head().hash {
+                let entries = committedLog.entries()
+                guard sealed.context.seq <= UInt64(entries.count) else { throw RemoteRecoveryError.requiresReview }
+                let original = try MembershipLog.verify(accountId: committedLog.accountId(), genesisHash: committedLog.genesisHash(),
+                    entries: Array(entries.prefix(Int(sealed.context.seq))), now: now)
+                guard original.head().hash == sealed.context.head, original.kBackup() == committedLog.kBackup() else {
+                    throw RemoteRecoveryError.requiresReview
+                }
+            }
+            return response
+        }
         let response = try RemoteDeviceEnrollmentHandoff.seal(invitation: invitation, request: request,
             committedLog: committedLog, keys: keys, now: now).json()
         var next = saved

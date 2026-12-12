@@ -1,0 +1,255 @@
+package build.agora.astation_mobile
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import org.json.JSONObject
+
+/** A single ordered chat subscription, scoped to one session and process on the verified channel. */
+internal class MobileAgentChat(val session: String, val process: String, private val binding: JSONObject,
+    private val send: (String) -> Unit, private val now: () -> Long) {
+    private var conversation = UUID.randomUUID().toString()
+    private var sequence = -1L
+    private var loaded = false
+    private var ended = false
+    private var truncated = false
+    private var notice: String? = null
+    private var pageFailed = false
+    private var page: String? = null
+    private var next: String? = null
+    private var before: String? = null
+    private val pageRows = linkedMapOf<String, Row>()
+    private val order = mutableListOf<String>()
+    private data class Row(val value: Map<String, Any>, val bytes: Int, val predecessor: String?, val sequence: Long)
+    private val messages = mutableMapOf<String, Row>()
+    private var total = 0
+    private var received = 0
+    private var pageBytes = 0
+    private var deadline = 0L
+    private var retryOpenAt: Long? = null
+    private var reopens = 0
+
+    companion object {
+        private val dates = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        fun date(value: Long): String = synchronized(dates) { dates.format(Date(value)) }
+    }
+    private fun packet(op: String) = JSONObject().put("v", 1).put("op", op).put("agentId", session)
+        .put("conversationId", conversation).put("binding", binding)
+    private fun emit(data: JSONObject) = send(JSONObject().put("type", "agentChat").put("data", data).toString())
+    fun open() { emit(packet("open")); deadline = now() + 10_000 }
+    fun close() = emit(packet("close"))
+    val canLoadEarlier get() = loaded && !ended && !truncated && notice == null && page == null && order.isNotEmpty() && messages.size < 500
+    fun earlier() {
+        check(canLoadEarlier)
+        val id = UUID.randomUUID().toString()
+        val command = packet("history").put("page_id", id).put("generation", process)
+        if (next == null) command.put("before", order.first()) else command.put("next", next)
+        emit(command)
+        page = id; before = order.first(); pageFailed = false; deadline = now() + 10_000
+    }
+    private fun endPage(failed: Boolean) {
+        page = null; before = null; pageRows.clear(); pageBytes = 0; received = 0; deadline = 0
+        pageFailed = failed
+        if (failed) next = null
+    }
+    private fun finishWithNotice() {
+        retryOpenAt = null
+        deadline = 0; notice = "Could not load chat."
+    }
+    fun tick(): Boolean {
+        val time = now()
+        if (deadline != 0L && time >= deadline) {
+            if (page != null) endPage(failed = true) else finishWithNotice()
+            return true
+        }
+        val retry = retryOpenAt ?: return false
+        if (time < retry) return false
+        retryOpenAt = null
+        conversation = UUID.randomUUID().toString()
+        emit(packet("open"))
+        return true
+    }
+    private fun reopen() {
+        retryOpenAt = null
+        close()
+        if (++reopens > 2) { finishWithNotice(); return }
+        conversation = UUID.randomUUID().toString()
+        messages.clear(); order.clear(); endPage(failed = false)
+        sequence = -1; total = 0; loaded = false; ended = false; truncated = false
+        next = null; open()
+    }
+    fun receive(json: String): Boolean {
+        val data = JSONObject(json).getJSONObject("data")
+        if (data.opt("agentId") != session || data.opt("conversationId") != conversation || notice != null) return false
+        try {
+            require(data.getInt("v") == 1 && json.toByteArray().size <= 1_048_576)
+            val op = data.getString("op")
+            if (op == "close") {
+                if (data.opt("reason") in listOf("switched", "withdrawn", "restarted", "evicted", "fenced", "reset")) reopen()
+                else finishWithNotice()
+                return true
+            }
+            if (op == "error" && !data.has("sequence")) {
+                if (data.has("generation") && data.opt("generation") != process) return false
+                if (data.has("page_id")) {
+                    if (data.opt("page_id") != page) return false
+                    endPage(failed = true)
+                } else if (data.opt("code") == "busy" && sequence == -1L) {
+                    if (retryOpenAt == null) retryOpenAt = now() + 1_000
+                } else finishWithNotice()
+                return true
+            }
+            if (data.opt("generation") != process) return false
+            val incoming = MobileDeviceEnrollment.number(data, "sequence")
+            if (incoming <= sequence) return false
+            if (incoming != sequence + 1) { reopen(); return true }
+            require((op == "opened") == (sequence == -1L))
+            sequence = incoming
+            val pageID = data.opt("page_id") as? String
+            if (pageID != null && pageID != page) return false
+            when (op) {
+                "message" -> {
+                    val id = data.getString("messageId")
+                    val size = json.toByteArray().size
+                    require(id.toByteArray().size in 1..128)
+                    if (pageID != null || (!loaded && data.opt("history") == true && !data.has("after_message_id"))) {
+                        received++; pageBytes += size; require(received <= 50 && pageBytes <= 1_048_576)
+                    }
+                    val old = messages[id]
+                    val recovered = data.has("after_message_id")
+                    val predecessor = if (recovered) data.opt("after_message_id") as? String else old?.predecessor
+                    val row = Row(presentMessage(id, data), size, predecessor, sequence)
+                    if (pageID != null) {
+                        pageRows[id] = row
+                        return true
+                    }
+                    messages[id] = row
+                    total += size - (old?.bytes ?: 0)
+                    val moved = recovered && id in order && (predecessor != old?.predecessor ||
+                        (predecessor == null && id != order.firstOrNull()))
+                    if (old == null || moved) {
+                        if (recovered) {
+                            order.remove(id)
+                            order.add(order.indexOf(predecessor) + 1, id)
+                        } else if (id in pageRows) order.add(order.indexOf(before).coerceAtLeast(0), id)
+                        else order.add(id)
+                        reconcileRecoveredMessages()
+                    }
+                    trimMessages()
+                }
+                "history_end" -> {
+                    val end = data.getJSONObject("page")
+                    require(end.getString("selector") == (if (pageID == null) "newest" else "before") &&
+                        end.getInt("count") == received && pageBytes + json.toByteArray().size <= 1_048_576)
+                    val complete = end.getBoolean("end")
+                    val cursor = end.opt("next") as? String
+                    require(complete == (cursor == null) && (cursor == null || Regex("[A-Za-z0-9_-]{1,512}").matches(cursor)))
+                    if (pageID == null) require(!loaded) else {
+                        var position = order.indexOf(before).coerceAtLeast(0)
+                        val ids = pageRows.keys.toList()
+                        for ((offset, id) in ids.withIndex()) {
+                            val row = pageRows.getValue(id)
+                            val old = messages[id]
+                            if (old == null || old.sequence < row.sequence) {
+                                messages[id] = row
+                                total += row.bytes - (old?.bytes ?: 0)
+                            }
+                            val existing = order.indexOf(id)
+                            if (existing >= 0) position = existing + 1
+                            else {
+                                // An overlapping live row anchors the unseen messages before it.
+                                val following = ids.subList(offset + 1, ids.size).firstOrNull { it in order }
+                                val index = following?.let(order::indexOf) ?: position
+                                order.add(index, id)
+                                position = index + 1
+                            }
+                        }
+                        reconcileRecoveredMessages()
+                        trimMessages()
+                        next = cursor
+                    }
+                    loaded = true; ended = complete; endPage(failed = false)
+                }
+                "error" -> if (pageID != null) endPage(failed = true) else finishWithNotice()
+                "opened" -> retryOpenAt = null
+                "coverage", "status", "rules", "complete", "heartbeat" -> Unit
+                else -> finishWithNotice()
+            }
+        } catch (_: Exception) { finishWithNotice() }
+        return true
+    }
+
+    private fun trimMessages() {
+        while (messages.size > 500 || total > 8_388_608) {
+            total -= messages.remove(order.removeAt(0))!!.bytes
+            truncated = true
+        }
+    }
+
+    private fun reconcileRecoveredMessages() {
+        val retained = order.toHashSet()
+        val followers = mutableMapOf<String, MutableList<String>>()
+        for (id in order) {
+            val predecessor = messages.getValue(id).predecessor ?: continue
+            if (predecessor in retained) followers.getOrPut(predecessor) { mutableListOf() }.add(id)
+        }
+        if (followers.isEmpty()) return
+
+        // Expand chains from their retained roots. A cycle has no root, so its rows keep their positions.
+        val chains = mutableMapOf<String, List<String>>()
+        val moved = mutableSetOf<String>()
+        for (root in order) {
+            if (root !in followers || messages.getValue(root).predecessor in retained) continue
+            val chain = mutableListOf<String>()
+            val pending = ArrayDeque(followers.getValue(root).asReversed())
+            while (pending.isNotEmpty()) {
+                val id = pending.removeLast()
+                chain.add(id)
+                followers[id]?.let { pending.addAll(it.asReversed()) }
+            }
+            chains[root] = chain
+            moved.addAll(chain)
+        }
+        val previous = order.toList()
+        order.clear()
+        for (id in previous) {
+            if (id in moved) continue
+            order.add(id)
+            chains[id]?.let(order::addAll)
+        }
+    }
+
+    private fun presentMessage(id: String, data: JSONObject): Map<String, Any> {
+        val role = data.getString("role")
+        require(role == "user" || role == "assistant")
+        val created = when (val value = data.get("createdAt")) {
+            is Number -> date(value.toLong())
+            is String -> value.also { require(androidDate.matches(it)) }
+            else -> throw IllegalArgumentException("invalid chat date")
+        }
+        val parts = data.getJSONArray("parts")
+        require(parts.length() <= 2048)
+        val text = mutableListOf<String>()
+        val tools = mutableListOf<Map<String, String>>()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            when (part.getString("kind")) {
+                "text" -> text.add(part.getString("markdown"))
+                "tool", "approval" -> if (tools.size < 64) tools.add(mapOf(
+                    "title" to ((part.opt("name") ?: part.opt("tool") ?: "Approval") as String).take(4096),
+                    "detail" to part.getString("summary").take(4096)))
+            }
+        }
+        val markdown = text.joinToString("\n\n")
+        require(markdown.toByteArray().size <= 262144)
+        return mapOf("id" to id, "role" to role, "createdAt" to created, "markdown" to markdown, "tools" to tools)
+    }
+
+    fun snapshot(target: Map<String, Any>, history: Boolean) = mapOf("target" to target,
+        "messages" to order.mapNotNull { messages[it]?.value }, "loading" to (!loaded && notice == null),
+        "canLoadEarlier" to (history && canLoadEarlier), "canRetryChat" to (notice != null),
+        "notice" to (notice ?: if (pageFailed) "Could not load earlier messages." else null))
+}
+private val androidDate = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})""")

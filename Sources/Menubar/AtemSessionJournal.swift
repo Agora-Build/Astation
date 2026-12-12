@@ -1,4 +1,4 @@
-import Darwin
+import AstationRemote
 import Foundation
 
 struct AtemSessionRequestRecord: Codable, Equatable {
@@ -75,29 +75,6 @@ final class AtemSessionJournal {
         } catch { snapshot = Snapshot(); loadFailed = true }
     }
 
-    static func persistent(at file: URL? = nil) -> AtemSessionJournal {
-        let url = file ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Astation", isDirectory: true).appendingPathComponent("remote-session-receipts.json")
-        let directory = url.deletingLastPathComponent()
-        return AtemSessionJournal(load: {
-            guard FileManager.default.fileExists(atPath: url.path) else { return Snapshot() }
-            let data = try Data(contentsOf: url)
-            guard data.count <= 4_194_304 else { throw AtemSessionJSON.Invalid.limit }
-            _ = try AtemSessionJSON.parse(data, limit: 4_194_304)
-            return try JSONDecoder().decode(Snapshot.self, from: data)
-        }, save: { state in
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(state)
-            guard data.count <= 4_194_304 else { throw AtemSessionJSON.Invalid.limit }
-            // RecoveryKit.save uses a restricted temporary file, fsync, and rename.
-            try RecoveryKit.save(String(decoding: data, as: UTF8.self), to: url)
-            let descriptor = Darwin.open(directory.path, O_RDONLY)
-            guard descriptor >= 0 else { throw POSIXError(.EIO) }
-            defer { Darwin.close(descriptor) }
-            guard fsync(descriptor) == 0 else { throw POSIXError(.EIO) }
-        })
-    }
-
     func update(_ mutation: (inout Snapshot) throws -> Void) throws {
         guard !loadFailed else { throw AtemSessionJSON.Invalid.json }
         var next = snapshot
@@ -121,5 +98,43 @@ final class AtemSessionJournal {
             throw error
         }
         snapshot = next
+    }
+}
+
+struct AtemTransportPolicyRecord: Codable, Equatable {
+    let account: String
+    let issuer: String
+    let station: String
+    let relayOnly: Bool
+    let hosts: [String]
+
+    var valid: Bool {
+        AtemSessionWire.opaque(account) && PortalIntegrationRecord.validOrigin(issuer)
+            && PortalIntegrationRecord.validOrigin(station) && !hosts.isEmpty && hosts.count <= 64
+            && hosts == Array(Set(hosts)).sorted() && hosts.allSatisfy(AtemSessionWire.validHostID)
+    }
+}
+
+/// Mutation identity survives a reconnect; channel confirmation never does.
+struct AtemHostPolicyCheckpoint: Codable, Equatable {
+    let account: String
+    let issuer: String
+    let station: String
+    let host: String
+    let genesis: String
+    let manager: String
+    let trust: UInt64
+    let relayOnly: Bool
+    let requestID: String?
+    let expectedRevision: UInt64
+    var completed: Bool
+
+    var valid: Bool {
+        AtemSessionWire.opaque(account) && PortalIntegrationRecord.validOrigin(issuer)
+            && PortalIntegrationRecord.validOrigin(station) && AtemSessionWire.validHostID(host)
+            && genesis.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
+            && AtemSessionWire.opaque(manager) && trust <= AtemSessionWire.maximumCounter
+            && expectedRevision <= AtemSessionWire.maximumCounter
+            && requestID.map(AtemSessionWire.uuid) != false && (completed || requestID != nil)
     }
 }

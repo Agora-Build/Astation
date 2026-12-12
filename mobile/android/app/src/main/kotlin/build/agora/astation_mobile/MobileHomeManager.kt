@@ -1,0 +1,1168 @@
+package build.agora.astation_mobile
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
+import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.HostSenderStateInfo
+import uniffi.atem_client_ffi.AppendRequest
+import uniffi.atem_client_ffi.membershipRequiredVersion
+import uniffi.atem_client_ffi.BindingAction
+import uniffi.atem_client_ffi.EntryPublisher
+import uniffi.atem_client_ffi.MemberStatusKind
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.RecoveryKitHandle
+import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.signedObjectInfo
+
+internal class MobileHomeManager(context: Context, private val auth: MobileAccountAuth,
+    private val owner: String, private val identity: MobileDeviceIdentity) {
+    private val station = auth.config.station
+    private val enrollmentTestStation = context.getString(R.string.astation_enrollment_test_station)
+    private var reviewedMembership: String? = null
+    private val boot = Settings.Global.getString(context.contentResolver, Settings.Global.BOOT_COUNT)
+        ?.let { "boot-$it" } ?: UUID.randomUUID().toString()
+    private fun now() = HostClock(System.currentTimeMillis().toULong(), SystemClock.elapsedRealtime().toULong(), boot)
+
+    suspend fun prepare(current: () -> Boolean, confirm: suspend () -> Boolean, confirmBackup: suspend () -> Boolean): String {
+        reviewedMembership = null
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        var previous = identity.homeCheckpoint(station)
+        require(previous?.has("restore_kit") != true && previous?.has("join_invitation") != true && previous?.optBoolean("joined") != true)
+        if (previous?.optBoolean("kit_saved") == true) {
+            previous = withList(current) { state, _ -> state }
+        }
+        val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
+        val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
+        check()
+        val state = identity.firstManagerGenesis(station, account, ::now, current, confirm)
+        check()
+        val entry = state.getString("entry")
+        val genesis = requireNotNull(signedObjectInfo(entry).entryHash)
+        val log = if (state.has("membership")) MembershipLog.fromStored(account, genesis, state.getString("membership"), now())
+            else MembershipLog.verify(account, genesis, listOf(entry), now())
+        return log.use {
+            if (!state.getBoolean("committed")) {
+                val reply = auth.managerEntries(owner, genesis, 0u, entry)
+                check()
+                require(canonicalJson(reply.getJSONObject("entry").toString()) == entry)
+                identity.homeCheckpoint(station, state.put("committed", true))
+            }
+            refreshMembership(state, log, ::check)
+            requireManager(log)
+            val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
+            try {
+                RecoveryKitHandle.make(secret, account, genesis).use { kit ->
+                    require(kit.recoveryKey().raw.contentEquals(log.recoveryKey().raw))
+                    MobileAccountBackup.prepare(state, log, kit, identity, auth, owner, ::now, ::check, confirmBackup)
+                    refreshMembership(state, log, ::check)
+                    requireManager(log)
+                    require(MobileAccountBackup.matchesKey(state, log))
+                    reviewedMembership = state.getString("membership")
+                    MobileRecoveryKit.text(kit, station)
+                }
+            } finally { secret.fill(0) }
+        }
+    }
+
+    private suspend fun refreshMembership(state: JSONObject, log: MembershipLog, check: () -> Unit) {
+        val genesis = log.genesisHash()
+        fun persistHead() {
+            val stored = log.storedJson()
+            val lostAccess = state.optBoolean("recovery_active") && !isActiveDevice(log)
+            if (lostAccess) state.put("recovery_active", false)
+            if (lostAccess || state.optString("membership") != stored) identity.homeCheckpoint(station, state.put("membership", stored))
+        }
+        log.advance(now())
+        persistHead()
+        var pages = 0
+        do {
+            require(++pages <= 128)
+            val page = auth.managerEntries(owner, genesis, log.head().seq)
+            check()
+            val entries = MobileMembershipPages.entries(page)
+            val applied = log.extend(entries, now())
+            persistHead()
+            require(applied.stop == null && log.frozen() == null)
+            if (!MobileMembershipPages.more(page)) {
+                require(MobileMembershipPages.head(page) == log.head())
+                if (state.has("restore_kit") && !state.optBoolean("recovery_active") && isActiveDevice(log)) {
+                    identity.homeCheckpoint(station, state.put("recovery_active", true))
+                }
+                break
+            }
+            require(entries.isNotEmpty())
+        } while (true)
+    }
+
+    private fun requireManager(log: MembershipLog) {
+        require(isActiveManager(log))
+    }
+
+    private fun isActiveManager(log: MembershipLog): Boolean {
+        val member = log.member(identity.deviceId) ?: return false
+        return isActiveDevice(log) && "manage" in member.roles
+    }
+
+    private fun isActiveDevice(log: MembershipLog): Boolean {
+        val member = log.member(identity.deviceId) ?: return false
+        return log.frozen() == null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
+            member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true
+    }
+
+    suspend fun restore(kitText: String?, current: () -> Boolean, confirm: suspend (String) -> Boolean): MobileReplacementRecovery.Status {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val recovery = MobileReplacementRecovery(identity, station, ::now, ::check,
+            entries = { genesis, after -> auth.managerEntries(owner, genesis, after) },
+            backup = { genesis, version -> canonicalJson(auth.accountBackup(owner, genesis, version).second.toString()) },
+            probe = { genesis, host, frame -> auth.recoveryHostAccept(owner, genesis, host, frame) },
+            append = { genesis, request -> auth.appendManagerEntry(owner, genesis, request) })
+        return recovery.restore(kitText, confirm) { state, log ->
+            refreshMembership(state, log, ::check)
+            when (log.member(identity.deviceId)?.status) {
+                MemberStatusKind.ACTIVE -> { require(isActiveDevice(log)); true }
+                MemberStatusKind.PENDING -> false
+                else -> throw MobileDeviceIdentityFailure("recovery_refused")
+            }
+        }
+    }
+
+    private suspend fun <T> withList(current: () -> Boolean, managerRequired: Boolean = true, refresh: Boolean = true,
+        use: suspend (JSONObject, MembershipLog) -> T): T {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        val genesis = if (state.optBoolean("joined")) {
+            MobileDeviceApplicant.validateJoined(state, identity, auth.config.issuer, owner, station)
+            state.getString("genesis")
+        } else {
+            require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
+            requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        }
+        return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
+            if (refresh) refreshMembership(state, log, ::check)
+            if (managerRequired) requireManager(log)
+            else if (!isActiveDevice(log)) {
+                if (state.has("restore_kit") && log.member(identity.deviceId)?.status == MemberStatusKind.PENDING) {
+                    throw MobileDeviceIdentityFailure("recovery_pending")
+                }
+                throw MobileDeviceIdentityFailure("context_changed")
+            }
+            check()
+            use(state, log)
+        }
+    }
+
+    data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
+        val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
+        val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
+        val recentChats: List<MobileRecentChat>, val transportPolicy: Map<String, Any>?, val canExportKit: Boolean)
+
+    private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
+        !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
+
+    private fun savedKit(state: JSONObject, log: MembershipLog): RecoveryKitHandle {
+        require(hasSavedKit(state) && state.getString("account") == log.accountId() &&
+            signedObjectInfo(state.getString("entry")).entryHash == log.genesisHash())
+        if (state.has("restore_kit")) return MobileRecoveryKit.read(state.getString("restore_kit"))
+        val secret = MobileDeviceEnrollment.bytes(state.getString("secret"), 32)
+        return try { RecoveryKitHandle.make(secret, log.accountId(), log.genesisHash()) } finally { secret.fill(0) }
+    }
+
+    private suspend fun currentRecoveryKeys(state: JSONObject, log: MembershipLog, kit: RecoveryKitHandle,
+        current: () -> Boolean): List<AccountKey> {
+        val envelope = log.kBackup()?.let { canonicalJson(auth.accountBackup(owner, log.genesisHash(), it.blobVersion).second.toString()) }
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        return MobileAccountBackup.currentKeys(state, log, kit, envelope)
+    }
+
+    suspend fun exportedRecoveryKit(genesis: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
+        fun check(state: JSONObject, log: MembershipLog) {
+            require(hasSavedKit(state) && log.genesisHash() == genesis)
+        }
+        withList(current) { state, log -> check(state, log) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val (text, backup, recoveryKey) = withList(current) { state, log ->
+            check(state, log)
+            savedKit(state, log).use { kit ->
+                currentRecoveryKeys(state, log, kit, current).forEach { it.k.fill(0) }
+                Triple(MobileRecoveryKit.text(kit, station), log.kBackup(), kit.recoveryKey().raw)
+            }
+        }
+        return withList(current) { state, latest ->
+            check(state, latest)
+            require(MobileAccountBackup.sameCommit(backup, latest.kBackup()) && latest.recoveryKey().raw.contentEquals(recoveryKey) &&
+                (backup != null || latest.head().seq == 1uL))
+            text
+        }
+    }
+
+    private fun historicalHosts(log: MembershipLog): List<String> =
+        log.entries().mapNotNull { entry ->
+            val body = JSONObject(signedObjectInfo(entry).bodyJcs)
+            body.optJSONObject("host")?.getString("host_id")
+        }.distinct().sorted()
+
+    private fun hosts(log: MembershipLog): Map<String, Long> =
+        historicalHosts(log).mapNotNull { id -> log.host(id)?.let { id to it.hostTrustGen.toLong() } }.toMap()
+
+    private fun policyMatches(saved: JSONObject, station: String, hosts: Map<String, Long>): Boolean {
+        val reviewed = saved.getJSONObject("hosts")
+        return saved.getString("station") == station && reviewed.length() == hosts.size &&
+            hosts.all { (host, trust) -> reviewed.has(host) && MobileDeviceEnrollment.number(reviewed, host) == trust }
+    }
+
+    // The caller holds the identity lock until this read or compare-and-save completes.
+    fun hostPolicyCheckpoint(log: MembershipLog, host: String, trust: Long, previous: MobileHostPolicySession.Review?,
+        next: MobileHostPolicySession.Progress?): MobileHostPolicySession.Review? {
+        require(auth.subject == owner)
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(state.getString("account") == log.accountId())
+        val genesis = log.genesisHash()
+        return MembershipLog.fromStored(log.accountId(), genesis, state.getString("membership"), now()).use { latest ->
+            requireManager(latest)
+            require(latest.head() == log.head() && latest.host(host)?.hostTrustGen == trust.toULong())
+            val saved = identity.transportPolicy(genesis)
+            if (saved == null || !policyMatches(saved, station, hosts(latest))) {
+                require(next == null)
+                return@use null
+            }
+            val verified = MobileHostStorage.verifiedPin(host, state, latest) != null
+            val receipts = if (saved.has("receipts")) saved.getJSONObject("receipts") else JSONObject()
+            val prior = if (receipts.has(host)) MobileHostPolicySession.Progress.parse(receipts.getJSONObject(host)) else null
+            val fences = saved.optJSONObject("direct_fences")
+            val review = MobileHostPolicySession.Review(saved.getString("id"), saved.getBoolean("relayOnly"), verified, prior,
+                fences?.takeIf { it.has(host) }?.let { MobileDeviceEnrollment.number(it, host).toULong() })
+            if (next != null) {
+                require(verified && previous?.id == review.id && previous.progress == prior)
+                identity.transportPolicy(genesis, saved.put("receipts", receipts.put(host, next.json())))
+            }
+            review
+        }
+    }
+
+    suspend fun requestTransportPolicy(reviewedStation: String, genesis: String, head: String, reviewed: Map<String, Long>,
+        previous: String?, relayOnly: Boolean, current: () -> Boolean, chatHost: String?, confirm: suspend () -> Boolean) {
+        require(reviewed.size in 1..64 && station == reviewedStation)
+        fun checkReview(log: MembershipLog) {
+            require(log.genesisHash() == genesis && log.head().hash == head && hosts(log) == reviewed &&
+                identity.transportPolicy(genesis)?.getString("id") == previous)
+        }
+        withList(current) { _, log -> checkReview(log) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val approvedAt = SystemClock.elapsedRealtime()
+        withList(current) { _, log ->
+            checkReview(log)
+            require(current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 30_000)
+            val previousPolicy = identity.transportPolicy(genesis)
+            val saved = MobileHostPolicySession.reviewedPolicy(previousPolicy?.takeIf { policyMatches(it, station, reviewed) },
+                station, head, reviewed, relayOnly)
+            if (previousPolicy !== saved) identity.transportPolicy(genesis, saved)
+            val targets = reviewed.filterKeys { it != chatHost }
+            if (targets.isEmpty()) return@withList
+            val decision = saved.getString("id")
+            fun authorized() = current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 90_000
+            // An unreachable host retains its saved decision and mutation for the next connection.
+            try {
+                withHostVerifierLinks(log, ::authorized, { authorized() && SystemClock.elapsedRealtime() - approvedAt < 30_000 },
+                    targets) { links ->
+                    links.applyPolicies(decision) { host ->
+                        val trust = targets.getValue(host)
+                        MobileHostPolicySession.Journal({ hostPolicyCheckpoint(log, host, trust, null, null) },
+                            { review, next -> hostPolicyCheckpoint(log, host, trust, review, next) })
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The review was already saved. */ }
+        }
+    }
+
+    suspend fun reviewIntegrations(genesis: String, current: () -> Boolean): Map<String, Any> {
+        val head = withList(current) { _, log ->
+            require(log.genesisHash() == genesis)
+            log.head()
+        }
+        if (!auth.hasIntegrationAccess) return mapOf("needsConsent" to true)
+        val overview = auth.integrationOverview(owner, current)
+        val records = overview.selected
+        return withList(current) { state, log ->
+            require(log.genesisHash() == genesis && log.head() == head)
+            val grants = approvedServiceGrants(records, log, now())
+            val removals = MobileServiceRemoval.reviews(records, log)
+            val completed = MobileServiceRemoval.completed(records, log)
+            if (MobileServiceRemoval.saved(state) != null) {
+                val signed = requireNotNull(MobileDecisionJournal.saved(state, log, identity.deviceId))
+                if (signed.expected != log.head()) {
+                    MobileDecisionJournal.reconcile(state, log, signed)
+                    identity.homeCheckpoint(station, state)
+                }
+            }
+            val pending = pendingIntegration(state, log, records)
+            mapOf("pendingElsewhere" to overview.pendingElsewhere, "records" to records.map { row ->
+                row.toMutableMap().apply {
+                    val changes = serviceChangesFor(row, log, now().wallMs)
+                    put("changeHead", head.hash)
+                    put("canEnrollSDK", station == enrollmentTestStation && acceptsSDKKey(row))
+                    put("canRenew", MobileIntegrationChange.renew in changes)
+                    if (pending != null && pending.choice.integration == row["id"]) {
+                        put("pendingApproval", pending.id)
+                        put("pendingChange", pending.choice.change.name)
+                    }
+                    grants[row["id"]]?.let { grant ->
+                        put("canRestrictSessions", MobileIntegrationChange.restrictSessions in changes)
+                        put("approvedAccess", mapOf("hosts" to grant.scope.hosts, "operations" to grant.scope.ops,
+                            "sessions" to grant.scope.sessions.orEmpty(), "projects" to grant.scope.projects.orEmpty(),
+                            "expiresAtMs" to grant.expiresAt.toLong(), "head" to head.hash))
+                    }
+                    if (row["id"] in completed) put("removalComplete", true)
+                    removals[row["id"]]?.let { put("removal", mapOf("service" to it.device, "fingerprint" to it.fingerprint, "head" to it.head)) }
+                }
+            })
+        }
+    }
+
+    private fun pendingIntegration(state: JSONObject, log: MembershipLog, records: List<Map<String, Any>>): MobileIntegrationApproval? {
+        val approval = MobileIntegrationApproval.saved(state) ?: return null
+        require(approval.genesis == log.genesisHash() && approval.owner == owner && approval.station == station && approval.issuer == auth.config.issuer)
+        if (log.head().hash != approval.head) {
+            val signed = MobileDecisionJournal.saved(state, log, identity.deviceId)
+            if (signed != null && signedObjectInfo(signed.entryJson).bodyJcs == approval.exact) {
+                val included = MobileDecisionJournal.reconcile(state, log, signed)
+                identity.homeCheckpoint(station, state)
+                if (!included) return null
+            }
+            val record = records.singleOrNull { it["id"] == approval.choice.integration }
+            if (record == null || record["state"] in listOf("revoked", "expired") || record["stationRemoved"] == true ||
+                !approval.isCommitted(log, identity.deviceId, now().wallMs.toLong())) {
+                state.remove("integration_approval")
+                identity.homeCheckpoint(station, state)
+                return null
+            }
+        }
+        return approval
+    }
+
+    suspend fun removeRevokedIntegration(review: MobileServiceRemoval, current: () -> Boolean, confirm: suspend (String) -> Boolean) {
+        suspend fun record() = auth.ownedIntegrations(owner, current).single(review::matchesRecord)
+        val name = record().getValue("name")
+        decideMembership(review, true, current, validateService = { record() }) {
+            confirm("Remove revoked access for $name on $station?\nService: ${review.device}\nKey: ${review.fingerprint}")
+        }
+        withList(current) { _, log ->
+            val member = requireNotNull(log.member(review.device))
+            require(log.genesisHash() == review.genesis && member.kind == "service" && member.status == MemberStatusKind.REMOVED &&
+                uniffi.atem_client_ffi.serviceKeyFingerprint(member.authKey) == review.fingerprint)
+        }
+    }
+
+    suspend fun reviewIntegrationAccess(choice: MobileServiceAccess, current: () -> Boolean): Pair<MobileIntegrationApproval, Map<String, Any>> {
+        require(auth.hasIntegrationAccess)
+        val record = auth.ownedIntegrations(owner, current).single { it["id"] == choice.integration }
+        require(MobilePortalIntegrations.expiryMillis(record.getValue("expiresAt") as String) > System.currentTimeMillis())
+        val (stamp, draft) = withList(current) { state, log ->
+            if (MobileIntegrationApproval.saved(state) != null) throw MobileDeviceIdentityFailure("integration_pending")
+            val stamp = now().wallMs
+            if (choice.change.enrolls) require(record["canReview"] == true)
+            else {
+                require(choice.change in serviceChangesFor(record, log, stamp))
+                if (choice.change == MobileIntegrationChange.restrictSessions)
+                    require(choice.integration in approvedServiceGrants(listOf(record), log, now()))
+            }
+            val draft = if (choice.change == MobileIntegrationChange.enrollSDK) {
+                if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+                choice.sdkDraft(record, auth.config.issuer, owner, station, log, identity.deviceId, stamp)
+            } else if (choice.change == MobileIntegrationChange.restrictSessions) {
+                require(log.genesisHash() == choice.genesis && log.head().hash == choice.head)
+                val scope = requireNotNull(log.serviceGrant(choice.service)).scope.copy(sessions = choice.sessions.sorted())
+                val action = log.serviceNarrowingAction(choice.service, scope, null, stamp)
+                JSONObject().put("bodyJSON", log.draftEntry(identity.deviceId, stamp, action))
+                    .put("issuer", auth.config.issuer).put("ownerAccount", owner).put("stationOrigin", station)
+                    .put("genesisHash", choice.genesis).put("integrationId", choice.integration).put("fingerprint", record.getValue("r9Svc"))
+            } else auth.provisionIntegration(owner, choice, choice.request(log, identity.deviceId, stamp), current)
+            stamp to draft
+        }
+        require(record in auth.ownedIntegrations(owner, current))
+        return withList(current) { _, log ->
+            val approval = MobileIntegrationApproval.create(choice, auth.config.issuer, owner, station, draft, record, stamp)
+            approval to approval.presentation(log, identity.deviceId, now().wallMs.toLong())
+        }
+    }
+
+    suspend fun approveIntegration(integration: String, id: String, genesis: String, reviewed: MobileIntegrationApproval?,
+        current: () -> Boolean, confirmConnections: suspend () -> Boolean, reviewParticipants: suspend (String) -> Boolean,
+        confirm: suspend (String) -> Boolean) {
+        val (approval, needsAppend) = withList(current) { state, log ->
+            val saved = MobileIntegrationApproval.saved(state)
+            val approval = requireNotNull(saved ?: reviewed)
+            if (approval.choice.change == MobileIntegrationChange.enrollSDK && station != enrollmentTestStation)
+                throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+            require(approval.id == id && approval.genesis == genesis && genesis == log.genesisHash() &&
+                approval.choice.integration == integration && approval.station == station && approval.issuer == auth.config.issuer &&
+                approval.owner == owner && auth.hasIntegrationAccess)
+            if (log.head().hash == approval.head) {
+                if (saved != null) require(MobileDecisionJournal.saved(state, log, identity.deviceId)?.let {
+                    signedObjectInfo(it.entryJson).bodyJcs == approval.exact } == true)
+                approval to true
+            } else {
+                // Reconcile the same signed append after a lost Station or Portal response.
+                require(saved != null)
+                MobileDecisionJournal.saved(state, log, identity.deviceId)?.takeIf {
+                    signedObjectInfo(it.entryJson).bodyJcs == approval.exact
+                }?.let {
+                    val included = MobileDecisionJournal.reconcile(state, log, it)
+                    identity.homeCheckpoint(station, state)
+                    if (!included) throw MobileLoginFailure("integration_changed")
+                }
+                approval.checkCommitted(log, identity.deviceId, now().wallMs.toLong())
+                approval to false
+            }
+        }
+        suspend fun currentRecord() = auth.ownedIntegrations(owner, current).single { it["id"] == integration }
+        if (needsAppend) {
+            approval.checkPolicy(currentRecord())
+            decideMembership(approval, true, current, confirmConnections, validateService = { approval.checkPolicy(currentRecord()) },
+                reviewParticipants = reviewParticipants) {
+                val action = when (approval.choice.change) {
+                    MobileIntegrationChange.approve -> "Approve the reviewed hosts and permissions"
+                    MobileIntegrationChange.enrollSDK -> "Grant view access to the SDK key with fingerprint " + approval.fingerprint
+                    MobileIntegrationChange.renew -> "Renew the reviewed grant until " + java.util.Date(approval.expiresAt.toLong())
+                    MobileIntegrationChange.restrictSessions -> "Restrict access to these sessions: " + approval.choice.sessions.joinToString()
+                }
+                confirm(action + "\n" + approval.name + " on " + station)
+            }
+        }
+        approval.finish(currentRecord(), checkMembership = {
+            withList(current) { state, log ->
+                require(MobileIntegrationApproval.saved(state)?.id == id)
+                approval.checkCommitted(log, identity.deviceId, now().wallMs.toLong())
+            }
+        }, acknowledge = { auth.acknowledgeIntegration(approval, current) })
+        withList(current) { state, log ->
+            require(log.genesisHash() == genesis && MobileIntegrationApproval.saved(state)?.id == id)
+            approval.checkCommitted(log, identity.deviceId, now().wallMs.toLong())
+            state.remove("integration_approval")
+            identity.homeCheckpoint(station, state)
+        }
+    }
+
+    suspend fun hostSenders(current: () -> Boolean) = withList(current) { state, log ->
+        val peers = log.projects().flatMap { it.members }.toSet().filter { MobileMessagingProject.eligible(it, log) }
+        val rows = historicalHosts(log).mapNotNull { host ->
+            val entry = log.host(host)
+            val key = log.hostEncKey(host)?.current?.takeIf { it.hostTrustGen == entry?.hostTrustGen }
+            val peer = host in peers && peers.any { other ->
+                other != host && log.projectOpsBetween(host, other).containsAll(MobileMessagingProject.defaultOps)
+            }
+            log.hostSenderState(host)?.let { sender -> mapOf("host" to host, "revoked" to (sender is HostSenderStateInfo.Revoked),
+                "removed" to (entry == null), "keyId" to key?.encKid, "projects" to log.hostProjects(host), "hasMessagingPeer" to peer) }
+        }
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let { MobileDecisionJournal.hostChange(it, state) }
+        mapOf("genesis" to log.genesisHash(), "head" to log.head().hash, "rows" to rows, "pending" to pending)
+    }
+
+    suspend fun resumeHostChange(genesis: String, entryHash: String, current: () -> Boolean): Boolean = withList(current) { state, log ->
+        require(log.genesisHash() == genesis)
+        MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "recovery_decision")
+        val signed = requireNotNull(MobileDecisionJournal.saved(state, log, identity.deviceId))
+        require(signed.entryHash == entryHash && MobileDecisionJournal.hostChange(signed, state) != null)
+        if (log.head() == signed.expected) appendDecision(genesis, signed, current)
+        else reconcileDecision(state, log, signed)
+    }
+
+    suspend fun checkHostMessaging(host: String, genesis: String, head: String, current: () -> Boolean,
+        confirm: suspend () -> Boolean): String = withList(current) { _, log ->
+        require(log.genesisHash() == genesis && log.head().hash == head)
+        val trust = requireNotNull(log.host(host)).hostTrustGen.toLong()
+        withHostVerifierLinks(log, current, confirm, targets = mapOf(host to trust)) { links ->
+            val link = requireNotNull(links.authenticated(host, log))
+            val setting = link.messagingSetting()
+            withList(current) { _, latest ->
+                require(latest.genesisHash() == genesis && latest.head() == log.head() && links.authenticated(host, latest) === link)
+            }
+            setting
+        }
+    }
+
+    suspend fun messagingProjects(current: () -> Boolean) = withList(current) { state, log ->
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.let { signed ->
+            state.optString("project_decision_kind").takeIf { it.isNotEmpty() }?.let { kind ->
+                MobileMessagingProject.fromSigned(log.genesisHash(), signed.expected.hash, kind,
+                    JSONObject(signedObjectInfo(signed.entryJson).bodyJcs)).presentation()
+            }
+        }
+        mapOf("station" to station, "genesis" to log.genesisHash(), "head" to log.head().hash, "pending" to pending,
+            "hosts" to hosts(log).keys.filter { MobileMessagingProject.eligible(it, log) }.sorted(),
+            "projects" to log.projects().sortedBy { it.name }.map { mapOf("name" to it.name, "hosts" to it.members, "ops" to it.ops) })
+    }
+
+    suspend fun changeProject(review: MobileMessagingProject, current: () -> Boolean, confirmConnections: suspend () -> Boolean,
+        confirm: suspend (String) -> Boolean) {
+        decideMembership(review, true, current, confirmConnections) {
+            val question = withList(current) { _, log ->
+                require(log.genesisHash() == review.genesis && log.head().hash == review.head)
+                val old = if (review.kind == "remove") log.projects().single { it.name == review.name } else null
+                val members = (old?.members ?: review.hosts).joinToString(", ")
+                val permissions = (old?.ops ?: review.ops).joinToString(", ")
+                "${review.kind.replaceFirstChar { it.uppercase() }} ${review.name} on $station? Hosts: $members. Permissions: $permissions."
+            }
+            confirm(question)
+        }
+    }
+
+    suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
+        val hosts = hosts(log)
+        val manages = isActiveManager(log)
+        val matches = manages && MobileAccountBackup.matchesKey(state, log)
+        val policy = if (matches) identity.encryption(state, log).policy() else null
+        val hasInvitationKeys = state.has("off_backup") || state.optBoolean("recovery_active") || state.optBoolean("joined")
+        Directory(hosts, log.genesisHash(), log.head().hash,
+            matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
+            policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
+            manages && log.kBackup() != null && hasInvitationKeys, manages,
+            if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
+            runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
+            if (manages) identity.transportPolicy(log.genesisHash())?.let { saved ->
+                mapOf("id" to saved.getString("id"), "relayOnly" to saved.getBoolean("relayOnly"),
+                    "matches" to policyMatches(saved, station, hosts),
+                    "acknowledged" to hosts.keys.filter { host ->
+                        val receipt = saved.optJSONObject("receipts")?.optJSONObject(host) ?: return@filter false
+                        val fences = saved.optJSONObject("direct_fences")
+                        val fence = fences?.takeIf { it.has(host) }?.let { MobileDeviceEnrollment.number(it, host).toULong() }
+                        MobileHostPolicySession.Progress.parse(receipt).acknowledges(saved.getBoolean("relayOnly"), fence)
+                    },
+                    "conflicts" to hosts.keys.filter { saved.optJSONObject("receipts")?.optJSONObject(it)?.getString("phase") == "conflict" })
+            } else null, manages && hasSavedKit(state))
+    }
+
+    suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return MobileDeviceInvitations(identity, auth.config.issuer, owner, station, auth.enrollmentTransport(owner, current),
+            verified = { withList(current) { _, log -> log.snapshot() } },
+            accountKeys = { list ->
+                check()
+                val state = requireNotNull(identity.homeCheckpoint(station))
+                val backup = requireNotNull(list.kBackup())
+                if (state.optBoolean("joined")) {
+                    val rows = state.getJSONArray("keys")
+                    val kids = (0 until rows.length()).map { rows.getJSONObject(it).getString("kid") }
+                    require(kids.size in 1..32 && kids.distinct().size == kids.size && kids.sorted() == backup.kids.sorted())
+                    kids.mapIndexed { i, kid -> AccountKey(kid,
+                        MobileDeviceEnrollment.bytes(rows.getJSONObject(i).getString("k"), 32)) }
+                } else if (MobileAccountBackup.matchesKey(state, list)) {
+                    require(hasSavedKit(state) && state.getString("account") == list.accountId() &&
+                        signedObjectInfo(state.getString("entry")).entryHash == list.genesisHash())
+                    val raw = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+                    listOf(AccountKey(backup.kids.single(), raw))
+                } else {
+                    savedKit(state, list).use { kit -> currentRecoveryKeys(state, list, kit, current) }
+                }
+            }, append = { genesis, entry -> auth.appendManagerEntry(owner, genesis, entry) }, now = ::now, check = ::check)
+    }
+
+    private fun ownership(state: JSONObject, log: MembershipLog) = MobileOwnershipView(state, log, station, owner, identity.deviceId)
+
+    suspend fun stationOwnership(current: () -> Boolean) = withList(current) { state, log -> ownership(state, log).presentation() }
+
+    suspend fun changeStationOwnership(action: String, revision: String, reference: String?, current: () -> Boolean,
+        confirm: suspend (String) -> Boolean): Map<String, Any?> {
+        val client = auth.stationOwnership(owner, current)
+        val (before, snapshot) = withList(current) { state, log -> ownership(state, log) to log.snapshot() }
+        val proof = snapshot.use { log ->
+            require(before.revision == revision)
+            val pending = before.proof
+            if (pending != null) {
+                require(action == "retry" && reference == null)
+                pending
+            } else {
+                val previous = before.previous(reference)
+                val operation = BindingAction.valueOf(action.uppercase())
+                val wire = client.challenge(operation, previous, log, identity.deviceId)
+                val question = when (operation) {
+                    BindingAction.BIND -> "Bind ${before.account} to $owner?"
+                    BindingAction.UNBIND -> "Unbind ${before.account} from $owner?"
+                    BindingAction.TRANSFER -> "Transfer ${before.account} from ${previous?.owner} to $owner?"
+                }
+                val consequence = "This decides which account controls whether $station serves these hosts."
+                val roomConsent = if (previous == null)
+                    " Rooms owned by other Agora.Build accounts move only with their owners' consent." else ""
+                if (!confirm("$question $consequence$roomConsent")) {
+                    throw MobileDeviceIdentityFailure("confirmation_required")
+                }
+                withList(current) { state, latest ->
+                    require(ownership(state, latest).revision == revision)
+                    client.signConfirmed(wire, latest, identity).also {
+                        identity.homeCheckpoint(station, state.put("binding_proof", it))
+                    }
+                }
+            }
+        }
+        val receipt = try { client.submit(proof, before, before.proof != null) }
+        catch (failure: MobileLoginFailure) {
+            if (failure.code == "ownership_expired_without_commit") {
+                withList(current) { state, _ ->
+                    require(state.getString("binding_proof") == proof)
+                    state.remove("binding_proof")
+                    identity.homeCheckpoint(station, state)
+                }
+            }
+            throw failure
+        }
+        return withList(current) { state, log ->
+            require(state.getString("binding_proof") == proof)
+            if (receipt != null) {
+                state.remove("binding_proof")
+                identity.homeCheckpoint(station, state.put("binding_receipt", receipt.json))
+            }
+            ownership(state, log).presentation()
+        }
+    }
+
+    suspend fun confirmHostMessagingKey(host: String, genesis: String, head: String, current: () -> Boolean,
+        replacing: String? = null, retirePrevious: Boolean = false,
+        confirmConnections: suspend () -> Boolean, confirmKey: suspend (String) -> Boolean) = withList(current) { state, log ->
+        require(genesis == log.genesisHash())
+        val pending = MobileDecisionJournal.saved(state, log, identity.deviceId)?.takeIf { it.expected.hash == head }
+        val saved = pending?.let { JSONObject(signedObjectInfo(it.entryJson).bodyJcs) }
+        if (replacing == null && !retirePrevious && !state.has("key_rotation_from") &&
+            saved?.opt("action") == "host_enc_key" && saved.opt("host_id") == host) {
+            decideMembership(MobileHostKeyReview(genesis, head, MobileHostMessagingKey.fields(saved)), true, current) { false }
+            return@withList
+        }
+        val generation = requireNotNull(log.host(host)).hostTrustGen
+        val installed = log.hostEncKey(host)?.current
+        require(log.head().hash == head && installed?.encKid == replacing && (installed == null || installed.hostTrustGen == generation) &&
+            (replacing != null || !retirePrevious) && pending == null)
+        auth.requireHostMessagingEnrollment(owner, current)
+        withHostVerifierLinks(log, current, confirmConnections) { links ->
+            val rotation = replacing?.let { previous ->
+                withList(current) { latestState, latest ->
+                    require(latest.head() == log.head() && latest.genesisHash() == genesis)
+                    MobileHostMessagingKey.rotationRequest(latestState, latest, host, generation, previous) {
+                        identity.homeCheckpoint(station, latestState)
+                    }
+                }
+            }
+            val key = links.messagingKey(host, log, rotation)
+            val kid = uniffi.atem_client_ffi.encKid(key.publicKey)
+            val review = MobileHostKeyReview(genesis, head, key, replacing, retirePrevious, rotation)
+            decideMembership(review, true, current, reviewedLinks = links) {
+                if (replacing == null) confirmKey("Confirm messaging key $kid for $host?")
+                else {
+                    val stamp = now().wallMs
+                    val change = log.changeAdvisories(review.action(stamp), stamp)
+                    require(change.refusal == null)
+                    val question = buildString {
+                        append("Rotate the messaging key for $host from $replacing to $kid?")
+                        if (retirePrevious) append(" Atem will immediately refuse messages and replies sealed to $replacing.")
+                        else append(" Atem can accept messages for $replacing for up to 24 hours.")
+                        for (advisory in change.advisories) when (advisory) {
+                            is uniffi.atem_client_ffi.ChangeAdvisoryInfo.PreviousKeyWindow ->
+                                append(" Rotating now also ends the remaining delivery window for ${advisory.previousEncKid}.")
+                        }
+                    }
+                    confirmKey(question)
+                }
+            }
+        }
+    }
+
+    suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
+        reviewedLinks: MobileHostVerifierInspection.Links? = null,
+        validateService: (suspend () -> Unit)? = null, reviewParticipants: (suspend (String) -> Boolean)? = null,
+        confirm: suspend () -> Boolean) {
+        val operation = currentCoroutineContext()
+        if (review is MobileIntegrationApproval || review is MobileServiceRemoval) requireNotNull(validateService)
+        val signed = withList(current) { state, log ->
+            require(log.genesisHash() == review.genesis)
+            val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
+            if (saved != null) {
+                val fields = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
+                val sameRemoval = MobileServiceRemoval.saved(state) == (review as? MobileServiceRemoval)
+                val sameKey = review !is MobileHostKeyReview || review.replacing == state.opt("key_rotation_from")
+                val same = sameRemoval && sameKey && saved.expected.hash == review.head && (review !is MobileMessagingProject ||
+                    state.optString("project_decision_kind") == review.kind) && review.matches(fields, allow)
+                if (saved.expected == log.head()) {
+                    if (!same) throw MobileDeviceIdentityFailure("decision_pending")
+                    return@withList saved
+                } else {
+                    val satisfied = MobileDecisionJournal.reconcile(state, log, saved)
+                    identity.homeCheckpoint(station, state)
+                    if (satisfied && same) return@withList null
+                }
+            }
+            val stamp = now().wallMs
+            val exact = review.body(log, identity.deviceId, allow, stamp)
+            val required = membershipRequiredVersion(exact)
+            suspend fun sign(evidence: MobileHostGrantEvidence?, links: MobileHostVerifierInspection.Links? = null): AppendRequest {
+                validateService?.invoke()
+                if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                val confirmed = now()
+                if (evidence != null) withList(current) { _, latest ->
+                    if (review is MobileHostKeyReview) require(requireNotNull(reviewedLinks).messagingKey(review.device, latest, review.rotationId) == review.key)
+                    evidence.refresh(latest)
+                    if (review is MobileMessagingProject && review.kind == "create") requireNotNull(links).requireMessagingEnabled(review.hosts, latest)
+                }
+                validateService?.invoke()
+                return withList(current) { freshState, latest ->
+                    require(!freshState.has("recovery_decision") && latest.head() == log.head())
+                    MobileDeviceInvitations.requireFreeSlot(freshState, latest, identity.deviceId, "recovery_decision")
+                    EntryPublisher().use { publisher ->
+                        publisher.prepare(latest, exact)
+                        val signer = identity.memberDecisionSigner(review, allow, stamp, latest, exact, evidence) {
+                            operation.ensureActive()
+                            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+                            val time = now()
+                            if (review is MobileIntegrationApproval) require(time.wallMs < review.expiresAt)
+                            if (time.wallMs < stamp || time.bootId != confirmed.bootId || time.monoMs < confirmed.monoMs ||
+                                time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
+                        }
+                        publisher.sign(signer, identity.deviceId, null).also {
+                            if (review is MobileHostKeyReview && review.replacing != null) freshState.put("key_rotation_from", review.replacing)
+                            if (review is MobileServiceRemoval) freshState.put("integration_removal", review.checkpoint())
+                            if (review is MobileMessagingProject) freshState.put("project_decision_kind", review.kind)
+                            if (review is MobileIntegrationApproval) {
+                                require(!freshState.has("integration_approval"))
+                                freshState.put("integration_approval", review.checkpoint())
+                            }
+                            identity.homeCheckpoint(station, freshState.put("recovery_decision", it.entryJson))
+                        }
+                    }
+                }
+            }
+            if (required == null) {
+                require(review !is MobileHostSenderReview && review !is MobileHostKeyReview && review !is MobileMessagingProject)
+                sign(null)
+            } else {
+                val service = review as? MobileIntegrationApproval
+                suspend fun enrollment() {
+                    if (service == null) auth.requireHostMessagingEnrollment(owner, current)
+                    else if (station != enrollmentTestStation) throw MobileDeviceIdentityFailure("service_enrollment_unavailable")
+                }
+                enrollment()
+                suspend fun withEvidence(links: MobileHostVerifierInspection.Links): AppendRequest {
+                    val sameGrants = auth.verifierSession(owner)
+                    val evidence = MobileHostGrantEvidence(station, identity, log, exact, links.hosts, links::inventory, ::now,
+                        { current() && sameGrants() }, enrollment = ::enrollment,
+                        post = { origin, path, payload ->
+                            auth.verifierRequestAt(origin, owner, log.genesisHash(), path, payload) { current() && sameGrants() }
+                        },
+                        service = service, selectedHosts = { latest -> if (service != null) links.requireServiceFeatures(service, latest) },
+                        custodyOrigin = MobileOAuthConfig.builtInStation(auth.config.development),
+                        custodyRecords = if (auth.hasIntegrationAccess) suspend {
+                            auth.ownedIntegrations(owner, current, MobileOAuthConfig.builtInStation(auth.config.development))
+                        } else null)
+                    evidence.refresh(log)
+                    if (service != null && !requireNotNull(reviewParticipants)(evidence.participants()))
+                        throw MobileDeviceIdentityFailure("confirmation_required")
+                    if (review is MobileMessagingProject && review.kind == "create") links.requireMessagingEnabled(review.hosts, log)
+                    return sign(evidence, links)
+                }
+                if (reviewedLinks != null) withEvidence(reviewedLinks)
+                else withHostVerifierLinks(log, current, requireNotNull(confirmConnections), use = ::withEvidence)
+            }
+        } ?: return
+        operation.ensureActive()
+        require(current() && auth.subject == owner)
+        validateService?.invoke()
+        if (review is MobileIntegrationApproval) require(now().wallMs < review.expiresAt)
+        require(appendDecision(review.genesis, signed, current))
+    }
+
+    private suspend fun appendDecision(genesis: String, signed: AppendRequest, current: () -> Boolean): Boolean {
+        currentCoroutineContext().ensureActive()
+        require(current() && auth.subject == owner)
+        auth.appendManagerEntry(owner, genesis, signed)
+        return withList(current) { state, log ->
+            require(log.genesisHash() == genesis && MobileDecisionJournal.saved(state, log, identity.deviceId) == signed)
+            reconcileDecision(state, log, signed)
+        }
+    }
+
+    private fun reconcileDecision(state: JSONObject, log: MembershipLog, signed: AppendRequest): Boolean {
+        require(log.head().seq > signed.expected.seq)
+        val satisfied = MobileDecisionJournal.reconcile(state, log, signed)
+        identity.homeCheckpoint(station, state)
+        return satisfied
+    }
+
+    suspend fun hostStorageStatus(genesis: String, head: String, host: String, trust: Long, current: () -> Boolean): String =
+        withList(current, refresh = false) { state, log ->
+            require(trust >= 0 && log.genesisHash() == genesis && log.head().hash == head && log.host(host)?.hostTrustGen == trust.toULong())
+            if (MobileHostStorage.verifiedPin(host, state, log) == null) "unpairedHere"
+            else identity.storage(station, host, log, state).status()
+        }
+
+    suspend fun encryptionRecoveryKey(genesis: String, mode: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
+        val (head, reviewed) = withList(current) { state, log ->
+            require(log.genesisHash() == genesis)
+            log.head() to identity.encryption(state, log).policy()
+        }
+        require(reviewed.grantsKey && reviewed.signed != null && reviewed.mode == mode)
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return withList(current) { state, log ->
+            require(log.genesisHash() == genesis && log.head() == head)
+            identity.encryption(state, log).recoveryKey(reviewed)
+        }
+    }
+
+    suspend fun changeEncryption(from: String, current: () -> Boolean, confirm: suspend () -> Boolean) {
+        val (head, reviewed) = withList(current) { state, log -> log.head() to identity.encryption(state, log).policy() }
+        require(from in setOf("off", "on") && from == reviewed.mode && reviewed.signed != null)
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        withList(current) { state, log ->
+            require(log.head() == head)
+            identity.encryption(state, log).beginChange(reviewed)
+            identity.homeCheckpoint(station, state)
+        }
+    }
+
+    suspend fun <T> encryption(current: () -> Boolean, action: (MobileAccountEncryption) -> T): T =
+        withList(current) { state, log -> action(identity.encryption(state, log)) }
+
+    // Capture the authenticated socket's report before waiting on a Station fetch. A fresh list gates the final signature.
+    fun acceptEncryption(host: String, data: JSONObject, current: () -> Boolean): Boolean {
+        require(current() && auth.subject == owner)
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(state.getBoolean("kit_saved") && state.getBoolean("committed"))
+        val genesis = requireNotNull(signedObjectInfo(state.getString("entry")).entryHash)
+        return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
+            val capture = identity.encryption(state, log).accept(host, data)
+            if (capture) identity.homeCheckpoint(station, state)
+            capture
+        }
+    }
+
+    suspend fun finishEncryption(current: () -> Boolean): Boolean {
+        if (identity.homeCheckpoint(station)?.has("encryption_completion") != true) return false
+        return withList(current) { state, log ->
+            val finished = identity.encryption(state, log).finishAccepted()
+            identity.homeCheckpoint(station, state)
+            finished
+        }
+    }
+
+    suspend fun processMembers(current: () -> Boolean) = withList(current) { state, log ->
+        MobileProcessReview.members(station, identity.deviceId, log, state, now().wallMs)
+    }
+
+    suspend fun checkMemberProcesses(member: String, current: () -> Boolean) = withList(current) { state, log ->
+        val servers = requireNotNull(MobileStationServers.saved(state))
+        val row = requireNotNull(MobileProcessReview.saved(state, member, station, log))
+        require(row.getLong("sequence").toULong() == log.head().seq)
+        val target = requireNotNull(log.member(member))
+        require(target.status == MemberStatusKind.ACTIVE && (target.kind == "native" ||
+            (target.kind == "service" && (target.expiresAt ?: 0uL) > now().wallMs)))
+        val reviewed = canonicalJson(row.toString())
+        val head = log.head()
+        suspend fun refresh() = withList(current) { latestState, latest ->
+            require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == head &&
+                MobileStationServers.saved(latestState) == servers &&
+                MobileProcessReview.saved(latestState, member, station, latest)?.let { canonicalJson(it.toString()) } == reviewed)
+        }
+        val incidents = MobileMemberReportHistory.incidents(state, member)
+        val history = MobileMemberReportHistory(member, state) { previous, ledger ->
+            synchronized(identity) {
+                check(current() && auth.subject == owner)
+                val latest = requireNotNull(identity.homeCheckpoint(station))
+                require(MobileMemberReportHistory.snapshot(latest) == previous)
+                identity.homeCheckpoint(station, latest.put("process_report_history", ledger))
+            }
+        }
+        val lines = MobileProcessReview.lines(row)
+        val reporter = if (member == identity.deviceId && row.optString("localReporterSlot") == "phone")
+            MobileVerifierCheck(member, station, log) else null
+        val results = mutableListOf<Map<String, Any>>()
+        for (batch in lines.chunked(8)) {
+            refresh()
+            val rounds = batch.map { line ->
+                val slot = line.substringBefore(' ')
+                val marker = row.optJSONObject("reviewedIncidents")?.opt(slot)
+                if (marker != incidents[slot]?.marker) throw MobileDeviceIdentityFailure("process_conflict")
+                MobileMemberReportRound(member, slot, line.substringAfter(' '), station, log, ::now)
+            }
+            suspend fun poll(issue: Boolean): List<Boolean> = coroutineScope {
+                rounds.map { round -> async {
+                    val path = if (issue) "verifier-reports" else "verifier-reports/" + round.nonce
+                    val receipt = auth.verifierRequest(owner, log.genesisHash(), path, if (issue) round.request() else null, current)
+                    ensureActive()
+                    round.read(receipt, history)
+                } }.awaitAll()
+            }
+            poll(issue = true)
+            if (reporter != null && rounds.any { it.slot == reporter.slot }) {
+                reporter.answer(log, ::refresh, { now().wallMs },
+                    post = { path, body -> auth.verifierRequest(owner, log.genesisHash(), path, body, current) },
+                    sign = { challenge ->
+                        refresh()
+                        identity.verifierReport(log, reporter.anchor, challenge, reporter.slot, station, now().wallMs, current)
+                    })
+            }
+            delay(5_000)
+            for ((round, answered) in rounds.zip(poll(issue = false))) {
+                results.add(mapOf("slot" to round.slot, "process" to round.process, "answered" to answered))
+            }
+        }
+        refresh()
+        results
+    }
+
+    suspend fun reviewMemberProcesses(member: String, current: () -> Boolean) = withList(current) { state, log ->
+        MobileProcessReview(member, identity.deviceId, station, log, state, now().wallMs)
+    }
+
+    suspend fun acceptMemberProcesses(review: MobileProcessReview, lines: List<String>, current: () -> Boolean,
+        confirm: suspend () -> Boolean) {
+        val candidate = review.candidate(lines)
+        val started = SystemClock.elapsedRealtime()
+        withList(current) { state, log -> review.check(identity.deviceId, station, log, state, now().wallMs) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmed = SystemClock.elapsedRealtime()
+        withList(current) { state, log ->
+            review.check(identity.deviceId, station, log, state, now().wallMs)
+            val end = SystemClock.elapsedRealtime()
+            require(end - started in 0 until 300_000 && end - confirmed in 0 until 30_000)
+            identity.verifierOrigins(log.genesisHash(), station, retain = true)
+            MobileProcessReview.store(state, candidate)
+            identity.homeCheckpoint(station, state)
+        }
+    }
+
+    suspend fun reviewStationServers(current: () -> Boolean): MobileStationServerReview = withList(current) { state, log ->
+        val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
+        MobileStationServerReview(station, identity.deviceId, log, MobileStationServers.saved(state),
+            MobileStationServers.snapshot(snapshot, station, log).roster, identity.verifierOrigins(log.genesisHash(), station).filter { it != station })
+    }
+
+    suspend fun authorizeVerifierStation(review: MobileStationServerReview, origin: String, current: () -> Boolean,
+        browser: suspend (android.content.Intent) -> android.content.Intent?) {
+        require(origin in review.otherStations && origin != station)
+        auth.authorizeVerifierStation(origin, owner, review = {
+            withList(current) { state, log ->
+                review.check(station, identity.deviceId, log, state)
+                require(origin in identity.verifierOrigins(log.genesisHash(), station))
+            }
+        }, browser = browser)
+    }
+
+    suspend fun inspectHostVerifiers(current: () -> Boolean, confirm: suspend () -> Boolean): List<Map<String, Any?>> =
+        withList(current) { _, log ->
+            withHostVerifierLinks(log, current, confirm) { links ->
+                links.hosts.sorted().map { host ->
+                    val report = links.inventory(host, log)
+                    mapOf("host" to host, "version" to report?.version?.toLong(), "actions" to report?.actions.orEmpty())
+                }
+            }
+        }
+
+    private suspend fun <T> withHostVerifierLinks(log: MembershipLog, current: () -> Boolean, confirm: suspend () -> Boolean,
+        targets: Map<String, Long> = hosts(log),
+        use: suspend (MobileHostVerifierInspection.Links) -> T): T {
+        if (targets.isEmpty()) return use(MobileHostVerifierInspection.Links(emptySet(), emptyMap(), identity.deviceId, current))
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val approvedAt = SystemClock.elapsedRealtime()
+        suspend fun refresh() {
+            withList(current) { _, latest ->
+                require(latest.accountId() == log.accountId() && latest.genesisHash() == log.genesisHash() && latest.head() == log.head())
+            }
+        }
+        refresh()
+        fun approved() = current() && SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+        val signer = identity.channelSigner(SystemClock::elapsedRealtime, current, ::approved)
+        return try {
+            MobileHostVerifierInspection.withLinks(targets, log, identity.deviceId, current, ::refresh,
+                open = { host -> auth.memberRelay(owner, log.genesisHash(), host) },
+                sign = { request -> check(approved()); signer.sign(request, current) },
+                use = use)
+        } finally { signer.invalidate() }
+    }
+
+    suspend fun acceptStationServers(review: MobileStationServerReview, current: () -> Boolean,
+        confirm: suspend () -> Boolean) {
+        withList(current) { state, log -> review.check(station, identity.deviceId, log, state) }
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmedAt = android.os.SystemClock.elapsedRealtime()
+        withList(current) { state, log ->
+            review.check(station, identity.deviceId, log, state)
+            val snapshot = auth.verifierRequest(owner, log.genesisHash(), "verifiers", null, current)
+            review.check(station, identity.deviceId, log, state)
+            require(review.candidate == MobileStationServers.snapshot(snapshot, station, log).roster && current() &&
+                android.os.SystemClock.elapsedRealtime() - confirmedAt in 0 until 30_000)
+            identity.verifierOrigins(log.genesisHash(), station, retain = true)
+            identity.homeCheckpoint(station, state.put("station_servers", review.candidate.toJson()))
+        }
+    }
+
+    suspend fun checkVerifierHead(run: MobileVerifierCheck, current: () -> Boolean) {
+        withList(current, managerRequired = false, refresh = false) { _, log -> run.requireHead(log) }
+    }
+
+    /** The caller owns this verified snapshot after the identity file lock is released. */
+    suspend fun verifierMembership(current: () -> Boolean): MembershipLog =
+        withList(current, managerRequired = false) { _, log -> log.snapshot() }
+
+    suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current, managerRequired = false) { _, log ->
+        require("view" in requireNotNull(log.member(identity.deviceId)).roles && trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
+        MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())
+    }
+
+    suspend fun <T> storage(host: String, current: () -> Boolean, action: (MobileHostStorage) -> T): T =
+        withList(current) { state, log -> action(identity.storage(station, host, log, state)) }
+
+    private fun hostSession(state: JSONObject, host: String, sessionID: String): JSONObject? {
+        val session = state.optJSONObject("host_sessions")?.optJSONObject(host) ?: return null
+        val time = System.currentTimeMillis()
+        val used = session.getLong("last_used")
+        return session.takeIf { it.get("session") == sessionID && used in 0..time && time - used < 7L * 24 * 60 * 60 * 1000 }
+    }
+
+    suspend fun stationRoute(host: String, sessionID: String, current: () -> Boolean,
+        use: (MobileStationRoute.Scope, String) -> MobileStationRoute.Receipt?): Boolean =
+        withList(current, refresh = false) { state, log ->
+            val pin = MobileHostStorage.verifiedPin(host, state, log) ?: return@withList false
+            val session = hostSession(state, host, sessionID) ?: return@withList false
+            val saved = identity.transportPolicy(log.genesisHash())?.takeIf { policyMatches(it, station, hosts(log)) }
+            val conflict = saved?.optJSONObject("receipts")?.optJSONObject(host)?.getString("phase") == "conflict"
+            val relayOnly = saved?.getBoolean("relayOnly") == true && !conflict
+            val scope = MobileStationRoute.Scope(station, identity.deviceId, host, sessionID, log.accountId(), log.genesisHash(),
+                pin.getLong("generation"), relayOnly)
+            val receipt = use(scope, session.getString("token")) ?: return@withList false
+            if (saved == null || saved.getBoolean("relayOnly") || !receipt.directBlocked) return@withList false
+            val fences = if (saved.has("direct_fences")) saved.getJSONObject("direct_fences") else JSONObject()
+            if (fences.has(host) && MobileDeviceEnrollment.number(fences, host) >= receipt.policyRevision) return@withList false
+            try { identity.transportPolicy(log.genesisHash(), saved.put("direct_fences", fences.put(host, receipt.policyRevision))) }
+            catch (error: Exception) { throw java.io.IOException("Could not save the signed routing restriction.", error) }
+            true
+        }
+
+    suspend fun authenticateHost(host: String, sessionID: String, challenge: String, proof: String, current: () -> Boolean): Boolean =
+        withList(current) { state, log ->
+            if (MobileHostStorage.verifiedPin(host, state, log) == null) return@withList false
+            val session = hostSession(state, host, sessionID) ?: return@withList false
+            if (!MobileDeviceEnrollment.hash(challenge) || !Regex("[0-9a-fA-F]{64}").matches(proof)) return@withList false
+            val message = listOf("astation-auth-v2", challenge, identity.deviceId, host, sessionID).joinToString("\n")
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(session.getString("token").toByteArray(), "HmacSHA256"))
+            val supplied = proof.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            if (!MessageDigest.isEqual(mac.doFinal(message.toByteArray()), supplied)) return@withList false
+            session.put("last_used", System.currentTimeMillis())
+            identity.homeCheckpoint(station, state)
+            true
+        }
+
+    suspend fun verification(commit: String, host: String, roomAccount: String, current: () -> Boolean) =
+        withList(current) { state, log ->
+            require(roomAccount == log.accountId() && MobileAccountBackup.matchesKey(state, log))
+            MobileHostVerification(commit, host, roomAccount, log.genesisHash(), identity.authPublicKey,
+                identity.encryptionPublicKey, log.recoveryKey().raw)
+        }
+
+    suspend fun completeHost(host: String, review: MobileHostVerification.Reveal, current: () -> Boolean,
+        compare: suspend (String, Boolean) -> Boolean): JSONObject {
+        val (reviewedHead, policy, body) = withList(current) { state, log ->
+            val policy = identity.encryption(state, log).policy()
+            val head = log.head()
+            val action = review.addHost()
+            val target = action.getJSONObject("host")
+            require(target.get("host_id") == host)
+            val prior = log.host(host)
+            if (prior != null && prior.hostTrustGen >= target.getLong("host_trust_gen").toULong()) {
+                review.requirePublishedHost(log.entries(), identity.deviceId)
+                return@withList Triple(head, policy, null)
+            }
+            val saved = state.optJSONObject("host_publication")
+            // An unsigned draft can be replaced. An uncertain signed append retains its exact bytes.
+            val pending = saved?.takeIf { it.getString("head") == head.hash }?.let {
+                EntryPublisher.resume(it.getString("prepared")).use { publisher -> publisher.outstanding() }
+            }
+            val draft = pending?.let { signedObjectInfo(it.entryJson).bodyJcs }
+                ?: log.draftEntry(identity.deviceId, now().wallMs, action.toString())
+            review.requireHostEntry(JSONObject(draft), identity.deviceId)
+            Triple(head, policy, draft)
+        }
+        if (!compare(review.safetyCode(), policy.grantsKey)) throw MobileDeviceIdentityFailure("confirmation_required")
+        val confirmed = SystemClock.elapsedRealtime()
+        fun authorized() = current() && SystemClock.elapsedRealtime() - confirmed in 0 until 30_000
+        withList(::authorized) { state, log ->
+            require(log.head() == reviewedHead && identity.encryption(state, log).policy() == policy)
+            if (body == null) return@withList
+            val saved = state.optJSONObject("host_publication")
+            val resume = saved != null && saved.getString("head") == reviewedHead.hash && saved.getString("body") == body
+            val publisher = if (resume) EntryPublisher.resume(saved.getString("prepared")) else EntryPublisher()
+            publisher.use {
+                fun persist() {
+                    val journal = JSONObject().put("body", body).put("head", reviewedHead.hash)
+                        .put("prepared", requireNotNull(publisher.preparedJson()))
+                    identity.homeCheckpoint(station, state.put("host_publication", journal))
+                }
+                if (!resume) { publisher.prepare(log, body); persist() }
+                require(authorized())
+                MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "host_publication")
+                val entry = publisher.outstanding() ?: publisher.sign(identity.hostEntrySigner(review, body), identity.deviceId, null).also { persist() }
+                require(entry.expected == reviewedHead && signedObjectInfo(entry.entryJson).bodyJcs == body && authorized())
+                auth.appendManagerEntry(owner, log.genesisHash(), entry)
+                // Refresh below also recovers a previously accepted identical append.
+            }
+        }
+        return withList(::authorized) { state, log ->
+            val lastEpoch = state.optLong("host_epoch", 0)
+            require(lastEpoch in 0 until Long.MAX_VALUE - 1 && authorized())
+            val certificate = identity.hostCertificate(review, log, state, lastEpoch + 1, policy)
+            val pins = state.optJSONObject("host_pins") ?: JSONObject()
+            state.put("host_pins", pins.put(host, review.pin().put("verified_at", lastEpoch + 1))).put("host_epoch", lastEpoch + 2)
+            if (state.optJSONObject("encryption_completion")?.opt("host") == host) state.remove("encryption_completion")
+            state.remove("host_publication")
+            require(authorized())
+            identity.homeCheckpoint(station, state)
+            certificate
+        }
+    }
+
+    fun markKitSaved() {
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(auth.subject == owner && state.getBoolean("committed") && state.getString("membership") == reviewedMembership)
+        identity.homeCheckpoint(station, state.put("kit_saved", true))
+        reviewedMembership = null
+    }
+
+    suspend fun applicant(current: () -> Boolean): MobileDeviceApplicant {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return MobileDeviceApplicant(identity, auth.config.issuer, owner, station, auth.enrollmentTransport(owner, current),
+            { genesis, after -> auth.managerEntries(owner, genesis, after) }, ::now, ::check)
+    }
+}

@@ -19,6 +19,7 @@ import java.nio.channels.FileLock
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -30,13 +31,22 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
+import org.json.JSONArray
 import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.StationBindingRequest
+import uniffi.atem_client_ffi.AppKeyProvider
+import uniffi.atem_client_ffi.ProviderException
+import uniffi.atem_client_ffi.PublicKeyData
+import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.VerifierReportRequest
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.hashFields
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.RecoveryKitHandle
+import uniffi.atem_client_ffi.signedObjectInfo
 
 internal class MobileDeviceIdentityFailure(val reason: String) : Exception("Protected device identity: $reason")
 
@@ -209,10 +219,307 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    private fun sign(input: ByteArray): ByteArray {
+    private fun sign(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
+        return MobileP256Signature.fromDER(signDER(input, beforeSign))
+    }
+
+    @Synchronized
+    fun signStationBinding(operation: StationBindingRequest, log: MembershipLog): String {
+        checkStorage()
+        val manager = requireNotNull(log.member(deviceId))
+        val request = operation.signRequest()
+        require(log.frozen() == null && manager.kind == "native" && manager.status == MemberStatusKind.ACTIVE &&
+            "manage" in manager.roles && manager.authKey.alg == KeyAlg.P256 && manager.authKey.raw.contentEquals(authPublic) &&
+            manager.encKey?.raw?.contentEquals(encryptionPublic) == true && request.keyId == deviceId &&
+            request.freshConfirmation && request.purpose == SigningPurpose.STATION_BINDING && request.label == "atem-station-binding-v1")
+        val signature = sign(request.input)
+        checkStorage()
+        return operation.finish(signature)
+    }
+
+    @Synchronized
+    fun hostEntrySigner(review: MobileHostVerification.Reveal, body: String): AppKeyProvider {
+        checkStorage()
+        review.requireSigner(authPublic, encryptionPublic)
+        review.requireHostEntry(JSONObject(body), deviceId)
+        return reviewedSigner(body, SigningPurpose.HOST)
+    }
+
+    @Synchronized
+    fun deviceEnrollmentSigner(invitation: MobileEnrollmentInvitation, request: String, expected: String,
+        list: MembershipLog, now: HostClock): AppKeyProvider {
+        checkStorage()
+        val inv = invitation.value()
+        invitation.validate(issuer, accountId, inv.getString("station"), now.wallMs.toLong())
+        val manager = requireNotNull(list.member(deviceId))
+        val stamp = MobileDeviceEnrollment.number(JSONObject(expected), "signed_at")
+        require(stamp <= now.wallMs.toLong() && inv.getString("manager") == deviceId &&
+            manager.authKey.raw.contentEquals(authPublicKey) && manager.encKey?.raw?.contentEquals(encryptionPublicKey) == true &&
+            MobileDeviceEnrollment.addBody(invitation, request, list, stamp) == expected)
+        return reviewedSigner(expected, SigningPurpose.ENROLL)
+    }
+
+    @Synchronized
+    fun initialBackupSigner(body: String, log: MembershipLog, kid: String, kit: RecoveryKitHandle): AppKeyProvider {
+        checkStorage()
+        val fields = JSONObject(body)
+        val backup = fields.getJSONObject("k_backup")
+        val member = requireNotNull(log.member(deviceId))
+        require(log.kBackup() == null && log.frozen() == null && member.status == MemberStatusKind.ACTIVE &&
+            "manage" in member.roles && member.authKey.raw.contentEquals(authPublic) &&
+            member.encKey?.raw?.contentEquals(encryptionPublic) == true && log.recoveryKey().raw.contentEquals(kit.recoveryKey().raw) &&
+            fields.get("action") == "k_backup" && fields.get("signer") == deviceId && fields.get("account_id") == log.accountId() &&
+            fields.get("genesis_hash") == log.genesisHash() && backup.getJSONArray("kids").let { it.length() == 1 && it.get(0) == kid } &&
+            backup.getJSONObject("recovery_key").let { it.get("alg") == "ed25519" && it.get("pub") == b64(kit.recoveryKey().raw) })
+        return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
+    }
+
+    @Synchronized
+    fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
+        expected: String, evidence: MobileHostGrantEvidence? = null, beforeSign: () -> Unit): AppKeyProvider {
+        checkStorage()
+        val member = requireNotNull(log.member(deviceId))
+        require(review.body(log, deviceId, allow, stamp) == expected && member.authKey.raw.contentEquals(authPublicKey) &&
+            member.encKey?.raw?.contentEquals(encryptionPublicKey) == true)
+        val required = uniffi.atem_client_ffi.membershipRequiredVersion(expected)
+        require((required == null) == (evidence == null))
+        return reviewedSigner(expected, review.purpose) {
+            evidence?.requireSupport(expected, log)
+            beforeSign()
+        }
+    }
+
+    private fun reviewedSigner(body: String, purpose: SigningPurpose, beforeSign: () -> Unit = {}): AppKeyProvider {
+        val envelope = JSONObject().put("body", JSONObject(body)).put("sig", b64(ByteArray(64)))
+        val info = signedObjectInfo(envelope.toString())
+        val signature = sign(info.signingInput, beforeSign)
+        val publicKey = PublicKeyData(KeyAlg.P256, authPublicKey)
+        return object : AppKeyProvider {
+            override fun publicKey(keyId: String): PublicKeyData {
+                if (keyId != deviceId) throw ProviderException.UnknownKey()
+                return publicKey
+            }
+            override fun sign(request: SignRequest): ByteArray {
+                if (request.keyId != deviceId || request.purpose != purpose || !request.freshConfirmation ||
+                    request.bodyJson != info.bodyJcs || !request.input.contentEquals(info.signingInput))
+                    throw ProviderException.Cancelled("review changed")
+                return signature.copyOf()
+            }
+            override fun x25519(keyId: String, peer: ByteArray): ByteArray = throw ProviderException.UnknownKey()
+            override fun hpkeOpen(keyId: String, enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray =
+                throw ProviderException.UnknownKey()
+        }
+    }
+
+    @Synchronized
+    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, state: JSONObject, epoch: Long,
+        reviewed: MobileAccountEncryption.Policy): JSONObject {
+        checkStorage()
+        require(MobileAccountBackup.matchesKey(state, log))
+        review.requireSigner(authPublic, encryptionPublic)
+        return review.certificate(log, deviceId, epoch, encryption(state, log), reviewed, ::sign).also { checkStorage() }
+    }
+
+    fun encryption(state: JSONObject, log: MembershipLog) = MobileAccountEncryption(state, log, authPublicKey) { bytes ->
+        checkStorage()
+        sign(bytes)
+    }
+
+    private fun signDER(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
         val privateKey = keyStore.getKey(authAlias, null) as? PrivateKey ?: throw MobileDeviceIdentityFailure("missing_key")
-        val der = Signature.getInstance("SHA256withECDSA").run { initSign(privateKey); update(input); sign() }
-        return MobileP256Signature.fromDER(der)
+        return Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(input)
+            beforeSign()
+            sign()
+        }
+    }
+
+    fun storage(station: String, host: String, log: MembershipLog, state: JSONObject) =
+        MobileHostStorage(host, log, state, { homeCheckpoint(station, it) }, { enc, ct, info -> open(enc, ct, info, byteArrayOf()) },
+            { statement -> checkStorage(); sign(statement) }, authPublicKey)
+
+    fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long): MobilePromptJournal {
+        checkStorage()
+        require(log.host(host)?.hostTrustGen == trust.toULong())
+        val fields = listOf("astation-phone-prompts-v1", scope, deviceId, station, log.accountId(), log.genesisHash(), host, trust.toString())
+        return MobilePromptJournal.open(File(context.noBackupFilesDir, "agent-receipts"),
+            hashFields(fields.map { it.toByteArray(Charsets.UTF_8) }), wrappingKey())
+    }
+
+    private fun lastChatSlot(station: String, genesis: String) =
+        hashFields(listOf("astation-phone-last-chat-v1", scope, deviceId, station, genesis).map { it.toByteArray() })
+
+    fun recentChats(station: String, genesis: String): List<MobileRecentChat> {
+        val data = checkpoint(lastChatSlot(station, genesis), null) ?: return emptyList()
+        if (data.length() == 0) return emptyList()
+        if (!data.has("chats")) {
+            val target = MobileChatTarget.read(data)
+            return listOf(MobileRecentChat(target, target.session, "", 0))
+        }
+        val rows = data.getJSONArray("chats")
+        require(rows.length() <= MobileRecentChat.limit)
+        return List(rows.length()) { MobileRecentChat.read(rows.getJSONObject(it)) }.also { chats ->
+            require(chats.distinctBy { it.target }.size == chats.size)
+        }
+    }
+
+    fun saveRecentChats(station: String, genesis: String, chats: List<MobileRecentChat>) {
+        require(chats.size <= MobileRecentChat.limit)
+        checkpoint(lastChatSlot(station, genesis), JSONObject().put("chats", JSONArray(chats.map { it.json() })))
+    }
+
+    // The identity file lock serializes processes. Bind the separate manager
+    // checkpoint to this account, device key and selected Station.
+    private fun homeSlot(station: String): String {
+        val contextBytes = listOf("astation-phone-manager-v1", scope, deviceId, station).map { it.toByteArray(Charsets.UTF_8) }
+        return hashFields(contextBytes)
+    }
+
+    @Synchronized
+    fun discardJoinRequest(station: String, request: String) {
+        val state = requireNotNull(homeCheckpoint(station))
+        require(state.has("join_invitation") && state.get("join_request") == request)
+        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val slot = homeSlot(station)
+        if (!storage.edit().remove(slot).commit() || storage.contains(slot)) {
+            uncertain = true
+            throw MobileDeviceIdentityFailure("storage")
+        }
+    }
+
+    @Synchronized
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
+        return checkpoint(homeSlot(station), next)
+    }
+
+    @Synchronized
+    fun transportPolicy(genesis: String, next: JSONObject? = null): JSONObject? {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val slot = hashFields(listOf("astation-phone-transport-policy-v1", scope, deviceId, genesis).map { it.toByteArray() })
+        return checkpoint(slot, next)
+    }
+
+    @Synchronized
+    fun verifierOrigins(genesis: String, station: String, retain: Boolean = false): Set<String> {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val slot = hashFields(listOf("astation-phone-verifier-origins-v1", scope, deviceId, genesis).map { it.toByteArray() })
+        val previous = checkpoint(slot, null)?.let { MobileDeviceEnrollment.strings(it.getJSONArray("origins")) }.orEmpty()
+        require(previous == previous.distinct().sorted())
+        val origins = (previous + station).toSortedSet()
+        require(origins.size <= 64 && origins.all(MobileOAuthConfig::validOrigin))
+        if (retain && station !in previous) checkpoint(slot, JSONObject().put("origins", JSONArray(origins.toList())))
+        return origins
+    }
+
+    private fun checkpoint(slot: String, next: JSONObject?): JSONObject? {
+        checkStorage()
+        val storage = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        if (next != null) {
+            cipher.init(Cipher.ENCRYPT_MODE, wrappingKey())
+            cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
+            val plain = canonicalJson(next.toString()).toByteArray(Charsets.UTF_8)
+            try {
+                val encrypted = b64(cipher.iv + cipher.doFinal(plain))
+                if (!storage.edit().putString(slot, encrypted).commit() || storage.getString(slot, null) != encrypted) {
+                    uncertain = true
+                    throw MobileDeviceIdentityFailure("storage")
+                }
+            } finally { plain.fill(0) }
+            return next
+        }
+        val encrypted = storage.getString(slot, null) ?: return null
+        val bytes = Base64.decode(encrypted, Base64.URL_SAFE or Base64.NO_WRAP)
+        require(bytes.size > 28)
+        cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, bytes, 0, 12))
+        cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
+        val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
+        try { return JSONObject(MobileTokenValidator.utf8(plain)) } finally { plain.fill(0) }
+    }
+
+    @Synchronized
+    fun stationRoomProof(challenge: String): String {
+        require(MobileDeviceEnrollment.hash(challenge))
+        checkStorage()
+        val input = "station-relay-auth-v1\n$challenge\n$deviceId".toByteArray(Charsets.UTF_8)
+        val proof = signDER(input)
+        checkStorage()
+        return proof.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Construct the single owner-reviewed manager entry here; callers cannot supply arbitrary signing bytes. */
+    private fun firstManagerBody(dataAccount: String, signedAt: Long, recoveryKey: ByteArray): String {
+        fun key(alg: String, bytes: ByteArray) = JSONObject().put("alg", alg).put("pub", b64(bytes))
+        val member = JSONObject().put("device_id", deviceId).put("kind", "native")
+            .put("roles", JSONArray(listOf("control", "manage", "view")))
+            .put("auth_key", key("p256", authPublicKey)).put("enc_key", key("x25519", encryptionPublicKey))
+        val body = JSONObject().put("type", "atem-membership-entry").put("v", 1).put("account_id", dataAccount)
+            .put("seq", 1).put("prev_hash", "0".repeat(64)).put("action", "genesis").put("signer", deviceId)
+            .put("signed_at", signedAt).put("member", member).put("recovery_key", key("ed25519", recoveryKey))
+        return canonicalJson(body.toString())
+    }
+
+    @Synchronized
+    private fun firstManagerCheckpoint(station: String, dataAccount: String, now: HostClock): JSONObject {
+        require(MobileDeviceEnrollment.id(dataAccount))
+        val savedDraft = homeCheckpoint(station)
+        if (savedDraft != null) {
+            require(savedDraft.getString("account") == dataAccount && !savedDraft.has("restore_kit") &&
+                !savedDraft.has("join_invitation") && !savedDraft.optBoolean("joined"))
+            if (savedDraft.has("entry")) {
+                require(!savedDraft.has("genesis_body"))
+                return savedDraft
+            }
+            require(savedDraft.keys().asSequence().toSet() == setOf("account", "genesis_body", "secret", "committed", "kit_saved") &&
+                !savedDraft.getBoolean("committed") && !savedDraft.getBoolean("kit_saved"))
+        }
+        val secret = if (savedDraft == null) ByteArray(32).also { SecureRandom().nextBytes(it) }
+            else decode(savedDraft.getString("secret"), 32)
+        try {
+            val recoveryKey = RecoveryKitHandle.make(secret, dataAccount, "0".repeat(64)).use { it.recoveryKey() }
+            val savedBody = savedDraft?.getString("genesis_body")
+            val signedAt = savedBody?.let { MobileTokenValidator.integer(JSONObject(it), "signed_at") } ?: now.wallMs.toLong()
+            val body = firstManagerBody(dataAccount, signedAt, recoveryKey.raw)
+            if (savedDraft != null) {
+                require(savedBody == body)
+                return savedDraft
+            }
+            val draft = JSONObject().put("account", dataAccount).put("genesis_body", body).put("secret", b64(secret))
+                .put("committed", false).put("kit_saved", false)
+            homeCheckpoint(station, draft)
+            return draft
+        } finally { secret.fill(0) }
+    }
+
+    suspend fun firstManagerGenesis(station: String, dataAccount: String, now: () -> HostClock,
+        current: () -> Boolean, confirm: suspend () -> Boolean): JSONObject {
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        check()
+        val state = firstManagerCheckpoint(station, dataAccount, now())
+        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return synchronized(this) {
+            check()
+            val saved = requireNotNull(homeCheckpoint(station))
+            if (canonicalJson(saved.toString()) != canonicalJson(state.toString()))
+                throw MobileDeviceIdentityFailure("context_changed")
+            if (saved.has("entry")) return@synchronized saved
+            val body = JSONObject(saved.getString("genesis_body"))
+            val envelope = JSONObject().put("body", body).put("sig", b64(ByteArray(64)))
+            val review = signedObjectInfo(envelope.toString())
+            val entry = canonicalJson(envelope.put("sig", b64(sign(review.signingInput, ::check))).toString())
+            MembershipLog.verify(dataAccount, requireNotNull(review.entryHash), listOf(entry), now()).use { log ->
+                require(log.head().seq == 1uL && b64(log.recoveryKey().raw) == body.getJSONObject("recovery_key").getString("pub"))
+            }
+            saved.remove("genesis_body")
+            saved.put("entry", entry)
+            homeCheckpoint(station, saved)
+            saved
+        }
     }
 
     suspend fun enrollmentRequest(invitation: MobileEnrollmentInvitation, station: String, name: String,

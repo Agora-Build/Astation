@@ -354,8 +354,10 @@ impl StationIntegrations {
             .verify_station(token, Some("astation.remote"), None)
             .await
             .map_err(|e| token_error(&e, "astation.remote"))?;
-        if verified.client_id != "astation"
-            || verified.session_id.is_some()
+        if !matches!(
+            verified.client_id.as_str(),
+            "astation" | "astation-ios" | "astation-android"
+        ) || verified.session_id.is_some()
             || verified.service_fingerprint.is_some()
         {
             return Err(token_error(&VerifyError::Rejected, "astation.remote"));

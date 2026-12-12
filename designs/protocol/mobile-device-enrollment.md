@@ -1,21 +1,29 @@
 # Mobile trusted-device enrollment
 
-Status: account login and the mobile foundation are merged in Astation PR #72
-(`7d9975c`). Protected identity and manager-review primitives are merged in
-PR #74 (`0d9c3fd`). `feat/mobile-enrollment-ceremony` adds the native ceremony,
-sealed key handoff, authenticated Station mailbox and Mac manager window described
-below. Phone screen/coordinator wiring and live independent R9 access remain incomplete;
-both mobile bridges keep
-`enrollmentAvailable: false`. This document adds no Atem host wire revision.
+Account login shipped in Astation PR #72 (`7d9975c`), followed by protected
+identities and manager review in PR #74 (`0d9c3fd`). The iOS and Android dev
+builds now connect their native setup screens to the selected Station.
+An owner can create a device list, join an existing one by invitation or
+recover it on a replacement device. Each uses the shared Atem SDK's R9
+membership log. [Phone manager implementation](https://github.com/Agora-Build/Astation/pull/326)
 
-## Existing authority
+## How a phone establishes trust
 
-Use the accepted R9 account membership log and published Atem SDK. A phone signs
-in through Auth, but only an existing native member with `manage` can add it to
-the signed device list. Its initial roles are `view` or `control, view` in that
-exact sorted order. Granting account management is a separate explicit action.
-An enrolled phone connects directly to the selected Station and Atem; the Mac
-does not have to remain online.
+Sign in to Agora.Build with the selected Station as the token audience. The
+account token admits the client to Station's APIs. The source of trust for
+the signed device list depends on the choice in **Set up access**.
+
+| Choice | How the phone gets its trusted list and role |
+| --- | --- |
+| Create a device list | Station verifies the phone's room key and returns the data account. With owner confirmation, the phone signs the first entry as the first manager. It verifies the stored list, uploads an encrypted account-key backup and opens the fetched backup with the new Recovery Kit. The owner saves the kit before setup finishes. Existing lists keep their own hosts and members. |
+| Join an existing list | The owner scans the trusted manager's invitation and compares the codes. The manager confirms an add with initial roles `view` or `control, view`. The applicant verifies the signed list and sealed key handoff against the scanned root before saving them. A manager can later change `control` or `manage` independently through **Trusted devices**. |
+| Restore from Recovery Kit | The kit identifies the original list and recovery key. The replacement checks the current head with a host from that list and, after owner confirmation, submits its recovery entry. It follows the SDK's manager decision or recovery wait and verifies its membership before enabling access. |
+
+The first manager can then pair a host and use the ordinary encrypted member
+channel to launch an agent in a workspace and open its chat. The phone can
+serve as home manager while its app is open. [First phone to a running agent](../mobile-app.md#from-a-first-phone-to-a-running-agent)
+
+## Joining an existing list by invitation
 
 ```mermaid
 sequenceDiagram
@@ -33,7 +41,7 @@ sequenceDiagram
     Manager->>Manager: Verify proof and durably bind first request
     Manager->>Manager: Save exact signed-log draft and review context
     Manager->>Owner: Show device, fingerprint and permissions
-    Owner->>Manager: Fresh Touch ID / password confirmation
+    Owner->>Manager: Confirm with manager device credential
     Manager->>Station: Append signed R9 add at expected head
     Station-->>Manager: Stored entry or conflict
     Manager->>Manager: Verify reply and commit local log
@@ -90,8 +98,8 @@ the same published CFRG/RFC 9180 vector with nonempty info and AAD.
 Routine channel signatures use the existing five-minute owner-presence rule,
 monotonic time, foreground checks and lifecycle invalidation. They accept only
 the SDK's exact channel-signature request; the cached confirmation cannot sign
-an enrollment or another membership mutation. Native owner-prompt presentation
-and lifecycle wiring are still required in the actual phone coordinator.
+an enrollment or another membership mutation. The phone coordinators present
+the native owner prompt and invalidate channel authorization on backgrounding.
 
 ### Manager approval
 
@@ -254,33 +262,174 @@ window says to finish setup on the phone; it does not claim that a phone saved
 the checkpoint or opened an R9 channel. A carrier response without the manager's
 own exact durably saved ciphertext cannot make the window report approval.
 
-## Remaining implementation
+### Request manager access from an enrolled device
 
-1. Add the phone's native scan/confirmation UI and connect both phone coordinators.
-   Reuse existing owner authentication and account trust coordinators; do not
-   place a signing key or account key in a browser form or Flutter channel.
-2. Wire durable ceremony state, authenticated transport, polling cancellation
-   and lifecycle invalidation into those screens and both native coordinators.
-   The implemented primitives alone do not enroll a real phone.
-3. Connect iOS through the existing `RemoteRelayClient` and SDK. Add the matching
-   native Android socket/SDK adapter; use the current Station channels and log
-   APIs, not integration service keys or a Mac proxy.
-4. Wire registry, activity, prompt/takeover, approval/rules, launch and receipts
-   to the existing Flutter intents. Verify physical owner prompts, revocation,
-   reconnect and uncertain-outcome recovery with the Mac offline. Then enable
-   enrollment capability. APNs/FCM remains a separate real-provider gate.
-5. Verify interrupted setup after a committed add but before the phone's save,
-   including expiry. Cancelling a mailbox does not remove a committed member.
-   Do not silently roll back the log or replace the phone's identity. Finish
-   explicit cleanup/resume handling before enabling enrollment for users.
+An iPhone, Android phone, or desktop can be the account's only manager. When
+another enrolled device asks to become a manager, it displays six decimal
+digits, including leading zeroes. The owner enters those digits on a current
+manager and explicitly approves that device. The manager reviews the device ID
+and keys from the verified list alongside the requester's display name.
 
-Auth/Portal's dev registration is complete. No new Auth client, token scope or
-host permission scheme is required for native enrollment. The unfinished
-screen/lifecycle wiring and mobile coordinators are Astation work. If the
-ceremony needs an additional shared SDK helper, publish its contract and ask
-the Atem agent to release it; do not rebuild an Atem checkout here.
+The Station inbox is scoped to the same account and signed device list as
+enrollment. `GET /api/remote/v1/logs/{genesis}/manager-requests` returns
+summaries of open requests. The `recently_expired` flag is true while Station
+retains an unanswered request whose code expired on the same account, Station
+and current list head. The UI uses this hint to explain an empty inbox.
+Under that path, `PUT /{id}` creates a signed
+request, `GET /{id}` reads the signed request and winning decision, and
+`POST /{id}` records the first valid signed decision. A change to the signed
+list head invalidates pending requests. A client that loses a reply can read
+the winning receipt. The request expires within five minutes of creation and
+the receipt remains readable for five minutes after the original expiry.
 
-## Evidence and limits
+The request wire object is `{body, sig}`. Its body contains `station`
+(the exact selected origin), `account` (the signed list's account ID),
+`genesis`, `head` (the reviewed head hash), `id` (32 random bytes in
+unpadded base64url), `target` (the requester's device ID), `name`,
+`created`, `expires` (Unix milliseconds), and `commitments`. The
+requester's enrolled signing key signs the SDK's length-prefixed
+`enc(["astation-manager-request-v1", JCS(body)])`. Its SHA-256 digest, in
+lowercase hex, identifies that exact request in a decision.
+
+The requesting device chooses a uniformly random six-digit code. For each
+active manager, both devices can compute the same opening from their enrolled
+X25519 keys and the entered code. Use HKDF-SHA256 with the nonzero X25519 shared
+secret as input, the decoded request ID as salt, 32 output bytes, and this info
+(all fields are UTF-8 strings with the SDK's length prefixes).
+
+```text
+enc(["astation-manager-code-v1", station, account, genesis, head,
+     target, manager_device_id, six_ascii_digits])
+```
+
+The requester's signed `commitments` map contains one value per current
+manager ID, each the lowercase hex of
+`SHA256(enc(["astation-manager-code-opening-v1", opening_bytes]))`. Station
+can validate a submitted opening without receiving a code or a device secret.
+Managers independently verify the signed request and their commitment against
+the current device list before confirming. The target stores its code and exact
+request in device-only storage for the lifetime of the operation.
+
+A decision signs `enc(["astation-manager-decision-v1", JCS(body)])`. Its body
+contains `request` (the request digest), `signer` (a device ID), and `answer`.
+To approve, a current manager supplies `{"action":"approve","opening":"<base64url>"}`.
+Any current manager can deny with `{"action":"deny"}`. The requester can cancel
+with `{"action":"cancel"}`. Station serializes decisions against the signed
+list. The winning receipt and the ordinary membership update are distinct.
+The app must verify that receipt, the signed role publication, and the sealed
+handoff before presenting a working home manager.
+
+An active desktop receives the first notification. Mobile receives it
+immediately when no desktop manager is active, or after 60 seconds from creation
+while a request is open and unseen. Device priority affects notification
+delivery. Every current manager can decide, and adding a manager always
+requires explicit consent. The reverse flow starts when a manager selects a
+specific device on the same account. The target accepts on-device and completes
+verification if needed. A surviving manager can revoke a lost device. Losing
+the last manager requires the Recovery Kit. Station implements the enrolled
+requester's inbox and decision receipt. An enrolled iPhone can open
+**Account → Request Manager Access**, confirm locally, and show the six-digit
+code. On reopening the screen, it reconciles the saved signed request with
+Station and verifies the winning decision against the reviewed device list.
+On a Mac manager, open **Settings → Security → Review Manager Requests**.
+Select the requesting device, enter its code and click **Approve**. Confirm
+with Touch ID or the Mac password. Either device can read the signed decision
+again after a lost reply. Phone review, notifications and physical acceptance
+are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+
+### Activating a promoted manager
+
+When a decision wins, the approving manager publishes `set_roles` for the
+target, adding `control`, `manage` and `view` to its existing roles. One
+Touch ID or password confirmation covers both the decision and the role entry
+when it is signed within 25 seconds. Otherwise the Mac asks again. The
+manager saves the drafted entry before it submits the decision. If a reply is
+lost, reopening the window republishes the same entry and the handoff.
+
+The manager then seals the account keys to the target. Station keeps the
+latest copy for each target:
+
+- `GET /api/remote/v1/logs/{genesis}/manager-handoffs/{target}` returns it, or
+  `404 manager_handoff_not_found`.
+- `PUT` on the same path stores it. Station accepts the handoff only when:
+  - the signer and target are distinct current native managers
+  - `head` is the hash of entry `seq` in the current list
+  - the P-256 signature verifies against the signer's `auth_key`
+- An exact retry is idempotent. A newer `seq` replaces an older one. An older
+  `seq` returns `409 manager_handoff_superseded`.
+- Station stops serving a copy once a later entry adds, removes or changes the
+  roles of its signer or target, or records a recovery decision. A device that
+  is demoted and promoted again needs a new handoff.
+
+The wire object is `{context, enc, ciphertext, sig}`. `context` is
+`{version: 1, account, genesis, signer, target, seq, head}`. The signer signs
+`enc(["astation-manager-handoff-v1", JCS(context), enc, ciphertext])` with a
+low-S P-256 signature. HPKE uses X25519, HKDF-SHA256 and ChaCha20-Poly1305 to
+the target's enrolled `enc_key`, with:
+
+- info: `enc(["astation-manager-handoff-hpke-v1", account, genesis, signer, target])`
+- AAD: `JCS(context)`
+
+The plaintext is `{keys: [{kid, k}], state?: {statement, signature}}`. It holds
+up to 32 distinct keys, the current key first. `state` is the signer's signed
+`atem-account-state-v1`. A Mac includes it only when its mode is `enabling` or
+`on` for the newest `k_backup`'s first kid. On opening the manager window, the
+Mac reseals to every other P-256 manager whose list head, mode or kid changed.
+
+On the target, **Account → Finish Manager Setup** refreshes the list, reads
+the handoff and verifies it against the device's own copy of the list. Before
+it first accepts manager authority, the device asks for Face ID. It saves the
+opened keys and state in device-only storage. It applies
+[Atem's interim rule](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7644188738)
+before pairing a host:
+
+- With no `k_backup`, the mode is `off` and the device can pair.
+- Otherwise, it needs the key for the newest `k_backup`'s first kid. A missing
+  key, a demoted signer or target, or a changed list makes the copy stale.
+  Another manager must then hand off again.
+- The state must be signed by a current manager's `auth_key`, name this
+  account, match that kid, and be `enabling` or `on`. Without such a state,
+  the device waits for a manager to turn encryption on. Station's unsigned
+  encryption status is never used.
+
+A promoted manager starts its own policy from that inherited mode. Accounts
+never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),
+so Astation no longer offers **Turn Off**. `credentialSync` is retired; hosts
+use `atem login`. Until
+[Atem #234](https://github.com/Agora-Build/Atem/issues/234) is built, pair a
+promoted manager only with new hosts. Today an existing host escrows its
+storage key only to its first verified Astation.
+
+## Current acceptance and remaining work
+
+- Exercise a fresh first manager on each physical phone against dev with the
+  Mac manager offline. Save the Recovery Kit, compare the host and phone safety
+  codes, check that Atem acknowledged the storage key, launch an agent in a
+  selected workspace and read its reply in that chat. The iPhone simulator and
+  Android emulator completed this journey against a PostgreSQL-backed Station
+  and a Linux Atem with a scripted agent. Each run used a disposable issuer
+  and account. [iPhone run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510160882) · [Android run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510664927)
+- Verify physical interruption and recovery of invitation setup, including
+  expiry after the signed add was accepted and before the applicant saved
+  the handoff. Cancellation closes the mailbox. Removing an accepted member
+  requires its own signed list change.
+- Physically exercise manager promotion. A Mac approves an enrolled iPhone.
+  The iPhone finishes setup, pairs a new host, launches an agent and reads its
+  reply.
+- Existing-host unlock custody for every manager, the manager-selected device
+  flow, desktop-first notifications, revoking a lost manager, and Android
+  manager requests. [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
+  will make custody follow the device list. Atem defers a kit-restored manager
+  until `recovery_add` is approved or 24 hours have passed.
+- Verify both mobile OAuth registrations after production Auth launches. On
+  December 8, 2026, the authoritative nameservers returned `NXDOMAIN` for
+  the phones' configured production issuer, `auth.agora.build`. Both dev
+  clients have completed sign-in. [Production Auth plan](https://github.com/Agora-Build/Auth/blob/323bea8548a5f6978a03b5b1219a809a8dbd7e90/docs/design.md#L530) · [Dev sign-in evidence](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628)
+- Complete membership-bound offline push registration and physical APNs/FCM
+  delivery. Foreground agent and approval actions use the enrolled R9 channel.
+  [Offline push contract](https://github.com/Agora-Build/Atem/issues/111)
+
+## Evidence from the original invitation implementation
 
 - Both real dev phone account sign-ins, rotated refresh and Station token
   admission: [Portal #30](https://github.com/Agora-Build/Portal/issues/30#issuecomment-6719195628).
@@ -308,5 +457,3 @@ the Atem agent to release it; do not rebuild an Atem checkout here.
 - All 62 Mac recovery/coordinator tests pass, including real QR decoding, exact
   manager confirmation, the shared-writer interlock, head movement during a
   prompt, account changes, and restart after lost append/handoff replies.
-- No phone has been enrolled by this increment, no live agent operation was
-  sent, and no hosted-execution or production-admission gate changed.

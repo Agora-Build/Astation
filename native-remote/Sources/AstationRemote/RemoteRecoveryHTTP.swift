@@ -8,7 +8,7 @@ public enum RemoteRecoveryTransportError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .authenticationRequired: return "Authorize your Agora.Build account for this Station, then retry."
-        case .registrationRequired: return "This Mac has not registered with the selected Station. Reconnect to the Station, then retry account security setup."
+        case .registrationRequired: return "Register this device with the selected Station, then retry account security setup."
         case .permissionRequired: return "Your Station authorization does not include account recovery access. Authorize Station access again."
         case .accessDenied: return "This Station refused access to the account's recovery data. Your saved setup was retained."
         case .recordNotFound: return "The selected Station does not have this account's saved security data, or it is not accessible to this sign-in. Connect your existing account security to this Station; your keys and verification are retained."
@@ -102,11 +102,93 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
 
+    @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool,
+        check: () throws -> Void) async throws -> String {
+        let (account, socket, _) = try await openManagerRoom(identity, label: label,
+            requireInitialEncryptionOff: requireInitialEncryptionOff, check: check)
+        socket.cancel(with: .normalClosure, reason: nil)
+        return account
+    }
+
+    func managerRoomURL(code: String) -> URL? {
+        guard var parts = URLComponents(string: stationOrigin), RemoteRecoveryKit.validID(code) else { return nil }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        parts.percentEncodedPath += "/ws"
+        parts.queryItems = [URLQueryItem(name: "role", value: "astation"),
+                            URLQueryItem(name: "code", value: code)]
+        return parts.url
+    }
+
+    func pairingRoomSocket(_ endpoint: URL) -> IdentityRelaySocket {
+        let socket = session.webSocketTask(with: endpoint)
+        socket.maximumMessageSize = 4096
+        return socket
+    }
+
+    /// The caller owns the authenticated socket after registration and closes it on context loss.
+    @MainActor func openManagerRoom(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool = false,
+        knownHost: (String) throws -> Bool = { _ in false },
+        check: () throws -> Void) async throws -> (String, URLSessionWebSocketTask, [String]) {
+        guard let endpoint = managerRoomURL(code: identity.publicIdentity.deviceID) else {
+            throw RemoteRecoveryTransportError.insecureURL
+        }
+        try check()
+        let socket = session.webSocketTask(with: endpoint)
+        socket.maximumMessageSize = 262_144
+        socket.resume()
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { deadline.cancel() }
+        do {
+            var connected: [String: String] = [:]
+            let account = try await withTaskCancellationHandler {
+                try await RemoteManagerRegistration.run(identity: identity, label: label,
+                    requireInitialEncryptionOff: requireInitialEncryptionOff, token: accessToken, check: check,
+                    hostFrame: { raw in
+                        let frame = try RawFields.read(Data(raw.utf8))
+                        guard let host = frame.string("atem_id"), let id = frame.string("connection_id"),
+                              id.utf8.count == 36, UUID(uuidString: id) != nil, try knownHost(host) else { return }
+                        if frame.string("relay_event") == "connected" || (frame.values["payload"] != nil && connected[host] == nil) {
+                            connected[host] = id
+                        } else if frame.string("relay_event") == "disconnected", connected[host] == id {
+                            connected.removeValue(forKey: host)
+                        }
+                    },
+                    receive: {
+                        guard case .string(let text) = try await socket.receive() else {
+                            throw RemoteRecoveryTransportError.invalidResponse
+                        }
+                        return text
+                    }, send: { try await socket.send(.string($0)) })
+            } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+            try Task.checkCancellation()
+            try check()
+            let waiting = try connected.map { host, id in
+                try RemoteEnrollmentCoding.json(["atem_id": host, "connection_id": id, "relay_event": "connected"])
+            }
+            return (account, socket, waiting)
+        } catch {
+            socket.cancel(with: .goingAway, reason: nil)
+            throw error
+        }
+    }
+
     @MainActor func memberRelay(genesis: String, host: String,
         observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        let open = try await memberRelayFactory(genesis: genesis)
+        return try open(host, observe)
+    }
+
+    @MainActor func memberRelayFactory(genesis: String) async throws
+        -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }
-        return try await RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host,
-            accessToken: accessToken(), session: session, observe: observe)
+        let token = try await accessToken()
+        return { [session] host, observe in
+            try RemoteRelayClient(relayURL: origin, genesis: genesis, hostID: host, accessToken: token,
+                session: session, observe: observe)
+        }
     }
     private let session: URLSession
     private let accessToken: @Sendable () async throws -> String
@@ -628,6 +710,119 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
 
     private static func enrollmentClock(_ wall: UInt64) -> HostClock { HostClock(wallMs: wall, monoMs: 0, bootId: "enrollment-http") }
 
+    private func managerRequestURL(genesis: String, id: String? = nil) throws -> URL {
+        guard RemoteRecoveryKit.validHash(genesis) else { throw RemoteRecoveryError.requiresReview }
+        let collection = path(genesis, "manager-requests")
+        guard let id else { return collection }
+        guard RemoteRecoveryKit.decodeBase64URL(id, count: 32) != nil else { throw RemoteRecoveryError.requiresReview }
+        return collection.appendingPathComponent(id)
+    }
+
+    func managerAccess(_ pending: RemoteManagerAccessRequest, method: String,
+        cancellation: RemoteManagerAccessRequest.Decision? = nil) async throws -> Data {
+        let request = pending.request.body
+        guard request.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let url = try managerRequestURL(genesis: request.genesis, id: request.id)
+        let body: Data?
+        switch (method, cancellation) {
+        case ("GET", nil): body = nil
+        case ("PUT", nil): body = try JSONEncoder().encode(pending.request)
+        case ("POST", let answer?): body = try JSONEncoder().encode(answer)
+        default: throw RemoteRecoveryError.requiresReview
+        }
+        return try await perform(url: url, method: method, body: body, enrollmentErrors: true).1
+    }
+
+    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String, now: () -> UInt64,
+        check: () throws -> Void) async throws -> (requests: [RemoteManagerAccessReview], recentlyExpired: Bool) {
+        struct Listing: Decodable {
+            struct Item: Decodable { let id: String }
+            let requests: [Item]
+            let recently_expired: Bool?
+        }
+        try check()
+        let genesis = log.genesisHash()
+        let (_, data) = try await perform(url: managerRequestURL(genesis: genesis), method: "GET")
+        try check()
+        let listing = try JSONDecoder().decode(Listing.self, from: data)
+        let ids = listing.requests.map(\.id)
+        var recentlyExpired = listing.recently_expired == true
+        guard ids.count <= 32, Set(ids).count == ids.count else { throw RemoteRecoveryTransportError.invalidResponse }
+        var reviews = [RemoteManagerAccessReview]()
+        // Inbox names are discovery hints. Only display a device after verifying its own signature.
+        for id in ids {
+            try check()
+            do {
+                let record = try await readManagerRecord(genesis: genesis, id: id)
+                try check()
+                if try record.resolution(in: log) != nil { continue }
+                let review = try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
+                    manager: manager, log: log, now: now())
+                reviews.append(review)
+            } catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true }
+              catch RemoteDeviceEnrollmentTransportError.conflict { continue }
+              catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+        }
+        return (reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) }, recentlyExpired)
+    }
+
+    private func readManagerRecord(genesis: String, id: String) async throws -> RemoteManagerAccessRequest.Record {
+        let url = try managerRequestURL(genesis: genesis, id: id)
+        return try await RemoteManagerAccessRequest.Record(perform(url: url, method: "GET", enrollmentErrors: true).1)
+    }
+
+    @MainActor public func managerAccessResult(for review: RemoteManagerAccessReview, log: MembershipLog) async throws -> RemoteManagerAccessState? {
+        guard review.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let record = try await readManagerRecord(genesis: log.genesisHash(), id: review.id)
+        guard record.request == review.envelope else { throw RemoteRecoveryError.requiresReview }
+        return try record.resolution(in: log)
+    }
+
+    @MainActor public func submitManagerDecision(_ decision: RemoteManagerAccessReview.Decision, for review: RemoteManagerAccessReview,
+        signature: Data, log: MembershipLog) async throws -> RemoteManagerAccessState {
+        guard review.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        let url = try managerRequestURL(genesis: log.genesisHash(), id: review.id)
+        let signed = try review.signed(decision, signature: signature, log: log)
+        let bytes: Data
+        do { bytes = try await perform(url: url, method: "POST", body: JSONEncoder().encode(signed), enrollmentErrors: true).1 }
+        catch {
+            try Task.checkCancellation()
+            // POST may have committed before the reply was lost, or another manager may have won.
+            if let winner = try await managerAccessResult(for: review, log: log) { return winner }
+            throw error
+        }
+        let record = try RemoteManagerAccessRequest.Record(bytes)
+        guard record.request == review.envelope, let resolution = try record.resolution(in: log) else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        return resolution
+    }
+
+    private func managerHandoffURL(genesis: String, target: String) throws -> URL {
+        guard RemoteRecoveryKit.validHash(genesis), RemoteRecoveryKit.validID(target) else { throw RemoteRecoveryError.requiresReview }
+        return path(genesis, "manager-handoffs").appendingPathComponent(target)
+    }
+
+    /// The latest sealed handoff Station holds for `target`, or nil when there is none.
+    @MainActor public func managerHandoff(log: MembershipLog, target: String) async throws -> RemoteManagerHandoff? {
+        let url = try managerHandoffURL(genesis: log.genesisHash(), target: target)
+        let data: Data
+        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
+        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
+        let handoff = try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self))
+        guard handoff.target == target else { throw RemoteRecoveryTransportError.invalidResponse }
+        return handoff
+    }
+
+    /// Exact retries are idempotent. A newer handoff from any manager wins over an older head.
+    @MainActor public func publishManagerHandoff(_ handoff: RemoteManagerHandoff, log: MembershipLog) async throws {
+        let url = try managerHandoffURL(genesis: log.genesisHash(), target: handoff.target)
+        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true).1
+        guard try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self)) == handoff else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+    }
+
     private func path(_ genesis: String, _ suffix: String) -> URL {
         baseURL.appendingPathComponent(genesis, isDirectory: true).appendingPathComponent(suffix)
     }
@@ -659,11 +854,14 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             let body = try Self.dictionary(data)
             let code = (body["error"] as? [String: Any])?["code"] as? String
             switch (response.statusCode, code) {
-            case (404, "device_enrollment_not_found"): throw RemoteDeviceEnrollmentTransportError.notFound
+            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"), (404, "manager_handoff_not_found"):
+                throw RemoteDeviceEnrollmentTransportError.notFound
             case (404, "recovery_record_not_found"): throw RemoteRecoveryTransportError.recordNotFound
             case (409, "device_enrollment_conflict"), (409, "device_enrollment_request_required"): throw RemoteDeviceEnrollmentTransportError.conflict
-            case (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
-            case (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
+            case (409, "manager_request_changed"), (409, "manager_handoff_changed"), (409, "manager_handoff_superseded"):
+                throw RemoteDeviceEnrollmentTransportError.conflict
+            case (410, "manager_request_expired"), (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
+            case (429, "manager_request_limit"), (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
             default: throw RemoteRecoveryTransportError.invalidResponse
             }
         }

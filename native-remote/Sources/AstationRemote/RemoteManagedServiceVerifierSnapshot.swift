@@ -227,6 +227,18 @@ public final class RemoteManagedServiceVerifierEvidence {
         }
     }
 
+    func requireServiceChange(_ request: SignRequest, service: String, origin: String, log: MembershipLog) throws {
+        guard reviewedRequest == request, roster.origin == origin, members.contains(service) else { throw RemoteVerifierGateError.staleMembership }
+        if let prospective {
+            guard prospective.request == request, prospective.id == service else { throw RemoteVerifierGateError.staleMembership }
+        } else {
+            guard request.purpose == .roles, let json = request.bodyJson,
+                  let body = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  body["device_id"] as? String == service else { throw RemoteVerifierGateError.staleMembership }
+        }
+        try requireEnrollment(log: log)
+    }
+
     public func requireEnrollment(log: MembershipLog) throws {
         guard !retired, poll == nil, let reviewedRequest else { throw RemoteVerifierGateError.staleConnection }
         try gate.requireServiceReports(reviewedRequest, log: log,

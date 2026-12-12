@@ -30,23 +30,367 @@ PKCE S256, state/nonce and exact registered callbacks, serialize refresh rotatio
 persist a pending marker before consuming a refresh token, and fence late replies
 after sign-out/environment changes. Access tokens remain in native memory.
 
-**Real dev sign-in, code exchange, refresh rotation and authenticated Station
-HTTP admission pass on both platforms as of 2026-11-08. Protected device
-enrollment, live agent dispatch and APNs/FCM are not complete.** The native bridge
-still refuses host actions; successful account login is not device membership.
-The separate preview backend must never be substituted for production state.
+To manage another account's hosts, open **Account → Switch account**. From the
+sign-in screen, tap **Use another account**. Choose the account in the browser,
+then check the last five characters of its ID on the phone's Account screen.
+Each account keeps its own device list and saved chats. Cancelling in Auth’s
+chooser before switching keeps the current account. If Auth has already signed
+out the previous account, sign in again to continue.
 
-The native snapshot explicitly reports `enrollmentAvailable: false` until a real
-trusted-device enrollment flow is implemented. Chats and Account show **View
-setup status**, which explains the limitation without calling the placeholder
-native operation or asking the user to sign in again. Enrollment failures appear
-inside the setup sheet, including when it opens above an Account sheet.
+In a dev build, enrolled managers can open **Account → Integrations** to review
+the integrations they own on the selected Station. Expand a row to see the
+requested permissions, expiry and integration ID. A Station-only sign-in shows
+**Continue to Agora.Build** to request Portal access for that account and the
+selected Station in one browser consent.
 
-The follow-up [protected identity and manager-review core](../designs/protocol/mobile-device-enrollment.md)
-is on `feat/mobile-device-enrollment`. Native device keys and exact signed-log
-approval helpers are implemented and tested. The phone/manager ceremony,
-sealed account-key handoff and independent R9 coordinator are not yet wired to
-the app. These primitives do not change the setup-capability flag.
+For an approved integration, the same row shows the operations, Atem hosts,
+sessions, projects and expiration from the signed device list. These details
+appear when the phone verifies a current grant matching the integration's key.
+
+For an integration awaiting approval, tap **Review access**, choose its Atem
+hosts, and optionally restrict it to session IDs or project hashes. View and
+prompt access can also include annotated mark tasks. **Review proposed access**
+shows the operations, hosts, restrictions, expiration and signing-key fingerprint
+from the Station's draft. Both phones check the proposed entry against the
+current signed device list and Portal policy.
+
+On either phone, tap **Approve on this phone** and confirm with Face ID,
+Touch ID or your device credential. The phone saves the signed grant, publishes
+it to the selected Station, verifies its inclusion in the device list, and sends
+the service key fingerprint to Portal. If a reply is lost, reopen **Integrations** and choose
+**Continue saved approval** to finish the same grant.
+
+For an independent SDK holder on the configured test Station, create an
+integration that requests only `agent.view`. Tap **Review SDK key**, paste the
+holder's R9 public signing key, and choose the hosts and any session or project
+restrictions. Compare the displayed SHA-256 fingerprint with the holder's copy
+before approving. The holder keeps the private key and answers its own verifier
+challenges.
+
+When Portal extends an integration, tap **Renew access** to compare the old and
+new expiration. The hosts, sessions, projects and operations come from the
+existing signed grant. To narrow access, tap **Restrict sessions** and enter
+the session IDs to keep. Review the change and confirm it on the phone. If
+the Station reply is lost, **Finish signed change** resumes the original
+signature. Both changes take effect on the account's signed device list.
+
+After Portal marks an integration as revoking or revoked, open it under
+**Account → Integrations**. Tap **Remove revoked access** and confirm on the
+phone. Astation matches the service key to the signed device list before
+removal. If the reply is lost, refresh Integrations. When the signed list
+confirms removal, the integration shows **Access removed from this device
+list**. Keep the integration expanded while it says **revoking**. Astation
+checks Portal automatically and shows **revoked** when Station cleanup
+finishes. **Revoked · waiting for host confirmation** means a host still owes
+confirmation. If the checks stop, refresh Integrations. If the signed removal
+itself is still pending, tap **Remove revoked access** to retry the saved
+signature.
+
+If a Station was removed while its hosts were offline, **Account → Integrations**
+shows the integration name and the removed Station under **Awaiting host
+confirmation**. Refresh Integrations to check whether Portal still lists it.
+
+For a delegated grant, set `ASTATION_ENROLLMENT_TEST_STATION` to the exact
+HTTPS Station origin when launching the iPhone dev app or building the Android
+debug app. Review the listed hosts, servers, service keys and device processes
+before confirming. Each previously reviewed Station must be reachable and
+authorized on the phone. Ordinary view and prompt grants use the standard
+device confirmation. Live grouped consent and approval on physical phones still
+need verification.
+
+**Dev builds** expose first-manager setup on Android and iOS. On a physical
+iPhone, build with `flutter build ios --profile`, install the provisioned
+`build/ios/iphoneos/Runner.app`, and open Astation from its Home Screen.
+The Profile build compiles Dart ahead of time for a standalone launch.
+Select the development environment, sign in, open **Set up access**, and
+choose to create a device list on the phone. Station verifies the phone's room
+key and returns its data account. Confirm the signed device list, then approve
+the encrypted backup of its account data key. The phone reads the backup from
+Station and opens it with the Recovery Kit before showing the kit to save.
+Choose **Save to Files** on iPhone or **Save to file** on Android to export
+the complete kit as a text file. Keep a copy you can reach if the phone is
+lost, then tap **I saved the kit** to finish setup. Canceling the file picker
+returns to the kit. Once setup is saved, tap **Pair an Atem** to connect the
+first host. You can also open pairing later from Chats or Agents.
+Later, use **Account → Show Recovery Kit** on the phone that created the list
+or restored it from that kit. Confirm with the phone's device authentication.
+The app checks the current signed device list and the encrypted backup before
+showing the kit again. If another manager has added an account data key, the
+phone checks that the backup still contains each key it retained. A new trusted
+device receives the full current set.
+
+On the home phone that manages account data encryption, open **Account → Show
+encryption recovery key** while encryption is on or changing. Confirm with your
+device credential to see the current `AEK1` key or save it to a file. The Mac
+can import this key to recover encrypted Atem data. The separate **Show Recovery
+Kit** action recovers the signed device list.
+If setup is interrupted at the first device confirmation, **Continue setup**
+reopens the same proposed device list and asks for confirmation again. Once
+signed, a retry submits the saved entry. Account encryption starts off.
+Creating a new list gives it its own hosts. To join an existing list on iOS
+or Android, sign in to its Agora.Build account, select the same Station, and
+open **Set up access**. Scan the QR on a trusted manager, request the displayed
+access, and compare the safety codes. If the app closes, reopen setup to check
+the saved request. After approval, open **Agents** to choose a paired host.
+If the invitation closes while the phone is waiting, choose **Clear request and
+return to setup** on iPhone or **Cancel setup** on Android. If the manager
+already approved this phone, its access is listed under **Trusted devices**.
+If a fresh invitation receives a device ID already used on the list, the
+manager can close that invitation immediately. A fresh invitation to the
+same ID cannot deliver keys missed after an earlier approval expired.
+
+On a managing iPhone or Android phone, open **Account → Add a trusted device**. Choose view
+or view and control, show the setup QR to the other device, compare the two
+safety codes, then confirm with your device credential. If the QR
+expires while an approval is pending, the manager can check the device list
+and retry the exact signed approval. The QR expires for key delivery at its
+original deadline.
+
+To change an enrolled native device's access, open **Account → Trusted devices**
+and match its ID to the one on the other device's Account screen. Turn
+**Control agents** on to let it send prompts and answer agent approvals, or off
+to return it to viewing agents. **Manage devices and account access** controls
+its manager role independently. Confirm the change on the managing phone.
+Refresh Account on the other device to read its new permissions.
+To revoke the device's access entirely, choose **Remove device** under its
+ID and confirm on the managing phone. Each Atem enforces removal when it
+receives the updated signed list.
+
+Under **Account → Paired hosts**, open the menu beside a host and choose
+**Storage key status** to check the handoff after pairing or reopening the app.
+The phone reads its saved verification and key records, including whether a
+replacement key still needs confirmation from Atem. The host can be offline.
+
+To remove a paired Atem, choose **Remove host** from that menu and confirm on
+the phone. The signed removal ends that host's current
+membership in every messaging project. Pairing it again requires a fresh
+verification and new project grants.
+
+To check a host's connection policy, open **Account → Paired hosts** and tap
+the host. Approve the connection on the phone. The row shows whether its
+relay-only policy is on or off once the host reports a durable value on the
+encrypted connection. **Refresh device list** checks the connected host again.
+
+In the development build, **Account → Paired hosts → Host connections** lets the
+manager review the selected Station, every enrolled host and its trust generation,
+then request relay-only or direct and relay connections. The phone checks the signed
+device list before and after owner confirmation and saves the request in protected
+storage. A host paired to this phone receives the reviewed setting in its signed
+Station route offer. A changed roster or Station requires another review. The
+requested setting and each host's confirmed encrypted policy appear separately.
+The selected chat host applies the request on its existing encrypted connection.
+The phone contacts the other reviewed hosts in parallel without changing chats.
+The phone saves the mutation ID and expected revision before sending and reuses
+both after a lost reply. If another manager changed the policy, review **Host
+connections** again. When a signed route reports that direct access is still
+blocked, the phone uses encrypted writes to advance past that routing restriction.
+Account shows how many hosts have acknowledged the saved request. A saved
+acknowledgment records a previous reply. Opening a host checks its live policy.
+An offline host stays pending. To contact all hosts again, confirm the same
+setting in **Host connections**. This retries outstanding mutations.
+
+During a manager's verifier check, open **Account → Device compatibility** on
+the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
+identify the row to review on the managing device. Keep the screen open to
+answer the manager's requests through the selected Station. The count advances
+when the phone verifies Station's receipt for its signed report. Closing the
+screen or backgrounding the app ends the check. Reopen it after the device list
+changes.
+
+On a managing phone, open **Account → Station → Review Station servers**.
+Check the server names and any removals, then approve the list with your
+device credential. The phone checks the selected Station and the signed
+device list again before saving. An offline server stays in the review.
+
+Open **Account → Station → Review device processes** to record which
+processes use a device or service key. Choose the member and enter the slot
+and process ID for each copy, including offline copies. The manager fills
+in its own phone process. Review any removed rows, then tap **Approve list**
+and confirm with your device credential. Each process still needs to answer
+a live compatibility check before a change that requires its support.
+
+After approving the Station servers and the member's processes, tap **Check
+live** beside that member. Each reviewed slot shows **Answered** or **No
+reply** for this check. The managing phone can answer for its own process.
+If a different process answers for a slot, open the member to review the
+reported IDs, confirm the correct roster, and run a fresh check. Closing
+the page cancels a pending check.
+
+In the same Station settings, **Check paired hosts** opens a temporary
+authenticated channel to each Atem on your signed device list. After device
+confirmation, the phone shows the verifier version and supported actions
+each host reported. Hosts without a current report remain in the list.
+
+On a managing iPhone or Android, open **Account → Station → Host sending access**.
+Each host shows its signed project memberships and whether it has a messaging peer.
+Tap **Check messaging setting** to ask that host whether messaging is on, off, or paused.
+Older hosts can advertise messaging without reporting their setting.
+
+Choose **Revoke** on a host to cancel queued work from it. You can also request an
+interruption of its running work. **Readmit** allows future messages under
+the host's project grants. The list includes removed hosts with a retained
+sending status. Review the change and confirm with your device credential.
+If the connection drops after confirmation, reopen **Host sending access**.
+Under **Previously confirmed change**, tap **Finish**. The phone checks the
+device list and retries the original signed entry if Station still needs it.
+This also works for a confirmed messaging key.
+
+To replace an enrolled host's messaging key, tap **Rotate messaging key**.
+Choose **Allow messages in transit** to let Atem accept mail for the current
+key for up to 24 hours. Choose **Retire the current key immediately** if that
+key is compromised. Review the host and both key IDs on the phone. If an older
+key still has a delivery window, the confirmation names the key whose window
+will close. After a lost connection, reopening the action asks the host for
+the same pending key. A signed change can be completed with **Finish**.
+
+This action requires fresh compatibility reports from the paired hosts,
+reviewed device processes, Station replicas, and any services whose keys a
+Station holds. Each previously reviewed Station needs its own authorized
+connection. On either phone, open **Account → Station → Review Station servers** and
+tap the other Station's address to sign in for its compatibility checks. Use
+the same Agora.Build account. The app keeps its selected Station. The phone
+protects the additional grant with iOS Keychain or Android Keystore and
+clears it on sign-out. A service
+whose grant has expired can also require proof of
+custody from the Portal.
+
+To let agents on two machines exchange messages, first enable host sending on
+each Atem and choose **Confirm messaging key** for each host in **Host sending
+access**. Then open **Account → Station → Messaging projects → Create project**.
+Name the project, choose the hosts, and confirm the listed permissions. Both
+hosts must be online with messaging enabled when you approve. Open an existing
+project to remove hosts or permissions, or select **Remove project** to end its
+grant. If the connection drops after confirmation, reopen **Messaging projects**
+and tap **Retry** to finish the saved change. Physical phone verification is pending.
+
+On a replacement iPhone or Android, sign in to the account that saved the list.
+Open **Set up access → Restore from Recovery Kit** and enter the complete kit.
+Keep an Atem host from that list online so it can confirm the current signed
+head. Approve adding the phone to the original list with your device credentials.
+On an existing phone manager, open **Chats** or **Account** and refresh the
+device list. Under **Device recovery request**, compare the device ID with the
+one on the replacement and review the requested roles. Choose **Approve** or
+**Decline** and confirm with the device credential. If the connection drops,
+retry the same decision. On the replacement, use **Continue setup** to check
+for approval or the SDK's 24-hour recovery decision. After activation, open **Agents** to reach hosts on
+that list. Pairing additional hosts from a recovered phone still requires
+reconciliation with the account's signed encryption policy.
+
+If a manager requests consent to bind or transfer a device list, its current
+room or account owner can sign in and open **Account → Station → Review
+ownership request**. Check the proposed owner, device list and Station, then
+confirm on the phone. Station reports when it has recorded consent.
+
+On a new phone-managed list, tap **Pair an Atem** in Chats or Agents. If
+setup is still pending, **Agents → Continue setup** reopens it. If the host uses
+a different Station, run the `atem config set astation_relay_url` command
+shown on the phone. It includes the selected Station's exact URL, including
+any custom port. Run `atem pair` on the host and enter its pairing code on
+the phone. Compare the separate safety code on both devices and confirm on
+each. Agents reads paired hosts from the verified device list. Keep the
+managing phone's app open until Atem confirms that the phone holds its storage
+key. On iPhone, tap **Done**. Android shows the confirmation on **Agents**.
+Choose the paired host and tap **New agent** to select a launch profile and
+workspace. Later, run `atem cred unlock` on the host and approve its request on the
+phone. Reopening the app reconnects the home manager to its Station.
+While the app is open, a verified host can ask it for the selected Station,
+including a custom Station. The phone checks its saved pairing and signed
+device list, sends the endpoint on that connection, and verifies the host's
+receipt. A host with relay-only access keeps that restriction.
+
+On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
+and choose a running agent to read its chat. The chat opens at the latest reply
+and follows new output. Scroll up to read earlier messages in place, or tap
+**Load earlier messages** when the host retains more history. Scroll to the
+bottom to follow replies again. Reading leaves the current controller
+in place. With control access on either phone, type a prompt and tap **Send**. If another
+controller holds the session, the phone asks before taking over. To hand control
+to another device while keeping the chat open, tap **Conversation details → Release control**.
+To control a running agent before sending a message, open **Conversation details → Request control**.
+Atem grants the request when the controller is free. If another device holds it,
+you can keep reading or ask that device to release control. If the link
+drops while a chat is open, tap **Reconnect to chat**. After verifying the same
+host and agent process, the app reopens its history and keeps your unsent draft.
+After restarting the app or switching hosts, open **Chats → Latest chats** and
+tap a conversation to reconnect. A long press opens the conversation switcher.
+Each phone keeps up to 32 opened conversations in protected storage for the
+enrolled device and Station. The list uses the last activity reported by each
+host. Reopening a chat verifies the same host, session and process and reads its
+messages again. A removed host or replaced agent drops out of the saved list.
+The phone checks outstanding requests
+using their saved IDs. Open **Conversation details → Activity & request
+status** to see recent receipts from this phone.
+
+When an agent is working or waiting and this phone holds control, tap
+**Interrupt response** beside **Send**. The chat stays open. Activity shows
+the host's receipt, including whether it observed the interruption.
+To end the agent process, open **Conversation details → Stop agent**, check the
+agent and host, and confirm. The phone must already hold control of that
+process. A delayed answer is checked using the original stop request ID.
+
+With a host connected, open **Chats → Needs your approval → Review request**.
+On hosts that advertise `approval.seen`, this tap tells Atem which request
+you saw. Tapping the request in chat or opening its rule or denial dialog
+also counts. The request stays pending until answered, closed or expired.
+Choose **Allow once**, **Deny**, or an exact **Always allow** rule offered by the
+agent. Open the agent's details to revoke a session rule. Decisions require
+control permission and leave the current chat controller in place. If the
+connection drops after a decision, the phone checks its saved receipt on reconnect.
+
+Open **Agents → New agent** to see the profiles that Atem approves for this
+phone. Refresh the list after changing the host configuration. On a host and
+phone SDK that support `host.workspaces`, choose a profile and a ready recorded workspace, or tap **Browse folders**
+to choose an existing directory on the host. Open a root, choose a subfolder
+and tap **Use this folder**, then **Create agent**. Ready workspaces appear
+in order of last use. For a longer list, tap **Choose saved workspace** and
+search by folder or root. If Atem lists only the first 256 subfolders, enter
+the exact name in **Open a subfolder by name**. The phone asks Atem to open
+that directory before offering **Use this folder**. When browsing identifies a saved workspace, the
+phone launches it by its host-issued ID even if it fell outside the recent list.
+The phone waits when Atem needs to read a folder's project on first use. Each
+retry keeps the selected profile, workspace, launch ID and original expiry.
+Keep the sheet open to enter chat when Atem confirms the launch. If the receipt arrives before the
+agent appears, the phone refreshes the host's agent list and waits for the
+same session and process. If the host reconnects or the signed device list changes before launch,
+choose the profile and workspace again. If Atem refuses a launch because it is
+busy, the selection is forbidden, or the request is invalid, tap **Choose
+profile and workspace again** to refresh both lists. A new request starts
+when you tap **Create agent**. A pending launch is checked by its original
+request ID. Closing the sheet leaves the agent accessible from
+**Agents** once it starts. Both native clients correlate listings and folder
+replies with the original request on the authenticated host connection.
+The iPhone simulator and Android emulator each launched by folder and by saved
+workspace ID in the [Stage 1 workspace test](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7495418970).
+With the published SDK, each also created its own first-manager list, paired a
+Linux Atem through a PostgreSQL-backed Station, launched a scripted agent in
+`sample-project` and received its reply in chat. These runs used disposable
+accounts. The physical Mac-off test needs a phone that can reach both dev Auth
+for sign-in and its selected Station for pairing and chat.
+[iPhone run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510160882) · [Android run](https://github.com/Agora-Build/Astation/issues/73#issuecomment-7510664927)
+
+On iPhone or Android, reconnect to the same host and open **Agents → New agent → Check
+pending launch** to recover a saved launch. The phone checks its original
+request ID. Once the host confirms the session and running process, the sheet
+opens its chat. Each phone protects its launch journal with device storage and
+scopes it to the signed-in account, device list, Station and host pairing.
+
+On either enrolled phone, open **Chats → Open tasks**, choose the verified host,
+and tap **Send a task** to select a running agent. Hosts advertising
+`host.routes` supply the approved routes for that session and process. Enter a
+message and send it. To check delivery after a disconnect, reconnect to the
+same host and choose the original ID in **Recent tasks**. You can also enter
+the original task ID to read its status and saved reply.
+
+If an agent stops before reporting a task's result, open **Chats → Open tasks**,
+choose the host, and open **Unknown outcomes**. Select a task to see its
+session, sender and the reason Atem needs a decision. On a designated dev
+host, check what happened and choose **Mark failed** with an explanation or
+**Mark done** with the published memory or vault result snapshot. Confirm once.
+If the receipt is missing, reconnect to the same host and check the list again.
+As on the Mac, resolution uses the built-in dev Station and the exact
+`ASTATION_OUTCOME_TEST_HOST`. Set it in the iPhone dev app's launch
+environment or when building the Android debug app. A control connection to
+another host advertising `host.alerts` can still read its outcomes.
 
 ## Toolchain and dependencies
 
@@ -55,7 +399,7 @@ the app. These primitives do not change the setup-capability flag.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`2b0c384e7213e5d4637cdba1f0a78ccbc53a2083`** on both platforms.
+- Atem SDK **`caa75156e9adf47ee0b58e22e3556a36bcdc65d2`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license
@@ -87,11 +431,12 @@ flutter build ios --simulator --debug --no-codesign
 cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
-On this workspace Flutter is at `../.build/flutter-sdk/bin/flutter`. Use JDK 21
+On Truck, Flutter is at `/Users/brent/Dev/flutter/bin/flutter`. Use JDK 21
 for the Android build. The debug APK is
 `build/app/outputs/flutter-apk/app-debug.apk`; the simulator app is
-`build/ios/iphonesimulator/Runner.app`. Neither is a distribution build.
-Release signing, mobile provisioning and physical hardware acceptance remain.
+`build/ios/iphonesimulator/Runner.app`. The iPhone Profile build uses Apple
+Development signing and a provisioning profile covering the test device.
+Public distribution and physical home-manager acceptance are pending.
 
 Builds and tests verified locally on 2026-11-03:
 
@@ -112,11 +457,13 @@ are recorded in [PR #72](https://github.com/Agora-Build/Astation/pull/72#issueco
 ## Review the interface
 
 ```sh
-flutter run -t lib/main_preview.dart
+flutter run -t tool/preview/main_preview.dart
 flutter test tool/capture_previews_test.dart
 ```
 
-The preview sign-in enters **sample data only**, with a persistent banner. It
+The preview and Flutter tests share the in-memory gateway in
+`test/support/preview_gateway.dart`. Preview sign-in enters **sample data only**,
+with a persistent banner. It
 does not send a prompt, launch an agent, enroll a device or open real approvals.
 `lib/main.dart` imports only `NativeGateway`. Captured PNGs go to the ignored
 repository `.build/mobile-preview/` directory. The HTML prototype remains useful
@@ -149,8 +496,13 @@ Auth's two public clients are live on dev. Their exact callbacks are:
 | `astation-ios` | `build.agora.astation.ios:/oauth/callback` |
 | `astation-android` | `build.agora.astation.android:/oauth/callback` |
 
-Use issuer `https://auth.dev.agora.build`, resource
-`https://station-dev.agora.build`, and scopes
+Use **Choose Station** before sign-in or **Account → Station → Change Station**
+after sign-in. For a custom Station, enter its exact HTTPS origin from Portal,
+including its registered port. Changing Station closes the active connections
+and requires a fresh sign-in. Each environment remembers its own Station.
+
+Dev uses issuer `https://auth.dev.agora.build`, the selected Station as its
+resource (built-in `https://station-dev.agora.build`), and scopes
 `openid profile offline_access astation.remote`. The Mac callback stays loopback.
 Development builds select dev by default; release builds select production.
 Production mobile client registration has not been verified by this work.

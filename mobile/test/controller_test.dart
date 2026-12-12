@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
 
 void main() {
   final clock = DateTime.utc(2026, 11, 3, 12);
@@ -111,6 +112,8 @@ void main() {
   });
 
   test('login alone cannot operate, view permission cannot mutate', () async {
+    final review = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+    final catalog = await controller.listWorkspaces(review);
     for (final access in [
       DeviceAccess.notEnrolled,
       DeviceAccess.view,
@@ -122,7 +125,11 @@ void main() {
       controller.saveDraft(PreviewGateway.codex, 'Must not send');
       expect(await controller.send(PreviewGateway.codex), isNull);
       expect(
-        await controller.launch(controller.snapshot!.profiles.first),
+        await controller.launch(
+          controller.snapshot!.profiles.first,
+          catalog.workspaces.first,
+          review,
+        ),
         isNull,
       );
       expect(
@@ -177,7 +184,7 @@ void main() {
       expect(await controller.answer(request, 'allowOnce'), isNull);
       expect(gateway.commandCount, 1);
       final before = gateway.holder;
-      await controller.revokeRule(request.target, 'rule-test');
+      await controller.revokeRule(controller.snapshot!.rules.single);
       expect(gateway.holder, before);
       expect(gateway.rules, isEmpty);
     },
@@ -191,6 +198,8 @@ void main() {
       summary: request.summary,
       command: request.command,
       expiresAt: clock,
+      reviewId: request.reviewId,
+      canAnswer: true,
       state: ApprovalState.pending,
       rules: request.rules,
     );
@@ -204,14 +213,22 @@ void main() {
       id: 'arbitrary-command',
       name: 'Shell',
       provider: 'shell',
-      project: '/',
+      revision: 1,
     );
-    expect(await controller.launch(arbitrary), isNull);
+    final review = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+    final workspace = (await controller.listWorkspaces(review))
+        .workspaces
+        .first;
+    expect(await controller.launch(arbitrary, workspace, review), isNull);
     expect(gateway.commandCount, 0);
-    expect(
-      (await controller.launch(controller.snapshot!.profiles.first))?.status,
-      'completed',
+    final receipt = await controller.launch(
+      controller.snapshot!.profiles.first,
+      workspace,
+      review,
     );
+    expect(receipt?.status, 'started');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.agent(receipt?.target)?.name, workspace.path);
     expect(gateway.commandCount, 1);
   });
 

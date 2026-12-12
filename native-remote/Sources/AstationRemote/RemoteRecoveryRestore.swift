@@ -64,6 +64,15 @@ public final class RemoteRecoveryRestore {
     private var keys: [AccountKey] = []
     private var freshnessGeneration = UUID()
 
+    static func publishedKeys(kit: RemoteRecoveryKit, checkpoint: Data?) throws -> [AccountKey] {
+        guard let checkpoint, checkpoint.count <= 8_388_608 else { throw RemoteRecoveryError.invalidCheckpoint }
+        let saved = try PropertyListDecoder().decode(Checkpoint.self, from: checkpoint)
+        guard saved.version == 1, saved.published, saved.stopped == nil, saved.prepared == nil,
+              saved.accountID == kit.accountID, saved.genesisHash == kit.genesisHash, saved.kitTag == kit.handle.kitTag()
+        else { throw RemoteRecoveryError.invalidCheckpoint }
+        return saved.keys.map { AccountKey(kid: $0.kid, k: $0.bytes) }
+    }
+
     /// A bad kit is rejected by RemoteRecoveryKit before any transport or store is invoked.
     public init(kit: RemoteRecoveryKit, checkpoint: Data? = nil, now: HostClock = RemoteSystemClock.now(),
         persist: @escaping (Data) throws -> Void) throws {
@@ -94,6 +103,33 @@ public final class RemoteRecoveryRestore {
         } else {
             core = try RestoreSession.read(r: handle.secretR(), accountId: kit.accountID,
                 genesisHash: kit.genesisHash, kitTag: handle.kitTag())
+        }
+    }
+
+    /// Prove the kit's anchored head on the caller's authenticated Station transport.
+    public func confirmCurrentHead(on transport: RemoteRecoveryTransport, replacementDeviceID: String,
+        now: () -> HostClock, check: () throws -> Void) async throws {
+        try check()
+        invalidateFreshness()
+        let log = try await RemoteMembershipCheckpoint.fetch(accountID: kit.accountID, genesisHash: kit.genesisHash,
+            from: transport, now: now, check: check)
+        let envelope = try await transport.backup(log: log)
+        try check()
+        try self.fetched(entries: log.entries(), envelopeJSON: envelope, now: now())
+        guard case .waitingForHost(let hosts) = phase else { throw RemoteRecoveryError.requiresReview }
+        for host in hosts {
+            let probe = try beginHostProbe(hostID: host, replacementDeviceID: replacementDeviceID, now: now())
+            do {
+                let accept = try await transport.hostAccept(genesisHash: kit.genesisHash, hostID: host, initFrame: probe.frame)
+                try check()
+                try receivedHostAccept(accept, probeID: probe.id, now: now())
+            } catch {
+                probes.removeValue(forKey: probe.id)?.connection.disconnect()
+                try check()
+                continue
+            }
+            _ = try attempt(now: now())
+            return
         }
     }
 

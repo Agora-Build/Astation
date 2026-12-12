@@ -13,16 +13,34 @@ public struct RemoteStationBindingReceipt: Codable, Equatable, Sendable {
         if bindingState == "unbound" { return .unbound(bindingId: bindingId, version: version, owner: account) }
         return .bound(bindingId: bindingId, version: version, owner: account)
     }
+
+    func json() throws -> String {
+        try canonicalJson(json: String(decoding: JSONEncoder().encode(self), as: UTF8.self))
+    }
+
+    static func read(_ text: String, accountID: String, genesis: String) throws -> Self {
+        guard text.utf8.count <= 4096 else { throw AccountLoginError.invalidResponse }
+        let canonical = try canonicalJson(json: text)
+        let receipt = try JSONDecoder().decode(Self.self, from: Data(canonical.utf8))
+        guard try receipt.json() == canonical,
+              receipt.accountId == accountID, receipt.genesisHash == genesis,
+              RemoteRecoveryKit.validID(receipt.bindingId), (1...256).contains(receipt.account.utf8.count),
+              receipt.account.utf8.allSatisfy({ (0x21...0x7e).contains($0) }),
+              (1...9_007_199_254_740_991).contains(receipt.version),
+              ["bound", "unbound"].contains(receipt.bindingState) else { throw AccountLoginError.invalidResponse }
+        return receipt
+    }
 }
 
 public enum RemoteStationBindingError: LocalizedError, Equatable {
-    case expiredWithoutCommit, consentExpired, awaitingReceipt
+    case expiredWithoutCommit, consentExpired, awaitingReceipt, awaitingConsent
     case featureUnavailable, requestRefused, stationBusy, stationUnavailable
     public var errorDescription: String? {
         switch self {
         case .expiredWithoutCommit: return "The previous approval expired before Station applied it. Review the ownership change again."
         case .consentExpired: return "This ownership request expired. Ask the manager to start a new request."
         case .awaitingReceipt: return "Station has not confirmed the outcome. Check the previous request again."
+        case .awaitingConsent: return "Station is waiting for the other owners to approve this request."
         case .featureUnavailable: return "Delegated host work is disabled on the selected Station. Ownership requests will be available when it is enabled."
         case .requestRefused: return "Station could not accept this ownership request. Check the current ownership and review the request again."
         case .stationBusy: return "Station is busy. Try the ownership request again shortly."
@@ -86,14 +104,19 @@ public struct RemoteStationBindingApproval {
         self.http = http
     }
 
+    private func accepts(_ config: AccountOIDCConfiguration) -> Bool {
+        config.resource == origin && config.apiScopes.contains("astation.remote") &&
+            (config.clientID == "astation" || config.mobileRedirectURI != nil)
+    }
+
     public func prove(action: BindingAction, previous: ExpectedBinding, session: AccountLoginSession,
         managerID: String, membership: () throws -> MembershipLog, now: () -> UInt64,
-        current: () -> Bool, confirm: (Review) async -> Bool,
+        current: () -> Bool, confirm: (Review) async throws -> Bool,
         sign: (ApprovedKeyRequest, PublicKeyData) throws -> Data) async throws -> String {
         let manager = "member:" + managerID
         let config = session.configuration
         guard session.expiresAt.timeIntervalSince1970 * 1000 > Double(now()),
-              config.resource == origin, config.clientID == "astation", config.apiScopes.contains("astation.remote"),
+              accepts(config),
               !session.accessToken.isEmpty, let seconds = session.authenticatedAt, seconds >= 0 else {
             throw AccountLoginError.freshProofUnavailable
         }
@@ -133,7 +156,7 @@ public struct RemoteStationBindingApproval {
                 expected: claims, keyId: managerID, nowMs: clock), latest, key)
         }
         let (held, _, key) = try checkedRequest()
-        guard await confirm(review) else { throw RemoteRecoveryError.confirmationRequired }
+        guard try await confirm(review) else { throw RemoteRecoveryError.confirmationRequired }
         let (checked, _, currentKey) = try checkedRequest()
         guard key == currentKey, checked.signRequest() == held.signRequest() else { throw AccountLoginError.changed }
         let approved = ApprovedKeyRequest(held.signRequest())
@@ -153,8 +176,7 @@ public struct RemoteStationBindingApproval {
                               confirm: (StationBindingChallenge) async -> Bool) async throws -> ConsentOutcome {
         func checkLogin() throws {
             let clock = now()
-            guard current(), !Task.isCancelled, session.configuration.resource == origin,
-                  session.configuration.clientID == "astation", session.configuration.apiScopes.contains("astation.remote"),
+            guard current(), !Task.isCancelled, accepts(session.configuration),
                   !session.accessToken.isEmpty, !session.subject.isEmpty, let authTime = session.authenticatedAt,
                   let seconds = UInt64(exactly: authTime), seconds <= clock / 1000,
                   session.expiresAt.timeIntervalSince1970 * 1000 > Double(clock) else { throw AccountLoginError.changed }
@@ -216,10 +238,9 @@ public struct RemoteStationBindingApproval {
     /// its durable receipt even after the challenge expires if the first request committed.
     public func submit(proof: String, session: AccountLoginSession, accountID: String, genesisHash: String, retry: Bool,
                        now: () -> UInt64, current: () -> Bool,
-                       awaitingConsent: () -> Void = {}) async throws -> RemoteStationBindingReceipt {
+                       waitForConsent: Bool = true, awaitingConsent: () -> Void = {}) async throws -> RemoteStationBindingReceipt {
         guard proof.utf8.count <= 16_384, current(), !Task.isCancelled,
-              session.configuration.resource == origin, session.configuration.clientID == "astation",
-              session.configuration.apiScopes.contains("astation.remote"), !session.accessToken.isEmpty,
+              accepts(session.configuration), !session.accessToken.isEmpty,
               session.expiresAt.timeIntervalSince1970 * 1000 > Double(now()) else { throw AccountLoginError.changed }
         let object = try JSONSerialization.jsonObject(with: Data(canonicalJson(json: proof).utf8)) as? [String: Any]
         guard let body = object?["body"] as? [String: Any] else { throw AccountLoginError.invalidResponse }
@@ -263,6 +284,7 @@ public struct RemoteStationBindingApproval {
                 inspecting = false
             } else {
                 guard response == #"{"awaiting_consent":true}"# else { throw AccountLoginError.invalidResponse }
+                guard waitForConsent else { throw RemoteStationBindingError.awaitingConsent }
                 if !reportedWait { awaitingConsent(); reportedWait = true }
                 try await Task.sleep(for: .seconds(1))
             }
@@ -270,13 +292,8 @@ public struct RemoteStationBindingApproval {
         guard data.count <= 4096, let text = String(data: data, encoding: .utf8) else {
             throw AccountLoginError.invalidResponse
         }
-        let canonical = Data(try canonicalJson(json: text).utf8)
-        let receipt = try JSONDecoder().decode(RemoteStationBindingReceipt.self, from: canonical)
-        let allowedID = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")
-        guard try canonicalJson(json: String(decoding: JSONEncoder().encode(receipt), as: UTF8.self)) == String(decoding: canonical, as: UTF8.self),
-              receipt.account == session.subject, receipt.accountId == accountID, receipt.genesisHash == genesisHash,
-              (1...128).contains(receipt.bindingId.utf8.count),
-              receipt.bindingId.unicodeScalars.allSatisfy(allowedID.contains),
+        let receipt = try RemoteStationBindingReceipt.read(text, accountID: accountID, genesis: genesisHash)
+        guard receipt.account == session.subject,
               receipt.bindingState == (challenge.action == .unbind ? "unbound" : "bound") else {
             throw AccountLoginError.invalidResponse
         }

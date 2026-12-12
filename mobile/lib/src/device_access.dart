@@ -28,7 +28,7 @@ Future<void> _showDeviceAccess(
   BuildContext context,
   WorkspaceController controller,
 ) {
-  final securityContext = controller.snapshot?.context;
+  final reviewed = controller.snapshot;
   String? setupError;
   return showModalBottomSheet<void>(
     context: context,
@@ -40,7 +40,9 @@ Future<void> _showDeviceAccess(
         builder: (context, _) {
           final state = controller.snapshot;
           final changed =
-              state?.context != securityContext || state?.account == null;
+              state?.context != reviewed?.context ||
+              state?.account == null ||
+              state?.account?.id != reviewed?.account?.id;
           final verified =
               state?.access == DeviceAccess.view ||
               state?.access == DeviceAccess.control;
@@ -84,7 +86,7 @@ Future<void> _showDeviceAccess(
                         : state.access == DeviceAccess.revoked
                         ? 'Access to this device has been revoked.'
                         : state.enrollmentAvailable
-                        ? 'Approve this device from a trusted Astation device and compare the safety code.'
+                        ? 'Open device setup to manage access for this phone.'
                         : deviceSetupUnavailable,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
@@ -102,7 +104,7 @@ Future<void> _showDeviceAccess(
                   ],
                   const SizedBox(height: 18),
                   Text(
-                    state.environment.station,
+                    state.station,
                     style: const TextStyle(
                       fontSize: 12,
                       color: AppColors.muted,
@@ -120,7 +122,7 @@ Future<void> _showDeviceAccess(
                               await controller.enrollDevice();
                               if (sheetContext.mounted &&
                                   controller.snapshot?.context ==
-                                      securityContext) {
+                                      reviewed?.context) {
                                 setSheetState(
                                   () => setupError = controller.error,
                                 );
@@ -133,6 +135,21 @@ Future<void> _showDeviceAccess(
                             ? 'Continue device setup'
                             : 'Start device setup',
                       ),
+                    ),
+                  ],
+                  if (state.canPairFirstHost) ...[
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: controller.busy || !controller.foreground
+                          ? null
+                          : () async {
+                              Navigator.of(sheetContext)
+                                  .popUntil((route) => route is! PopupRoute);
+                              controller.selectTab(WorkspaceTab.agents);
+                              await controller.pairHost();
+                            },
+                      icon: const Icon(Icons.add_link_rounded),
+                      label: const Text('Pair an Atem'),
                     ),
                   ],
                   if (setupError != null) ...[

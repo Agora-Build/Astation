@@ -1,6 +1,29 @@
 import AtemClient
 import Foundation
 
+public struct RemoteHostSenderAccess {
+    public let host: String
+    public let revoked, removed, hasMessagingPeer: Bool
+    public let keyID: String?
+    public let projects: [String]
+
+    public static func rows(in log: MembershipLog) throws -> [Self] {
+        let peers = Set(log.projects().flatMap(\.members)).filter { RemoteMessagingProjectChange.eligible($0, in: log) }
+        let required = Set(RemoteMessagingProjectChange.defaultOperations)
+        return try RemoteMembershipCheckpoint.historicalHostIDs(in: log).compactMap { host in
+            guard let state = log.hostSenderState(hostId: host) else { return nil }
+            let revoked: Bool
+            switch state { case .revoked: revoked = true; case .authorized: revoked = false }
+            let entry = log.host(hostId: host), key = log.hostEncKey(hostId: host)?.current
+            let hasPeer = peers.contains(host) && peers.contains { other in
+                other != host && required.isSubset(of: log.projectOpsBetween(a: host, b: other))
+            }
+            return Self(host: host, revoked: revoked, removed: entry == nil, hasMessagingPeer: hasPeer,
+                keyID: key?.hostTrustGen == entry?.hostTrustGen ? key?.encKid : nil, projects: log.hostProjects(hostId: host))
+        }
+    }
+}
+
 /// An app-local review of the exact device-list entry, not a new wire format.
 public struct RemoteHostSenderReview: Codable, Equatable, Sendable {
     public enum Operation: Codable, Equatable, Sendable {
@@ -68,18 +91,22 @@ public struct RemoteHostSenderReview: Codable, Equatable, Sendable {
         guard PortalIntegrationRecord.validOrigin(stationOrigin), log.accountId() == accountID,
               log.genesisHash() == genesisHash, log.frozen() == nil,
               let manager = log.member(deviceId: managerID), manager.kind == "native",
-              manager.status == .active, manager.roles.contains("manage"),
-              let state = log.hostSenderState(hostId: hostID) else { throw RemoteRecoveryError.requiresReview }
+              manager.status == .active, manager.roles.contains("manage") else { throw RemoteRecoveryError.requiresReview }
+        let time = try signedTime()
+        guard time <= now.wallMs,
+              try log.draftEntry(signer: managerID, signedAt: time,
+                  actionJson: Self.action(hostID: hostID, operation: operation, signedAt: time, log: log)) == bodyJSON else {
+            throw RemoteRecoveryError.requiresReview
+        }
+    }
+
+    static func action(hostID: String, operation: Operation, signedAt: UInt64, log: MembershipLog) throws -> String {
+        guard let state = log.hostSenderState(hostId: hostID) else { throw RemoteRecoveryError.requiresReview }
         switch (operation, state) {
         case (.revoke, .authorized), (.readmit, .revoked): break
         default: throw RemoteRecoveryError.requiresReview
         }
-        let time = try signedTime()
-        guard time <= now.wallMs,
-              try log.draftEntry(signer: managerID, signedAt: time,
-                  actionJson: Self.action(hostID: hostID, operation: operation, signedAt: time)) == bodyJSON else {
-            throw RemoteRecoveryError.requiresReview
-        }
+        return try action(hostID: hostID, operation: operation, signedAt: signedAt)
     }
 
     private func signedTime() throws -> UInt64 {

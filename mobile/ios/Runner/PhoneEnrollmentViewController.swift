@@ -1,6 +1,7 @@
 import AVFoundation
 import AstationRemote
 import LocalAuthentication
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -8,11 +9,19 @@ final class PhoneEnrollmentViewController: UIViewController {
   let applicant: RemotePhoneEnrollment
   var isCurrent: Bool { accountCurrent() }
   var enrollmentChanged: (() -> Void)?
+  var recoveryKitGenesis: String?
+  var encryptionKeyMode: RemoteAccountEncryptionMode?
+  private var recoveryTitle: String { encryptionKeyMode == nil ? "Recovery Kit" : "Encryption Recovery Key" }
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
   private let action = UIButton(type: .system)
+  private let homeSetup = UIButton(type: .system)
+  private let restore = UIButton(type: .system)
+  private let kitEntry = UITextView()
+  private var retryKit: RemoteRecoveryKit?
   private var invitation: RemoteDeviceEnrollmentInvitation?
+  private var unavailableRequest: RemoteDeviceEnrollmentRequest?
   private var task: Task<Void, Never>?
   private var auth: LAContext?
   private var backgrounded = false
@@ -28,16 +37,32 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "Set up this device"
+    title = recoveryKitGenesis == nil ? "Set up this device" : recoveryTitle
     view.backgroundColor = .systemBackground
     label.font = .preferredFont(forTextStyle: .body)
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
     action.addTarget(self, action: #selector(performAction), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [label, action])
+    homeSetup.setTitle("Create a device list on this phone", for: .normal)
+    homeSetup.addTarget(self, action: #selector(reviewHomeSetup), for: .touchUpInside)
+    restore.addTarget(self, action: #selector(restoreManager), for: .touchUpInside)
+    kitEntry.font = .preferredFont(forTextStyle: .body)
+    kitEntry.backgroundColor = .secondarySystemBackground
+    kitEntry.accessibilityLabel = "Recovery Kit"
+    kitEntry.autocorrectionType = .no
+    kitEntry.autocapitalizationType = .none
+    kitEntry.spellCheckingType = .no
+    kitEntry.smartDashesType = .no
+    kitEntry.smartQuotesType = .no
+    kitEntry.isSecureTextEntry = true
+    let stack = UIStackView(arrangedSubviews: [label, kitEntry, action, homeSetup, restore])
     stack.axis = .vertical
     stack.spacing = 20
-    stack.alignment = .leading
+    stack.alignment = .fill
+    for button in [action, homeSetup, restore] { button.contentHorizontalAlignment = .leading }
+    let entryHeight = kitEntry.heightAnchor.constraint(equalToConstant: 94)
+    entryHeight.priority = .defaultHigh
+    entryHeight.isActive = true
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
     NSLayoutConstraint.activate([
@@ -48,18 +73,23 @@ final class PhoneEnrollmentViewController: UIViewController {
     navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(background), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     center.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
     resume()
   }
 
   private func show(_ message: String, button: String? = nil) {
+    unavailableRequest = nil
+    homeSetup.isHidden = true
+    restore.isHidden = true
+    kitEntry.isHidden = true
     label.text = message
     action.setTitle(button, for: .normal)
     action.isHidden = button == nil
   }
 
   private func valid(_ id: UUID) -> Bool {
-    generation == id && !backgrounded && accountCurrent() && !Task.isCancelled
+    generation == id && !backgrounded && UIApplication.shared.isProtectedDataAvailable && accountCurrent() && !Task.isCancelled
   }
 
   private func invalidate() {
@@ -69,6 +99,9 @@ final class PhoneEnrollmentViewController: UIViewController {
     auth?.invalidate()
     auth = nil
     invitation = nil
+    unavailableRequest = nil
+    retryKit = nil
+    kitEntry.text = ""
   }
 
   @objc private func close() {
@@ -84,6 +117,9 @@ final class PhoneEnrollmentViewController: UIViewController {
     backgrounded = true
     invalidate()
     view.isHidden = true
+    if presentedViewController is UIAlertController || presentedViewController is UIHostingController<PhoneRecoveryKitReview> {
+      dismiss(animated: false)
+    }
   }
   @objc private func foreground() {
     guard backgrounded else { return }
@@ -95,21 +131,191 @@ final class PhoneEnrollmentViewController: UIViewController {
 
   private func resume() {
     guard accountCurrent() else { show("Sign in to the same Agora.Build account to continue."); return }
+    if recoveryKitGenesis != nil {
+      show("Confirm your identity to open your \(recoveryTitle).", button: "Show \(recoveryTitle)")
+      return
+    }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         show("Device enrollment is saved on this phone.", button: "Open tasks")
-      } else if let code = try applicant.pendingCode() {
-        show("Compare this code with the one in Astation on your Mac.\n\n" + code)
-        poll(code: code)
+      } else if try applicant.hasReplacementRequest() {
+        show("Continue recovery of your existing device list on this phone.")
+        showRestore("Continue recovery")
+      } else if try applicant.hasHomeSetup() {
+        show("Finish saving the Recovery Kit for this phone's device list.")
+        homeSetup.setTitle("Continue setup", for: .normal)
+        homeSetup.isHidden = false
+      } else if let request = try applicant.pendingRequest() {
+        try poll(request)
       } else {
-        show("On your Mac, open Settings > Security > Trusted Phones and Tablets. Scan the invitation displayed there.",
+        show("Scan an invitation to join an existing device list, or start a new list with this phone as its first manager.",
           button: "Scan invitation")
+        homeSetup.setTitle("Create a device list on this phone", for: .normal)
+        homeSetup.isHidden = false
+        showRestore("Restore from Recovery Kit")
       }
     } catch { show(error.localizedDescription) }
   }
 
+  private func showRestore(_ title: String) {
+    restore.setTitle(title, for: .normal)
+    restore.isHidden = false
+  }
+
+  @objc private func restoreManager() {
+    guard task == nil, valid(generation) else { return }
+    let id = generation
+    do {
+      if !(try applicant.hasReplacementRequest()), retryKit == nil {
+        if kitEntry.isHidden {
+          show("Enter your complete Astation Recovery Kit to restore access to its device list.")
+          kitEntry.isHidden = false
+          showRestore("Continue")
+          kitEntry.becomeFirstResponder()
+          return
+        }
+        retryKit = try RemoteRecoveryKit(text: kitEntry.text)
+      }
+    } catch { label.text = error.localizedDescription; return }
+    kitEntry.resignFirstResponder()
+    kitEntry.text = ""
+    show("Checking the signed device list and contacting your Atem host...")
+    task = Task { [weak self] in
+      guard let self else { return }
+      defer { if generation == id { task = nil; auth = nil } }
+      do {
+        let result = try await applicant.restoreManager(kit: retryKit, current: { self.valid(id) }) { account in
+          let context = LAContext()
+          self.auth = context
+          return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Add this iPhone or iPad to \(account) with control, manage, and view access.")) == true
+        }
+        guard valid(id) else { return }
+        if try applicant.hasReplacementRequest() { retryKit = nil }
+        enrollmentChanged?()
+        switch result {
+        case .active: resume()
+        case .awaitingApproval:
+          show("Recovery requested for \(applicant.deviceID). Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours before granting access.")
+          showRestore("Check approval")
+        case .waitingForHost:
+          show("Turn on one of the Atem hosts in this device list, then retry.")
+          showRestore("Retry")
+        case .retryChangedList:
+          show("The device list changed during recovery. Check its current version to continue.")
+          showRestore("Continue recovery")
+        }
+      } catch {
+        guard valid(id) else { return }
+        // Before a verified checkpoint exists, the owner can correct the kit or switch accounts.
+        retryKit = nil
+        resume()
+        label.text = error.localizedDescription
+      }
+    }
+  }
+
+  @objc private func reviewHomeSetup() {
+    guard task == nil, valid(generation) else { return }
+    let id = generation
+    let review = UIAlertController(title: "Set up this phone as a manager?",
+      message: "Account: " + owner + "\n\nThis creates or resumes a separate device list. To use hosts from an existing list, join that list with an invitation.",
+      preferredStyle: .alert)
+    review.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    review.addAction(UIAlertAction(title: "Continue", style: .default) { [weak self] _ in
+      guard let self, valid(id) else { return }
+      show("Setting up this phone with Station...")
+      task = Task { [weak self] in
+        guard let self else { return }
+        defer { if generation == id { task = nil; auth = nil } }
+        do {
+          let kit = try await applicant.prepareHomeManager(name: UIDevice.current.model, current: { self.valid(id) }) { approval in
+            let context = LAContext()
+            self.auth = context
+            let reason = approval == .backup ? "Back up this account's data key to your Recovery Kit." :
+              "Authorize this phone's manager setup and show its Recovery Kit."
+            return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+              localizedReason: reason)) == true
+          }
+          guard valid(id) else { return }
+          show("Save your Recovery Kit to finish setup.")
+          presentRecovery(kit.text(), setupKit: kit, id: id)
+        } catch { if valid(id) { showHomeError(error) } }
+      }
+    })
+    present(review, animated: true)
+  }
+
+  func showSavedKit() {
+    guard let genesis = recoveryKitGenesis, valid(generation), task == nil else { return }
+    let id = generation
+    show("Checking your device list and encrypted backup...")
+    task = Task { [weak self] in
+      guard let self else { return }
+      defer { if generation == id { task = nil; auth = nil } }
+      do {
+        let confirm = {
+          let context = LAContext()
+          self.auth = context
+          return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Show the \(self.recoveryTitle) for this device list.")) == true
+        }
+        let text: String
+        if let mode = encryptionKeyMode {
+          text = try await applicant.encryptionRecoveryKey(genesis: genesis, from: mode, current: { self.valid(id) }, confirm: confirm)
+        } else {
+          let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: confirm)
+          text = kit.text()
+        }
+        guard valid(id) else { return }
+        presentRecovery(text, id: id)
+      } catch { if valid(id) { showHomeError(error) } }
+    }
+  }
+
+  private func presentRecovery(_ text: String, setupKit: RemoteRecoveryKit? = nil, id: UUID) {
+    let review = PhoneRecoveryKitReview(text: text, title: recoveryTitle, alreadySaved: setupKit == nil, current: { [weak self] in
+      guard let self else { return false }
+      return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
+    }, finish: { [weak self] saved in
+      guard let self, valid(id) else { return }
+      let finished = UUID()
+      generation = finished
+      dismiss(animated: true) { [weak self] in
+        guard let self, valid(finished) else { return }
+        guard let kit = setupKit else { close(); return }
+        do {
+          if saved {
+            try applicant.confirmHomeKitSaved(kit)
+            enrollmentChanged?()
+            close()
+          } else {
+            resume()
+          }
+        } catch { showHomeError(error) }
+      }
+    })
+    let screen = UIHostingController(rootView: review)
+    screen.isModalInPresentation = true
+    present(screen, animated: true)
+  }
+
+  private func showHomeError(_ error: Error) {
+    resume()
+    label.text = error.localizedDescription
+  }
+
   @objc private func performAction() {
-    guard task == nil, accountCurrent() else { return }
+    guard task == nil, valid(generation) else { return }
+    if let unavailableRequest {
+      do {
+        try applicant.discardPendingRequest(unavailableRequest)
+        enrollmentChanged?()
+        resume()
+      } catch { label.text = error.localizedDescription }
+      return
+    }
+    if recoveryKitGenesis != nil { showSavedKit(); return }
     do {
       if try applicant.hasEnrollmentCheckpoint() {
         let screen = PhoneTaskReplyViewController(applicant: applicant, current: accountCurrent)
@@ -122,7 +328,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       task = Task { [weak self] in
         guard let self else { return }
         do {
-          let code = try await applicant.apply(invitation, name: UIDevice.current.name,
+          _ = try await applicant.apply(invitation, name: UIDevice.current.name,
             current: { self.valid(id) }, confirm: {
               let context = LAContext()
               self.auth = context
@@ -134,8 +340,7 @@ final class PhoneEnrollmentViewController: UIViewController {
           self.invitation = nil
           task = nil
           enrollmentChanged?()
-          show("Compare this code with the one in Astation on your Mac.\n\n" + code)
-          poll(code: code)
+          resume()
         } catch {
           guard valid(id) else { return }
           auth = nil
@@ -151,7 +356,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       return
     }
     do {
-      if let code = try applicant.pendingCode() { poll(code: code); return }
+      if let request = try applicant.pendingRequest() { try poll(request); return }
     } catch { show(error.localizedDescription); return }
     let id = generation
     let scanner = EnrollmentScanner()
@@ -169,10 +374,11 @@ final class PhoneEnrollmentViewController: UIViewController {
     present(UINavigationController(rootViewController: scanner), animated: true)
   }
 
-  private func poll(code: String) {
+  private func poll(_ request: RemoteDeviceEnrollmentRequest) throws {
     guard task == nil else { return }
     let id = generation
-    show("Compare this code with the one in Astation on your Mac.\n\n" + code)
+    let code = try request.safetyCode
+    show("Compare this code with the one on your trusted device.\n\n" + code)
     task = Task { [weak self] in
       guard let self else { return }
       defer { if generation == id { task = nil } }
@@ -188,7 +394,13 @@ final class PhoneEnrollmentViewController: UIViewController {
         }
       } catch RemoteDeviceEnrollmentError.expired {
         guard valid(id) else { return }
-        show("The invitation expired. Open a new invitation on your Mac.", button: "Scan invitation")
+        show("The invitation expired. Open a new invitation on your trusted device.", button: "Scan invitation")
+      } catch RemoteDeviceEnrollmentTransportError.closed, RemoteDeviceEnrollmentTransportError.notFound,
+              RemoteDeviceEnrollmentTransportError.conflict {
+        guard valid(id) else { return }
+        show("This invitation is no longer available. If your manager approved this phone, check Trusted devices on the manager.",
+          button: "Clear request and return to setup")
+        unavailableRequest = request
       } catch {
         guard valid(id) else { return }
         show(error.localizedDescription + "\n\n" + code, button: "Retry")
@@ -206,7 +418,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "Scan Mac invitation"
+    title = "Scan device invitation"
     view.backgroundColor = .black
     navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
     let layer = AVCaptureVideoPreviewLayer(session: capture)
@@ -257,7 +469,7 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
   }
   private enum ScanError: LocalizedError {
     case camera
-    var errorDescription: String? { "Allow camera access in Settings to scan the invitation from your Mac." }
+    var errorDescription: String? { "Allow camera access in Settings to scan the invitation from your trusted device." }
   }
   private func finish(_ result: Result<String, Error>) {
     guard visible else { return }
