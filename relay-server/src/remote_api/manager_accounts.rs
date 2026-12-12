@@ -65,15 +65,19 @@ pub(crate) async fn lock(
     owner: &str,
     device: &str,
 ) -> Result<BTreeSet<(String, String)>, sqlx::Error> {
-    let mut lists: BTreeSet<String> = manager_lists(connection, owner, device).await?.into_iter().map(|(g, _)| g).collect();
-    lists.extend(joined(connection, device).await?.map(|(genesis, _)| genesis));
-    for genesis in &lists {
+    let mut locked: BTreeSet<String> = manager_lists(connection, owner, device).await?.into_iter().map(|(g, _)| g).collect();
+    locked.extend(joined(connection, device).await?.map(|(genesis, _)| genesis));
+    for genesis in &locked {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(genesis)
             .execute(&mut *connection)
             .await?;
     }
-    manager_lists(connection, owner, device).await
+    // A list that began naming the device after the first read is unlocked; the next
+    // registration picks it up.
+    let mut lists = manager_lists(connection, owner, device).await?;
+    lists.retain(|(genesis, _)| locked.contains(genesis));
+    Ok(lists)
 }
 
 /// Runs after the device's account row is registered, with the lists from `lock` still held.
@@ -133,8 +137,7 @@ async fn own_account_empty(connection: &mut PgConnection, device: &str) -> Resul
         "SELECT NOT EXISTS (SELECT 1 FROM astation_accounts WHERE data_account = $1 AND astation_id <> $1)
             AND NOT EXISTS (SELECT 1 FROM memories WHERE account_id = $1)
             AND NOT EXISTS (SELECT 1 FROM skill_versions WHERE account_id = $1)
-            AND NOT EXISTS (SELECT 1 FROM data_account_encryption WHERE data_account = $1
-                            AND (mode <> 'off' OR kid IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM data_account_encryption WHERE data_account = $1)
             AND NOT EXISTS (SELECT 1 FROM remote_recovery_roots WHERE state->>'account' = $1)",
     )
     .bind(device)
@@ -219,7 +222,19 @@ mod tests {
         promote(&mut f, [Role::View, Role::Control, Role::Manage]);
         append(&store, &f, before).await;
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet", "joins only when it registers");
-        accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
+        // Registration waits for the same lock a list update holds.
+        let mut update = database.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(f.log.genesis_hash().to_hex())
+            .execute(&mut *update)
+            .await
+            .unwrap();
+        let waiting = PgAccountStore::new(database.pool.clone());
+        let register = tokio::spawn(async move { waiting.register("tablet", "alice", "Phone", 3).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!register.is_finished());
+        update.rollback().await.unwrap();
+        register.await.unwrap().unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), LIST);
         let (devices, _) = accounts.list_for_astation("tablet").await.unwrap();
         let mut shared: Vec<_> = devices.iter().map(|d| (d.astation_id.as_str(), d.data_account.as_str())).collect();
@@ -266,6 +281,13 @@ mod tests {
         accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
         sqlx::query("DELETE FROM memories").execute(&database.pool).await.unwrap();
+        sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ('tablet', 'disabling', '0123abcd', 1)")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
+        assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
+        sqlx::query("DELETE FROM data_account_encryption").execute(&database.pool).await.unwrap();
 
         accounts.register("tablet", "alice", "Phone", 4).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), LIST);
