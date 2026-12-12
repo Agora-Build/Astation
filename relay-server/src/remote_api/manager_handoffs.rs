@@ -64,19 +64,33 @@ fn native_manager(log: &Membership, id: &str) -> bool {
 
 /// A handoff stays readable only while its signer and target are current managers whose
 /// membership has not changed since `seq`. A device demoted and promoted again needs a new
-/// handoff. Later recovery decisions are treated as changes too; the signer reseals.
+/// handoff.
 fn current(handoff: &Handoff, log: &Membership) -> bool {
     let c = &handoff.context;
     let parties = [c.signer.as_str(), c.target.as_str()];
     native_manager(log, &c.signer)
         && native_manager(log, &c.target)
         && log.entry(c.seq).is_some_and(|e| e.hash().to_hex() == c.head)
-        && log.entries().iter().filter(|e| e.seq > c.seq).all(|e| match &e.action {
-            Action::Add { member } | Action::RecoveryAdd { member } => !parties.contains(&member.device_id.as_str()),
-            Action::Remove { device_id } | Action::SetRoles { device_id, .. } => !parties.contains(&device_id.as_str()),
-            Action::RecoveryApprove { .. } | Action::RecoveryVeto { .. } => false,
-            _ => true,
-        })
+        && !log.entries().iter().any(|e| e.seq > c.seq && changes(&e.action, &parties))
+}
+
+/// Exhaustive on purpose: a new action must be classified before this compiles. Recovery
+/// decisions count as changes because they can activate or end a member; the signer reseals.
+fn changes(action: &Action, parties: &[&str]) -> bool {
+    match action {
+        Action::Add { member } | Action::RecoveryAdd { member } => parties.contains(&member.device_id.as_str()),
+        Action::Remove { device_id } | Action::SetRoles { device_id, .. } => parties.contains(&device_id.as_str()),
+        Action::Genesis { .. } | Action::RecoveryApprove { .. } | Action::RecoveryVeto { .. } => true,
+        Action::AddHost { .. }
+        | Action::RemoveHost { .. }
+        | Action::SetRecoveryKey { .. }
+        | Action::KBackup(_)
+        | Action::ProjectSet { .. }
+        | Action::ProjectRemove { .. }
+        | Action::HostSenderRevoke { .. }
+        | Action::HostSenderReadmit { .. }
+        | Action::HostEncKey { .. } => false,
+    }
 }
 
 fn check(handoff: &Handoff, target: &str, log: &Membership) -> Result<(), Reply> {
@@ -167,6 +181,7 @@ pub(super) async fn database(
     let writes = matches!(command, Command::Put(..));
     let reply = match apply(&mut handoffs, log, command) {
         Ok(reply) => reply,
+        // `check` never touches the map, so a failed command can only have pruned a stale row.
         Err(error) => {
             if had && !handoffs.contains_key(&target) {
                 delete(connection, &genesis, &target).await?;
@@ -392,6 +407,19 @@ mod tests {
         promote(&mut f, [Role::View]);
         assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn membership_changes_to_either_party_or_any_recovery_decision_end_a_handoff() {
+        let parties = ["phone", "tablet"];
+        let target = atem_client::Hash32([3; 32]);
+        assert!(changes(&Action::Remove { device_id: "tablet".into() }, &parties));
+        assert!(changes(&Action::SetRoles { device_id: "phone".into(), change: RolesChange::Native([Role::View].into()) }, &parties));
+        assert!(changes(&Action::RecoveryApprove { target }, &parties));
+        assert!(changes(&Action::RecoveryVeto { target }, &parties));
+        assert!(!changes(&Action::Remove { device_id: "laptop".into() }, &parties));
+        assert!(!changes(&Action::SetRoles { device_id: "laptop".into(), change: RolesChange::Native([Role::View].into()) }, &parties));
+        assert!(!changes(&Action::RemoveHost { host_id: "host-a".into() }, &parties));
     }
 
     #[test]
