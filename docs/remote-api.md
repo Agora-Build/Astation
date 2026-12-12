@@ -139,6 +139,15 @@ URLs never receive the user's token. The probe can reach the host with the Mac
 offline but cannot forward a controller handshake finish, encrypted records or
 commands. Details are in [Recovery Kit v2](../designs/recovery-kit-v2.md).
 
+A device promoted to native manager in a list owned by the same login subject
+uses that list's data account from its next registration, so its manager room
+and pairing context match the list. Station moves it only when exactly one such
+list names it and its own data account holds nothing yet: no other devices,
+memories, skills, encryption state or device list. A signed update that ends its
+manager role returns it to its own data account in the same transaction; any
+other loss of the role is applied at its next registration. The signed list
+decides: leaving a group does not override it.
+
 The two recovery capability flags report durable backend availability and are
 true only when Postgres is configured. The channel endpoint separately verifies
 account visibility and resolves the signed host record for routing.
