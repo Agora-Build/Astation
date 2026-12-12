@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::identity_store::REVOKED_PUBLIC_KEY;
+use crate::remote_api::recovery::manager_accounts;
 use crate::account_identity::{configured_verifier, VerifiedIdentity, LEGACY_ISSUER};
 use crate::encryption::{transition, EncryptionCounts, EncryptionState};
 use crate::knowledge_store::{
@@ -1310,6 +1311,7 @@ impl AccountStore for PgAccountStore {
     ) -> Result<(), AccountError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         lock_account_registration(&mut tx, astation_id).await?;
+        let lists = manager_accounts::lock(&mut tx, agora_user, astation_id).await.map_err(db_err)?;
         let existing: Option<PgAccount> = sqlx::query_as(
             "SELECT agora_user, data_account FROM astation_accounts WHERE astation_id = $1",
         )
@@ -1348,6 +1350,7 @@ impl AccountStore for PgAccountStore {
             .await
             .map_err(db_err)?;
         }
+        manager_accounts::follow(&mut tx, astation_id, &lists).await.map_err(db_err)?;
         if let Some((origin, issuer)) = &self.room_ownership {
             lock_astation_bindings(&mut tx, astation_id).await?;
             crate::remote_api::recovery::delegated_recovery::observe_registration(
