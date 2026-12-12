@@ -57,7 +57,7 @@ fn not_found() -> Reply {
     error(StatusCode::NOT_FOUND, "manager_handoff_not_found")
 }
 
-fn native_manager(log: &Membership, id: &str) -> bool {
+pub(super) fn native_manager(log: &Membership, id: &str) -> bool {
     log.member(id).is_some_and(|m| m.status == MemberStatus::Active && m.member.is_native())
         && log.current_manager_key(id).is_some()
 }
@@ -267,7 +267,7 @@ pub(crate) async fn put(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::remote_api::push_ingress::tests::Fixture;
     use atem_client::{
@@ -292,8 +292,12 @@ mod tests {
     }
 
     /// The fixture's "phone" manager adds "tablet" with view, then promotes it.
-    fn promoted() -> Fixture {
-        let mut f = Fixture::new(1_700_000_000_000);
+    pub(crate) fn promoted() -> Fixture {
+        promoted_at(1_700_000_000_000)
+    }
+
+    pub(crate) fn promoted_at(created: u64) -> Fixture {
+        let mut f = Fixture::new(created);
         let auth = KeyId::new("tablet");
         let encryption = KeyId::new("tablet-encryption");
         f.keys.insert_p256(auth.clone(), &TABLET).unwrap();
@@ -311,7 +315,7 @@ mod tests {
         f
     }
 
-    fn promote<const N: usize>(f: &mut Fixture, roles: [Role; N]) {
+    pub(crate) fn promote<const N: usize>(f: &mut Fixture, roles: [Role; N]) {
         append(f, Action::SetRoles { device_id: "tablet".into(), change: RolesChange::Native(roles.into()) });
     }
 
