@@ -119,6 +119,44 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('chat sends only typed text and a tap closes the keyboard', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Astation mobile').last);
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    final composer = find.byKey(const ValueKey('message-composer'));
+    final send = find.byKey(const ValueKey('send-message'));
+    bool focused() => tester
+        .widget<EditableText>(
+          find.descendant(of: composer, matching: find.byType(EditableText)),
+        )
+        .focusNode
+        .hasFocus;
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    await tester.enterText(composer, '   ');
+    await tester.pump();
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    await tester.enterText(composer, 'Hi');
+    await tester.pump();
+    expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+    expect(focused(), isTrue);
+    final timeline = tester.getRect(find.byType(CustomScrollView));
+    await tester.tapAt(timeline.centerLeft + const Offset(-8, 0));
+    await tester.pump();
+    expect(focused(), isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('closed approval cards expose no action buttons', (tester) async {
     final gateway = PreviewGateway(signedIn: true)
       ..answered.add('approval-test');

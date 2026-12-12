@@ -535,33 +535,35 @@ class ApprovalPreview extends StatelessWidget {
 }
 
 class ProviderSymbol extends StatelessWidget {
-  const ProviderSymbol({super.key, required this.provider});
+  const ProviderSymbol({super.key, required this.provider, this.size = 36});
   final String provider;
+  final double size;
   @override
   Widget build(BuildContext context) => Container(
-    width: 36,
-    height: 36,
+    width: size,
+    height: size,
     decoration: BoxDecoration(
       color: provider.toLowerCase().contains('claude')
           ? const Color(0xFFF3E4D6)
           : AppColors.sage,
-      borderRadius: BorderRadius.circular(11),
+      borderRadius: BorderRadius.circular(size * 0.3),
     ),
     alignment: Alignment.center,
     child: Text(
       provider.toLowerCase().contains('claude') ? 'C' : '>_',
-      style: const TextStyle(
+      style: TextStyle(
         fontFamily: 'PlexMono',
         color: AppColors.deep,
-        fontSize: 13,
+        fontSize: size * 0.36,
       ),
     ),
   );
 }
 
 class AgentStatus extends StatelessWidget {
-  const AgentStatus({super.key, required this.agent});
+  const AgentStatus({super.key, required this.agent, this.fontSize = 10});
   final AgentSummary agent;
+  final double fontSize;
   @override
   Widget build(BuildContext context) {
     final color = !agent.connected || agent.lifecycle == AgentLifecycle.stopped
@@ -588,7 +590,10 @@ class AgentStatus extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 6),
-        Text(label, style: TextStyle(fontSize: 10, color: color)),
+        Text(
+          label,
+          style: TextStyle(fontSize: fontSize, color: color),
+        ),
       ],
     );
   }

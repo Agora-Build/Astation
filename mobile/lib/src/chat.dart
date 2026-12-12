@@ -120,17 +120,17 @@ class _ConversationPaneState extends State<ConversationPane> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 2),
                           Text(
                             '${agent.provider} on ${controller.host(agent.target.host)?.displayName ?? agent.target.host}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 10,
+                              fontSize: 12,
                               color: AppColors.muted,
                             ),
                           ),
@@ -227,69 +227,100 @@ class _ConversationPaneState extends State<ConversationPane> {
                       request: request,
                     ),
                   ),
+                if (agent.connected && agent.activity == AgentActivity.working)
+                  _AgentTyping(
+                    key: const ValueKey('agent-working'),
+                    provider: agent.provider,
+                  ),
               ],
             ),
           ),
           Padding(
             padding: EdgeInsets.fromLTRB(
-              16,
-              10,
-              16,
-              12 + MediaQuery.viewInsetsOf(context).bottom,
+              12,
+              6,
+              12,
+              10 + MediaQuery.viewInsetsOf(context).bottom,
             ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 6),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: const Color(0xFFD5DDC8)),
-                    borderRadius: BorderRadius.circular(16),
+                // Ready needs no label and Working has its own bubble.
+                if (!agent.connected ||
+                    agent.lifecycle == AgentLifecycle.stopped ||
+                    agent.activity == AgentActivity.waiting ||
+                    agent.activity == AgentActivity.unknown)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+                    child: AgentStatus(agent: agent, fontSize: 12),
                   ),
-                  child: Column(
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border.all(color: const Color(0xFFD5DDC8)),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      TextField(
-                        key: const ValueKey('message-composer'),
-                        controller: _draft,
-                        onChanged: (value) =>
-                            controller.saveDraft(agent.target, value),
-                        enabled: agent.connected && controller.foreground,
-                        minLines: 1,
-                        maxLines: 5,
-                        maxLength: 32768,
-                        decoration: const InputDecoration(
-                          hintText: 'Message your agent…',
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          filled: false,
-                          contentPadding: EdgeInsets.zero,
-                          counterText: '',
-                        ),
-                        style: const TextStyle(fontSize: 13, height: 1.6),
-                      ),
-                      Row(
-                        children: [
-                          Expanded(child: AgentStatus(agent: agent)),
-                          if (conversation?.interruptReview case final review?)
-                            IconButton(
-                              tooltip: 'Interrupt response',
-                              icon: const Icon(Icons.stop_circle_outlined),
-                              onPressed: controller.canOperate(agent.target)
-                                  ? () => _interrupt(
-                                      controller,
-                                      agent.target,
-                                      review,
-                                    )
-                                  : null,
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: TextField(
+                            key: const ValueKey('message-composer'),
+                            controller: _draft,
+                            onChanged: (value) =>
+                                controller.saveDraft(agent.target, value),
+                            enabled: agent.connected && controller.foreground,
+                            minLines: 1,
+                            maxLines: 6,
+                            maxLength: 32768,
+                            textCapitalization: TextCapitalization.sentences,
+                            decoration: const InputDecoration(
+                              hintText: 'Message your agent…',
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                              counterText: '',
                             ),
-                          FilledButton.icon(
-                            key: const ValueKey('send-message'),
-                            onPressed: controller.canOperate(agent.target)
-                                ? () => _send(controller, agent.target)
-                                : null,
-                            icon: const Icon(Icons.arrow_upward, size: 17),
-                            label: const Text('Send'),
+                            style: const TextStyle(fontSize: 16, height: 1.4),
                           ),
-                        ],
+                        ),
+                      ),
+                      if (conversation?.interruptReview case final review?)
+                        IconButton(
+                          tooltip: 'Interrupt response',
+                          icon: const Icon(Icons.stop_circle_outlined),
+                          onPressed: controller.canOperate(agent.target)
+                              ? () =>
+                                    _interrupt(controller, agent.target, review)
+                              : null,
+                        ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _draft,
+                        builder: (context, value, _) => IconButton.filled(
+                          key: const ValueKey('send-message'),
+                          tooltip: 'Send',
+                          onPressed:
+                              value.text.trim().isNotEmpty &&
+                                  controller.canOperate(agent.target)
+                              ? () => _send(controller, agent.target)
+                              : null,
+                          style: IconButton.styleFrom(
+                            backgroundColor: AppColors.deep,
+                            foregroundColor: Colors.white,
+                            disabledBackgroundColor: AppColors.sage,
+                            disabledForegroundColor: AppColors.muted,
+                            minimumSize: const Size(40, 40),
+                            fixedSize: const Size(40, 40),
+                          ),
+                          icon: const Icon(Icons.arrow_upward, size: 20),
+                        ),
                       ),
                     ],
                   ),
@@ -472,30 +503,39 @@ class _ChatTimelineState extends State<_ChatTimeline> {
     // Keep one message at the scroll origin. Older pages grow upward and
     // new replies grow downward without moving a reader between them.
     final split = index < 0 ? rows.length : index;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-      child: CustomScrollView(
-        primary: false,
-        controller: scroll,
-        anchor: 1,
-        center: center,
-        semanticChildCount: rows.length,
-        physics: const _ChatScrollPhysics(),
-        slivers: [
-          SliverList(
-            delegate: SliverChildListDelegate(
-              [...rows.sublist(0, split).reversed, const SizedBox(height: 18)],
-              semanticIndexCallback: (_, i) => i < split ? split - 1 - i : null,
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: CustomScrollView(
+          primary: false,
+          controller: scroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          anchor: 1,
+          center: center,
+          semanticChildCount: rows.length,
+          physics: const _ChatScrollPhysics(),
+          slivers: [
+            SliverList(
+              delegate: SliverChildListDelegate(
+                [
+                  ...rows.sublist(0, split).reversed,
+                  const SizedBox(height: 18),
+                ],
+                semanticIndexCallback: (_, i) =>
+                    i < split ? split - 1 - i : null,
+              ),
             ),
-          ),
-          SliverList(
-            key: center,
-            delegate: SliverChildListDelegate(
-              rows.sublist(split),
-              semanticIndexOffset: split,
+            SliverList(
+              key: center,
+              delegate: SliverChildListDelegate(
+                rows.sublist(split),
+                semanticIndexOffset: split,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -537,101 +577,213 @@ class MessageView extends StatelessWidget {
   final ChatMessage message;
   final String provider;
   final WorkspaceController controller;
+
   @override
-  Widget build(BuildContext context) => Container(
-    margin: EdgeInsets.only(
-      bottom: 22,
-      left: message.role == MessageRole.user ? 24 : 0,
-    ),
-    padding: message.role == MessageRole.user
-        ? const EdgeInsets.all(14)
-        : EdgeInsets.zero,
-    decoration: message.role == MessageRole.user
-        ? BoxDecoration(
-            color: AppColors.sage,
-            borderRadius: BorderRadius.circular(14),
-          )
-        : null,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (message.role != MessageRole.user)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(
-              message.role == MessageRole.assistant ? provider : 'Activity',
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.olive,
-                fontWeight: FontWeight.w500,
+  Widget build(BuildContext context) {
+    final user = message.role == MessageRole.user;
+    final body = MarkdownBody(
+      data: message.markdown,
+      selectable: true,
+      imageBuilder: (_, _, alt) => Text(
+        alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
+        style: const TextStyle(
+          color: AppColors.muted,
+          fontStyle: FontStyle.italic,
+        ),
+      ),
+      onTapLink: (_, href, _) => _openLink(context, controller, href),
+      styleSheet: MarkdownStyleSheet(
+        p: const TextStyle(fontSize: 16, height: 1.5, color: AppColors.ink),
+        listBullet: const TextStyle(fontSize: 16, color: AppColors.ink),
+        code: const TextStyle(
+          fontFamily: 'PlexMono',
+          fontSize: 13,
+          height: 1.5,
+        ),
+        codeblockDecoration: BoxDecoration(
+          color: AppColors.sage,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        h1: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+        h2: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+        h3: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        a: const TextStyle(
+          color: AppColors.deep,
+          decoration: TextDecoration.underline,
+        ),
+      ),
+    );
+    if (user) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Align(
+            alignment: Alignment.centerRight,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: const BoxDecoration(
+                  color: AppColors.sage,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(18),
+                    topRight: Radius.circular(18),
+                    bottomLeft: Radius.circular(18),
+                    bottomRight: Radius.circular(6),
+                  ),
+                ),
+                child: body,
               ),
-            ),
-          ),
-        MarkdownBody(
-          data: message.markdown,
-          selectable: true,
-          imageBuilder: (_, _, alt) => Text(
-            alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontStyle: FontStyle.italic,
-            ),
-          ),
-          onTapLink: (_, href, _) => _openLink(context, controller, href),
-          styleSheet: MarkdownStyleSheet(
-            p: const TextStyle(
-              fontSize: 13,
-              height: 1.75,
-              color: AppColors.ink,
-            ),
-            code: const TextStyle(
-              fontFamily: 'PlexMono',
-              fontSize: 11,
-              height: 1.7,
-            ),
-            codeblockDecoration: BoxDecoration(
-              color: AppColors.sage,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            h1: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-            h2: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-            a: const TextStyle(
-              color: AppColors.deep,
-              decoration: TextDecoration.underline,
             ),
           ),
         ),
-        for (final tool in message.tools)
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: Text(
-              tool.title,
-              style: const TextStyle(fontSize: 11, color: AppColors.muted),
-            ),
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: SelectableText(
-                  tool.detail,
-                  style: const TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 10,
-                    height: 1.7,
+      );
+    }
+    final assistant = message.role == MessageRole.assistant;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                assistant
+                    ? ProviderSymbol(provider: provider, size: 28)
+                    : const SizedBox(width: 28),
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: (constraints.maxWidth - 36) * 0.88,
+                  ),
+                  child: Material(
+                    color: assistant ? Colors.white : AppColors.paper,
+                    shape: const RoundedRectangleBorder(
+                      side: BorderSide(color: AppColors.line),
+                      borderRadius: BorderRadius.only(
+                        topLeft: Radius.circular(18),
+                        topRight: Radius.circular(18),
+                        bottomLeft: Radius.circular(6),
+                        bottomRight: Radius.circular(18),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (!assistant)
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                'Activity',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.muted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          body,
+                          for (final tool in message.tools)
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              dense: true,
+                              title: Text(
+                                tool.title,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                              children: [
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: SelectableText(
+                                    tool.detail,
+                                    style: const TextStyle(
+                                      fontFamily: 'PlexMono',
+                                      fontSize: 12,
+                                      height: 1.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
+              ],
+            ),
+            if (assistant)
+              Padding(
+                padding: const EdgeInsets.only(left: 36),
+                child: IconButton(
+                  tooltip: 'Copy reply',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 32,
+                    height: 28,
+                  ),
+                  color: AppColors.muted,
+                  icon: const Icon(Icons.copy_outlined, size: 15),
+                  onPressed: () =>
+                      Clipboard.setData(ClipboardData(text: message.markdown)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AgentTyping extends StatelessWidget {
+  const _AgentTyping({super.key, required this.provider});
+  final String provider;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        ProviderSymbol(provider: provider, size: 28),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: AppColors.line),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.5),
+              ),
+              SizedBox(width: 8),
+              Text(
+                'Working…',
+                style: TextStyle(fontSize: 14, color: AppColors.muted),
               ),
             ],
           ),
-        if (message.role == MessageRole.assistant)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: IconButton(
-              tooltip: 'Copy reply',
-              icon: const Icon(Icons.copy_outlined, size: 15),
-              onPressed: () =>
-                  Clipboard.setData(ClipboardData(text: message.markdown)),
-            ),
-          ),
+        ),
       ],
     ),
   );
