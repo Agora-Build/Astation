@@ -16,7 +16,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 const MAX_BODY: usize = 32 * 1024;
@@ -98,6 +98,32 @@ fn check(handoff: &Handoff, target: &str, log: &Membership) -> Result<(), Reply>
         &sig,
     )
     .map_err(|_| invalid())
+}
+
+/// Runs whenever the list changes, so a device that loses `manage` can't revive an old copy
+/// by being promoted again before anyone reads it.
+pub(super) fn prune(handoffs: &mut BTreeMap<String, Handoff>, log: &Membership) {
+    handoffs.retain(|_, h| current(h, log));
+}
+
+/// `prune` for PostgreSQL, under the caller's list lock. An unreadable row is dropped too:
+/// the signer reseals it.
+pub(super) async fn database_prune(
+    connection: &mut sqlx::PgConnection,
+    log: &Membership,
+) -> Result<(), sqlx::Error> {
+    let genesis = log.genesis_hash().to_hex();
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT target, record FROM station_manager_handoffs WHERE genesis_hash=$1")
+            .bind(&genesis)
+            .fetch_all(&mut *connection)
+            .await?;
+    for (target, record) in rows {
+        if !serde_json::from_value::<Handoff>(record).is_ok_and(|h| current(&h, log)) {
+            delete(connection, &genesis, &target).await?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn apply(
@@ -336,6 +362,11 @@ mod tests {
         let mut tampered = handoff(&f, ("phone", PHONE), "tablet", head);
         tampered.ciphertext = b64u(&[10; 48]);
         assert_eq!(put(&mut store, &f.log, "tablet", tampered), StatusCode::BAD_REQUEST);
+        // The same signature in its high-S form verifies mathematically but is not accepted.
+        let mut high = handoff(&f, ("phone", PHONE), "tablet", head);
+        let (r, s) = Signature::from_slice(&b64u_decode(&high.sig).unwrap()).unwrap().split_scalars();
+        high.sig = b64u(&Signature::from_scalars(r, -s).unwrap().to_bytes());
+        assert_eq!(put(&mut store, &f.log, "tablet", high), StatusCode::BAD_REQUEST);
         let mut stale_head = handoff(&f, ("phone", PHONE), "tablet", head);
         stale_head.context.head = f.log.entry(1).unwrap().hash().to_hex();
         assert_eq!(put(&mut store, &f.log, "tablet", stale_head), StatusCode::CONFLICT);
@@ -361,6 +392,28 @@ mod tests {
         promote(&mut f, [Role::View]);
         assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn demotion_deletes_the_copy_before_a_later_promotion_could_revive_it() {
+        use crate::remote_api::recovery::RecoveryStore;
+        let mut f = promoted();
+        let store = RecoveryStore::memory();
+        f.publish_for(&store, "alice").await;
+        let genesis = f.log.genesis_hash().to_hex();
+        let sealed = handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq);
+        let put = Operation::ManagerHandoff(Command::Put("tablet".into(), sealed));
+        assert_eq!(store.perform(&genesis, "alice", put).await.0, StatusCode::OK);
+        let published = f.log.head().seq;
+        promote(&mut f, [Role::View]);
+        promote(&mut f, [Role::View, Role::Control, Role::Manage]);
+        for seq in published + 1..=f.log.head().seq {
+            let entry = f.log.entry(seq).unwrap().clone();
+            let expected = atem_client::membership::Head { seq: seq - 1, hash: entry.prev_hash };
+            assert_eq!(store.perform(&genesis, "alice", Operation::Append { entry, expected }).await.0, StatusCode::OK);
+        }
+        let get = Operation::ManagerHandoff(Command::Get("tablet".into()));
+        assert_eq!(store.perform(&genesis, "alice", get).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -391,12 +444,20 @@ mod tests {
             .perform(&genesis, "alice", Operation::Append { entry: demotion, expected: Head { seq: before.seq, hash: before.hash } })
             .await;
         assert_eq!(appended.0, StatusCode::OK);
-        assert_eq!(restarted.perform(&genesis, "alice", get()).await.0, StatusCode::NOT_FOUND);
+        // The append itself deletes the row; no read is needed to clean it up.
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM station_manager_handoffs")
             .fetch_one(&database.pool)
             .await
             .unwrap();
         assert_eq!(rows, 0);
+        let before = f.log.head();
+        promote(&mut f, [Role::View, Role::Control, Role::Manage]);
+        let promotion = f.log.entry(f.log.head().seq).unwrap().clone();
+        let appended = restarted
+            .perform(&genesis, "alice", Operation::Append { entry: promotion, expected: Head { seq: before.seq, hash: before.hash } })
+            .await;
+        assert_eq!(appended.0, StatusCode::OK);
+        assert_eq!(restarted.perform(&genesis, "alice", get()).await.0, StatusCode::NOT_FOUND);
         drop(restarted);
         database.cleanup().await;
     }
