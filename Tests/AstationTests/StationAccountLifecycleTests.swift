@@ -396,14 +396,22 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
         }
     }
 
-    func testRefusedRegistrationCanRetryWithoutResettingPairing() async throws {
+    func testPairingDisplaysRegistrationRefusalAndCanRetryWithoutResettingPairing() async throws {
         let fixture = try StationAccountFixture(); defer { fixture.cleanup() }
-        let socket = try await connected(fixture)
-        let first = Task { try await fixture.hub.prepareAccountSecurityAccess() }
-        try await Task.sleep(nanoseconds: 30_000_000)
-        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":false,"message":"refused"}"#)
-        do { try await first.value; XCTFail("refused registration admitted security setup") }
-        catch { XCTAssertEqual(error.localizedDescription, RemoteRecoveryTransportError.registrationRequired.localizedDescription) }
+        fixture.hub.refreshProjects()
+        try await waitUntil { fixture.hub.signedInAccount == "test-owner" }
+        fixture.hub.connectToRelay(code: "ABCD-2345")
+        try await waitUntil { !fixture.sockets.isEmpty }
+        let socket = try XCTUnwrap(fixture.sockets.first)
+        socket.emit(#"{"type":"relayAuthResult","status":"verified"}"#)
+        try await waitUntil { socket.registrations.count == 1 }
+        let refusal = "This Astation has an existing account binding. An explicit verified account migration is required; its data and keys were retained."
+        socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":false,"message":"\#(refusal)"}"#)
+        try await waitUntil {
+            if case let .failed(message) = fixture.hub.pairingState { return message.contains(refusal) }
+            return false
+        }
+        XCTAssertTrue(fixture.pairingURLs.isEmpty)
         let retry = Task { try await fixture.hub.prepareAccountSecurityAccess() }
         try await waitUntil { socket.registrations.count == 2 }
         socket.emit(#"{"type":"relayAck","for":"relayRegisterAccount","ok":true}"#)
