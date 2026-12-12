@@ -293,7 +293,11 @@ pub(super) mod tests {
 
     /// The fixture's "phone" manager adds "tablet" with view, then promotes it.
     pub(crate) fn promoted() -> Fixture {
-        let mut f = Fixture::new(1_700_000_000_000);
+        promoted_at(1_700_000_000_000)
+    }
+
+    pub(crate) fn promoted_at(created: u64) -> Fixture {
+        let mut f = Fixture::new(created);
         let auth = KeyId::new("tablet");
         let encryption = KeyId::new("tablet-encryption");
         f.keys.insert_p256(auth.clone(), &TABLET).unwrap();

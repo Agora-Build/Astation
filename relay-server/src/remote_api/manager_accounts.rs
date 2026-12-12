@@ -184,7 +184,7 @@ pub(super) async fn release(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{manager_handoffs::tests::{promote, promoted}, Operation, RecoveryStore};
+    use super::super::{manager_handoffs::tests::{promote, promoted, promoted_at}, Operation, RecoveryStore};
     use crate::account_store::{AccountStore, PgAccountStore};
     use crate::remote_api::push_ingress::tests::Fixture;
     use crate::test_database::TestDatabase;
@@ -285,13 +285,30 @@ mod tests {
             .execute(&database.pool)
             .await
             .unwrap();
-        accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
+        accounts.register("tablet", "alice", "Phone", 4).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
         sqlx::query("DELETE FROM data_account_encryption").execute(&database.pool).await.unwrap();
 
-        accounts.register("tablet", "alice", "Phone", 4).await.unwrap();
+        accounts.register("tablet", "alice", "Phone", 5).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), LIST);
         assert_eq!(markers(&database.pool).await, 1);
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn postgres_a_manager_named_by_two_lists_stays_on_its_own_data_account() {
+        let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+        let store = RecoveryStore::postgres(database.pool.clone());
+        let accounts = PgAccountStore::new(database.pool.clone());
+        accounts.register(LIST, "alice", "Mac", 1).await.unwrap();
+        let (first, second) = (promoted(), promoted_at(1_700_000_001_000));
+        assert_ne!(first.log.genesis_hash(), second.log.genesis_hash());
+        first.publish_for(&store, "alice").await;
+        second.publish_for(&store, "alice").await;
+        accounts.register("tablet", "alice", "Phone", 2).await.unwrap();
+        assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
+        assert_eq!(markers(&database.pool).await, 0);
         database.cleanup().await;
     }
 }
