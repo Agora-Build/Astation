@@ -37,6 +37,9 @@ pub(super) mod device_enrollment;
 #[path = "manager_requests.rs"]
 pub(super) mod manager_requests;
 
+#[path = "manager_handoffs.rs"]
+pub(super) mod manager_handoffs;
+
 #[path = "delegated.rs"]
 pub(crate) mod delegated;
 
@@ -90,6 +93,8 @@ struct Root {
     enrollments: BTreeMap<String, device_enrollment::Record>,
     #[serde(skip)]
     manager_requests: BTreeMap<String, manager_requests::Record>,
+    #[serde(skip)]
+    manager_handoffs: BTreeMap<String, manager_handoffs::Handoff>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
@@ -1037,6 +1042,13 @@ impl RecoveryStore {
             log.advance(&clock);
             return manager_requests::database(connection, &log, &origin, command, clock.wall_ms).await;
         }
+        if let Operation::ManagerHandoff(command) = operation {
+            let Some(root) = root else { return Ok(error(StatusCode::NOT_FOUND, "recovery_record_not_found")) };
+            let clock = now();
+            let Ok(mut log) = Membership::from_stored(&root.account, &hash, &root.membership) else { return Ok(unavailable()) };
+            log.advance(&clock);
+            return manager_handoffs::database(connection, &log, command).await;
+        }
         if let Operation::VerifierReport { origin, command } = &operation {
             if let Some(root) = root.as_ref() {
                 if !verifier_reports::external::readable(connection, self.verifier_portal.get(), &owner, hash, root, command).await? {
@@ -1150,6 +1162,7 @@ pub(super) enum Operation {
     Collect,
     DeviceEnrollment(device_enrollment::Command),
     ManagerRequest { origin: String, command: manager_requests::Command },
+    ManagerHandoff(manager_handoffs::Command),
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
     Delegated { origin: String, binding: Option<HostBinding>, command: delegated::Command },
@@ -1194,6 +1207,7 @@ fn apply(
                 proxies: Default::default(),
                 enrollments: Default::default(),
                 manager_requests: Default::default(),
+                manager_handoffs: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
             }
@@ -1217,6 +1231,7 @@ fn apply(
         Operation::DeviceEnrollment(command) => device_enrollment::apply(&mut root.enrollments, command, clock.wall_ms)?,
         Operation::ManagerRequest { origin, command } =>
             manager_requests::apply(&mut root.manager_requests, &log, &origin, command, clock.wall_ms)?,
+        Operation::ManagerHandoff(command) => manager_handoffs::apply(&mut root.manager_handoffs, &log, command)?,
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
         Operation::HostRoute { text, nonce, room, atem_id, connection, proxy, delegated_origin } => {
