@@ -1079,16 +1079,10 @@ impl RecoveryStore {
             (Operation::HostRoute { room, proxy, .. }, Some(scope)) => Some((scope, room.clone(), proxy.is_some())),
             _ => None,
         };
-        let before = root.as_ref().map(|r| r.membership.clone());
         let (mut root, reply) = match apply(root, hash, operation, now()) {
             Ok(r) => r,
             Err(reply) => return Ok(reply),
         };
-        if before.as_ref() != Some(&root.membership) {
-            let Ok(mut log) = Membership::from_stored(&root.account, &hash, &root.membership) else { return Ok(unavailable()) };
-            log.advance(&now());
-            manager_handoffs::database_prune(connection, &log).await?;
-        }
         if let (Some((nonce, id)), Some(portal)) = (new_service_nonce, self.verifier_portal.get()) {
             verifier_reports::external::bind(connection, portal, &owner, hash, &mut root, &nonce, &id).await?;
         }
