@@ -154,7 +154,7 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
         guard valid else { throw RemoteDeviceEnrollmentError.invalidProof }
     }
 
-    private enum Resolution: String, Codable {
+    enum Resolution: String, Codable {
         case approved, denied, cancelled, expired, changed
         var state: RemoteManagerAccessState {
             switch self {
@@ -167,7 +167,7 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
         }
     }
 
-    private enum Journal: Codable {
+    enum Journal: Codable {
         case pending(RemoteManagerAccessRequest)
         case resolved(head: String, outcome: Resolution)
     }
@@ -196,7 +196,9 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
             switch try PropertyListDecoder().decode(Journal.self, from: bytes) {
             case .resolved(let head, let outcome):
                 let status: Resolution = head == log.head().hash ? outcome : .changed
-                guard action == .request && status != .approved else { return status.state }
+                // Callers return before this once the role exists, so an approval seen here was never published,
+                // for example by a manager build that predates promotion. A new request can replace it.
+                guard action == .request else { return status.state }
             case .pending(let saved):
                 let body = saved.request.body
                 guard body.target == identity.publicIdentity.deviceID, body.station == station,

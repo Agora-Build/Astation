@@ -28,7 +28,7 @@ private final class HandoffFixture {
             encryptionKey: PublicKeyData(alg: .x25519, raw: phoneEnc.publicKey.rawRepresentation))
     }
 
-    init(phoneRoles: [String] = ["control", "manage", "view"]) throws {
+    init(phoneRoles: [String] = ["control", "manage", "view"], member: RemoteDevicePublicIdentity? = nil) throws {
         let bootstrap = try RemoteRecoveryBootstrap(accountID: "account-a", managerID: "manager-a", keyID: "key-a",
             authKey: manager.publicKey(keyId: "key-a"),
             encryptionKey: PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
@@ -38,9 +38,10 @@ private final class HandoffFixture {
         try bootstrap.relayStored(now: now)
         kit = try bootstrap.kit(now: now)
         log = try bootstrap.committedLog(now: now)
-        try append(["action": "add", "member": ["device_id": "phone-ios", "kind": "native", "roles": phoneRoles,
-            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(phoneAuth.publicKey.x963Representation)],
-            "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(phoneEnc.publicKey.rawRepresentation)]]])
+        let phone = member ?? identity
+        try append(["action": "add", "member": ["device_id": phone.deviceID, "kind": "native", "roles": phoneRoles,
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(phone.authKey.raw)],
+            "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(phone.encryptionKey.raw)]]])
     }
 
     func append(_ action: [String: Any]) throws {
@@ -85,6 +86,12 @@ private final class HandoffFixture {
         change(&value)
         return try RemoteManagerHandoff(json: String(decoding: JSONSerialization.data(withJSONObject: value), as: UTF8.self))
     }
+}
+
+private final class MemoryCheckpoint: RecoveryCheckpointBackend {
+    var data: Data?
+    func read() throws -> Data? { data }
+    func write(_ data: Data, creating: Bool) throws { self.data = data }
 }
 
 final class RemoteManagerHandoffTests: XCTestCase {
@@ -238,5 +245,53 @@ final class RemoteManagerHandoffTests: XCTestCase {
             try await http.publishManagerHandoff(handoff, log: f.log)
             XCTFail("Superseded")
         } catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentTransportError, .conflict) }
+    }
+
+    /// An approval from a manager build that predates promotion never publishes the role. The phone keeps
+    /// waiting on Check again, and can replace it with a new request.
+    @MainActor
+    func testAnApprovalWhoseRoleWasNeverPublishedCanBeReplacedByANewRequest() async throws {
+        let device = DeviceIdentityFixture()
+        defer { withExtendedLifetime(device) {} }
+        let identity = try device.load(account: "account-a")
+        let f = try HandoffFixture(phoneRoles: ["view"], member: identity.publicIdentity)
+        let station = "https://station-rerequest.agora.build"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let http = try RemoteRecoveryHTTP(relayURL: station, configuration: config, accessToken: { "test-account-token" })
+        let host = try XCTUnwrap(URL(string: station)?.host)
+        defer { RecoveryHTTPStub.remove(host: host) }
+        var methods: [String] = []
+        RecoveryHTTPStub.install(host: host) { req in
+            methods.append(req.httpMethod ?? "")
+            guard req.httpMethod == "PUT" else {
+                return (404, try JSONSerialization.data(withJSONObject: ["error": ["code": "manager_request_not_found"]]))
+            }
+            let request = try RemoteRecoveryHTTPTests.requestBody(req)
+            return (200, try JSONSerialization.data(withJSONObject: ["request": request, "decision": NSNull()]))
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try RemoteRecoveryStore(name: "manager-request", directory: directory, backend: MemoryCheckpoint())
+        let head = f.log.head().hash
+        try store.write(PropertyListEncoder().encode(RemoteManagerAccessRequest.Journal.resolved(head: head, outcome: .approved)))
+        var confirmations = 0
+        func update(_ action: RemoteManagerAccessAction) async throws -> RemoteManagerAccessState {
+            try await RemoteManagerAccessRequest.update(action, name: "Wraith", station: station, identity: identity,
+                log: f.log, transport: http, store: store, now: { f.now.wallMs }, check: {},
+                confirm: { confirmations += 1; return true })
+        }
+
+        let refreshed = try await update(.refresh)
+        XCTAssertEqual(refreshed, .approved)
+        XCTAssertEqual(methods, [])
+        XCTAssertTrue(try RemoteManagerAccessRequest.isApproved(checkpoint: store.read(), head: head))
+
+        guard case .waiting(_, let code, let expires) = try await update(.request) else { return XCTFail("A new request") }
+        XCTAssertEqual(code.count, 6)
+        XCTAssertEqual(expires, f.now.wallMs + 300_000)
+        XCTAssertEqual(methods, ["GET", "PUT"])
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertFalse(try RemoteManagerAccessRequest.isApproved(checkpoint: store.read(), head: head))
     }
 }

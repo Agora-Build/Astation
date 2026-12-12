@@ -10,6 +10,7 @@ final class PhoneManagerAccessViewController: UIViewController {
   private let code = UILabel()
   private let primary = UIButton(type: .system)
   private let cancel = UIButton(type: .system)
+  private let again = UIButton(type: .system)
   private var state: RemoteManagerAccessState?
   private var operation: Task<Void, Never>?
   private var authentication: LAContext?
@@ -35,7 +36,9 @@ final class PhoneManagerAccessViewController: UIViewController {
     primary.addTarget(self, action: #selector(advance), for: .touchUpInside)
     cancel.setTitle("Cancel request", for: .normal)
     cancel.addTarget(self, action: #selector(cancelRequest), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [detail, code, primary, cancel])
+    again.setTitle("Request a new code", for: .normal)
+    again.addTarget(self, action: #selector(requestAgain), for: .touchUpInside)
+    let stack = UIStackView(arrangedSubviews: [detail, code, primary, again, cancel])
     stack.axis = .vertical
     stack.alignment = .leading
     stack.spacing = 18
@@ -84,12 +87,13 @@ final class PhoneManagerAccessViewController: UIViewController {
     default: run(.refresh)
     }
   }
+  @objc private func requestAgain() { run(.request) }
   @objc private func cancelRequest() {
     if case .waiting(let id, _, _) = state { run(.cancel(id: id)) }
   }
   private func render(_ value: RemoteManagerAccessState) {
     state = value
-    primary.isHidden = false; cancel.isHidden = true
+    primary.isHidden = false; cancel.isHidden = true; again.isHidden = true
     primary.setTitle("Check status", for: .normal)
     switch value {
     case .available, .expired, .changed:
@@ -115,11 +119,12 @@ final class PhoneManagerAccessViewController: UIViewController {
     }
   }
   private func render(_ activation: RemoteManagerActivation) {
-    primary.isHidden = false; cancel.isHidden = true
+    primary.isHidden = false; cancel.isHidden = true; again.isHidden = true
     primary.setTitle("Check again", for: .normal)
     switch activation {
     case .notManager:
-      detail.text = "Your manager approved this phone. Waiting for it to publish manager access. Keep Astation open on that manager."
+      detail.text = "Your manager approved this phone. Waiting for it to publish manager access. Keep Astation open on that manager. If it can't finish, request a new code."
+      again.isHidden = false
     case .waitingForHandoff:
       detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On a Mac manager, open Settings > Security > Review Manager Requests."
     case .waitingForEncryption:
@@ -142,7 +147,7 @@ final class PhoneManagerAccessViewController: UIViewController {
     let id = generation
     expiryTimer?.invalidate(); expiryTimer = nil
     state = nil; code.text = nil
-    cancel.isHidden = true; primary.isHidden = true
+    cancel.isHidden = true; primary.isHidden = true; again.isHidden = true
     detail.text = "Checking manager access..."
     operation = Task { [weak self] in
       guard let self else { return }
