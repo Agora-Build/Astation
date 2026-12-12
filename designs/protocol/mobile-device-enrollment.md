@@ -334,12 +334,69 @@ Station and verifies the winning decision against the reviewed device list.
 On a Mac manager, open **Settings → Security → Review Manager Requests**.
 Select the requesting device, enter its code and click **Approve**. Confirm
 with Touch ID or the Mac password. Either device can read the signed decision
-again after a lost reply. On iPhone, Account and Agents show the saved approval
-for the reviewed list head. The device that created the list can pair an Atem
-while the requesting phone still needs its signed role and sealed handoff.
-Phone review, role publication,
-sealed handoff, notifications and physical acceptance are tracked in
-[Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+again after a lost reply. Phone review, notifications and physical acceptance
+are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+
+### Activating a promoted manager
+
+When a decision wins, the approving manager publishes `set_roles` for the
+target, adding `control`, `manage` and `view` to its existing roles. One
+Touch ID or password confirmation covers both the decision and the role entry
+when it is signed within 25 seconds. Otherwise the Mac asks again. The
+manager saves the drafted entry before it submits the decision. If a reply is
+lost, reopening the window republishes the same entry and the handoff.
+
+The manager then seals the account keys to the target. Station keeps the
+latest copy for each target:
+
+- `GET /api/remote/v1/logs/{genesis}/manager-handoffs/{target}` returns it, or
+  `404 manager_handoff_not_found`.
+- `PUT` on the same path stores it. Station accepts the handoff only when:
+  - the signer and target are distinct current native managers
+  - `head` is the hash of entry `seq` in the current list
+  - the P-256 signature verifies against the signer's `auth_key`
+- An exact retry is idempotent. A newer `seq` replaces an older one. An older
+  `seq` returns `409 manager_handoff_superseded`. Removing `manage` from either
+  device deletes the copy.
+
+The wire object is `{context, enc, ciphertext, sig}`. `context` is
+`{version: 1, account, genesis, signer, target, seq, head}`. The signer signs
+`enc(["astation-manager-handoff-v1", JCS(context), enc, ciphertext])` with a
+low-S P-256 signature. HPKE uses X25519, HKDF-SHA256 and ChaCha20-Poly1305 to
+the target's enrolled `enc_key`, with:
+
+- info: `enc(["astation-manager-handoff-hpke-v1", account, genesis, signer, target])`
+- AAD: `JCS(context)`
+
+The plaintext is `{keys: [{kid, k}], state?: {statement, signature}}`. It holds
+up to 32 distinct keys, the current key first. `state` is the signer's signed
+`atem-account-state-v1`. A Mac includes it only when its mode is `enabling` or
+`on` for the newest `k_backup`'s first kid. On opening the manager window, the
+Mac reseals to every other P-256 manager whose list head, mode or kid changed.
+
+On the target, **Account → Finish Manager Setup** refreshes the list, reads
+the handoff and verifies it against the device's own copy of the list. Before
+it first accepts manager authority, the device asks for Face ID. It saves the
+opened keys and state in device-only storage. It applies
+[Atem's interim rule](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7644188738)
+before pairing a host:
+
+- With no `k_backup`, the mode is `off` and the device can pair.
+- Otherwise, it needs the key for the newest `k_backup`'s first kid. A missing
+  key, a demoted signer or target, or a changed list makes the copy stale.
+  Another manager must then hand off again.
+- The state must be signed by a current manager's `auth_key`, name this
+  account, match that kid, and be `enabling` or `on`. Without such a state,
+  the device waits for a manager to turn encryption on. Station's unsigned
+  encryption status is never used.
+
+A promoted manager starts its own policy from that inherited mode. Accounts
+never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),
+so Astation no longer offers **Turn Off**. `credentialSync` is retired; hosts
+use `atem login`. Until
+[Atem #234](https://github.com/Agora-Build/Atem/issues/234) is built, pair a
+promoted manager only with new hosts. Today an existing host escrows its
+storage key only to its first verified Astation.
 
 ## Current acceptance and remaining work
 
@@ -354,10 +411,14 @@ sealed handoff, notifications and physical acceptance are tracked in
   expiry after the signed add was accepted and before the applicant saved
   the handoff. Cancellation closes the mailbox. Removing an accepted member
   requires its own signed list change.
-- Reconcile a restored manager's authoritative account encryption mode, active
-  key ID and signing epoch before pairing an additional host. This applies to
-  restoration from a kit. A fresh first manager establishes its own initial
-  policy. [Recovery contract question](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7500534029)
+- Physically exercise manager promotion. A Mac approves an enrolled iPhone.
+  The iPhone finishes setup, pairs a new host, launches an agent and reads its
+  reply.
+- Existing-host unlock custody for every manager, the manager-selected device
+  flow, desktop-first notifications, revoking a lost manager, and Android
+  manager requests. [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
+  will make custody follow the device list. Atem defers a kit-restored manager
+  until `recovery_add` is approved or 24 hours have passed.
 - Verify both mobile OAuth registrations after production Auth launches. On
   December 8, 2026, the authoritative nameservers returned `NXDOMAIN` for
   the phones' configured production issuer, `auth.agora.build`. Both dev

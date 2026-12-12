@@ -246,6 +246,80 @@ public final class RemotePhoneEnrollment {
         try RemoteManagerAccessRequest.isApproved(checkpoint: managerRequestStore(for: log).read(), head: log.head().hash)
     }
 
+    private func managerAuthorityStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-authority-v1")
+    }
+
+    /// A device that became a manager after joining relies on another manager's sealed handoff.
+    private func promotedCheckpoint() throws -> Bool {
+        switch try saved() {
+        case .enrolled: return true
+        case .replacement(let recovery): return recovery.active
+        default: return false
+        }
+    }
+
+    private func promotedAuthority(in log: MembershipLog) throws -> RemoteManagerAuthority? {
+        guard try promotedCheckpoint(), let bytes = try managerAuthorityStore(for: log).read() else { return nil }
+        return try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: bytes)
+    }
+
+    private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
+        guard (try? requireHomeManager(in: log)) != nil, let authority = try promotedAuthority(in: log) else { return nil }
+        return authority.readiness(in: log, identity: identity.publicIdentity)
+    }
+
+    private func inheritedEncryption(for log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
+        guard case .ready(let mode, _) = try promotedReadiness(in: log) else { return nil }
+        return mode
+    }
+
+    /// Presentation only: what a device holding `manage` still needs before it can pair hosts.
+    public func managerActivation(in log: MembershipLog) throws -> RemoteManagerActivation? {
+        guard try promotedCheckpoint(), (try? requireHomeManager(in: log)) != nil else { return nil }
+        guard let readiness = try promotedReadiness(in: log) else { return .waitingForHandoff }
+        return RemoteManagerActivation(readiness)
+    }
+
+    /// Reads this device's latest sealed handoff, verifies it against the signed list and saves it.
+    /// `confirm` runs once, before this device first accepts manager authority.
+    public func activateManager(current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemoteManagerActivation {
+        guard try promotedCheckpoint() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        }
+        try check()
+        guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
+        let store = try managerAuthorityStore(for: log)
+        let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
+        let latest = try await transport.managerHandoff(log: log, target: deviceID)
+        try check()
+        guard let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 else {
+            guard let saved else { return .waitingForHandoff }
+            return RemoteManagerActivation(saved.readiness(in: log, identity: identity.publicIdentity))
+        }
+        try latest.verify(in: log)
+        if saved == nil {
+            guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
+            try check()
+        }
+        let authority = try latest.open(log: log, identity: identity.publicIdentity) {
+            try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+        }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try store.write(encoder.encode(authority))
+        return RemoteManagerActivation(authority.readiness(in: log, identity: identity.publicIdentity))
+    }
+
+    public func hasManagerSetup() throws -> Bool {
+        if case .home = try saved() { return true }
+        return try promotedReadiness(in: localMembership()) != nil
+    }
+
     public func managerAccess(_ action: RemoteManagerAccessAction, name: String, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -254,13 +328,18 @@ public final class RemotePhoneEnrollment {
             guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
         }
         try check()
-        guard try !activeMemberRoles(in: log).contains("manage") else { throw RemoteRecoveryError.requiresReview }
+        // The signed role is published. Activation continues from the manager's sealed handoff.
+        if try activeMemberRoles(in: log).contains("manage") { return .approved }
         let store = try managerRequestStore(for: log)
         return try await RemoteManagerAccessRequest.update(action, name: name, station: station, identity: identity,
             log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
     }
 
     public func canPairHost() throws -> Bool {
+        if try promotedCheckpoint() {
+            guard case .ready = try promotedReadiness(in: localMembership()) else { return false }
+            return true
+        }
         guard case .home(let home) = try saved(), home.kitSaved else { return false }
         let log = try localMembership()
         guard (try? requireHomeManager(in: log)) != nil else { return false }
@@ -269,6 +348,10 @@ public final class RemotePhoneEnrollment {
     }
 
     private func pairingAccountKey(for log: MembershipLog) throws -> AccountKey? {
+        if try promotedCheckpoint() {
+            guard case .ready(_, let key) = try promotedReadiness(in: log) else { throw RemotePhonePairingError.encryptionStateRequired }
+            return key
+        }
         guard case .home(let home) = try saved(), home.kitSaved, home.account == log.accountId(),
               try homeBootstrap(home).genesisHash == log.genesisHash() else { throw RemoteDeviceEnrollmentError.wrongContext }
         if let backup = home.offBackup, backup.matches(log) { return backup.accountKey }
@@ -277,7 +360,7 @@ public final class RemotePhoneEnrollment {
     }
 
     public func homeEncryptionMode() throws -> RemoteAccountEncryptionMode? {
-        guard try hasHomeSetup() else { return nil }
+        guard try hasManagerSetup() else { return nil }
         let log = try localMembership()
         guard (try? requireHomeManager(in: log)) != nil else { return nil }
         return try authority(for: log).encryptionMode(in: log)
@@ -1721,6 +1804,9 @@ public final class RemotePhoneEnrollment {
             accountKey: { [weak self] log in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.pairingAccountKey(for: log)
+            }, inheritedEncryption: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try self.inheritedEncryption(for: log)
             }, canSignMembership: { [weak self] log in
                 guard let self else { throw AccountLoginError.changed }
                 guard try !self.makeInvitations(for: log).hasOutstanding(in: log),
@@ -1785,7 +1871,7 @@ public final class RemotePhoneEnrollment {
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
     public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
         confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
-        guard try hasHomeSetup() else { throw RemoteRecoveryError.notCommitted }
+        guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
         let authority = try authority(for: membership)

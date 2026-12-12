@@ -771,8 +771,13 @@ class _AgentsHomeState extends State<AgentsHome> {
               if (!state.hostPairingAvailable) ...[
                 const SizedBox(height: 8),
                 Text(switch (state) {
+                  WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone, then check again in Account.',
+                  WorkspaceSnapshot(
+                    managerSetup: 'waitingForHandoff' || 'staleHandoff',
+                  ) =>
+                    'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
                   WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account encryption settings before it can pair a host.',
-                  WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. In this version, use the device that created the list to pair an Atem.',
+                  WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
                   WorkspaceSnapshot(managerRequestAvailable: true) => 'Request manager access in Account to pair an Atem from this phone.',
                   _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
                 }, style: const TextStyle(color: AppColors.muted)),
@@ -1571,13 +1576,16 @@ class AccountHome extends StatelessWidget {
               ),
             ),
           ),
-        if (state.enrolled && state.managerRequestAvailable)
+        if (state.enrolled &&
+            (state.managerRequestAvailable || state.managerSetupPending))
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.admin_panel_settings_outlined),
             title: Text(
-              state.managerRequestApproved
-                  ? 'Manager request approved'
+              state.managerSetupPending
+                  ? 'Finish Manager Setup'
+                  : state.managerRequestApproved
+                  ? 'Manager Request Approved'
                   : 'Request Manager Access',
             ),
             onTap: controller.busy || !controller.foreground
@@ -1794,15 +1802,11 @@ class AccountHome extends StatelessWidget {
               AccountEncryptionMode.disabling =>
                 'Turning off · Waiting for a verified Atem',
             }),
-            trailing:
-                mode == AccountEncryptionMode.off ||
-                    mode == AccountEncryptionMode.on
+            // Encryption can be turned on, never off (Atem #130).
+            trailing: mode == AccountEncryptionMode.off
                 ? const Icon(Icons.chevron_right)
                 : null,
-            onTap:
-                controller.busy ||
-                    mode == AccountEncryptionMode.enabling ||
-                    mode == AccountEncryptionMode.disabling
+            onTap: controller.busy || mode != AccountEncryptionMode.off
                 ? null
                 : () => controller.changeHomeEncryption(state),
           ),

@@ -66,8 +66,9 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     }
 
     fun beginChange(reviewed: Policy) {
-        require(reviewed.signed != null && policy() == reviewed && reviewed.mode in setOf("on", "off"))
-        val mode = if (reviewed.mode == "off") "enabling" else "disabling"
+        // An account never leaves On (Atem #130): only Off can change, toward Enabling.
+        require(reviewed.signed != null && policy() == reviewed && reviewed.mode == "off")
+        val mode = "enabling"
         val epoch = nextEpoch()
         val kid = requireNotNull(reviewed.kid)
         val record = JSONObject().put("mode", mode).put("kid", kid).put("started", epoch).put("epoch", epoch)

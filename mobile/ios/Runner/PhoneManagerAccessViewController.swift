@@ -15,6 +15,7 @@ final class PhoneManagerAccessViewController: UIViewController {
   private var authentication: LAContext?
   private var expiryTimer: Timer?
   private var generation = UUID()
+  var onActivation: (() -> Void)?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -107,10 +108,27 @@ final class PhoneManagerAccessViewController: UIViewController {
         Task { @MainActor in self?.runAfterExpiry() }
       }
     case .approved:
-      detail.text = "Your manager approved this phone. In this version, use the device that created the list to pair an Atem."
+      detail.text = "Your manager approved this phone. Finishing manager setup..."
       primary.isHidden = true
     case .denied: detail.text = "A manager denied this request."; primary.setTitle("Request again", for: .normal)
     case .cancelled: detail.text = "You cancelled this request."; primary.setTitle("Request again", for: .normal)
+    }
+  }
+  private func render(_ activation: RemoteManagerActivation) {
+    primary.isHidden = false; cancel.isHidden = true
+    primary.setTitle("Check again", for: .normal)
+    switch activation {
+    case .notManager:
+      detail.text = "Your manager approved this phone. Waiting for it to publish manager access. Keep Astation open on that manager."
+    case .waitingForHandoff:
+      detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On a Mac manager, open Settings > Security > Review Manager Requests."
+    case .waitingForEncryption:
+      detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the Mac that approved this phone. Then open Review Manager Requests on that Mac and check again here."
+    case .staleHandoff:
+      detail.text = "The account keys or managers changed. On a Mac manager, open Settings > Security > Review Manager Requests, then check again here."
+    case .ready:
+      detail.text = "This phone is now a manager. You can pair an Atem from Agents."
+      primary.isHidden = true
     }
   }
   private func runAfterExpiry() {
@@ -140,6 +158,17 @@ final class PhoneManagerAccessViewController: UIViewController {
         }
         guard active() else { return }
         render(value)
+        guard value == .approved else { return }
+        let activation = try await applicant.activateManager(current: active) { _ in
+          guard active() else { return false }
+          let auth = LAContext()
+          self.authentication = auth
+          return (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+            localizedReason: "Accept manager access for this device.")) == true && active()
+        }
+        guard active() else { return }
+        render(activation)
+        onActivation?()
       } catch {
         guard active() else { return }
         detail.text = error.localizedDescription

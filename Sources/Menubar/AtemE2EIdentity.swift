@@ -447,6 +447,13 @@ final class AtemE2EIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: record.material))
     }
 
+    func signManagerHandoff(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
+    }
+
     func requireVerifierManager(log: MembershipLog, memberID: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: memberID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }

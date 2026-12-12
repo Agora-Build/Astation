@@ -3666,7 +3666,8 @@ class AstationHubManager: ObservableObject {
 
     func setRelayEncryption(mode: String, kid: String?) {
         // Final modes are committed only by a validated, journaled device report.
-        guard mode == "enabling" || mode == "disabling" else {
+        // Off can only move toward On; an account never leaves On (Atem #130).
+        guard mode == "enabling" else {
             relayEncryptionStatusMessage = AtemMigrationError.invalidCompletion.localizedDescription
             return
         }

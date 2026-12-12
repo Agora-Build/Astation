@@ -69,8 +69,8 @@ Changing an environment signs out the active app account sessions and fences
 pending logins, refreshes and project/certificate responses, and clears the
 saved project credentials. Keychain storage
 is isolated by portal, issuer, client ID and resource. Account tokens are never
-sent to an old/new environment interchangeably, to the Agora BFF, or through
-`credentialSync`. Device keys, paired Atems, trust records, Recovery Kit and
+sent to an old/new environment interchangeably, to the Agora BFF, or to an Atem
+(the retired `credentialSync` message no longer exists). Device keys, paired Atems, trust records, Recovery Kit and
 encrypted data are retained. Login does not enroll or verify devices.
 
 ## Using linked Agora projects

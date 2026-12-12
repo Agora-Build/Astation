@@ -65,15 +65,6 @@ enum AstationMessage: Codable {
     case agentListResponse(agents: [AtemAgentInfo])
     case credentialProjectListRequest
     case credentialProjectListResponse(report: AtemProjectReportWire)
-    case credentialSync(
-        accessToken: String,
-        refreshToken: String,
-        expiresAt: UInt64,
-        loginId: String?,
-        astationId: String,
-        saveCredentials: Bool
-    )
-
     // Remote agent control (Astation → Atem): text or key input to the agent PTY.
     case agentInput(agentId: String?, kind: String, text: String?, key: String?)
     case terminal(RemoteTerminalMessage)
@@ -162,7 +153,6 @@ enum AstationMessage: Codable {
         case agentListRequest
         case agentListResponse
         case credentialProjectListRequest, credentialProjectListResponse
-        case credentialSync
         case agentInput
         case terminal
         case session
@@ -342,16 +332,6 @@ enum AstationMessage: Codable {
             var dataContainer = container.nestedContainer(keyedBy: AgentListKeys.self, forKey: .data)
             try dataContainer.encode(agents, forKey: .agents)
 
-        case .credentialSync(let at, let rt, let exp, let lid, let aid, let save):
-            try container.encode(MessageType.credentialSync, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: CredentialSyncKeys.self, forKey: .data)
-            try dc.encode(at, forKey: .accessToken)
-            try dc.encode(rt, forKey: .refreshToken)
-            try dc.encode(exp, forKey: .expiresAt)
-            try dc.encodeIfPresent(lid, forKey: .loginId)
-            try dc.encode(aid, forKey: .astationId)
-            try dc.encode(save, forKey: .saveCredentials)
-
         case .agentInput(let agentId, let kind, let text, let key):
             try container.encode(MessageType.agentInput, forKey: .type)
             var dc = container.nestedContainer(keyedBy: AgentInputKeys.self, forKey: .data)
@@ -450,15 +430,6 @@ enum AstationMessage: Codable {
             try dc.encode(kid, forKey: .kid)
             try dc.encodeIfPresent(completion, forKey: .completion)
         }
-    }
-
-    private enum CredentialSyncKeys: String, CodingKey {
-        case accessToken = "access_token"
-        case refreshToken = "refresh_token"
-        case expiresAt = "expires_at"
-        case loginId = "login_id"
-        case astationId = "astation_id"
-        case saveCredentials = "save_credentials"
     }
 
     private enum AgentInputKeys: String, CodingKey {
@@ -648,17 +619,6 @@ enum AstationMessage: Codable {
             let dataContainer = try container.nestedContainer(keyedBy: AgentListKeys.self, forKey: .data)
             let agents = try dataContainer.decode([AtemAgentInfo].self, forKey: .agents)
             self = .agentListResponse(agents: agents)
-
-        case .credentialSync:
-            let dc = try container.nestedContainer(keyedBy: CredentialSyncKeys.self, forKey: .data)
-            let at = try dc.decode(String.self, forKey: .accessToken)
-            let rt = try dc.decode(String.self, forKey: .refreshToken)
-            let exp = try dc.decode(UInt64.self, forKey: .expiresAt)
-            let lid = try dc.decodeIfPresent(String.self, forKey: .loginId)
-            let aid = try dc.decodeIfPresent(String.self, forKey: .astationId) ?? AstationIdentity.shared.id
-            let save = try dc.decodeIfPresent(Bool.self, forKey: .saveCredentials) ?? false
-            self = .credentialSync(accessToken: at, refreshToken: rt, expiresAt: exp,
-                                   loginId: lid, astationId: aid, saveCredentials: save)
 
         case .agentInput:
             let dc = try container.nestedContainer(keyedBy: AgentInputKeys.self, forKey: .data)

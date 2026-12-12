@@ -1544,10 +1544,10 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
     }
 
-    private func deviceRequest(_ invitation: RemoteDeviceEnrollmentInvitation) throws -> RemoteDeviceEnrollmentRequest {
+    private func deviceRequest(_ invitation: RemoteDeviceEnrollmentInvitation, key: P256.Signing.PrivateKey = .init(),
+        encryption: Curve25519.KeyAgreement.PrivateKey = .init()) throws -> RemoteDeviceEnrollmentRequest {
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(invitation.qrJSON().utf8)) as? [String: Any])
         let secret = try XCTUnwrap(value["secret"] as? String)
-        let key = P256.Signing.PrivateKey(), encryption = Curve25519.KeyAgreement.PrivateKey()
         let body: [String: Any] = ["version": 1, "invitation": try invitation.commitment,
             "device": "phone-" + UUID().uuidString.lowercased(), "name": "Test phone",
             "auth": recoveryTestBase64(key.publicKey.x963Representation),
@@ -7227,5 +7227,267 @@ extension AstationRecoveryCoordinatorTests {
         let result = try await coordinator!.commitHostInterrupt(review, current: { true })
         XCTAssertTrue(result.stationStored)
         XCTAssertEqual(h.ownerRequests.count, confirmations + 1)
+    }
+}
+
+/// Station's log, manager-request and manager-handoff routes for one account, over HTTP.
+private final class ManagerPromotionHTTPStub: URLProtocol {
+    final class Station: @unchecked Sendable {
+        let lock = NSLock()
+        private let log: MembershipLog
+        private var requests: [String: (request: String, decision: String?)] = [:]
+        private var handoffs: [String: Data] = [:]
+        private(set) var appends = 0
+        var loseAppendReplies = 0
+
+        init(log: MembershipLog) { self.log = log }
+        func snapshot() throws -> MembershipLog { try lock.withLock { try log.snapshot() } }
+        func handoff(_ target: String) -> Data? { lock.withLock { handoffs[target] } }
+        func appendCount() -> Int { lock.withLock { appends } }
+        func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
+        func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
+
+        private func page(after: UInt64) throws -> Data {
+            let entries = try log.entriesAfter(seq: after).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
+            return try JSONSerialization.data(withJSONObject: ["head": ["seq": log.head().seq, "hash": log.head().hash] as [String: Any],
+                "entries": entries, "more": false] as [String: Any])
+        }
+        private func notFound(_ code: String) throws -> (Int, Data) {
+            (404, try JSONSerialization.data(withJSONObject: ["error": ["code": code]]))
+        }
+        private func record(_ id: String) -> Data? {
+            requests[id].map { Data("{\"request\":\($0.request),\"decision\":\($0.decision ?? "null")}".utf8) }
+        }
+
+        func respond(_ request: URLRequest, body: Data) throws -> (Int, Data) {
+            try lock.withLock {
+                let url = try XCTUnwrap(request.url), parts = url.pathComponents, method = request.httpMethod ?? "GET"
+                guard parts.count >= 7, parts[1...5] == ["api", "remote", "v1", "logs", log.genesisHash()] else {
+                    XCTFail("unexpected Station path \(url.path)"); throw URLError(.badURL)
+                }
+                switch (parts[6], parts.count, method) {
+                case ("entries", 7, "GET"):
+                    let after = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                        .first { $0.name == "after" }?.value.flatMap(UInt64.init) ?? 0
+                    return (200, try page(after: after))
+                case ("entries", 7, "POST"):
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                    let expected = try XCTUnwrap(fields["expected"] as? [String: Any])
+                    guard expected["hash"] as? String == log.head().hash else {
+                        return (409, try page(after: try XCTUnwrap(expected["seq"] as? UInt64)))
+                    }
+                    let entry = try XCTUnwrap(fields["entry"])
+                    let result = try log.extend(entries: [String(decoding: JSONSerialization.data(withJSONObject: entry), as: UTF8.self)],
+                        now: AstationRecoveryCoordinator.clock())
+                    XCTAssertNil(result.stop)
+                    appends += 1
+                    if loseAppendReplies > 0 { loseAppendReplies -= 1; throw URLError(.networkConnectionLost) }
+                    return (200, try JSONSerialization.data(withJSONObject: ["entry": entry]))
+                case ("manager-requests", 7, "GET"):
+                    return (200, try JSONSerialization.data(withJSONObject: ["requests": requests.keys.sorted().map { ["id": $0] },
+                        "recently_expired": false] as [String: Any]))
+                case ("manager-requests", 8, "GET"):
+                    guard let row = record(parts[7]) else { return try notFound("manager_request_not_found") }
+                    return (200, row)
+                case ("manager-requests", 8, "POST"):
+                    guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
+                    if requests[parts[7]]?.decision == nil { requests[parts[7]]?.decision = String(decoding: body, as: UTF8.self) }
+                    return (200, try XCTUnwrap(record(parts[7])))
+                case ("manager-handoffs", 8, "PUT"):
+                    handoffs[parts[7]] = body
+                    return (200, body)
+                case ("manager-handoffs", 8, "GET"):
+                    guard let stored = handoffs[parts[7]] else { return try notFound("manager_handoff_not_found") }
+                    return (200, stored)
+                default:
+                    XCTFail("unexpected Station call \(method) \(url.path)"); throw URLError(.badURL)
+                }
+            }
+        }
+    }
+
+    static let lock = NSLock()
+    static var station: Station?
+    static func install(_ value: Station?) { lock.withLock { station = value } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            var bytes = request.httpBody ?? Data()
+            if bytes.isEmpty, let stream = request.httpBodyStream {
+                stream.open(); defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    guard count >= 0 else { throw URLError(.cannotDecodeContentData) }
+                    if count == 0 { break }
+                    bytes.append(contentsOf: buffer.prefix(count))
+                }
+            }
+            let station = try XCTUnwrap(Self.lock.withLock { Self.station })
+            let (status, reply) = try station.respond(request, body: bytes)
+            let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: reply)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+
+    override func stopLoading() {}
+}
+
+extension AstationRecoveryCoordinatorTests {
+    private struct PromotionPhone {
+        let id: String
+        let key: P256.Signing.PrivateKey
+        let encryption: Curve25519.KeyAgreement.PrivateKey
+        var identity: RemoteDevicePublicIdentity {
+            RemoteDevicePublicIdentity(deviceID: id, authKey: PublicKeyData(alg: .p256, raw: key.publicKey.x963Representation),
+                encryptionKey: PublicKeyData(alg: .x25519, raw: encryption.publicKey.rawRepresentation))
+        }
+    }
+
+    /// An account set up on the memory relay with one enrolled `control, view` phone, then served over HTTP.
+    private func promotionStation(_ h: RecoveryCoordinatorHarness) async throws -> (ManagerPromotionHTTPStub.Station, PromotionPhone) {
+        let setup = try h.coordinator()
+        _ = try await setup.setup()
+        let invitation = try await setup.startDeviceEnrollment(issuer: "https://auth.dev.agora.build", owner: "login-owner",
+            roles: ["control", "view"], current: { true })
+        let key = P256.Signing.PrivateKey(), encryption = Curve25519.KeyAgreement.PrivateKey()
+        let request = try deviceRequest(invitation, key: key, encryption: encryption)
+        let phone = PromotionPhone(id: request.deviceID, key: key, encryption: encryption)
+        _ = try await h.relay.submitEnrollment(request, invitation: invitation, now: AstationRecoveryCoordinator.clock().wallMs)
+        _ = try await setup.readDeviceEnrollment(issuer: invitation.issuer, owner: invitation.owner, current: { true })
+        let review = try await setup.prepareDeviceEnrollment(issuer: invitation.issuer, owner: invitation.owner,
+            request: request, current: { true })
+        try await setup.approveDeviceEnrollment(review, issuer: invitation.issuer, owner: invitation.owner, current: { true })
+        let stored = await h.relay.log
+        let station = ManagerPromotionHTTPStub.Station(log: try XCTUnwrap(stored).snapshot())
+        ManagerPromotionHTTPStub.install(station)
+        return (station, phone)
+    }
+
+    private func promotionHTTP() throws -> RemoteRecoveryHTTP {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ManagerPromotionHTTPStub.self]
+        return try RemoteRecoveryHTTP(relayURL: "https://configured.example", configuration: config, accessToken: { "manager-test" })
+    }
+
+    /// The phone's signed request with a commitment to `code` for the Mac manager.
+    private func managerRequest(_ station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, code: String) throws -> String {
+        let log = try station.snapshot(), origin = "https://configured.example"
+        let id = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
+        let peer = try XCTUnwrap(log.member(deviceId: "manager-a")?.encKey?.raw)
+        let shared = try phone.encryption.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: peer)).withUnsafeBytes { Data($0) }
+        let opening = try RemoteManagerAccessRequest.opening(code: code, id: id, station: origin, log: log, target: phone.id,
+            manager: "manager-a", sharedSecret: shared)
+        let now = AstationRecoveryCoordinator.clock().wallMs
+        let body = RemoteManagerAccessRequest.Body(station: origin, account: log.accountId(), genesis: log.genesisHash(),
+            head: log.head().hash, id: id, target: phone.id, name: "Test phone", created: now, expires: now + 300_000,
+            commitments: ["manager-a": RemoteManagerAccessRequest.commitment(opening)])
+        let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.requestLabel, body)
+        let sig = try RemoteP256Signature.normalize(phone.key.signature(for: input).rawRepresentation)
+        station.add(request: id, json: try RemoteEnrollmentCoding.json(RemoteManagerAccessRequest.Envelope(body: body,
+            sig: RemoteEnrollmentCoding.text(sig))))
+        return id
+    }
+
+    private func review(_ coordinator: AstationRecoveryCoordinator, id: String) async throws -> RemoteManagerAccessReview {
+        let inbox = try await coordinator.managerAccessInbox(current: { true })
+        return try XCTUnwrap(inbox.requests.first { $0.id == id })
+    }
+
+    func testApprovedManagerRequestPublishesManageAndASealedHandoffAfterOneConfirmation() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        let prompts = h.ownerRequests.count
+        var confirmations = 0
+        let result = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) { confirmations += 1 }
+        XCTAssertEqual(result, .approved)
+        // The window's one prompt covers both the decision and the role entry.
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        let log = try station.snapshot()
+        XCTAssertEqual(log.member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+        XCTAssertEqual(station.appendCount(), 1)
+
+        let handoff = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+        XCTAssertEqual(handoff.signer, "manager-a")
+        let authority = try handoff.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }
+        let held = try h.keys.recoveryKeys(dataAccount: "account-a")
+        XCTAssertFalse(held.isEmpty)
+        XCTAssertEqual(authority.keys.map(\.kid), held.map(\.kid))
+        XCTAssertEqual(log.kBackup()?.kids, held.map(\.kid))
+        // A new account starts Off with a k_backup, so the promoted manager waits for encryption.
+        XCTAssertEqual(authority.readiness(in: log, identity: phone.identity), .waitingForEncryption)
+        XCTAssertThrowsError(try handoff.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
+            var other = try HPKE.Recipient(privateKey: Curve25519.KeyAgreement.PrivateKey(),
+                ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: enc)
+            return try other.open(ciphertext, authenticating: aad)
+        })
+
+        // Turning on encryption reseals with the Mac's signed state, which the phone accepts.
+        try h.identity.setState(account: "account-a", mode: "enabling", kid: held[0].kid)
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        let resealed = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+        XCTAssertNotEqual(resealed, handoff)
+        let enabled = try resealed.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }
+        XCTAssertEqual(enabled.readiness(in: log, identity: phone.identity),
+            .ready(mode: .enabling, key: AccountKey(kid: held[0].kid, k: held[0].key)))
+        XCTAssertEqual(station.appendCount(), 1)
+    }
+
+    func testDeniedRequestPublishesNothingAndALostRoleReplyResumesWithoutAnotherPrompt() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(transport: promotionHTTP())
+        let denied = try managerRequest(station, phone: phone, code: "111111")
+        let deniedReview = try await review(coordinator!, id: denied)
+        let answer = try await coordinator!.decideManagerAccess(deniedReview, code: nil, current: { true }) {}
+        XCTAssertEqual(answer, .denied)
+        XCTAssertNil(coordinator!.pendingManagerPromotion)
+        XCTAssertEqual(station.appendCount(), 0)
+        XCTAssertNil(station.handoff(phone.id))
+
+        let id = try managerRequest(station, phone: phone, code: "222222")
+        let request = try await review(coordinator!, id: id)
+        station.loseNextAppendReply()
+        do {
+            _ = try await coordinator!.decideManagerAccess(request, code: "222222", current: { true }) {}
+            XCTFail("Lost role reply")
+        } catch {}
+        XCTAssertEqual(coordinator!.pendingManagerPromotion, phone.id)
+        XCTAssertNil(station.handoff(phone.id))
+
+        coordinator = nil
+        coordinator = try h.coordinator(transport: promotionHTTP())
+        XCTAssertEqual(coordinator!.pendingManagerPromotion, phone.id)
+        let prompts = h.ownerRequests.count
+        let resumed = try await coordinator!.resumeManagerPromotion(current: { true })
+        XCTAssertEqual(resumed, phone.id)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(station.appendCount(), 1)
+        XCTAssertNotNil(station.handoff(phone.id))
+        XCTAssertNil(coordinator!.pendingManagerPromotion)
+        let log = try station.snapshot()
+        XCTAssertEqual(log.member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+        let resumedAgain = try await coordinator!.resumeManagerPromotion(current: { true })
+        XCTAssertNil(resumedAgain)
     }
 }

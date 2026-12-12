@@ -42,6 +42,14 @@ enum RemoteEnrollmentCoding {
         }
         return data
     }
+    static func bytes(_ text: String, maximum: Int) throws -> Data {
+        let length = text.utf8.count * 3 / 4
+        guard text.utf8.count <= (maximum * 4 + 2) / 3, length >= 1,
+              let data = RemoteRecoveryKit.decodeBase64URL(text, count: length) else {
+            throw RemoteDeviceEnrollmentError.invalidMessage
+        }
+        return data
+    }
     static func digest(_ domain: String, _ fields: [String]) -> String {
         hashFields(fields: ([domain] + fields).map { Data($0.utf8) })
     }

@@ -220,7 +220,16 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
             do {
                 try await hub.prepareAccountSecurityAccess(allowSignIn: false)
                 guard active, generation == epoch else { throw AccountLoginError.changed }
-                let inbox = try await hub.recoveryCoordinator().managerAccessInbox { self.active && self.generation == epoch }
+                let coordinator = try hub.recoveryCoordinator()
+                if coordinator.pendingManagerPromotion != nil {
+                    showMessage("Finishing manager setup...", detail: "Publishing manager access for the device you approved.")
+                    _ = try await coordinator.resumeManagerPromotion { self.active && self.generation == epoch }
+                    guard active, generation == epoch else { return }
+                }
+                do { try await coordinator.refreshManagerHandoffs { self.active && self.generation == epoch } }
+                catch { Log.warn("[Manager] Couldn't refresh manager handoffs: \(error.localizedDescription)") }
+                guard active, generation == epoch else { return }
+                let inbox = try await coordinator.managerAccessInbox { self.active && self.generation == epoch }
                 guard active, generation == epoch else { return }
                 showInbox(inbox)
             } catch {
@@ -273,7 +282,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                 guard current() else { return }
                 clearReview()
                 switch result {
-                case .approved: showMessage("Request approved", detail: "Manager setup is pending on the requesting device.")
+                case .approved: showMessage("Manager added", detail: "\(review.name) can now manage this account. On that device, open Account to finish setup.")
                 case .cancelled: showMessage("Request cancelled", detail: "The requesting device cancelled its request.")
                 case .denied: showMessage("Request denied", detail: "The device can request access again from Account.")
                 default: showMessage("Check request status", detail: "Click Refresh to check for current requests.")

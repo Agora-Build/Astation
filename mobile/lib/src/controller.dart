@@ -308,7 +308,7 @@ class WorkspaceController extends ChangeNotifier {
         state.deviceId != reviewed.deviceId ||
         state.deviceListGenesis != reviewed.deviceListGenesis ||
         !state.enrolled ||
-        !state.managerRequestAvailable) {
+        !(state.managerRequestAvailable || state.managerSetupPending)) {
       return;
     }
     await _perform(() => gateway.requestManagerAccess(state.context, owner));
@@ -457,8 +457,7 @@ class WorkspaceController extends ChangeNotifier {
         state.account?.id != account ||
         mode == null ||
         state.encryptionMode != mode ||
-        (mode != AccountEncryptionMode.off &&
-            mode != AccountEncryptionMode.on)) {
+        mode != AccountEncryptionMode.off) {
       return;
     }
     await _perform(

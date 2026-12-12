@@ -1066,6 +1066,7 @@ class WorkspaceSnapshot {
     this.deviceInvitationAvailable = false,
     this.managerRequestAvailable = false,
     this.managerRequestApproved = false,
+    this.managerSetup,
     this.recoveryKitAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
@@ -1102,6 +1103,12 @@ class WorkspaceSnapshot {
   final bool deviceInvitationAvailable;
   final bool managerRequestAvailable;
   final bool managerRequestApproved;
+
+  /// Set once this device holds `manage` but did not create the list:
+  /// `waitingForHandoff`, `waitingForEncryption`, `staleHandoff` or `ready`.
+  final String? managerSetup;
+  bool get managerSetupPending =>
+      managerSetup != null && managerSetup != 'ready';
   final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
@@ -1140,6 +1147,17 @@ class WorkspaceSnapshot {
       deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
       managerRequestAvailable: json['managerRequestAvailable'] == true,
       managerRequestApproved: json['managerRequestApproved'] == true,
+      managerSetup: switch (json['managerSetup']) {
+        final String value
+            when const {
+              'waitingForHandoff',
+              'waitingForEncryption',
+              'staleHandoff',
+              'ready',
+            }.contains(value) =>
+          value,
+        _ => null,
+      },
       recoveryKitAvailable: json['recoveryKitAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(

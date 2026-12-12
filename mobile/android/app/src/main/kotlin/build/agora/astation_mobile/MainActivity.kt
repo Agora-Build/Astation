@@ -837,7 +837,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = call.argument<String>("context")
         val from = call.argument<String>("from")
         if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
-            from == null || from != encryptionMode || from !in setOf("off", "on") ||
+            from == null || from != encryptionMode || from != "off" ||
             !managerSetupAvailable || managerAccess != "enrolled" || !foreground || managerJob != null) {
             result.error("context_changed", "Open Account again to review encryption.", null); return
         }
@@ -850,12 +850,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         MobileHomeManager(this@MainActivity, active, owner, identity).changeEncryption(from, ::current) {
-                            current() && foreground && confirmOwner(if (from == "off") "Turn on encryption?" else "Turn off encryption?",
-                                if (from == "off") "Encrypt stored Atem data for $owner." else "Decrypt stored Atem data for $owner.")
+                            current() && foreground && confirmOwner("Turn on encryption?", "Encrypt stored Atem data for $owner.")
                         }
                     }
                 }
-                encryptionMode = if (from == "off") "enabling" else "disabling"
+                encryptionMode = "enabling"
                 result.success(null)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 result.error("cancelled", "Encryption change cancelled.", null)

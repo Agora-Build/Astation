@@ -167,6 +167,7 @@ fn root(f: &Fixture) -> Root {
         proxies: Default::default(),
         enrollments: Default::default(),
         manager_requests: Default::default(),
+        manager_handoffs: Default::default(),
         verifier_reports: Default::default(),
         delegated: Default::default(),
     }

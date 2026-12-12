@@ -798,6 +798,31 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return resolution
     }
 
+    private func managerHandoffURL(genesis: String, target: String) throws -> URL {
+        guard RemoteRecoveryKit.validHash(genesis), RemoteRecoveryKit.validID(target) else { throw RemoteRecoveryError.requiresReview }
+        return path(genesis, "manager-handoffs").appendingPathComponent(target)
+    }
+
+    /// The latest sealed handoff Station holds for `target`, or nil when there is none.
+    @MainActor public func managerHandoff(log: MembershipLog, target: String) async throws -> RemoteManagerHandoff? {
+        let url = try managerHandoffURL(genesis: log.genesisHash(), target: target)
+        let data: Data
+        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
+        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
+        let handoff = try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self))
+        guard handoff.target == target else { throw RemoteRecoveryTransportError.invalidResponse }
+        return handoff
+    }
+
+    /// Exact retries are idempotent. A newer handoff from any manager wins over an older head.
+    @MainActor public func publishManagerHandoff(_ handoff: RemoteManagerHandoff, log: MembershipLog) async throws {
+        let url = try managerHandoffURL(genesis: log.genesisHash(), target: handoff.target)
+        let data = try await perform(url: url, method: "PUT", body: Data(handoff.json().utf8), enrollmentErrors: true).1
+        guard try RemoteManagerHandoff(json: String(decoding: data, as: UTF8.self)) == handoff else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+    }
+
     private func path(_ genesis: String, _ suffix: String) -> URL {
         baseURL.appendingPathComponent(genesis, isDirectory: true).appendingPathComponent(suffix)
     }
@@ -829,10 +854,12 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             let body = try Self.dictionary(data)
             let code = (body["error"] as? [String: Any])?["code"] as? String
             switch (response.statusCode, code) {
-            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"): throw RemoteDeviceEnrollmentTransportError.notFound
+            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"), (404, "manager_handoff_not_found"):
+                throw RemoteDeviceEnrollmentTransportError.notFound
             case (404, "recovery_record_not_found"): throw RemoteRecoveryTransportError.recordNotFound
             case (409, "device_enrollment_conflict"), (409, "device_enrollment_request_required"): throw RemoteDeviceEnrollmentTransportError.conflict
-            case (409, "manager_request_changed"): throw RemoteDeviceEnrollmentTransportError.conflict
+            case (409, "manager_request_changed"), (409, "manager_handoff_changed"), (409, "manager_handoff_superseded"):
+                throw RemoteDeviceEnrollmentTransportError.conflict
             case (410, "manager_request_expired"), (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
             case (429, "manager_request_limit"), (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
             default: throw RemoteRecoveryTransportError.invalidResponse

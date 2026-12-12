@@ -142,6 +142,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var canInvite = false
     var canRequestManager = false
     var managerRequestApproved = false
+    var managerSetup: String?
     var canExportKit = false
     var localDeviceID = ""
     var deviceListGenesis: String?
@@ -175,6 +176,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
           canExportKit = try device.canExportRecoveryKit(in: membership)
+          switch try? device.managerActivation(in: membership) {
+          case .waitingForHandoff?: managerSetup = "waitingForHandoff"
+          case .waitingForEncryption?: managerSetup = "waitingForEncryption"
+          case .staleHandoff?: managerSetup = "staleHandoff"
+          case .ready?: managerSetup = "ready"
+          case .notManager?, nil: managerSetup = nil
+          }
           if let member = membership.member(deviceId: localDeviceID) {
             canRequestManager = membership.frozen() == nil && member.kind == "native" && member.status == .active && !member.roles.contains("manage")
             if canRequestManager {
@@ -254,6 +262,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
+     "managerSetup": managerSetup as Any? ?? NSNull(),
      "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,
@@ -319,7 +328,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             station: login.configuration.resource) == .enrolled else { return }
           applicant = try login.phoneEnrollment()
         }
-        guard try applicant.hasHomeSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        guard try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
         homeApplicant = applicant
         homeOwner = owner
       }
@@ -1041,7 +1050,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
             let text = args["from"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: text),
-            mode == .off || mode == .on, UIApplication.shared.applicationState == .active,
+            mode == .off, UIApplication.shared.applicationState == .active,
             UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Open Account again to review encryption.", details: nil)); return
       }
@@ -1054,8 +1063,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         guard current() else { throw AccountLoginError.changed }
         let applicant = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        let reason = mode == .off ? "Turn on encryption for account \(owner)'s stored Atem data?"
-          : "Turn off encryption and decrypt account \(owner)'s stored Atem data?"
+        let reason = "Turn on encryption for account \(owner)'s stored Atem data?"
         try await applicant.changeHomeEncryption(from: mode, current: current) {
           await self.confirmManagerAction(reason, current: current)
         }
@@ -1329,7 +1337,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           screen.recoveryKitGenesis = genesis
           screen.encryptionKeyMode = encryptionMode
         } else if destination == .managerAccess {
-          navigation.setViewControllers([screen, PhoneManagerAccessViewController(applicant: applicant, current: current)], animated: false)
+          let access = PhoneManagerAccessViewController(applicant: applicant, current: current)
+          access.onActivation = { [weak self] in if current() { self?.publish() } }
+          navigation.setViewControllers([screen, access], animated: false)
         } else if destination == .inviteDevice {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
           let manager = try applicant.deviceInvitations()
@@ -1349,7 +1359,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard let self, self.enrollment === screen else { return }
         self.enrollment = nil
         self.pairingVisible = false
-        if current(), (try? applicant.hasHomeSetup()) == true {
+        if current(), (try? applicant.hasManagerSetup()) == true {
           self.homeApplicant = applicant
           self.homeOwner = owner
         }

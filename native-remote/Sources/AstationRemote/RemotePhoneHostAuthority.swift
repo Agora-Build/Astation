@@ -50,6 +50,7 @@ final class RemotePhoneHostAuthority {
         let add: SignRequest?
         let publication: RemoteMembershipPublication?
         let encryption: RemotePhoneEncryptionRecord?
+        let inherited: RemoteAccountEncryptionMode?
         let backupKid: String?
     }
 
@@ -65,6 +66,7 @@ final class RemotePhoneHostAuthority {
     private let localMembership: () throws -> MembershipLog
     private let refresh: (@escaping () -> Bool) async throws -> MembershipLog
     private let accountKey: (MembershipLog) throws -> AccountKey?
+    private let inheritedEncryption: (MembershipLog) throws -> RemoteAccountEncryptionMode?
     private let canSignMembership: (MembershipLog) throws -> Void
     private var publishing = false
 
@@ -72,6 +74,7 @@ final class RemotePhoneHostAuthority {
         append: @escaping (String, AppendRequest) async throws -> RemoteRecoveryAppendReply,
         now: @escaping () -> HostClock, read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void,
         accountKey: @escaping (MembershipLog) throws -> AccountKey?,
+        inheritedEncryption: @escaping (MembershipLog) throws -> RemoteAccountEncryptionMode? = { _ in nil },
         canSignMembership: @escaping (MembershipLog) throws -> Void = { _ in },
         routePolicy: @escaping (MembershipLog, String) throws -> Bool = { _, _ in false },
         recordDirectFence: @escaping (MembershipLog, String, UInt64) throws -> Bool = { _, _, _ in false },
@@ -89,6 +92,7 @@ final class RemotePhoneHostAuthority {
         self.write = write
         self.refresh = refresh
         self.accountKey = accountKey
+        self.inheritedEncryption = inheritedEncryption
         self.canSignMembership = canSignMembership
     }
 
@@ -239,6 +243,7 @@ final class RemotePhoneHostAuthority {
         try reveal.verifyHostKey(commit: commit, keys: keys)
         let log = try await log(current)
         let encryption = try checkedEncryption(in: load(), log: log)
+        let inherited = encryption == nil ? try inheritedEncryption(log) : nil
         let backupKid = try accountKey(log)?.kid
         guard !publishing else { throw RemoteRecoveryError.busy }
         let id = identity.publicIdentity.deviceID
@@ -258,7 +263,7 @@ final class RemotePhoneHostAuthority {
         if let host = log.host(hostId: commit.context.hostID), host.hostTrustGen >= commit.hostTrustGeneration {
             _ = try keys.membershipEntries(log: log, managerID: id, commit: commit, reveal: reveal)
             return Review(commit: commit, keys: keys, reveal: reveal, head: log.head(), add: nil, publication: nil,
-                encryption: encryption, backupKid: backupKid)
+                encryption: encryption, inherited: inherited, backupKid: backupKid)
         }
         let publication = pending ?? RemoteMembershipPublication(log: log, persist: persist)
         let body: String
@@ -271,7 +276,7 @@ final class RemotePhoneHostAuthority {
         let add = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: id)
         _ = try RemotePairingMembershipReview(addHost: add, commit: commit, keys: keys, reveal: reveal)
         return Review(commit: commit, keys: keys, reveal: reveal, head: log.head(), add: add, publication: publication,
-            encryption: encryption, backupKid: backupKid)
+            encryption: encryption, inherited: inherited, backupKid: backupKid)
     }
 
     /// Called after a fresh safety-code comparison and system owner authentication.
@@ -290,6 +295,7 @@ final class RemotePhoneHostAuthority {
         try check()
         guard latest.head() == review.head else { throw RemoteRecoveryError.requiresReview }
         guard try checkedEncryption(in: load(), log: latest) == review.encryption,
+              try review.encryption != nil || inheritedEncryption(latest) == review.inherited,
               try accountKey(latest)?.kid == review.backupKid else { throw RemoteRecoveryError.requiresReview }
         if let add = review.add, let publisher = review.publication {
             let entry: AppendRequest
@@ -318,14 +324,18 @@ final class RemotePhoneHostAuthority {
             commit: review.commit, reveal: review.reveal)
         let state = try load()
         let record = try checkedEncryption(in: state, log: committed)
-        guard record == review.encryption, try accountKey(committed)?.kid == review.backupKid else {
+        guard record == review.encryption, try record != nil || inheritedEncryption(committed) == review.inherited,
+              try accountKey(committed)?.kid == review.backupKid else {
             throw RemoteRecoveryError.requiresReview
         }
         guard state.epoch < UInt64.max - 1 else { throw RemoteRecoveryError.invalidCheckpoint }
         let epoch = state.epoch + 2
-        let signed = try identity.accountState(account: account, mode: record?.mode ?? .off, kid: record?.grantKid, epoch: epoch)
+        // A promoted manager starts from the state another manager handed off, under its own epoch.
+        let mode = record?.mode ?? review.inherited ?? .off
+        let grantKid = record?.grantKid ?? (mode == .off ? nil : review.backupKid)
+        let signed = try identity.accountState(account: account, mode: mode, kid: grantKid, epoch: epoch)
         var grants: [AtemGrantWire] = []
-        if let kid = record?.grantKid {
+        if let kid = grantKid {
             guard let key = try accountKey(committed), key.kid == kid else { throw RemotePhonePairingError.encryptionStateRequired }
             grants.append(try identity.accountGrant(account: account, host: review.commit.context.hostID,
                 publicKey: review.reveal.devicePublicKey, kid: kid, key: key.k))
@@ -337,7 +347,7 @@ final class RemotePhoneHostAuthority {
             $0.epoch = epoch
             if let kid = review.backupKid {
                 // The owner's safety-code approval commits the initial signed Off state with the host pin.
-                $0.encryption = RemotePhoneEncryptionRecord(mode: record?.mode ?? .off, operationKid: kid,
+                $0.encryption = RemotePhoneEncryptionRecord(mode: mode, operationKid: kid,
                     started: record?.started ?? epoch, epoch: epoch, signed: signed, completion: record?.completion)
             }
             $0.pins[review.commit.context.hostID] = Pin(generation: review.commit.hostTrustGeneration,
@@ -372,7 +382,7 @@ final class RemotePhoneHostAuthority {
     }
 
     func encryptionMode(in log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
-        try checkedEncryption(in: load(), log: log)?.mode
+        try checkedEncryption(in: load(), log: log)?.mode ?? inheritedEncryption(log)
     }
 
     func encryptionRecoveryKey(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
@@ -393,7 +403,8 @@ final class RemotePhoneHostAuthority {
         let reviewed = try await log(current)
         let head = reviewed.head()
         let previous = try checkedEncryption(in: load(), log: reviewed)
-        guard expected == previous?.mode, expected == .off || expected == .on,
+        // An account never leaves On (Atem #130), so only Off can change, toward Enabling.
+        guard expected == previous?.mode, expected == .off,
               let key = try accountKey(reviewed) else { throw RemoteRecoveryError.requiresReview }
         guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
         let latest = try await log(current)
@@ -404,7 +415,7 @@ final class RemotePhoneHostAuthority {
             guard try checkedEncryption(in: state, log: latest) == previous, state.epoch < UInt64.max else {
                 throw RemoteRecoveryError.requiresReview
             }
-            let mode: RemoteAccountEncryptionMode = expected == .off ? .enabling : .disabling
+            let mode = RemoteAccountEncryptionMode.enabling
             let next = state.epoch + 1
             let signed = try identity.accountState(account: account, mode: mode, kid: key.kid, epoch: next)
             // The current high-water mark bounds every host verified before pin epochs were recorded.
