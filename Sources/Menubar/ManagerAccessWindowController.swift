@@ -76,6 +76,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                         self.code.stringValue = ""
                         return
                     }
+                    if self.task != nil { Log.info("[Manager] Paused loading manager requests: \(name.rawValue)") }
                     self.suspend(keepContext: name == NSApplication.didResignActiveNotification)
                 }
             }
@@ -202,23 +203,28 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
     @objc private func loadRequests() {
         clearReview()
         reloadOnFocus = false
+        accountIsCurrent = nil
         let epoch = generation
         guard let owner = hub.signedInAccount, let issuer = hub.portalSettings?.issuer else {
             showMessage("Sign in to view requests", detail: "Open Settings > Account and sign in to Agora.Build.")
             updateButtons(); return
         }
-        let accountEpoch = hub.integrationAccountGeneration, origin = hub.stationRelayUrl
-        accountIsCurrent = { [weak hub] in
-            guard let hub else { return false }
-            return hub.integrationAccountGeneration == accountEpoch && hub.signedInAccount == owner &&
-                hub.portalSettings?.issuer == issuer && hub.stationRelayUrl == origin && !hub.accountSignInRequired
-        }
+        let origin = hub.stationRelayUrl
         showMessage("Checking for manager requests...", detail: "Looking for devices on this account.")
         task = Task { [weak self] in
             guard let self else { return }
             defer { if generation == epoch { task = nil; updateButtons() } }
             do {
+                // Refreshing an expired session flags sign-in until it finishes, so bind the account afterwards.
                 try await hub.prepareAccountSecurityAccess(allowSignIn: false)
+                guard generation == epoch, hub.signedInAccount == owner, hub.portalSettings?.issuer == issuer,
+                      hub.stationRelayUrl == origin else { throw AccountLoginError.changed }
+                let accountEpoch = hub.integrationAccountGeneration
+                accountIsCurrent = { [weak hub] in
+                    guard let hub else { return false }
+                    return hub.integrationAccountGeneration == accountEpoch && hub.signedInAccount == owner &&
+                        hub.portalSettings?.issuer == issuer && hub.stationRelayUrl == origin && !hub.accountSignInRequired
+                }
                 guard active, generation == epoch else { throw AccountLoginError.changed }
                 let coordinator = try hub.recoveryCoordinator()
                 if coordinator.pendingManagerPromotion != nil {
@@ -233,6 +239,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                 guard active, generation == epoch else { return }
                 showInbox(inbox)
             } catch {
+                Log.warn("[Manager] Couldn't load manager requests: \(error.localizedDescription)")
                 if generation == epoch { showMessage("Couldn't load requests", detail: error.localizedDescription) }
             }
         }
