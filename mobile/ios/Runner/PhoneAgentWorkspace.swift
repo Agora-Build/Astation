@@ -113,6 +113,8 @@ final class PhoneAgentWorkspace {
   static let taskFeatures = ["host.work", "host.delegated", "host.routes", "host.reply"]
   /// A task in one of these needs nothing more from its agent.
   static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired", "outcome_unknown"]
+  /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
+  static let removableTaskStates = finishedTaskStates.union(["awaiting_result"])
   private var policyRead: RemoteHostPolicySession?
   var confirmedPolicyID: String? { online ? policyRead?.confirmedDecision?.uuidString : nil }
   var hostPolicyNotice: String? { online ? policyRead?.notice : nil }
@@ -457,14 +459,22 @@ final class PhoneAgentWorkspace {
     changed()
   }
 
-  /// Forgets a finished task: its result is no longer wanted.
+  /// Stops a running task's turn once.
+  func stopTask(_ input: [String: Any], taskID: String) throws {
+    let target = try checkedTarget(input)
+    guard selected == target, let work = hostWork, tasks(of: target).contains(where: { $0.id == taskID }),
+          work.interrupt(taskID: taskID) else { throw RemoteChannelError.staleLink }
+    changed()
+  }
+
+  /// Forgets a task whose turn ended: its result is no longer wanted.
   func removeTask(_ input: [String: Any], taskID: String) throws {
     let target = try checkedTarget(input)
     guard let work = hostWork, let history = taskHistory,
           let index = sentTasks.firstIndex(where: { $0.host == host && $0.session == target.session_id && $0.id == taskID }),
           let state = work.work.first(where: { $0.task_id == taskID })?.state,
-          Self.finishedTaskStates.contains(state) else {
-      throw PhoneAgentRequestError.refused("Only a finished task can be removed.")
+          Self.removableTaskStates.contains(state) else {
+      throw PhoneAgentRequestError.refused("Only a task that stopped running can be deleted.")
     }
     var next = sentTasks
     next.remove(at: index)
@@ -513,6 +523,8 @@ final class PhoneAgentWorkspace {
       row["deadline"] = task.deadline
       row["cancelling"] = work.isCancelling(task.id)
       row["cancelRefusal"] = work.cancelRefusals[task.id]
+      row["stopping"] = work.isInterrupting(task.id)
+      row["stopResult"] = work.interruptResults[task.id]
       if let lookup = work.replyLookup, lookup.taskID == task.id {
         switch lookup.state {
         case .reading: row["reply"] = ["state": "reading"]

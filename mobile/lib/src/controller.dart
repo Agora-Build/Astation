@@ -859,8 +859,30 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+    final id = await _sendTask(target, text, taskDeadline(target));
+    if (id != null && draft(target).trim() == text) {
+      _drafts.remove(target);
+      notifyListeners();
+    }
+    return id;
+  }
+
+  /// Sends a task's words again as a new task, with its deadline.
+  Future<String?> sendTaskAgain(AgentTarget target, AgentTask task) async {
+    final prompt = _task(target, task)?.prompt;
+    if (prompt == null || !canSendTask(target)) return null;
+    final deadline = taskDeadlines.contains(task.deadline)
+        ? task.deadline!
+        : taskDeadline(target);
+    return _sendTask(target, prompt, deadline);
+  }
+
+  Future<String?> _sendTask(
+    AgentTarget target,
+    String text,
+    Duration deadline,
+  ) async {
     final route = taskRoute(target)!;
-    final deadline = taskDeadline(target);
     final generation = _generation;
     final id = await _result(
       () => gateway.sendTask(
@@ -871,12 +893,7 @@ class WorkspaceController extends ChangeNotifier {
         route: route,
       ),
     );
-    if (_generation != generation || id == null) return null;
-    if (draft(target).trim() == text) {
-      _drafts.remove(target);
-      notifyListeners();
-    }
-    return id;
+    return _generation == generation ? id : null;
   }
 
   AgentTask? _task(AgentTarget target, AgentTask task) =>
@@ -899,14 +916,27 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  /// Forgets a finished task.
+  /// Stops a task's running turn once.
+  Future<void> stopTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.isRunning ||
+        current.stopping) {
+      return;
+    }
+    await _perform(() => gateway.stopTask(snapshot!.context, target, task.id));
+  }
+
+  /// Forgets a task whose turn ended.
   Future<void> removeTask(AgentTarget target, AgentTask task) async {
     final current = _task(target, task);
     if (selected != target ||
         !foreground ||
         busy ||
         current == null ||
-        !current.isFinished) {
+        !current.isRemovable) {
       return;
     }
     await _perform(

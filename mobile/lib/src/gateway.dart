@@ -208,6 +208,7 @@ abstract class AstationGateway {
     required TaskRoute route,
   });
   Future<void> cancelTask(String context, AgentTarget target, String taskId);
+  Future<void> stopTask(String context, AgentTarget target, String taskId);
   Future<void> removeTask(String context, AgentTarget target, String taskId);
   Future<void> readTaskResult(
     String context,
@@ -870,6 +871,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> cancelTask(String context, AgentTarget target, String taskId) =>
       _task('cancelTask', context, target, taskId);
+  @override
+  Future<void> stopTask(String context, AgentTarget target, String taskId) =>
+      _task('stopTask', context, target, taskId);
   @override
   Future<void> removeTask(String context, AgentTarget target, String taskId) =>
       _task('removeTask', context, target, taskId);

@@ -87,6 +87,13 @@ class _ConversationPaneState extends State<ConversationPane> {
       );
     }
     final conversation = controller.conversation(widget.target);
+    // Only a host that answered about tasks gets the switch.
+    final tasksOffered =
+        conversation != null &&
+        (conversation.taskRoutes.isNotEmpty ||
+            conversation.taskNotice != null ||
+            conversation.tasks.isNotEmpty);
+    final taskMode = tasksOffered && controller.composingTask(widget.target);
     final draft = controller.draft(widget.target);
     if (_draft.text != draft) {
       _draft.value = TextEditingValue(
@@ -155,24 +162,6 @@ class _ConversationPaneState extends State<ConversationPane> {
                       onPressed: () => _chooseModel(controller, agent),
                     ),
                   ),
-                if (conversation != null &&
-                    (conversation.tasks.isNotEmpty ||
-                        conversation.taskRoutes.isNotEmpty))
-                  IconButton(
-                    key: const ValueKey('agent-tasks'),
-                    tooltip: 'Tasks',
-                    onPressed: () =>
-                        showAgentTasks(context, controller, agent.target),
-                    icon: Badge(
-                      isLabelVisible: conversation.tasks.any(
-                        (task) => !task.isFinished,
-                      ),
-                      label: Text(
-                        '${conversation.tasks.where((task) => !task.isFinished).length}',
-                      ),
-                      child: const Icon(Icons.task_alt),
-                    ),
-                  ),
                 IconButton(
                   tooltip: 'Conversation details',
                   onPressed: () => showAgentDetails(context, controller, agent),
@@ -182,6 +171,18 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
           ),
           const Divider(height: 1),
+          if (tasksOffered)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+              child: _ModeSwitch(
+                tasks: taskMode,
+                open: conversation.tasks
+                    .where((task) => !task.isRemovable)
+                    .length,
+                onChanged: (tasks) =>
+                    controller.setComposingTask(agent.target, tasks),
+              ),
+            ),
           if (!agent.connected)
             const Padding(
               padding: EdgeInsets.all(12),
@@ -191,82 +192,99 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
           Expanded(
-            child: _ChatTimeline(
-              children: [
-                if (conversation?.canLoadEarlier ?? false)
-                  TextButton(
-                    onPressed: controller.busy
-                        ? null
-                        : () => controller.loadEarlier(agent.target),
-                    child: const Text('Load earlier messages'),
-                  ),
-                if (conversation?.notice case final String notice)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                      notice,
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
-                        height: 1.7,
-                      ),
-                    ),
-                  ),
-                if (conversation?.canRetryChat == true)
-                  TextButton(
-                    onPressed:
-                        agent.connected &&
-                            controller.foreground &&
-                            !controller.busy
-                        ? () => controller.retryChat(agent.target)
-                        : null,
-                    child: const Text('Retry chat'),
-                  ),
-                if (conversation?.loading ?? true)
-                  const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(30),
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  ),
-                if (conversation != null &&
-                    !conversation.loading &&
-                    conversation.notice == null &&
-                    conversation.messages.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 40),
-                    child: Text(
-                      'Start a conversation with this agent.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: AppColors.muted),
-                    ),
-                  ),
-                for (final message in conversation?.messages ?? <ChatMessage>[])
-                  MessageView(
-                    key: ValueKey(('message', message.id)),
-                    message: message,
-                    provider: agent.provider,
-                    controller: controller,
-                  ),
-                for (final request
-                    in controller.snapshot?.approvals.where(
-                          (item) => item.target == agent.target,
-                        ) ??
-                        <ApprovalRequest>[])
-                  Padding(
-                    key: ValueKey(('approval', request.id)),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: ApprovalCard(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              layoutBuilder: (current, previous) => Stack(
+                fit: StackFit.expand,
+                children: [...previous, ?current],
+              ),
+              child: taskMode
+                  ? _TaskThread(
+                      key: const ValueKey('task-thread'),
                       controller: controller,
-                      request: request,
+                      target: agent.target,
+                      tasks: conversation.tasks,
+                    )
+                  : _ChatTimeline(
+                      key: const ValueKey('chat-thread'),
+                      children: [
+                        if (conversation?.canLoadEarlier ?? false)
+                          TextButton(
+                            onPressed: controller.busy
+                                ? null
+                                : () => controller.loadEarlier(agent.target),
+                            child: const Text('Load earlier messages'),
+                          ),
+                        if (conversation?.notice case final String notice)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(
+                              notice,
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 12,
+                                height: 1.7,
+                              ),
+                            ),
+                          ),
+                        if (conversation?.canRetryChat == true)
+                          TextButton(
+                            onPressed:
+                                agent.connected &&
+                                    controller.foreground &&
+                                    !controller.busy
+                                ? () => controller.retryChat(agent.target)
+                                : null,
+                            child: const Text('Retry chat'),
+                          ),
+                        if (conversation?.loading ?? true)
+                          const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(30),
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        if (conversation != null &&
+                            !conversation.loading &&
+                            conversation.notice == null &&
+                            conversation.messages.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 40),
+                            child: Text(
+                              'Start a conversation with this agent.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: AppColors.muted),
+                            ),
+                          ),
+                        for (final message
+                            in conversation?.messages ?? <ChatMessage>[])
+                          MessageView(
+                            key: ValueKey(('message', message.id)),
+                            message: message,
+                            provider: agent.provider,
+                            controller: controller,
+                          ),
+                        for (final request
+                            in controller.snapshot?.approvals.where(
+                                  (item) => item.target == agent.target,
+                                ) ??
+                                <ApprovalRequest>[])
+                          Padding(
+                            key: ValueKey(('approval', request.id)),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: ApprovalCard(
+                              controller: controller,
+                              request: request,
+                            ),
+                          ),
+                        if (agent.connected &&
+                            agent.activity == AgentActivity.working)
+                          _AgentTyping(
+                            key: const ValueKey('agent-working'),
+                            provider: agent.provider,
+                          ),
+                      ],
                     ),
-                  ),
-                if (agent.connected && agent.activity == AgentActivity.working)
-                  _AgentTyping(
-                    key: const ValueKey('agent-working'),
-                    provider: agent.provider,
-                  ),
-              ],
             ),
           ),
           Padding(
@@ -281,11 +299,12 @@ class _ConversationPaneState extends State<ConversationPane> {
               children: [
                 if (agent.signInNeeded)
                   SignInNeededBanner(provider: agent.provider),
-                _ComposerMode(
-                  controller: controller,
-                  target: agent.target,
-                  conversation: conversation,
-                ),
+                if (taskMode)
+                  _TaskOptions(
+                    controller: controller,
+                    target: agent.target,
+                    conversation: conversation,
+                  ),
                 // Ready needs no label and Working has its own bubble.
                 if (!agent.connected ||
                     agent.lifecycle == AgentLifecycle.stopped ||
@@ -319,7 +338,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                             maxLength: 32768,
                             textCapitalization: TextCapitalization.sentences,
                             decoration: InputDecoration(
-                              hintText: controller.composingTask(agent.target)
+                              hintText: taskMode
                                   ? 'Describe a task…'
                                   : 'Message your agent…',
                               border: InputBorder.none,
@@ -348,12 +367,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                         valueListenable: _draft,
                         builder: (context, value, _) => IconButton.filled(
                           key: const ValueKey('send-message'),
-                          tooltip: controller.composingTask(agent.target)
-                              ? 'Send task'
-                              : 'Send',
+                          tooltip: taskMode ? 'Send task' : 'Send',
                           onPressed: value.text.trim().isEmpty
                               ? null
-                              : controller.composingTask(agent.target)
+                              : taskMode
                               ? controller.canSendTask(agent.target)
                                     ? () => _sendTask(controller, agent.target)
                                     : null
@@ -450,10 +467,10 @@ class _ConversationPaneState extends State<ConversationPane> {
       }
       return;
     }
+    // The new task shows at the foot of the list.
     if (_draft.text == original && controller.draft(target).isEmpty) {
       _draft.clear();
     }
-    showNote(context, 'Task sent. Follow it in Tasks.', below: _title);
   }
 
   Future<void> _send(WorkspaceController controller, AgentTarget target) async {
@@ -518,102 +535,220 @@ class _ConversationPaneState extends State<ConversationPane> {
 }
 
 /// Chat or Task for the composer, with a task's deadline and route.
-class _ComposerMode extends StatelessWidget {
-  const _ComposerMode({
+/// Chat | Tasks: a sliding pill, with the count of tasks still open.
+class _ModeSwitch extends StatelessWidget {
+  const _ModeSwitch({
+    required this.tasks,
+    required this.open,
+    required this.onChanged,
+  });
+  final bool tasks;
+  final int open;
+  final ValueChanged<bool> onChanged;
+
+  static const _motion = Duration(milliseconds: 220);
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Container(
+      key: const ValueKey('composer-mode'),
+      width: 256,
+      height: 40,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppColors.sage,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            duration: _motion,
+            curve: Curves.easeOutCubic,
+            alignment: tasks ? Alignment.centerRight : Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: .5,
+              heightFactor: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(17),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x1A2C3A24),
+                      blurRadius: 6,
+                      offset: Offset(0, 1.5),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              _segment(
+                'Chat',
+                Icons.chat_bubble_outline_rounded,
+                selected: !tasks,
+              ),
+              _segment(
+                'Tasks',
+                Icons.checklist_rounded,
+                selected: tasks,
+                count: open,
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _segment(
+    String label,
+    IconData icon, {
+    required bool selected,
+    int count = 0,
+  }) {
+    final color = selected ? AppColors.ink : AppColors.muted;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: count > 0 ? '$label, $count open' : label,
+        excludeSemantics: true,
+        child: GestureDetector(
+          key: ValueKey(('mode', label)),
+          behavior: HitTestBehavior.opaque,
+          onTap: selected ? null : () => onChanged(label == 'Tasks'),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              TweenAnimationBuilder<Color?>(
+                duration: _motion,
+                tween: ColorTween(end: selected ? AppColors.deep : color),
+                builder: (_, value, _) => Icon(icon, size: 17, color: value),
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: AnimatedDefaultTextStyle(
+                  duration: _motion,
+                  style: TextStyle(
+                    fontFamily: 'PlexSans',
+                    fontSize: 14,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: color,
+                    letterSpacing: .1,
+                  ),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.fade,
+                    softWrap: false,
+                  ),
+                ),
+              ),
+              if (count > 0) ...[
+                const SizedBox(width: 6),
+                Container(
+                  key: const ValueKey('open-tasks'),
+                  constraints: const BoxConstraints(minWidth: 18),
+                  height: 18,
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: AppColors.olive,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.surface,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A task's deadline and route, above the composer in Tasks.
+class _TaskOptions extends StatelessWidget {
+  const _TaskOptions({
     required this.controller,
     required this.target,
     required this.conversation,
   });
   final WorkspaceController controller;
   final AgentTarget target;
-  final Conversation? conversation;
+  final Conversation conversation;
 
   @override
   Widget build(BuildContext context) {
-    final chat = conversation;
-    // Only a host that answered about tasks gets the switch.
-    if (chat == null ||
-        (chat.taskRoutes.isEmpty &&
-            chat.taskNotice == null &&
-            chat.tasks.isEmpty)) {
-      return const SizedBox.shrink();
+    final routes = conversation.taskRoutes;
+    if (routes.isEmpty) {
+      final notice = conversation.taskNotice;
+      return notice == null
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+              child: Text(
+                notice,
+                key: const ValueKey('task-notice'),
+                style: const TextStyle(fontSize: 12, color: AppColors.amber),
+              ),
+            );
     }
-    final task = controller.composingTask(target);
-    final routes = chat.taskRoutes;
     final route = controller.taskRoute(target);
     final deadline = controller.taskDeadline(target);
     return Padding(
       padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
         children: [
-          Row(
-            children: [
-              SegmentedButton<bool>(
-                key: const ValueKey('composer-mode'),
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Chat')),
-                  ButtonSegment(value: true, label: Text('Task')),
-                ],
-                selected: {task},
-                onSelectionChanged: (value) =>
-                    controller.setComposingTask(target, value.first),
-              ),
-              const Spacer(),
-              if (task && routes.length > 1 && route != null)
-                Flexible(
-                  child: PopupMenuButton<TaskRoute>(
-                    key: const ValueKey('task-route'),
-                    tooltip: 'Task route',
-                    position: PopupMenuPosition.under,
-                    onSelected: (value) =>
-                        controller.setTaskRoute(target, value),
-                    itemBuilder: (_) => [
-                      for (final item in routes)
-                        PopupMenuItem(value: item, child: Text(item.label)),
-                    ],
-                    child: _MenuChip(Icons.alt_route, route.label),
+          PopupMenuButton<Duration>(
+            key: const ValueKey('task-deadline'),
+            tooltip: 'Task deadline',
+            position: PopupMenuPosition.under,
+            onSelected: (value) => controller.setTaskDeadline(target, value),
+            itemBuilder: (_) => [
+              for (final item in WorkspaceController.taskDeadlines)
+                PopupMenuItem(
+                  value: item,
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_hours(item)),
+                    subtitle: Text(switch (item.inHours) {
+                      1 => 'A stuck task frees the agent soon',
+                      4 => 'For longer jobs',
+                      _ => 'The longest Atem allows; a stalled task holds the agent all day',
+                    }),
                   ),
                 ),
-              if (task)
-                PopupMenuButton<Duration>(
-                  key: const ValueKey('task-deadline'),
-                  tooltip: 'Task deadline',
-                  position: PopupMenuPosition.under,
-                  onSelected: (value) =>
-                      controller.setTaskDeadline(target, value),
-                  itemBuilder: (_) => [
-                    for (final item in WorkspaceController.taskDeadlines)
-                      PopupMenuItem(
-                        value: item,
-                        child: ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(_hours(item)),
-                          subtitle: Text(switch (item.inHours) {
-                            1 => 'A stuck task frees the agent soon',
-                            4 => 'For longer jobs',
-                            _ => 'The longest Atem allows; a stalled task holds the agent all day',
-                          }),
-                        ),
-                      ),
-                  ],
-                  child: _MenuChip(Icons.timer_outlined, _hours(deadline)),
-                ),
             ],
+            child: _MenuChip(
+              Icons.timer_outlined,
+              '${_hours(deadline)} deadline',
+            ),
           ),
-          if (task && chat.taskNotice != null && routes.isEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
-              child: Text(
-                chat.taskNotice!,
-                key: const ValueKey('task-notice'),
-                style: const TextStyle(fontSize: 12, color: AppColors.amber),
-              ),
+          if (routes.length > 1 && route != null)
+            PopupMenuButton<TaskRoute>(
+              key: const ValueKey('task-route'),
+              tooltip: 'Task route',
+              position: PopupMenuPosition.under,
+              onSelected: (value) => controller.setTaskRoute(target, value),
+              itemBuilder: (_) => [
+                for (final item in routes)
+                  PopupMenuItem(value: item, child: Text(item.label)),
+              ],
+              child: _MenuChip(Icons.alt_route, route.label),
             ),
         ],
       ),
@@ -628,79 +763,95 @@ class _MenuChip extends StatelessWidget {
   final IconData icon;
   final String label;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(maxWidth: 220),
+    padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      border: Border.all(color: AppColors.line),
+      borderRadius: BorderRadius.circular(16),
+    ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 16, color: AppColors.deep),
-        const SizedBox(width: 4),
+        Icon(icon, size: 15, color: AppColors.deep),
+        const SizedBox(width: 5),
         Flexible(
           child: Text(
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13, color: AppColors.deep),
+            style: const TextStyle(fontSize: 12.5, color: AppColors.deep),
           ),
         ),
-        const Icon(Icons.arrow_drop_down, size: 18, color: AppColors.deep),
+        const Icon(Icons.expand_more_rounded, size: 17, color: AppColors.deep),
       ],
     ),
   );
 }
 
-/// The agent's tasks from this phone, newest first, in Atem's states.
-Future<void> showAgentTasks(
-  BuildContext context,
-  WorkspaceController controller,
-  AgentTarget target,
-) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  builder: (_) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) {
-      final tasks = controller.conversation(target)?.tasks ?? const [];
-      return RevealNewContent(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+/// The agent's tasks from this phone, oldest first, so a new one lands by
+/// the composer.
+class _TaskThread extends StatelessWidget {
+  const _TaskThread({
+    super.key,
+    required this.controller,
+    required this.target,
+    required this.tasks,
+  });
+  final WorkspaceController controller;
+  final AgentTarget target;
+
+  /// Newest first, as the host lists them.
+  final List<AgentTask> tasks;
+
+  @override
+  Widget build(BuildContext context) {
+    if (tasks.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 36),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Tasks',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-              ),
-              const SizedBox(height: 4),
+              Icon(Icons.checklist_rounded, size: 34, color: AppColors.olive),
+              SizedBox(height: 16),
               Text(
-                controller.agent(target)?.name ?? target.session,
-                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                'No tasks yet',
+                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 24),
               ),
-              const SizedBox(height: 12),
-              if (tasks.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Text(
-                    'No tasks yet. Switch the composer to Task to send one.',
-                    style: TextStyle(color: AppColors.muted),
-                  ),
+              SizedBox(height: 10),
+              Text(
+                'Describe one below. Atem keeps it until the agent finishes '
+                'or its deadline passes.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 13,
+                  height: 1.6,
                 ),
-              for (final task in tasks)
-                TaskTile(
-                  key: ValueKey(('task', task.id)),
-                  controller: controller,
-                  target: target,
-                  task: task,
-                ),
+              ),
             ],
           ),
         ),
       );
-    },
-  ),
-);
+    }
+    final now = DateTime.now();
+    return _ChatTimeline(
+      children: [
+        const SizedBox(height: 8),
+        for (final task in tasks.reversed)
+          TaskTile(
+            key: ValueKey(('task', task.id)),
+            controller: controller,
+            target: target,
+            task: task,
+            now: now,
+          ),
+      ],
+    );
+  }
+}
 
 class TaskTile extends StatelessWidget {
   const TaskTile({
@@ -708,10 +859,12 @@ class TaskTile extends StatelessWidget {
     required this.controller,
     required this.target,
     required this.task,
+    required this.now,
   });
   final WorkspaceController controller;
   final AgentTarget target;
   final AgentTask task;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
@@ -721,62 +874,120 @@ class TaskTile extends StatelessWidget {
       'failed' || 'outcome_unknown' => AppColors.amber,
       _ => AppColors.muted,
     };
-    final running = !task.notStarted && !task.isFinished;
     final reply = task.reply;
+    final stopping = task.stopping || task.stopResult == 'stopping';
+    final when = [
+      if (task.sentAt case final sent?) relativeTime(sent, now),
+      if (task.deadline case final deadline?) '${_hours(deadline)} deadline',
+    ].join(' · ');
+    final detail = task.detail;
+    final note = switch ((task.cancelRefusal, task.stopResult)) {
+      ('busy', _) => 'It had already started, so it wasn’t deleted.',
+      (final code?, _) => 'Atem wouldn’t delete it ($code).',
+      (_, 'not running') => 'It wasn’t running, so there was nothing to stop.',
+      (_, final code?) when code != 'stopping' =>
+        'Atem wouldn’t stop it ($code).',
+      _ => null,
+    };
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 6, 6),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
       decoration: BoxDecoration(
+        color: AppColors.paper,
         border: Border.all(color: AppColors.line),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              Container(
+                key: const ValueKey('task-state'),
+                padding: const EdgeInsets.fromLTRB(8, 3, 9, 3),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      task.label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  when,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ),
+          const SizedBox(height: 10),
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: Text(
               task.prompt ?? 'Task ${task.id.substring(0, 8)}',
-              maxLines: 3,
+              maxLines: 4,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 15,
-                height: 1.4,
+                height: 1.45,
                 color: task.prompt == null ? AppColors.muted : AppColors.ink,
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          Text.rich(
-            key: const ValueKey('task-state'),
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: task.label,
-                  style: TextStyle(color: color, fontWeight: FontWeight.w600),
-                ),
-                if (task.detail case final detail?
-                    when detail.isNotEmpty && detail != task.state)
-                  TextSpan(text: ' · $detail'),
-                if (task.deadline case final deadline?)
-                  TextSpan(text: ' · ${_hours(deadline)} deadline'),
-              ],
-            ),
-            style: const TextStyle(fontSize: 12, color: AppColors.muted),
-          ),
-          if (task.cancelRefusal case final refusal?)
+          if (detail != null &&
+              detail.isNotEmpty &&
+              detail != task.state &&
+              !task.wasStopped)
             Padding(
-              padding: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.only(top: 6, right: 8),
               child: Text(
-                refusal == 'busy'
-                    ? 'It had already started, so it wasn’t deleted.'
-                    : 'Atem wouldn’t delete it ($refusal).',
+                detail,
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+            ),
+          if (note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, right: 8),
+              child: Text(
+                note,
                 style: const TextStyle(fontSize: 12, color: AppColors.amber),
               ),
             ),
           if (reply != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8, right: 8),
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 10, right: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                border: Border.all(color: AppColors.line),
+                borderRadius: BorderRadius.circular(12),
+              ),
               child: switch (reply.state) {
                 'reading' => const LinearProgressIndicator(minHeight: 2),
                 'answered' => SelectableText(
@@ -794,41 +1005,87 @@ class TaskTile extends StatelessWidget {
                 ),
               },
             ),
-          Row(
-            children: [
-              if (running)
-                const Expanded(
-                  child: Text(
-                    'Deleting a running task needs Atem’s rollback.',
-                    style: TextStyle(fontSize: 11, color: AppColors.muted),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              children: [
+                if (task.hasResult)
+                  _TaskAction(
+                    icon: Icons.article_outlined,
+                    label: reply == null ? 'Read result' : 'Read again',
+                    onPressed: reply?.state == 'reading'
+                        ? null
+                        : () => controller.readTaskResult(target, task),
                   ),
-                )
-              else
-                const Spacer(),
-              if (task.hasResult)
-                TextButton(
-                  onPressed: reply?.state == 'reading'
-                      ? null
-                      : () => controller.readTaskResult(target, task),
-                  child: Text(reply == null ? 'Read result' : 'Read again'),
-                ),
-              TextButton(
-                key: const ValueKey('task-delete'),
-                onPressed: task.cancelling
-                    ? null
-                    : task.notStarted
-                    ? () => controller.cancelTask(target, task)
-                    : task.isFinished
-                    ? () => controller.removeTask(target, task)
-                    : null,
-                child: Text(task.cancelling ? 'Deleting…' : 'Delete'),
-              ),
-            ],
+                if (task.prompt != null && task.isRemovable)
+                  _TaskAction(
+                    key: const ValueKey('task-again'),
+                    icon: Icons.replay_rounded,
+                    label: 'Send again',
+                    onPressed: controller.canSendTask(target)
+                        ? () => controller.sendTaskAgain(target, task)
+                        : null,
+                  ),
+                if (task.isRunning)
+                  _TaskAction(
+                    key: const ValueKey('task-stop'),
+                    icon: Icons.stop_circle_outlined,
+                    label: stopping ? 'Stopping…' : 'Stop',
+                    color: AppColors.amber,
+                    onPressed: stopping
+                        ? null
+                        : () => controller.stopTask(target, task),
+                  )
+                else
+                  _TaskAction(
+                    key: const ValueKey('task-delete'),
+                    icon: Icons.delete_outline_rounded,
+                    label: task.cancelling ? 'Deleting…' : 'Delete',
+                    color: AppColors.muted,
+                    onPressed: task.cancelling
+                        ? null
+                        : task.notStarted
+                        ? () => controller.cancelTask(target, task)
+                        : task.isRemovable
+                        ? () => controller.removeTask(target, task)
+                        : null,
+                  ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+class _TaskAction extends StatelessWidget {
+  const _TaskAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.color = AppColors.deep,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: onPressed,
+    style: TextButton.styleFrom(
+      foregroundColor: color,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+    ),
+    icon: Icon(icon, size: 17),
+    label: Text(label),
+  );
 }
 
 class EmptyConversation extends StatelessWidget {
@@ -871,7 +1128,7 @@ class EmptyConversation extends StatelessWidget {
 }
 
 class _ChatTimeline extends StatefulWidget {
-  const _ChatTimeline({required this.children});
+  const _ChatTimeline({super.key, required this.children});
   final List<Widget> children;
 
   @override

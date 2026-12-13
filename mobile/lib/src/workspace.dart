@@ -708,7 +708,7 @@ class _ChatTile extends StatelessWidget {
             if (chat.activitySince > 0) ...[
               const SizedBox(width: 12),
               Text(
-                _relativeTime(
+                relativeTime(
                   DateTime.fromMillisecondsSinceEpoch(chat.activitySince),
                   controller.now(),
                 ),
@@ -778,7 +778,7 @@ class _ChatTile extends StatelessWidget {
   }
 }
 
-String _relativeTime(DateTime date, DateTime now) {
+String relativeTime(DateTime date, DateTime now) {
   final age = now.difference(date);
   if (age.inMinutes < 1) return 'Now';
   if (age.inMinutes < 60) return '${age.inMinutes}m';

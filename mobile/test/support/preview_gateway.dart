@@ -193,6 +193,7 @@ class PreviewGateway implements AstationGateway {
   List<AgentTask> tasks = [];
   final sentTasks = <(String, Duration, TaskRoute)>[];
   final cancelledTasks = <String>[];
+  final stoppedTasks = <String>[];
   final removedTasks = <String>[];
   final readTasks = <String>[];
   bool claudeSignInNeeded = false;
@@ -707,7 +708,10 @@ class PreviewGateway implements AstationGateway {
   }) async {
     sentTasks.add((text, deadline, route));
     final id = 'task-${sentTasks.length}';
-    tasks = [AgentTask(id: id, state: 'sent', prompt: text), ...tasks];
+    tasks = [
+      AgentTask(id: id, state: 'sent', prompt: text, deadline: deadline),
+      ...tasks,
+    ];
     emit();
     return id;
   }
@@ -719,6 +723,15 @@ class PreviewGateway implements AstationGateway {
     String taskId,
   ) async {
     cancelledTasks.add(taskId);
+  }
+
+  @override
+  Future<void> stopTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    stoppedTasks.add(taskId);
   }
 
   @override

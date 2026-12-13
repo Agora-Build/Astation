@@ -1297,7 +1297,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-         "setModel", "sendTask", "cancelTask", "removeTask", "readTaskResult":
+         "setModel", "sendTask", "cancelTask", "stopTask", "removeTask", "readTaskResult":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1330,9 +1330,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                     let revision = PhoneAgentWorkspace.counter(args["routeRevision"]) {
             reply(try agents.sendTask(target, text: text, deadline: deadline, routeID: route, revision: revision))
           } else if let task = args["taskId"] as? String,
-                    ["cancelTask", "removeTask", "readTaskResult"].contains(call.method) {
+                    ["cancelTask", "stopTask", "removeTask", "readTaskResult"].contains(call.method) {
             switch call.method {
             case "cancelTask": try agents.cancelTask(target, taskID: task)
+            case "stopTask": try agents.stopTask(target, taskID: task)
             case "removeTask": try agents.removeTask(target, taskID: task)
             default: try agents.readTaskResult(target, taskID: task)
             }

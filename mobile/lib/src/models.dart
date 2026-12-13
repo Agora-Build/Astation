@@ -548,6 +548,8 @@ class AgentTask {
     this.deadline,
     this.cancelling = false,
     this.cancelRefusal,
+    this.stopping = false,
+    this.stopResult,
     this.reply,
   });
   final String id;
@@ -562,6 +564,10 @@ class AgentTask {
   final Duration? deadline;
   final bool cancelling;
   final String? cancelRefusal;
+  final bool stopping;
+
+  /// What the last Stop got: `stopping`, `not running`, or Atem's refusal.
+  final String? stopResult;
   final TaskReply? reply;
 
   static const finished = {
@@ -575,7 +581,15 @@ class AgentTask {
 
   /// Its agent hasn't started it, so Atem can withdraw it.
   bool get notStarted => const {'sent', 'queued', 'blocked'}.contains(state);
+
+  /// Its agent's turn is under way, so Atem can stop it.
+  bool get isRunning =>
+      const {'submitting', 'submitted', 'running'}.contains(state);
+
+  /// Its turn ended: deleting it only stops following it.
+  bool get isRemovable => isFinished || state == 'awaiting_result';
   bool get hasResult => state == 'completed' || state == 'failed';
+  bool get wasStopped => detail == 'turn interrupted';
 
   String get label => switch (state) {
     'sent' => 'Sent',
@@ -584,6 +598,7 @@ class AgentTask {
     'blocked' => 'Waiting',
     'submitting' => 'Starting',
     'submitted' || 'running' => 'Running',
+    'awaiting_result' when wasStopped => 'Stopped',
     'awaiting_result' => 'Waiting for result',
     'completed' => 'Done',
     'failed' => 'Failed',
@@ -607,6 +622,10 @@ class AgentTask {
       cancelling: json['cancelling'] == true,
       cancelRefusal: json['cancelRefusal'] is String
           ? json['cancelRefusal'] as String
+          : null,
+      stopping: json['stopping'] == true,
+      stopResult: json['stopResult'] is String
+          ? json['stopResult'] as String
           : null,
       reply: json['reply'] == null
           ? null

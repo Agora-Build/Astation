@@ -203,6 +203,8 @@ public final class RemoteHostWork {
     public private(set) var signInStatus: String?
     /// Why Atem refused to cancel a task, by task ID: `busy` once its agent started it.
     public private(set) var cancelRefusals: [String: String] = [:]
+    /// What a stop (`work_interrupt`) got, by task ID: `stopping`, `not running`, or Atem's refusal code.
+    public private(set) var interruptResults: [String: String] = [:]
     public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
@@ -283,7 +285,7 @@ public final class RemoteHostWork {
         waitingForWorkspace = nil
         pending = [:]; profiles = []; work = []; messages = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
         agentOptions = []; agentOptionsFailed = false; readingOptions = false; unreportable = []; signInStatus = nil
-        trackingStatus = nil; replyLookup = nil; selectedTask = nil; cancelRefusals = [:]
+        trackingStatus = nil; replyLookup = nil; selectedTask = nil; cancelRefusals = [:]; interruptResults = [:]
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
         outcomeGeneration = UUID()
         resolutionStatus = nil
@@ -652,6 +654,10 @@ public final class RemoteHostWork {
                 cancelRefusals[task] = code
                 onChange?(); return true
             }
+            if exchange.op == "work_interrupt", let task = exchange.identity {
+                interruptResults[task] = code
+                onChange?(); return true
+            }
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
                 onChange?(); return true
@@ -752,6 +758,11 @@ public final class RemoteHostWork {
                     : "Agent launch failed. Review the approved profile on the host."
                 if launch.state == .started && previous?.state != .started { onStarted?(launch) }
                 if previous == nil { queryReportIfNeeded(next[index]) }
+            case "work" where exchange.op == "work_interrupt":
+                // Its status is from before the stop, and `not running` holds for this answer only: neither is stored.
+                let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
+                guard progress.task_id == exchange.identity else { return false }
+                interruptResults[progress.task_id] = progress.detail == "not running" ? "not running" : "stopping"
             case "work" where ["work_query", "work_resolve", "work_enqueue", "work_cancel"].contains(exchange.op):
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
@@ -870,12 +881,27 @@ public final class RemoteHostWork {
         return sent
     }
 
+    /// Stops a task's running turn once (`work_interrupt`, `host.delegated`);
+    /// the turn's end shows in later queries.
+    @discardableResult
+    public func interrupt(taskID: String) -> Bool {
+        guard canSubmitDelegatedTask, Self.uuid(taskID), !isInterrupting(taskID) else { return false }
+        interruptResults[taskID] = nil
+        let sent = request("work_interrupt", identity: taskID, fields: ["task_id": taskID])
+        onChange?()
+        return sent
+    }
+
+    public func isInterrupting(_ taskID: String) -> Bool {
+        pending.values.contains { $0.op == "work_interrupt" && $0.identity == taskID }
+    }
+
     /// Stops following a task, as a user who no longer needs its result.
     public func untrack(taskID: String) {
         if let host { trackedTasks[host]?.remove(taskID) }
         if selectedTask == taskID { selectedTask = nil }
         work.removeAll { $0.task_id == taskID }
-        cancelRefusals[taskID] = nil
+        cancelRefusals[taskID] = nil; interruptResults[taskID] = nil
         onChange?()
     }
 
@@ -915,7 +941,7 @@ public final class RemoteHostWork {
               let json = String(data: bytes, encoding: .utf8) else { return false }
         let checkResult = onRead != nil || ["host_launch", "host_launch_query", "work_resolve", "alert_list",
             "host_agent_options", "host_launch_report", "host_launch_sign_in"].contains(op)
-        if (checkResult || ["reply_query", "work_enqueue", "work_cancel"].contains(op)),
+        if (checkResult || ["reply_query", "work_enqueue", "work_cancel", "work_interrupt"].contains(op)),
            !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
