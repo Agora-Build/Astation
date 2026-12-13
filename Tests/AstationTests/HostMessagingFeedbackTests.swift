@@ -1,0 +1,54 @@
+import XCTest
+import AstationRemote
+@testable import Menubar
+
+@MainActor
+final class HostMessagingFeedbackTests: XCTestCase {
+    func testAHostWithoutASessionNamesEachHostAndHowToClearIt() throws {
+        let alert = try XCTUnwrap(HostSenderAccessWindowController.blockedChangeAlert(
+            RemoteVerifierGateError.unconfirmedHosts(["Genie-old-1", "Volumetric-2"])))
+        XCTAssertEqual(alert.title, "Waiting for Atem hosts")
+        XCTAssertTrue(alert.text.contains("• Genie-old-1\n• Volumetric-2"))
+        XCTAssertTrue(alert.text.contains("Remove host"))
+    }
+
+    func testOtherVerifierRefusalsKeepTheirReason() throws {
+        let errors: [RemoteVerifierGateError] = [.unconfirmedVerifiers, .invalidRoster, .expiredEnrolledService("svc-1"),
+            .processConflict(member: "m", slot: "s"), .processMismatch(member: "m", slot: "s")]
+        for error in errors {
+            let alert = try XCTUnwrap(HostSenderAccessWindowController.blockedChangeAlert(error))
+            XCTAssertEqual(alert.text, error.localizedDescription)
+        }
+    }
+
+    func testCancellationsAndStaleStateGetNoAlert() {
+        for error in [RemoteVerifierGateError.staleMembership, .staleConnection, .expiredProposedService, .unsupportedEntry] {
+            XCTAssertNil(HostSenderAccessWindowController.blockedChangeAlert(error))
+        }
+        XCTAssertNil(HostSenderAccessWindowController.blockedChangeAlert(CancellationError()))
+    }
+
+    /// Mirrors render(): once the window can review, these inputs decide each button, and a
+    /// disabled one always says why.
+    func testAHintShowsExactlyWhenAButtonIsDisabled() {
+        for hasKey in [false, true] { for hostReady in [false, true] { for peerReady in [false, true] { for revoked in [false, true] {
+            let hints = HostSenderAccessWindowController.messagingHints(hasKey: hasKey, hostReady: hostReady, peerReady: peerReady, revoked: revoked)
+            let enrollEnabled = !hasKey && hostReady
+            let projectEnabled = hostReady && !revoked && hasKey && peerReady
+            XCTAssertEqual(hints.enroll == nil, enrollEnabled, "\(hasKey) \(hostReady) \(peerReady) \(revoked)")
+            XCTAssertEqual(hints.project == nil, projectEnabled, "\(hasKey) \(hostReady) \(peerReady) \(revoked)")
+        }}}}
+    }
+
+    func testDisabledMessagingButtonsSayWhy() {
+        typealias C = HostSenderAccessWindowController
+        XCTAssertEqual(C.messagingHints(hasKey: false, hostReady: false, peerReady: false, revoked: false).enroll,
+                       "Connect this host with an Atem that supports host messaging first.")
+        XCTAssertEqual(C.messagingHints(hasKey: false, hostReady: true, peerReady: true, revoked: false).project,
+                       "Confirm this host's messaging key first.")
+        XCTAssertEqual(C.messagingHints(hasKey: true, hostReady: true, peerReady: false, revoked: false).project,
+                       "Confirm a messaging key on a second connected host first.")
+        XCTAssertEqual(C.messagingHints(hasKey: true, hostReady: true, peerReady: true, revoked: true).project,
+                       "This host is revoked as a sender.")
+    }
+}
