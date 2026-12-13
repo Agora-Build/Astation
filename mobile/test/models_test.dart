@@ -317,6 +317,10 @@ void main() {
         open({'url': 'https://evil.example/', 'domain': 'evil.example'}),
         open({'url': 'https://user@claude.ai/oauth'}),
         open({'url': 'https://claude.ai:8443/oauth'}),
+        open({'url': 'https://claude.ai:443/oauth'}),
+        open({'url': 'https://Claude.ai/oauth'}),
+        open({'url': 'https://claude.ai/o auth'}),
+        open({'url': 'https://claude.ai/${'a' * 4096}'}),
         open({'code': 'none'}),
         open({'expiresAt': -1}),
         open({

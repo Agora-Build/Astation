@@ -581,14 +581,18 @@ class LaunchSignIn {
       );
     }
     final domain = _string(json, 'domain', maximum: 253);
-    final url = Uri.tryParse(_string(json, 'url'));
+    final link = _string(json, 'url');
     final code = _string(json, 'code');
     final userCode = code == 'none' ? _string(json, 'userCode') : null;
-    if (url == null ||
-        url.scheme != 'https' ||
-        url.host != domain ||
-        url.userInfo.isNotEmpty ||
-        (url.hasPort && url.port != 443) ||
+    // The client core's reading: the text up to the first `/`, `?` or `#`
+    // after `https://` is exactly [domain], so a port or userinfo never matches.
+    final authority = link.startsWith('https://')
+        ? link.substring(8).split(RegExp(r'[/?#]')).first
+        : null;
+    if (link.length > 4096 ||
+        !RegExp(r'^[\x21-\x7e]+$').hasMatch(link) ||
+        authority != domain ||
+        Uri.tryParse(link) == null ||
         !domains.contains(domain) ||
         !const {'required', 'none'}.contains(code) ||
         (userCode != null &&
@@ -598,7 +602,7 @@ class LaunchSignIn {
     return LaunchSignIn(
       provider: provider,
       state: state,
-      url: url,
+      url: Uri.parse(link),
       domain: domain,
       code: code,
       userCode: userCode,
