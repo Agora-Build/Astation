@@ -104,7 +104,7 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
                     && record.session.isNotEmpty() && (record.final || record.status in listOf("pending","accepted","executing"))
                     && when (record.kind) {
                         "prompt" -> record.subject == null
-                        "interrupt", "stop" -> record.subject == null && record.status != "takeoverRequired"
+                        "interrupt", "stop", "model" -> record.subject == null && record.status != "takeoverRequired"
                         "approval", "approval_rule_revoke" -> !record.subject.isNullOrEmpty() && record.status != "takeoverRequired"
                         else -> false
                     }
@@ -139,7 +139,14 @@ internal class MobilePromptJournal private constructor(private val file: AtomicF
         check(writable)
         val previous = requireNotNull(lastLaunch)
         require(previous.id == id && previous.status == "refused")
-        persist(LinkedHashMap(records), MobileLaunchReceipt(id, "pending"), null)
+        persist(LinkedHashMap(records), previous.copy(status = "pending", refusalCode = null), null)
+    }
+
+    fun saveLaunchReport(report: MobileLaunchReport) {
+        check(writable)
+        val previous = requireNotNull(lastLaunch)
+        require(previous.id == report.requestId)
+        if (previous.report != report) persist(LinkedHashMap(records), previous.copy(report = report), null)
     }
 
     fun rememberTask(id: String, session: String) {

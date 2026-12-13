@@ -191,6 +191,32 @@ internal class MobileAgentPrompts(private val journal: MobilePromptJournal, priv
         return submitProcessAction(target, "stop")
     }
 
+    /** Only while idle: the host rejects a switch during a turn or an open approval (agent-auth §5). */
+    fun canSwitchModel(row: SessionInfo, model: String? = null): Boolean = !closed && active() &&
+        "session.model" in host.features && "control" in host.permissions && row.state == "running" &&
+        row.activity !in setOf("working", "waiting") && row.models.size > 1 && (model == null || model in row.models)
+
+    suspend fun switchModel(row: SessionInfo, model: String): Map<String, Any?> {
+        val target = Target(row.sessionId, row.processGen)
+        check(calls.size < 64 && canSwitchModel(row, model) && controlLease(row) != null)
+        val epoch = requireNotNull(lease).epoch
+        val record = journal.newRecord(target.session, target.process,
+            MobilePromptJournal.digest(JSONObject().put("model", model))).copy(kind = "model")
+        val outgoing = core.submitModel(row.sessionId, record.id, model, now().toULong())
+        try {
+            journal.save(record)
+            calls[outgoing.id] = Call("submit", target, listOf(record.id), view, now(), epoch)
+            sendFrame(outgoing.frame)
+        } catch (failure: Exception) {
+            disconnect()
+            closeTransport()
+            if (journal[record.id] == null) throw failure
+            return record.result()
+        }
+        changed()
+        return firstAnswer(record.id)
+    }
+
     private suspend fun submitProcessAction(target: Target, kind: String, interruptReview: String? = null): Map<String, Any?> {
         check(calls.size < 64)
         val epoch = requireNotNull(lease).epoch
