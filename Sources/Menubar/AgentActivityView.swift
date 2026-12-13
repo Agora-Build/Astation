@@ -169,20 +169,38 @@ struct AgentActivityView: View {
 private struct AgentActivityMessageView: View, Equatable {
     let message: AgentChatWire
 
+    /// A task Atem framed for the agent shows the sender's words, not the framing.
+    private var framed: FramedTask? {
+        guard message.role == "user", let parts = message.parts, !parts.isEmpty,
+              parts.allSatisfy({ $0.kind == "text" }) else { return nil }
+        return FramedTask.parse(parts.compactMap(\.markdown).joined())
+    }
+
+    private func markdownText(_ markdown: String) -> Text {
+        Text((try? AttributedString(markdown: markdown,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown))
+    }
+
     var body: some View {
+        let framed = framed
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(message.role == "user" ? "User" : "Agent").font(.subheadline.weight(.semibold))
+                if let framed {
+                    Label("Task", systemImage: "checklist").font(.subheadline.weight(.semibold))
+                        .help("Task " + framed.taskID)
+                } else {
+                    Text(message.role == "user" ? "User" : "Agent").font(.subheadline.weight(.semibold))
+                }
                 Spacer()
                 if let date = message.createdAt?.date {
                     Text(date, format: .dateTime.month().day().hour().minute())
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            ForEach(message.parts ?? [], id: \.id) { part in
+            if let framed { markdownText(framed.prompt) }
+            ForEach(framed == nil ? message.parts ?? [] : [], id: \.id) { part in
                 if part.kind == "text", let markdown = part.markdown {
-                    Text((try? AttributedString(markdown: markdown,
-                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown))
+                    markdownText(markdown)
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(part.name ?? part.tool ?? "Approval", systemImage: part.kind == "approval" ? "checkmark.shield" : "wrench.and.screwdriver")
