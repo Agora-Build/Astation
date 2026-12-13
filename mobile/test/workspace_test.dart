@@ -296,4 +296,30 @@ void main() {
     await show(const AccountSummary(id: 'ab1'));
     expect(find.byIcon(Icons.person_outline), findsOneWidget);
   });
+
+  testWidgets('without tasks the Chats plus goes straight to Agents', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    expect(find.text('Open tasks'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('account-avatar')),
+        matching: find.text('BG'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('chats-new')));
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((w) => w is PopupMenuItem), findsNothing);
+    expect(find.text('Pick up where you left off.'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
 }
