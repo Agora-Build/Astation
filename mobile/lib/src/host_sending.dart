@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'reveal.dart';
 
 class HostSendingPage extends StatefulWidget {
   const HostSendingPage({
@@ -337,109 +338,111 @@ class _HostSendingPageState extends State<HostSendingPage> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 600),
-            child: ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                if (!current)
-                  const Text(
-                    'Reopen host sending access on the managing account.',
-                  )
-                else ...[
-                  if (busy) const LinearProgressIndicator(),
-                  if (message != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text(message!),
-                    ),
-                  if (access != null &&
-                      access!.head !=
-                          widget.controller.snapshot?.deviceListHead)
+            child: RevealNewContent(
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (!current)
                     const Text(
-                      'The device list changed. Refresh to review host sending access.',
+                      'Reopen host sending access on the managing account.',
                     )
-                  else if (access case final list?) ...[
-                    if (list.pending case final saved?)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Previously confirmed change'),
-                        subtitle: Text(savedLabel(saved)),
-                        trailing: TextButton(
-                          onPressed: busy ? null : () => finish(list, saved),
-                          child: const Text('Finish'),
-                        ),
+                  else ...[
+                    if (busy) const LinearProgressIndicator(),
+                    if (message != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text(message!),
                       ),
-                    if (list.rows.isEmpty)
-                      const Text('No paired Atem hosts on this device list.'),
-                    for (final row in list.rows)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(row.host),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(enrollmentLabel(row)),
-                            if (row.projects.isNotEmpty)
-                              Text('Projects: ${row.projects.join(', ')}'),
-                            if (!row.removed &&
-                                !row.revoked &&
-                                row.keyId != null &&
-                                row.projects.isNotEmpty &&
-                                !row.hasMessagingPeer)
-                              const Text(
-                                'A second host needs a confirmed key and shared message, notify and prompt permissions.',
-                              ),
-                            if (!row.removed)
-                              if (row.keyId != null) ...[
-                                SelectableText('Messaging key ${row.keyId}'),
+                    if (access != null &&
+                        access!.head !=
+                            widget.controller.snapshot?.deviceListHead)
+                      const Text(
+                        'The device list changed. Refresh to review host sending access.',
+                      )
+                    else if (access case final list?) ...[
+                      if (list.pending case final saved?)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Previously confirmed change'),
+                          subtitle: Text(savedLabel(saved)),
+                          trailing: TextButton(
+                            onPressed: busy ? null : () => finish(list, saved),
+                            child: const Text('Finish'),
+                          ),
+                        ),
+                      if (list.rows.isEmpty)
+                        const Text('No paired Atem hosts on this device list.'),
+                      for (final row in list.rows)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(row.host),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(enrollmentLabel(row)),
+                              if (row.projects.isNotEmpty)
+                                Text('Projects: ${row.projects.join(', ')}'),
+                              if (!row.removed &&
+                                  !row.revoked &&
+                                  row.keyId != null &&
+                                  row.projects.isNotEmpty &&
+                                  !row.hasMessagingPeer)
+                                const Text(
+                                  'A second host needs a confirmed key and shared message, notify and prompt permissions.',
+                                ),
+                              if (!row.removed)
+                                if (row.keyId != null) ...[
+                                  SelectableText('Messaging key ${row.keyId}'),
+                                  TextButton(
+                                    onPressed:
+                                        busy ||
+                                            list.pending != null ||
+                                            !matches(row)
+                                        ? null
+                                        : () => rotateKey(row),
+                                    child: const Text('Rotate messaging key'),
+                                  ),
+                                ] else
+                                  TextButton(
+                                    onPressed: busy || list.pending != null
+                                        ? null
+                                        : () => load(
+                                            (id) =>
+                                                gateway.confirmHostMessagingKey(
+                                                  contextId,
+                                                  owner,
+                                                  row,
+                                                  id,
+                                                ),
+                                          ),
+                                    child: const Text('Confirm messaging key'),
+                                  ),
+                              if (!row.removed) ...[
+                                if (matches(row) &&
+                                    observations.containsKey(row.host))
+                                  Text(
+                                    '${settingLabel(observations[row.host]!.setting)} · Checked ${observations[row.host]!.at.format(context)}',
+                                  ),
                                 TextButton(
-                                  onPressed:
-                                      busy ||
-                                          list.pending != null ||
-                                          !matches(row)
+                                  onPressed: busy || !matches(row)
                                       ? null
-                                      : () => rotateKey(row),
-                                  child: const Text('Rotate messaging key'),
+                                      : () => checkSetting(row),
+                                  child: const Text('Check messaging setting'),
                                 ),
-                              ] else
-                                TextButton(
-                                  onPressed: busy || list.pending != null
-                                      ? null
-                                      : () => load(
-                                          (id) =>
-                                              gateway.confirmHostMessagingKey(
-                                                contextId,
-                                                owner,
-                                                row,
-                                                id,
-                                              ),
-                                        ),
-                                  child: const Text('Confirm messaging key'),
-                                ),
-                            if (!row.removed) ...[
-                              if (matches(row) &&
-                                  observations.containsKey(row.host))
-                                Text(
-                                  '${settingLabel(observations[row.host]!.setting)} · Checked ${observations[row.host]!.at.format(context)}',
-                                ),
-                              TextButton(
-                                onPressed: busy || !matches(row)
-                                    ? null
-                                    : () => checkSetting(row),
-                                child: const Text('Check messaging setting'),
-                              ),
+                              ],
                             ],
-                          ],
+                          ),
+                          trailing: TextButton(
+                            onPressed: busy || list.pending != null
+                                ? null
+                                : () => choose(row),
+                            child: Text(row.revoked ? 'Readmit' : 'Revoke'),
+                          ),
                         ),
-                        trailing: TextButton(
-                          onPressed: busy || list.pending != null
-                              ? null
-                              : () => choose(row),
-                          child: Text(row.revoked ? 'Readmit' : 'Revoke'),
-                        ),
-                      ),
+                    ],
                   ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

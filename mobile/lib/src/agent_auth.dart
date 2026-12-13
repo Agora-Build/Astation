@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'theme.dart';
+import 'reveal.dart';
 
 String providerName(String provider) {
   final name = provider.toLowerCase();
@@ -268,82 +269,112 @@ class _SignInCardState extends State<SignInCard> {
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 14),
-          ...switch (signIn.state) {
-            'choose' => [
-              if (signIn.kinds.contains('claudeai'))
-                _option(
-                  'Claude subscription',
-                  'Individual, Team or Enterprise',
-                  'claudeai',
-                ),
-              if (signIn.kinds.contains('console'))
-                _option('Anthropic Console', 'API usage billing', 'console'),
-            ],
-            'opening' => [_progress('Getting the sign-in link…')],
-            'open' => [
-              Text(
-                'Opens ${signIn.domain}',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.deep,
-                ),
+          // Each step fades into the next; the one leaving takes no taps.
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            layoutBuilder: (current, previous) => Stack(
+              alignment: Alignment.topLeft,
+              children: [...previous, ?current],
+            ),
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: IgnorePointer(
+                ignoring: child.key != ValueKey(signIn.state),
+                child: child,
               ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.open_in_new, size: 18),
-                  label: const Text('Open sign-in page'),
-                  onPressed: enabled ? widget.onOpen : null,
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (signIn.code == 'required') ...[
-                TextField(
-                  key: const ValueKey('sign-in-code'),
-                  controller: _code,
-                  autocorrect: false,
+            ),
+            child: Column(
+              key: ValueKey(signIn.state),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ...switch (signIn.state) {
+                  'choose' => [
+                    if (signIn.kinds.contains('claudeai'))
+                      _option(
+                        'Claude subscription',
+                        'Individual, Team or Enterprise',
+                        'claudeai',
+                      ),
+                    if (signIn.kinds.contains('console'))
+                      _option(
+                        'Anthropic Console',
+                        'API usage billing',
+                        'console',
+                      ),
+                  ],
+                  'opening' => [_progress('Getting the sign-in link…')],
+                  'open' => [
+                    Text(
+                      'Opens ${signIn.domain}',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.deep,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        label: const Text('Open sign-in page'),
+                        onPressed: enabled ? widget.onOpen : null,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    if (signIn.code == 'required') ...[
+                      TextField(
+                        key: const ValueKey('sign-in-code'),
+                        controller: _code,
+                        autocorrect: false,
                         enableSuggestions: false,
                         // A typed code must arrive as typed: no -- to dash.
                         smartDashesType: SmartDashesType.disabled,
                         smartQuotesType: SmartQuotesType.disabled,
                         textCapitalization: TextCapitalization.none,
                         maxLength: 4096,
-                  decoration: const InputDecoration(
-                    labelText: 'Paste the code from the page',
-                    counterText: '',
-                  ),
-                  onSubmitted: (_) => _submit(),
-                ),
-                const SizedBox(height: 10),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _code,
-                  builder: (context, value, _) => SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: enabled && value.text.trim().isNotEmpty
-                          ? _submit
-                          : null,
-                      child: const Text('Continue'),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                SelectableText(
-                  signIn.userCode ?? '',
-                  style: const TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 28,
-                    letterSpacing: 2,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text('Confirm this code on the page', style: _quiet),
+                        decoration: const InputDecoration(
+                          labelText: 'Paste the code from the page',
+                          counterText: '',
+                        ),
+                        onSubmitted: (_) => _submit(),
+                      ),
+                      const SizedBox(height: 10),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _code,
+                        builder: (context, value, _) => SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: enabled && value.text.trim().isNotEmpty
+                                ? _submit
+                                : null,
+                            child: const Text('Continue'),
+                          ),
+                        ),
+                      ),
+                    ] else ...[
+                      SelectableText(
+                        signIn.userCode ?? '',
+                        style: const TextStyle(
+                          fontFamily: 'PlexMono',
+                          fontSize: 28,
+                          letterSpacing: 2,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Confirm this code on the page',
+                        style: _quiet,
+                      ),
+                    ],
+                  ],
+                  _ => [_progress('Checking sign-in…')],
+                },
               ],
-            ],
-            _ => [_progress('Checking sign-in…')],
-          },
+            ),
+          ),
           const SizedBox(height: 6),
           OverflowBar(
             alignment: sso
@@ -404,28 +435,30 @@ Future<String?> showModelPicker(BuildContext context, AgentSummary agent) =>
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (context) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Model',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 8),
-            for (final name in agent.models)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(modelLabel(name)),
-                subtitle: modelLabel(name) == name ? null : Text(name),
-                trailing: name == agent.model
-                    ? const Icon(Icons.check, color: AppColors.olive)
-                    : null,
-                onTap: () => Navigator.pop(context, name),
+      builder: (context) => RevealNewContent(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Model',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
               ),
-          ],
+              const SizedBox(height: 8),
+              for (final name in agent.models)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(modelLabel(name)),
+                  subtitle: modelLabel(name) == name ? null : Text(name),
+                  trailing: name == agent.model
+                      ? const Icon(Icons.check, color: AppColors.olive)
+                      : null,
+                  onTap: () => Navigator.pop(context, name),
+                ),
+            ],
+          ),
         ),
       ),
     );

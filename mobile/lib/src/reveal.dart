@@ -1,0 +1,135 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/widgets.dart';
+
+/// Content that lands over a few frames is revealed in one glide, not a
+/// glide restarted each frame.
+const revealSettle = Duration(milliseconds: 50);
+
+/// Glides [position] to [target] in one motion whose length follows the
+/// distance: a short reveal is quick, a long one still easy to follow.
+Future<void> glide(ScrollPosition position, double target) {
+  final to = target.clamp(position.minScrollExtent, position.maxScrollExtent);
+  final distance = (to - position.pixels).abs();
+  if (distance < 1) return Future.value();
+  final ms = (200 + distance * .4).clamp(240.0, 520.0).round();
+  return position.animateTo(
+    to,
+    duration: Duration(milliseconds: ms),
+    curve: Curves.easeOutCubic,
+  );
+}
+
+/// Wraps one vertical scroll view. When a tap inside it makes the content
+/// longer, it scrolls just far enough to show what was added at the bottom,
+/// never moving the tapped spot off the top. A result that lands below the
+/// fold is otherwise never seen.
+class RevealNewContent extends StatefulWidget {
+  const RevealNewContent({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<RevealNewContent> createState() => _RevealNewContentState();
+}
+
+class _RevealNewContentState extends State<RevealNewContent> {
+  /// Long enough for a host's reply to the tap; later growth isn't the tap's.
+  static const window = Duration(seconds: 4);
+
+  /// How close to the top the tapped spot may go.
+  static const margin = 48.0;
+
+  ScrollableState? _scrollable;
+  double? _extent;
+  double _inset = 0;
+  double? _insetSeen;
+  Offset? _down;
+  double? _tapInContent;
+  Timer? _armed;
+  Timer? _settle;
+
+  void _pointerUp(PointerUpEvent event) {
+    final down = _down;
+    _down = null;
+    final scrollable = _scrollable;
+    final box = scrollable?.context.findRenderObject();
+    if (down == null ||
+        (event.position - down).distance > kTouchSlop ||
+        scrollable == null ||
+        box is! RenderBox ||
+        !box.attached ||
+        !scrollable.position.hasPixels) {
+      return;
+    }
+    final top = box.localToGlobal(Offset.zero).dy;
+    _tapInContent = event.position.dy - top + scrollable.position.pixels;
+    _armed?.cancel();
+    _armed = Timer(window, () => _armed = null);
+  }
+
+  bool _metrics(ScrollMetricsNotification notification) {
+    final metrics = notification.metrics;
+    if (notification.depth != 0 ||
+        metrics.axisDirection != AxisDirection.down) {
+      return false;
+    }
+    final scrollable = Scrollable.maybeOf(notification.context);
+    if (scrollable == null) return false;
+    _scrollable = scrollable;
+    final previous = _extent;
+    final extent = metrics.maxScrollExtent;
+    _extent = extent;
+    // The keyboard changes the extent too; the field focused already
+    // scrolls itself into view.
+    final keyboard = _insetSeen != null && _insetSeen != _inset;
+    _insetSeen = _inset;
+    final tapInContent = _tapInContent;
+    if (previous == null ||
+        keyboard ||
+        extent <= previous ||
+        tapInContent == null ||
+        _armed == null) {
+      return false;
+    }
+    final position = scrollable.position;
+    if (math.min(extent, tapInContent - margin) <= position.pixels + 1) {
+      return false;
+    }
+    _settle?.cancel();
+    _settle = Timer(revealSettle, () {
+      if (!mounted || !position.hasPixels) return;
+      unawaited(
+        glide(
+          position,
+          math.min(position.maxScrollExtent, tapInContent - margin),
+        ),
+      );
+    });
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _armed?.cancel();
+    _settle?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _inset = MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (event) => _down = event.position,
+      onPointerCancel: (_) => _down = null,
+      onPointerUp: _pointerUp,
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: _metrics,
+        child: widget.child,
+      ),
+    );
+  }
+}

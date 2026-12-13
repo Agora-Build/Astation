@@ -10,6 +10,7 @@ import 'gateway.dart';
 import 'models.dart';
 import 'theme.dart';
 import 'workspace.dart';
+import 'reveal.dart';
 
 class ConversationPane extends StatefulWidget {
   const ConversationPane({
@@ -958,27 +959,29 @@ class ApprovalCard extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Always allow this rule?'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Choose the exact rule offered by this agent.'),
-              for (final rule in request.rules)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    rule.label,
-                    style: const TextStyle(
-                      fontFamily: 'PlexMono',
-                      fontSize: 12,
+        content: RevealNewContent(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Choose the exact rule offered by this agent.'),
+                for (final rule in request.rules)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      rule.label,
+                      style: const TextStyle(
+                        fontFamily: 'PlexMono',
+                        fontSize: 12,
+                      ),
                     ),
+                    subtitle: Text('Scope: ${rule.scope}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(context, rule),
                   ),
-                  subtitle: Text('Scope: ${rule.scope}'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.pop(context, rule),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -1060,37 +1063,39 @@ Future<void> showConversationSwitcher(
               ),
               const Divider(height: 1),
               Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final chat in controller.recentChats)
-                      ListTile(
-                        leading: ProviderSymbol(provider: chat.provider),
-                        title: Text(
-                          chat.name,
-                          style: const TextStyle(fontSize: 13),
+                child: RevealNewContent(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final chat in controller.recentChats)
+                        ListTile(
+                          leading: ProviderSymbol(provider: chat.provider),
+                          title: Text(
+                            chat.name,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          subtitle: Text(
+                            [
+                              if (chat.provider.isNotEmpty) chat.provider,
+                              controller.host(chat.target.host)?.displayName ??
+                                  chat.target.host,
+                            ].join(' · '),
+                            style: const TextStyle(fontSize: 10),
+                          ),
+                          trailing: chat.target == controller.selected
+                              ? const Icon(Icons.check, size: 18)
+                              : null,
+                          onTap: () {
+                            Navigator.pop(context);
+                            if (chat.agent != null) {
+                              controller.selectConversation(chat.target);
+                            } else {
+                              controller.reopenChat(chat.target);
+                            }
+                          },
                         ),
-                        subtitle: Text(
-                          [
-                            if (chat.provider.isNotEmpty) chat.provider,
-                            controller.host(chat.target.host)?.displayName ??
-                                chat.target.host,
-                          ].join(' · '),
-                          style: const TextStyle(fontSize: 10),
-                        ),
-                        trailing: chat.target == controller.selected
-                            ? const Icon(Icons.check, size: 18)
-                            : null,
-                        onTap: () {
-                          Navigator.pop(context);
-                          if (chat.agent != null) {
-                            controller.selectConversation(chat.target);
-                          } else {
-                            controller.reopenChat(chat.target);
-                          }
-                        },
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               const Divider(height: 1),
@@ -1121,165 +1126,168 @@ Future<void> showAgentDetails(
   useSafeArea: true,
   builder: (sheetContext) => ListenableBuilder(
     listenable: controller,
-    builder: (_, _) => SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            agent.chatAvailable ? 'Conversation' : 'Agent access',
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
-          ),
-          const SizedBox(height: 20),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: ProviderSymbol(provider: agent.provider),
-            title: Text(agent.name),
-            subtitle: Text(
-              controller.host(agent.target.host)?.displayName ??
-                  agent.target.host,
+    builder: (_, _) => RevealNewContent(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              agent.chatAvailable ? 'Conversation' : 'Agent access',
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
             ),
-            trailing: const Icon(Icons.swap_horiz),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              showConversationSwitcher(context, controller);
-            },
-            onLongPress: () {
-              Navigator.pop(sheetContext);
-              showConversationSwitcher(context, controller);
-            },
-          ),
-          const Text(
-            'Touch and hold to switch conversations',
-            style: TextStyle(fontSize: 10, color: AppColors.muted),
-          ),
-          if (!agent.chatAvailable)
-            for (final request in controller.pendingApprovals.where(
-              (row) => row.target == agent.target,
-            ))
-              ApprovalCard(request: request, controller: controller),
-          const SectionLabel('Approval rules'),
-          for (final item
-              in controller.snapshot?.rules.where(
-                    (item) => item.target == agent.target,
-                  ) ??
-                  <SessionRule>[])
+            const SizedBox(height: 20),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(
-                item.rule.label,
-                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
+              leading: ProviderSymbol(provider: agent.provider),
+              title: Text(agent.name),
+              subtitle: Text(
+                controller.host(agent.target.host)?.displayName ??
+                    agent.target.host,
               ),
-              subtitle: Text('Scope: ${item.rule.scope}'),
-              trailing: TextButton(
-                onPressed: item.canRevoke && controller.canReview(agent.target)
-                    ? () => controller.revokeRule(item)
-                    : null,
-                child: const Text('Revoke'),
-              ),
+              trailing: const Icon(Icons.swap_horiz),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                showConversationSwitcher(context, controller);
+              },
+              onLongPress: () {
+                Navigator.pop(sheetContext);
+                showConversationSwitcher(context, controller);
+              },
             ),
-          if (!(controller.snapshot?.rules.any(
-                (item) => item.target == agent.target,
-              ) ??
-              false))
             const Text(
-              'No always-allow rules are active.',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
+              'Touch and hold to switch conversations',
+              style: TextStyle(fontSize: 10, color: AppColors.muted),
             ),
-          const SizedBox(height: 14),
-          if (controller.conversation(agent.target)?.requestControlAttachment
-              case final attachment?)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.pan_tool_outlined, size: 20),
-              title: const Text('Request control'),
-              onTap:
-                  controller.selected == agent.target &&
-                      controller.canReview(agent.target)
-                  ? () async {
-                      final granted = await controller.requestControl(
-                        agent.target,
-                        attachment,
-                      );
-                      if (granted == false &&
-                          sheetContext.mounted &&
-                          ModalRoute.of(sheetContext)?.isCurrent == true &&
-                          controller.selected == agent.target &&
-                          controller.host(agent.target.host)?.attachment ==
-                              attachment) {
-                        await showDialog<void>(
-                          context: sheetContext,
-                          builder: (context) => AlertDialog(
-                            title: const Text('Control unavailable'),
-                            content: const Text(
-                              'The phone could not confirm control. If another device holds it, release control there and try again.',
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('OK'),
-                              ),
-                            ],
-                          ),
-                        );
-                      }
-                    }
-                  : null,
-            ),
-          if (controller.conversation(agent.target)?.controlLease
-              case final lease?) ...[
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.pan_tool_outlined, size: 20),
-              title: const Text('Release control'),
-              subtitle: const Text(
-                'Let another device control this agent while you keep reading.',
+            if (!agent.chatAvailable)
+              for (final request in controller.pendingApprovals.where(
+                (row) => row.target == agent.target,
+              ))
+                ApprovalCard(request: request, controller: controller),
+            const SectionLabel('Approval rules'),
+            for (final item
+                in controller.snapshot?.rules.where(
+                      (item) => item.target == agent.target,
+                    ) ??
+                    <SessionRule>[])
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  item.rule.label,
+                  style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
+                ),
+                subtitle: Text('Scope: ${item.rule.scope}'),
+                trailing: TextButton(
+                  onPressed:
+                      item.canRevoke && controller.canReview(agent.target)
+                      ? () => controller.revokeRule(item)
+                      : null,
+                  child: const Text('Revoke'),
+                ),
               ),
-              onTap:
-                  controller.selected == agent.target &&
-                      controller.canOperate(agent.target)
-                  ? () => controller.releaseControl(agent.target, lease)
-                  : null,
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.stop_circle_outlined, size: 20),
-              title: const Text('Stop agent'),
-              onTap:
-                  controller.selected == agent.target &&
-                      controller.canOperate(agent.target)
-                  ? () => _confirmStop(sheetContext, controller, agent, lease)
-                  : null,
-            ),
-          ],
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.history, size: 20),
-            title: const Text(
-              'Activity & request status',
-              style: TextStyle(fontSize: 13),
-            ),
-            trailing: const Icon(Icons.chevron_right, size: 18),
-            onTap: () {
-              Navigator.pop(sheetContext);
-              _activity(context, controller, agent);
-            },
-          ),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: const Text(
-              'Connection details',
-              style: TextStyle(fontSize: 12),
-            ),
-            children: [
-              SelectableText(
-                '${agent.target.host}\nSession: ${agent.target.session}\nProcess: ${agent.target.processGeneration}',
-                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 10),
+            if (!(controller.snapshot?.rules.any(
+                  (item) => item.target == agent.target,
+                ) ??
+                false))
+              const Text(
+                'No always-allow rules are active.',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+            const SizedBox(height: 14),
+            if (controller.conversation(agent.target)?.requestControlAttachment
+                case final attachment?)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.pan_tool_outlined, size: 20),
+                title: const Text('Request control'),
+                onTap:
+                    controller.selected == agent.target &&
+                        controller.canReview(agent.target)
+                    ? () async {
+                        final granted = await controller.requestControl(
+                          agent.target,
+                          attachment,
+                        );
+                        if (granted == false &&
+                            sheetContext.mounted &&
+                            ModalRoute.of(sheetContext)?.isCurrent == true &&
+                            controller.selected == agent.target &&
+                            controller.host(agent.target.host)?.attachment ==
+                                attachment) {
+                          await showDialog<void>(
+                            context: sheetContext,
+                            builder: (context) => AlertDialog(
+                              title: const Text('Control unavailable'),
+                              content: const Text(
+                                'The phone could not confirm control. If another device holds it, release control there and try again.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context),
+                                  child: const Text('OK'),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                      }
+                    : null,
+              ),
+            if (controller.conversation(agent.target)?.controlLease
+                case final lease?) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.pan_tool_outlined, size: 20),
+                title: const Text('Release control'),
+                subtitle: const Text(
+                  'Let another device control this agent while you keep reading.',
+                ),
+                onTap:
+                    controller.selected == agent.target &&
+                        controller.canOperate(agent.target)
+                    ? () => controller.releaseControl(agent.target, lease)
+                    : null,
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.stop_circle_outlined, size: 20),
+                title: const Text('Stop agent'),
+                onTap:
+                    controller.selected == agent.target &&
+                        controller.canOperate(agent.target)
+                    ? () => _confirmStop(sheetContext, controller, agent, lease)
+                    : null,
               ),
             ],
-          ),
-        ],
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.history, size: 20),
+              title: const Text(
+                'Activity & request status',
+                style: TextStyle(fontSize: 13),
+              ),
+              trailing: const Icon(Icons.chevron_right, size: 18),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _activity(context, controller, agent);
+              },
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text(
+                'Connection details',
+                style: TextStyle(fontSize: 12),
+              ),
+              children: [
+                SelectableText(
+                  '${agent.target.host}\nSession: ${agent.target.session}\nProcess: ${agent.target.processGeneration}',
+                  style: const TextStyle(fontFamily: 'PlexMono', fontSize: 10),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     ),
   ),
@@ -1367,107 +1375,110 @@ Future<void> _activity(
             );
           }
           final conversation = controller.conversation(current.target);
-          return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              22,
-              6,
-              22,
-              24 + MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Activity & request status',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-                ),
-                const SizedBox(height: 18),
-                AgentStatus(agent: current),
-                const SizedBox(height: 20),
-                for (final message in conversation?.messages ?? <ChatMessage>[])
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(
-                      message.markdown,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, height: 1.6),
+          return RevealNewContent(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                22,
+                6,
+                22,
+                24 + MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Activity & request status',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(height: 18),
+                  AgentStatus(agent: current),
+                  const SizedBox(height: 20),
+                  for (final message
+                      in conversation?.messages ?? <ChatMessage>[])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        message.markdown,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, height: 1.6),
+                      ),
+                    ),
+                  if (conversation?.requests.isNotEmpty == true) ...[
+                    const SectionLabel('Recent requests'),
+                    for (final item in conversation!.requests)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(switch (item.kind) {
+                          'interrupt' => 'Interrupt · ${item.label}',
+                          'stop' => 'Stop agent · ${item.label}',
+                          'model' => 'Switch model · ${item.label}',
+                          _ => item.label,
+                        }),
+                        subtitle: Text(
+                          item.id,
+                          style: const TextStyle(
+                            fontFamily: 'PlexMono',
+                            fontSize: 10,
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: controller.busy
+                            ? null
+                            : () async {
+                                final value = await controller.lookup(
+                                  current.target,
+                                  item.id,
+                                );
+                                if (context.mounted &&
+                                    controller.snapshot?.context == contextID) {
+                                  setState(() => result = value);
+                                }
+                              },
+                      ),
+                  ],
+                  const SectionLabel('Receipt lookup'),
+                  const Text(
+                    'Check the outcome of an existing request. A lookup never sends it again.',
+                    style: TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
+                      height: 1.7,
                     ),
                   ),
-                if (conversation?.requests.isNotEmpty == true) ...[
-                  const SectionLabel('Recent requests'),
-                  for (final item in conversation!.requests)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(switch (item.kind) {
-                        'interrupt' => 'Interrupt · ${item.label}',
-                        'stop' => 'Stop agent · ${item.label}',
-                        'model' => 'Switch model · ${item.label}',
-                        _ => item.label,
-                      }),
-                      subtitle: Text(
-                        item.id,
-                        style: const TextStyle(
-                          fontFamily: 'PlexMono',
-                          fontSize: 10,
-                        ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: request,
+                    decoration: const InputDecoration(labelText: 'Request ID'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: controller.busy
+                        ? null
+                        : () async {
+                            if (request.text.trim().isEmpty) return;
+                            final value = await controller.lookup(
+                              agent.target,
+                              request.text,
+                            );
+                            if (context.mounted &&
+                                controller.snapshot?.context == contextID) {
+                              setState(() => result = value);
+                            }
+                          },
+                    child: const Text('Check receipt'),
+                  ),
+                  if (result != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(
+                        '${result!.status}\n${result!.detail ?? ''}',
+                        style: const TextStyle(fontSize: 12, height: 1.7),
                       ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: controller.busy
-                          ? null
-                          : () async {
-                              final value = await controller.lookup(
-                                current.target,
-                                item.id,
-                              );
-                              if (context.mounted &&
-                                  controller.snapshot?.context == contextID) {
-                                setState(() => result = value);
-                              }
-                            },
                     ),
                 ],
-                const SectionLabel('Receipt lookup'),
-                const Text(
-                  'Check the outcome of an existing request. A lookup never sends it again.',
-                  style: TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 12,
-                    height: 1.7,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: request,
-                  decoration: const InputDecoration(labelText: 'Request ID'),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton(
-                  onPressed: controller.busy
-                      ? null
-                      : () async {
-                          if (request.text.trim().isEmpty) return;
-                          final value = await controller.lookup(
-                            agent.target,
-                            request.text,
-                          );
-                          if (context.mounted &&
-                              controller.snapshot?.context == contextID) {
-                            setState(() => result = value);
-                          }
-                        },
-                  child: const Text('Check receipt'),
-                ),
-                if (result != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(
-                      '${result!.status}\n${result!.detail ?? ''}',
-                      style: const TextStyle(fontSize: 12, height: 1.7),
-                    ),
-                  ),
-              ],
+              ),
             ),
           );
         },

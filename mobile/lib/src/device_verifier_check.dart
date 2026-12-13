@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'reveal.dart';
 
 class DeviceVerifierScreen extends StatefulWidget {
   const DeviceVerifierScreen({
@@ -147,33 +148,35 @@ class _DeviceVerifierScreenState extends State<DeviceVerifierScreen>
     return Scaffold(
       appBar: AppBar(title: const Text('Device compatibility')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(22),
-          children: [
-            if (session != null) ...[
-              Text(
-                'Verifier version ${session.version}',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Keep this screen open while a manager checks this phone. Match the slot and process ID on the managing device.',
-              ),
-              const SizedBox(height: 22),
-              for (final value in [
-                ('Device', session.member),
-                ('Slot', session.slot),
-                ('Process ID', session.process),
-              ])
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(value.$1),
-                  subtitle: SelectableText(value.$2),
+        child: RevealNewContent(
+          child: ListView(
+            padding: const EdgeInsets.all(22),
+            children: [
+              if (session != null) ...[
+                Text(
+                  'Verifier version ${session.version}',
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
-              const SizedBox(height: 12),
+                const SizedBox(height: 12),
+                const Text(
+                  'Keep this screen open while a manager checks this phone. Match the slot and process ID on the managing device.',
+                ),
+                const SizedBox(height: 22),
+                for (final value in [
+                  ('Device', session.member),
+                  ('Slot', session.slot),
+                  ('Process ID', session.process),
+                ])
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(value.$1),
+                    subtitle: SelectableText(value.$2),
+                  ),
+                const SizedBox(height: 12),
+              ],
+              Text(status),
             ],
-            Text(status),
-          ],
+          ),
         ),
       ),
     );

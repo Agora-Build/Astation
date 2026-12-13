@@ -306,6 +306,17 @@ void main() {
     await tapText(tester, 'Continue');
     expect(gateway.lastSignInCode, 'c0de#1');
     expect(find.text('Checking sign-in…'), findsOneWidget);
+    // The code step fades out and takes no taps while it does.
+    final leaving = tester.widget<IgnorePointer>(
+      find
+          .ancestor(
+            of: find.byKey(const ValueKey('sign-in-code')),
+            matching: find.byType(IgnorePointer),
+          )
+          .first,
+    );
+    expect(leaving.ignoring, isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('sign-in-code')), findsNothing);
 
     // The sheet keeps polling while signing in and opens the started agent.
@@ -601,6 +612,8 @@ void main() {
     await openSheet(tester);
     await choose(tester, 'Claude');
     await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
     final sheet = tester
         .widgetList<SingleChildScrollView>(find.byType(SingleChildScrollView))

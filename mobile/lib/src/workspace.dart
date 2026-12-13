@@ -16,6 +16,7 @@ import 'integrations.dart';
 import 'models.dart';
 import 'theme.dart';
 import 'workspace_browser.dart';
+import 'reveal.dart';
 
 class WorkspaceMaster extends StatelessWidget {
   const WorkspaceMaster({super.key, required this.controller});
@@ -121,145 +122,153 @@ class ChatsHome extends StatelessWidget {
     final state = controller.snapshot!;
     return RefreshIndicator(
       onRefresh: controller.refresh,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(22),
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
+      child: RevealNewContent(
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(22),
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Chats',
+                  style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+                ),
+                IconButton(
+                  tooltip: 'Find or create an agent',
+                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                  icon: const Icon(Icons.add),
+                ),
+              ],
+            ),
+            if (state.canPairFirstHost) ...[
               const Text(
-                'Chats',
-                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+                'Pair the machine where you want to run your first agent.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
-              IconButton(
-                tooltip: 'Find or create an agent',
-                onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                icon: const Icon(Icons.add),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: controller.busy || !controller.foreground
+                    ? null
+                    : () {
+                        controller.selectTab(WorkspaceTab.agents);
+                        unawaited(controller.pairHost());
+                      },
+                icon: const Icon(Icons.add_link_rounded),
+                label: const Text('Pair an Atem'),
+              ),
+            ] else if (chats.isNotEmpty)
+              const Text(
+                'Pick up where you left off.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            if (state.enrolled &&
+                state.enrollmentAvailable &&
+                state.deviceTasksAvailable) ...[
+              const SizedBox(height: 20),
+              OutlinedButton(
+                onPressed: controller.busy ? null : controller.openDeviceTasks,
+                child: const Text('Open tasks'),
+              ),
+            ] else if (controller.snapshot?.access ==
+                    DeviceAccess.notEnrolled ||
+                controller.snapshot?.access == DeviceAccess.pending) ...[
+              const SizedBox(height: 20),
+              _EnrollmentCard(controller: controller),
+            ],
+            if (controller.snapshot!.recoveryRequests.isNotEmpty)
+              _RecoveryRequests(controller: controller),
+            if (controller.pendingApprovals.isNotEmpty)
+              ApprovalDeck(controller: controller)
+            else if (controller.snapshot!.recoveryRequests.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 26, bottom: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.check, size: 16, color: AppColors.olive),
+                    SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'No approvals waiting',
+                        style: TextStyle(fontSize: 12, color: AppColors.muted),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            SectionLabel(
+              'Latest chats',
+              trailing: Text(
+                '${chats.length}',
+                style: const TextStyle(
+                  fontFamily: 'PlexMono',
+                  fontSize: 10,
+                  color: AppColors.muted,
+                ),
+              ),
+            ),
+            if (chats.isEmpty && !state.canPairFirstHost)
+              QuietCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Your conversations will appear here.'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Find an agent to start a conversation.',
+                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    ),
+                    const SizedBox(height: 16),
+                    OutlinedButton(
+                      onPressed: () =>
+                          controller.selectTab(WorkspaceTab.agents),
+                      child: const Text('Find an agent'),
+                    ),
+                  ],
+                ),
+              ),
+            for (final chat in chats)
+              if (chat.agent case final agent?)
+                AgentListTile(
+                  controller: controller,
+                  agent: agent,
+                  recent: true,
+                )
+              else
+                ListTile(
+                  leading: const Icon(Icons.chat_bubble_outline),
+                  title: Text(
+                    chat.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    [
+                      if (chat.provider.isNotEmpty) chat.provider,
+                      controller.host(chat.target.host)?.displayName ??
+                          chat.target.host,
+                    ].join(' · '),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: controller.busy || !controller.foreground
+                      ? null
+                      : () => controller.reopenChat(chat.target),
+                  onLongPress: () =>
+                      showConversationSwitcher(context, controller),
+                ),
+            if (controller.snapshot?.notice case final String notice) ...[
+              const SizedBox(height: 18),
+              Text(
+                notice,
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 12,
+                  height: 1.6,
+                ),
               ),
             ],
-          ),
-          if (state.canPairFirstHost) ...[
-            const Text(
-              'Pair the machine where you want to run your first agent.',
-              style: TextStyle(color: AppColors.muted, fontSize: 12),
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              onPressed: controller.busy || !controller.foreground
-                  ? null
-                  : () {
-                      controller.selectTab(WorkspaceTab.agents);
-                      unawaited(controller.pairHost());
-                    },
-              icon: const Icon(Icons.add_link_rounded),
-              label: const Text('Pair an Atem'),
-            ),
-          ] else if (chats.isNotEmpty)
-            const Text(
-              'Pick up where you left off.',
-              style: TextStyle(color: AppColors.muted, fontSize: 12),
-            ),
-          if (state.enrolled &&
-              state.enrollmentAvailable &&
-              state.deviceTasksAvailable) ...[
-            const SizedBox(height: 20),
-            OutlinedButton(
-              onPressed: controller.busy ? null : controller.openDeviceTasks,
-              child: const Text('Open tasks'),
-            ),
-          ] else if (controller.snapshot?.access == DeviceAccess.notEnrolled ||
-              controller.snapshot?.access == DeviceAccess.pending) ...[
-            const SizedBox(height: 20),
-            _EnrollmentCard(controller: controller),
           ],
-          if (controller.snapshot!.recoveryRequests.isNotEmpty)
-            _RecoveryRequests(controller: controller),
-          if (controller.pendingApprovals.isNotEmpty)
-            ApprovalDeck(controller: controller)
-          else if (controller.snapshot!.recoveryRequests.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 26, bottom: 8),
-              child: Row(
-                children: [
-                  Icon(Icons.check, size: 16, color: AppColors.olive),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'No approvals waiting',
-                      style: TextStyle(fontSize: 12, color: AppColors.muted),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          SectionLabel(
-            'Latest chats',
-            trailing: Text(
-              '${chats.length}',
-              style: const TextStyle(
-                fontFamily: 'PlexMono',
-                fontSize: 10,
-                color: AppColors.muted,
-              ),
-            ),
-          ),
-          if (chats.isEmpty && !state.canPairFirstHost)
-            QuietCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Your conversations will appear here.'),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Find an agent to start a conversation.',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
-                  ),
-                  const SizedBox(height: 16),
-                  OutlinedButton(
-                    onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                    child: const Text('Find an agent'),
-                  ),
-                ],
-              ),
-            ),
-          for (final chat in chats)
-            if (chat.agent case final agent?)
-              AgentListTile(controller: controller, agent: agent, recent: true)
-            else
-              ListTile(
-                leading: const Icon(Icons.chat_bubble_outline),
-                title: Text(
-                  chat.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  [
-                    if (chat.provider.isNotEmpty) chat.provider,
-                    controller.host(chat.target.host)?.displayName ??
-                        chat.target.host,
-                  ].join(' · '),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: controller.busy || !controller.foreground
-                    ? null
-                    : () => controller.reopenChat(chat.target),
-                onLongPress: () =>
-                    showConversationSwitcher(context, controller),
-              ),
-          if (controller.snapshot?.notice case final String notice) ...[
-            const SizedBox(height: 18),
-            Text(
-              notice,
-              style: const TextStyle(
-                color: AppColors.muted,
-                fontSize: 12,
-                height: 1.6,
-              ),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -426,27 +435,29 @@ class _ApprovalDeckState extends State<ApprovalDeck> {
       initialChildSize: .7,
       builder: (context, scroll) => ListenableBuilder(
         listenable: widget.controller,
-        builder: (context, _) => ListView(
-          controller: scroll,
-          padding: const EdgeInsets.all(20),
-          children: [
-            const Text(
-              'Pending approvals',
-              style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 16),
-            for (final item in widget.controller.pendingApprovals)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: ApprovalPreview(
-                  controller: widget.controller,
-                  request: item,
-                  beforeOpen: () => Navigator.pop(context),
-                ),
+        builder: (context, _) => RevealNewContent(
+          child: ListView(
+            controller: scroll,
+            padding: const EdgeInsets.all(20),
+            children: [
+              const Text(
+                'Pending approvals',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
               ),
-            if (widget.controller.pendingApprovals.isEmpty)
-              const Text('No approvals waiting.'),
-          ],
+              const SizedBox(height: 16),
+              for (final item in widget.controller.pendingApprovals)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: ApprovalPreview(
+                    controller: widget.controller,
+                    request: item,
+                    beforeOpen: () => Navigator.pop(context),
+                  ),
+                ),
+              if (widget.controller.pendingApprovals.isEmpty)
+                const Text('No approvals waiting.'),
+            ],
+          ),
         ),
       ),
     ),
@@ -694,233 +705,237 @@ class _AgentsHomeState extends State<AgentsHome> {
     final state = controller.snapshot!;
     return RefreshIndicator(
       onRefresh: controller.refresh,
-      child: ListView(
-        padding: const EdgeInsets.all(22),
-        children: [
-          if (selectedHost != null) ...[
-            TextButton.icon(
-              onPressed: () => controller.selectTab(WorkspaceTab.agents),
-              icon: const Icon(Icons.chevron_left),
-              label: const Text('All machines'),
-            ),
-            Text(
-              selectedHost.name,
-              style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-            ),
-            const SizedBox(height: 8),
-            SelectableText(
-              selectedHost.id,
-              style: const TextStyle(
-                fontFamily: 'PlexMono',
-                fontSize: 10,
-                color: AppColors.muted,
+      child: RevealNewContent(
+        child: ListView(
+          padding: const EdgeInsets.all(22),
+          children: [
+            if (selectedHost != null) ...[
+              TextButton.icon(
+                onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                icon: const Icon(Icons.chevron_left),
+                label: const Text('All machines'),
               ),
-            ),
-            const SectionLabel('Agents'),
-            if (selectedHost.connectionNotice case final String notice)
-              Text(notice, style: const TextStyle(color: AppColors.muted)),
-            if (selectedHost.trustGeneration != null &&
-                selectedHost.online != true &&
-                !selectedHost.connecting)
-              TextButton(
-                onPressed: () => controller.selectHost(selectedHost),
-                child: const Text('Connect to host'),
+              Text(
+                selectedHost.name,
+                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
               ),
-            if (selectedHost.online == true &&
-                !controller.recentAgents.any(
-                  (agent) => agent.target.host == selectedHost.id,
-                ))
-              const Text(
-                'No running agents.',
-                style: TextStyle(color: AppColors.muted),
-              ),
-            for (final agent in controller.recentAgents.where(
-              (agent) => agent.target.host == selectedHost.id,
-            ))
-              AgentListTile(controller: controller, agent: agent),
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: selectedHost.online != false && controller.foreground
-                  ? () => showLaunchAgent(context, controller, selectedHost)
-                  : null,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('New agent'),
-            ),
-          ] else ...[
-            const Text(
-              'Your agents',
-              style: TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-            ),
-            if (state.hosts.isNotEmpty) ...[
               const SizedBox(height: 8),
+              SelectableText(
+                selectedHost.id,
+                style: const TextStyle(
+                  fontFamily: 'PlexMono',
+                  fontSize: 10,
+                  color: AppColors.muted,
+                ),
+              ),
+              const SectionLabel('Agents'),
+              if (selectedHost.connectionNotice case final String notice)
+                Text(notice, style: const TextStyle(color: AppColors.muted)),
+              if (selectedHost.trustGeneration != null &&
+                  selectedHost.online != true &&
+                  !selectedHost.connecting)
+                TextButton(
+                  onPressed: () => controller.selectHost(selectedHost),
+                  child: const Text('Connect to host'),
+                ),
+              if (selectedHost.online == true &&
+                  !controller.recentAgents.any(
+                    (agent) => agent.target.host == selectedHost.id,
+                  ))
+                const Text(
+                  'No running agents.',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+              for (final agent in controller.recentAgents.where(
+                (agent) => agent.target.host == selectedHost.id,
+              ))
+                AgentListTile(controller: controller, agent: agent),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: selectedHost.online != false && controller.foreground
+                    ? () => showLaunchAgent(context, controller, selectedHost)
+                    : null,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('New agent'),
+              ),
+            ] else ...[
               const Text(
-                'Choose a machine to find your agents.',
-                style: TextStyle(color: AppColors.muted, fontSize: 12),
+                'Your agents',
+                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
               ),
-            ],
-            if (state.enrolled &&
-                (state.enrollmentAvailable || state.hostPairingAvailable)) ...[
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed:
-                      !state.hostPairingAvailable ||
-                          controller.busy ||
-                          !controller.foreground
-                      ? null
-                      : controller.pairHost,
-                  icon: const Icon(Icons.add_link_rounded),
-                  label: const Text('Pair an Atem'),
-                ),
-              ),
-              if (!state.hostPairingAvailable) ...[
+              if (state.hosts.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(switch (state) {
-                  WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone, then check again in Account.',
-                  WorkspaceSnapshot(
-                    managerSetup: 'waitingForHandoff' || 'staleHandoff',
-                  ) =>
-                    'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
-                  WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account encryption settings before it can pair a host.',
-                  WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
-                  WorkspaceSnapshot(managerRequestAvailable: true) => 'Request manager access in Account to pair an Atem from this phone.',
-                  _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
-                }, style: const TextStyle(color: AppColors.muted)),
+                const Text(
+                  'Choose a machine to find your agents.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
               ],
-            ],
-            if (controller.snapshot?.notice case final String notice) ...[
-              const SizedBox(height: 12),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  notice,
-                  style: const TextStyle(color: AppColors.muted),
+              if (state.enrolled &&
+                  (state.enrollmentAvailable ||
+                      state.hostPairingAvailable)) ...[
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        !state.hostPairingAvailable ||
+                            controller.busy ||
+                            !controller.foreground
+                        ? null
+                        : controller.pairHost,
+                    icon: const Icon(Icons.add_link_rounded),
+                    label: const Text('Pair an Atem'),
+                  ),
                 ),
-              ),
-            ],
-            const SizedBox(height: 20),
-            if (state.hosts.isNotEmpty)
-              TextField(
-                onChanged: (value) => setState(() => _query = value),
-                decoration: const InputDecoration(
-                  hintText: 'Find a machine or ID',
-                  prefixIcon: Icon(Icons.search, size: 19),
+                if (!state.hostPairingAvailable) ...[
+                  const SizedBox(height: 8),
+                  Text(switch (state) {
+                    WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone, then check again in Account.',
+                    WorkspaceSnapshot(
+                      managerSetup: 'waitingForHandoff' || 'staleHandoff',
+                    ) =>
+                      'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
+                    WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account encryption settings before it can pair a host.',
+                    WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
+                    WorkspaceSnapshot(managerRequestAvailable: true) => 'Request manager access in Account to pair an Atem from this phone.',
+                    _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
+                  }, style: const TextStyle(color: AppColors.muted)),
+                ],
+              ],
+              if (controller.snapshot?.notice case final String notice) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    notice,
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
                 ),
-              )
-            else if (state.access == DeviceAccess.notEnrolled ||
-                state.access == DeviceAccess.pending)
-              _EnrollmentCard(controller: controller)
-            else
-              QuietCard(
-                child: Text(switch (state.access) {
-                  DeviceAccess.revoked => 'This device’s access was revoked.',
-                  DeviceAccess.unavailable =>
-                    'Device access status is unavailable.',
-                  _ when state.hostPairingAvailable =>
-                    'Pair the machine where you want to run your agent.',
-                  _ => 'No paired hosts on this device list.',
-                }),
-              ),
-            for (final online in [true, null, false]) ...[
-              if (controller.snapshot?.hosts.any(
-                    (host) => host.online == online,
-                  ) ??
-                  false)
-                SectionLabel(switch (online) {
-                  true => 'Online',
-                  false => 'Offline',
-                  null => 'Paired machines',
-                }),
-              for (final host in controller.snapshot?.hosts ?? <HostSummary>[])
-                if (host.online == online &&
-                    '${host.name} ${host.id}'.toLowerCase().contains(
-                      _query.toLowerCase(),
-                    ))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: QuietCard(
-                      color: online == false
-                          ? AppColors.sage
-                          : AppColors.surface,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.dns_outlined,
-                                color: AppColors.muted,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  host.displayName,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w500,
-                                    fontSize: 14,
+              ],
+              const SizedBox(height: 20),
+              if (state.hosts.isNotEmpty)
+                TextField(
+                  onChanged: (value) => setState(() => _query = value),
+                  decoration: const InputDecoration(
+                    hintText: 'Find a machine or ID',
+                    prefixIcon: Icon(Icons.search, size: 19),
+                  ),
+                )
+              else if (state.access == DeviceAccess.notEnrolled ||
+                  state.access == DeviceAccess.pending)
+                _EnrollmentCard(controller: controller)
+              else
+                QuietCard(
+                  child: Text(switch (state.access) {
+                    DeviceAccess.revoked => 'This device’s access was revoked.',
+                    DeviceAccess.unavailable =>
+                      'Device access status is unavailable.',
+                    _ when state.hostPairingAvailable =>
+                      'Pair the machine where you want to run your agent.',
+                    _ => 'No paired hosts on this device list.',
+                  }),
+                ),
+              for (final online in [true, null, false]) ...[
+                if (controller.snapshot?.hosts.any(
+                      (host) => host.online == online,
+                    ) ??
+                    false)
+                  SectionLabel(switch (online) {
+                    true => 'Online',
+                    false => 'Offline',
+                    null => 'Paired machines',
+                  }),
+                for (final host
+                    in controller.snapshot?.hosts ?? <HostSummary>[])
+                  if (host.online == online &&
+                      '${host.name} ${host.id}'.toLowerCase().contains(
+                        _query.toLowerCase(),
+                      ))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: QuietCard(
+                        color: online == false
+                            ? AppColors.sage
+                            : AppColors.surface,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.dns_outlined,
+                                  color: AppColors.muted,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    host.displayName,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w500,
+                                      fontSize: 14,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              Icon(
-                                Icons.circle,
-                                size: 7,
-                                color: online == true
-                                    ? AppColors.olive
-                                    : AppColors.muted,
-                              ),
-                            ],
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            child: Text(
-                              online == null
-                                  ? host.platform
-                                  : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppColors.muted,
+                                Icon(
+                                  Icons.circle,
+                                  size: 7,
+                                  color: online == true
+                                      ? AppColors.olive
+                                      : AppColors.muted,
+                                ),
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Text(
+                                online == null
+                                    ? host.platform
+                                    : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.muted,
+                                ),
                               ),
                             ),
-                          ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              OutlinedButton(
-                                onPressed: () => controller.selectHost(host),
-                                child: const Text('View agents'),
-                              ),
-                              OutlinedButton(
-                                onPressed:
-                                    host.online != false &&
-                                        controller.foreground
-                                    ? () => showLaunchAgent(
-                                        context,
-                                        controller,
-                                        host,
-                                      )
-                                    : null,
-                                child: const Text('New agent'),
-                              ),
-                            ],
-                          ),
-                        ],
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                OutlinedButton(
+                                  onPressed: () => controller.selectHost(host),
+                                  child: const Text('View agents'),
+                                ),
+                                OutlinedButton(
+                                  onPressed:
+                                      host.online != false &&
+                                          controller.foreground
+                                      ? () => showLaunchAgent(
+                                          context,
+                                          controller,
+                                          host,
+                                        )
+                                      : null,
+                                  child: const Text('New agent'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-            ],
-            const SizedBox(height: 8),
-            const Text(
-              'Each device connects independently.\nYour Mac can stay offline.',
-              style: TextStyle(
-                color: AppColors.muted,
-                fontSize: 11,
-                height: 1.7,
+              ],
+              const SizedBox(height: 8),
+              const Text(
+                'Each device connects independently.\nYour Mac can stay offline.',
+                style: TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 11,
+                  height: 1.7,
+                ),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -975,6 +990,7 @@ Future<void> showLaunchAgent(
   int automaticChecks = 0;
   final scroll = ScrollController();
   String? shownProgress;
+  Timer? follow;
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1181,14 +1197,11 @@ Future<void> showLaunchAgent(
           if (progress != shownProgress) {
             shownProgress = progress;
             if (progress != null) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
+              follow?.cancel();
+              follow = Timer(revealSettle, () {
                 if (!scroll.hasClients) return;
                 unawaited(
-                  scroll.animateTo(
-                    scroll.position.maxScrollExtent,
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOut,
-                  ),
+                  glide(scroll.position, scroll.position.maxScrollExtent),
                 );
               });
             }
@@ -1597,6 +1610,7 @@ Future<void> showLaunchAgent(
     ),
   );
   poll?.cancel();
+  follow?.cancel();
   scroll.dispose();
   listGeneration++;
   selectionScope = null;
@@ -1668,446 +1682,459 @@ class AccountHome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = controller.snapshot!;
-    return ListView(
-      padding: const EdgeInsets.all(22),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Flexible(
-              child: Text(
-                'Account',
-                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+    return RevealNewContent(
+      child: ListView(
+        padding: const EdgeInsets.all(22),
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Flexible(
+                child: Text(
+                  'Account',
+                  style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+                ),
+              ),
+              if (state.enrolled)
+                IconButton(
+                  tooltip: 'Refresh device list',
+                  onPressed: controller.busy ? null : controller.refresh,
+                  icon: const Icon(Icons.refresh),
+                ),
+            ],
+          ),
+          const SizedBox(height: 28),
+          Text(
+            state.account!.name,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 21),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            !state.preview && state.account!.id.length >= 5
+                ? 'Agora.Build account · …${state.account!.id.substring(state.account!.id.length - 5)}'
+                : 'Signed in with Agora.Build',
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+          const SectionLabel('Your account'),
+          if (state.recoveryRequests.isNotEmpty)
+            _RecoveryRequests(controller: controller),
+          if (state.enrolled &&
+              state.managesDeviceList &&
+              state.recoveryKitAvailable &&
+              state.deviceListGenesis != null)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('Show Recovery Kit'),
+              onTap: controller.busy || !controller.foreground
+                  ? null
+                  : () => controller.showRecoveryKit(state),
+            ),
+          if (state.enrolled &&
+              state.enrollmentAvailable &&
+              !state.preview &&
+              state.deviceId.isNotEmpty)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.verified_user_outlined),
+              title: const Text('Device compatibility'),
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => DeviceVerifierScreen(
+                    controller: controller,
+                    reviewed: state,
+                  ),
+                ),
               ),
             ),
-            if (state.enrolled)
-              IconButton(
-                tooltip: 'Refresh device list',
-                onPressed: controller.busy ? null : controller.refresh,
-                icon: const Icon(Icons.refresh),
+          if (state.enrolled &&
+              (state.managerRequestAvailable || state.managerSetupPending))
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.admin_panel_settings_outlined),
+              title: Text(
+                state.managerSetupPending
+                    ? 'Finish Manager Setup'
+                    : state.managerRequestApproved
+                    ? 'Manager Request Approved'
+                    : 'Request Manager Access',
               ),
-          ],
-        ),
-        const SizedBox(height: 28),
-        Text(
-          state.account!.name,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 21),
-        ),
-        const SizedBox(height: 5),
-        Text(
-          !state.preview && state.account!.id.length >= 5
-              ? 'Agora.Build account · …${state.account!.id.substring(state.account!.id.length - 5)}'
-              : 'Signed in with Agora.Build',
-          style: const TextStyle(fontSize: 12, color: AppColors.muted),
-        ),
-        const SectionLabel('Your account'),
-        if (state.recoveryRequests.isNotEmpty)
-          _RecoveryRequests(controller: controller),
-        if (state.enrolled &&
-            state.managesDeviceList &&
-            state.recoveryKitAvailable &&
-            state.deviceListGenesis != null)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.key_outlined),
-            title: const Text('Show Recovery Kit'),
-            onTap: controller.busy || !controller.foreground
-                ? null
-                : () => controller.showRecoveryKit(state),
+              onTap: controller.busy || !controller.foreground
+                  ? null
+                  : () => controller.requestManagerAccess(state),
+            ),
+          if (state.deviceInvitationAvailable)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.add_to_home_screen_rounded),
+              title: const Text('Add a trusted device'),
+              onTap: controller.busy
+                  ? null
+                  : () => controller.inviteDevice(state),
+            ),
+          if (state.enrolled &&
+              state.managesDeviceList &&
+              state.trustedDevices.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              leading: const Icon(Icons.devices_rounded),
+              title: const Text('Trusted devices'),
+              children: [
+                for (final device in state.trustedDevices) ...[
+                  ListTile(title: SelectableText(device.device)),
+                  for (final role in TrustedDeviceRole.values)
+                    SwitchListTile(
+                      title: Text(switch (role) {
+                        TrustedDeviceRole.control => 'Control agents',
+                        TrustedDeviceRole.manage =>
+                          'Manage devices and account access',
+                      }),
+                      value: device.roles.contains(role.name),
+                      onChanged: controller.busy || !controller.foreground
+                          ? null
+                          : (allow) => controller.changeDeviceRole(
+                              state,
+                              device,
+                              role,
+                              allow,
+                            ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: controller.busy || !controller.foreground
+                          ? null
+                          : () => controller.removeTrustedDevice(state, device),
+                      child: const Text('Remove device'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          if (state.enrolled &&
+              state.managesDeviceList &&
+              state.deviceListHead != null &&
+              state.hosts.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              leading: const Icon(Icons.dns_outlined),
+              title: const Text('Paired hosts'),
+              children: [
+                HostConnectionsTile(controller: controller, reviewed: state),
+                for (final host in state.hosts)
+                  ListTile(
+                    title: Text(host.displayName),
+                    subtitle: Text(
+                      host.hostPolicyNotice ??
+                          switch ((host.online, host.relayOnlyPolicy)) {
+                            _
+                                when state.transportPolicy?.matches == true &&
+                                    state.transportPolicy!.conflicts.contains(
+                                      host.id,
+                                    ) =>
+                              'Conflicting policy. Review Host connections.',
+                            (true, true) => 'Relay-only policy on',
+                            (true, false) => 'Relay-only policy off',
+                            (true, null) => 'Host policy unconfirmed',
+                            _ when host.connecting => 'Connecting…',
+                            _
+                                when state.transportPolicy?.matches == true &&
+                                    state.transportPolicy!.acknowledged
+                                        .contains(host.id) =>
+                              'Acknowledged the last request',
+                            _ => 'Connect to check policy',
+                          },
+                    ),
+                    onTap:
+                        host.online == true ||
+                            host.connecting ||
+                            controller.busy ||
+                            !controller.foreground ||
+                            host.trustGeneration == null
+                        ? null
+                        : () => controller.selectHost(
+                            host,
+                            reviewedContext: state.context,
+                          ),
+                    trailing: PopupMenuButton<String>(
+                      tooltip: 'Options for ${host.displayName}',
+                      enabled:
+                          !controller.busy &&
+                          controller.canReviewPairedHost(state, host),
+                      onSelected: (action) {
+                        if (action == 'storage') {
+                          unawaited(
+                            showHostStorageStatus(
+                              context,
+                              controller,
+                              state,
+                              host,
+                            ),
+                          );
+                        } else if (action == 'remove') {
+                          unawaited(controller.removeHost(state, host));
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'storage',
+                          child: Text('Storage key status'),
+                        ),
+                        PopupMenuItem(
+                          value: 'remove',
+                          child: Text('Remove host'),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          _setting(
+            'Agora.Build account',
+            Icons.open_in_new,
+            () => controller.openExternal(
+              Uri.parse('${state.environment.portal}/account/'),
+            ),
           ),
-        if (state.enrolled &&
-            state.enrollmentAvailable &&
-            !state.preview &&
-            state.deviceId.isNotEmpty)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.verified_user_outlined),
-            title: const Text('Device compatibility'),
-            onTap: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => DeviceVerifierScreen(
+          if (state.enrolled &&
+              state.managesDeviceList &&
+              state.integrationReviewAvailable)
+            _setting(
+              'Integrations',
+              Icons.extension_outlined,
+              () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      IntegrationsPage(controller: controller, reviewed: state),
+                ),
+              ),
+            ),
+          _setting(
+            'Devices & security',
+            Icons.verified_user_outlined,
+            () => _info(context, 'Devices & security', [
+              const Text(
+                'Your trusted devices authorize access to your account’s Atem instances.',
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
+                style: TextStyle(height: 1.7, color: AppColors.muted),
+              ),
+              if (state.access == DeviceAccess.notEnrolled ||
+                  state.access == DeviceAccess.pending) ...[
+                const SizedBox(height: 20),
+                DeviceAccessButton(controller: controller),
+              ],
+            ]),
+          ),
+          _setting(
+            'This device',
+            Icons.smartphone_rounded,
+            () => _info(context, 'This device', [
+              Text(
+                state.deviceName,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(switch (state.access) {
+                DeviceAccess.control => 'Verified · Control access',
+                DeviceAccess.view => 'Verified · View access',
+                DeviceAccess.notEnrolled => 'Not yet enrolled',
+                DeviceAccess.pending => 'Device setup in progress',
+                DeviceAccess.enrolled => 'Device enrollment saved',
+                DeviceAccess.unavailable => 'Device access status unavailable',
+                DeviceAccess.revoked => 'Access revoked',
+              }),
+              const SizedBox(height: 14),
+              if (state.deviceId.isNotEmpty)
+                SelectableText(
+                  state.deviceId,
+                  style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
+                ),
+              if (state.access == DeviceAccess.notEnrolled ||
+                  state.access == DeviceAccess.pending) ...[
+                const SizedBox(height: 18),
+                DeviceAccessButton(controller: controller),
+              ],
+            ]),
+          ),
+          if (state.encryptionMode case final mode?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.lock_outline),
+              title: const Text('Account data encryption'),
+              subtitle: Text(switch (mode) {
+                AccountEncryptionMode.off => 'Off',
+                AccountEncryptionMode.on => 'On',
+                AccountEncryptionMode.enabling =>
+                  'Turning on · Waiting for a verified Atem',
+                AccountEncryptionMode.disabling =>
+                  'Turning off · Waiting for a verified Atem',
+              }),
+              // Encryption can be turned on, never off (Atem #130).
+              trailing: mode == AccountEncryptionMode.off
+                  ? const Icon(Icons.chevron_right)
+                  : null,
+              onTap: controller.busy || mode != AccountEncryptionMode.off
+                  ? null
+                  : () => controller.changeHomeEncryption(state),
+            ),
+          if (state.managesDeviceList &&
+              state.encryptionMode != null &&
+              state.encryptionMode != AccountEncryptionMode.off)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.key_outlined),
+              title: const Text('Show encryption recovery key'),
+              subtitle: const Text('Recovers encrypted Atem data'),
+              onTap: !controller.foreground || controller.busy
+                  ? null
+                  : () => controller.showEncryptionRecoveryKey(state),
+            ),
+          const SectionLabel('Preferences'),
+          _setting(
+            'Notifications',
+            Icons.notifications_none,
+            () => _info(context, 'Notifications', const [
+              Text(
+                'Pending approvals appear in Chats while you are connected.',
+              ),
+              SizedBox(height: 16),
+              Text(
+                'Offline push setup is not available in this foundation build.',
+                style: TextStyle(color: AppColors.muted, height: 1.7),
+              ),
+            ]),
+          ),
+          _setting(
+            'Station',
+            Icons.hub_outlined,
+            () => _info(context, 'Station', [
+              Text(
+                state.station == state.environment.station
+                    ? 'Built-in Station'
+                    : 'Custom Station',
+              ),
+              const SizedBox(height: 14),
+              SelectableText(
+                state.station,
+                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 12),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'This device connects to the Station independently of your Mac.',
+                style: TextStyle(color: AppColors.muted, height: 1.7),
+              ),
+              Builder(
+                builder: (sheet) => TextButton(
+                  onPressed: controller.busy
+                      ? null
+                      : () async {
+                          final station = await chooseStation(sheet, state);
+                          if (station == null ||
+                              station == state.station ||
+                              !sheet.mounted ||
+                              ModalRoute.of(sheet)?.isCurrent != true) {
+                            return;
+                          }
+                          Navigator.pop(sheet);
+                          await controller.selectStation(state, station);
+                        },
+                  child: const Text('Change Station'),
+                ),
+              ),
+              if (state.loginAvailable && !state.preview)
+                _StationOwnershipReview(
                   controller: controller,
                   reviewed: state,
                 ),
-              ),
-            ),
+              if (state.enrolled && state.managesDeviceList && !state.preview)
+                StationServersTile(controller: controller, reviewed: state),
+            ]),
           ),
-        if (state.enrolled &&
-            (state.managerRequestAvailable || state.managerSetupPending))
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.admin_panel_settings_outlined),
-            title: Text(
-              state.managerSetupPending
-                  ? 'Finish Manager Setup'
-                  : state.managerRequestApproved
-                  ? 'Manager Request Approved'
-                  : 'Request Manager Access',
-            ),
-            onTap: controller.busy || !controller.foreground
-                ? null
-                : () => controller.requestManagerAccess(state),
-          ),
-        if (state.deviceInvitationAvailable)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.add_to_home_screen_rounded),
-            title: const Text('Add a trusted device'),
-            onTap: controller.busy
-                ? null
-                : () => controller.inviteDevice(state),
-          ),
-        if (state.enrolled &&
-            state.managesDeviceList &&
-            state.trustedDevices.isNotEmpty)
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            leading: const Icon(Icons.devices_rounded),
-            title: const Text('Trusted devices'),
-            children: [
-              for (final device in state.trustedDevices) ...[
-                ListTile(title: SelectableText(device.device)),
-                for (final role in TrustedDeviceRole.values)
-                  SwitchListTile(
-                    title: Text(switch (role) {
-                      TrustedDeviceRole.control => 'Control agents',
-                      TrustedDeviceRole.manage =>
-                        'Manage devices and account access',
-                    }),
-                    value: device.roles.contains(role.name),
-                    onChanged: controller.busy || !controller.foreground
-                        ? null
-                        : (allow) => controller.changeDeviceRole(
-                            state,
-                            device,
-                            role,
-                            allow,
-                          ),
-                  ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: controller.busy || !controller.foreground
-                        ? null
-                        : () => controller.removeTrustedDevice(state, device),
-                    child: const Text('Remove device'),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        if (state.enrolled &&
-            state.managesDeviceList &&
-            state.deviceListHead != null &&
-            state.hosts.isNotEmpty)
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            leading: const Icon(Icons.dns_outlined),
-            title: const Text('Paired hosts'),
-            children: [
-              HostConnectionsTile(controller: controller, reviewed: state),
-              for (final host in state.hosts)
-                ListTile(
-                  title: Text(host.displayName),
-                  subtitle: Text(
-                    host.hostPolicyNotice ??
-                        switch ((host.online, host.relayOnlyPolicy)) {
-                          _
-                              when state.transportPolicy?.matches == true &&
-                                  state.transportPolicy!.conflicts.contains(
-                                    host.id,
-                                  ) =>
-                            'Conflicting policy. Review Host connections.',
-                          (true, true) => 'Relay-only policy on',
-                          (true, false) => 'Relay-only policy off',
-                          (true, null) => 'Host policy unconfirmed',
-                          _ when host.connecting => 'Connecting…',
-                          _
-                              when state.transportPolicy?.matches == true &&
-                                  state.transportPolicy!.acknowledged.contains(
-                                    host.id,
-                                  ) =>
-                            'Acknowledged the last request',
-                          _ => 'Connect to check policy',
-                        },
-                  ),
-                  onTap:
-                      host.online == true ||
-                          host.connecting ||
-                          controller.busy ||
-                          !controller.foreground ||
-                          host.trustGeneration == null
-                      ? null
-                      : () => controller.selectHost(
-                          host,
-                          reviewedContext: state.context,
-                        ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Options for ${host.displayName}',
-                    enabled:
-                        !controller.busy &&
-                        controller.canReviewPairedHost(state, host),
-                    onSelected: (action) {
-                      if (action == 'storage') {
-                        unawaited(
-                          showHostStorageStatus(
-                            context,
-                            controller,
-                            state,
-                            host,
-                          ),
-                        );
-                      } else if (action == 'remove') {
-                        unawaited(controller.removeHost(state, host));
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'storage',
-                        child: Text('Storage key status'),
-                      ),
-                      PopupMenuItem(
-                        value: 'remove',
-                        child: Text('Remove host'),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        _setting(
-          'Agora.Build account',
-          Icons.open_in_new,
-          () => controller.openExternal(
-            Uri.parse('${state.environment.portal}/account/'),
-          ),
-        ),
-        if (state.enrolled &&
-            state.managesDeviceList &&
-            state.integrationReviewAvailable)
-          _setting(
-            'Integrations',
-            Icons.extension_outlined,
-            () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) =>
-                    IntegrationsPage(controller: controller, reviewed: state),
-              ),
-            ),
-          ),
-        _setting(
-          'Devices & security',
-          Icons.verified_user_outlined,
-          () => _info(context, 'Devices & security', [
+          if (state.canChangeEnvironment) ...[
+            const SectionLabel('Development'),
             const Text(
-              'Your trusted devices authorize access to your account’s Atem instances.',
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-              style: TextStyle(height: 1.7, color: AppColors.muted),
-            ),
-            if (state.access == DeviceAccess.notEnrolled ||
-                state.access == DeviceAccess.pending) ...[
-              const SizedBox(height: 20),
-              DeviceAccessButton(controller: controller),
-            ],
-          ]),
-        ),
-        _setting(
-          'This device',
-          Icons.smartphone_rounded,
-          () => _info(context, 'This device', [
-            Text(
-              state.deviceName,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+              'Changing servers signs out and closes this device’s connections.',
+              style: TextStyle(
+                color: AppColors.muted,
+                fontSize: 11,
+                height: 1.6,
+              ),
             ),
             const SizedBox(height: 12),
-            Text(switch (state.access) {
-              DeviceAccess.control => 'Verified · Control access',
-              DeviceAccess.view => 'Verified · View access',
-              DeviceAccess.notEnrolled => 'Not yet enrolled',
-              DeviceAccess.pending => 'Device setup in progress',
-              DeviceAccess.enrolled => 'Device enrollment saved',
-              DeviceAccess.unavailable => 'Device access status unavailable',
-              DeviceAccess.revoked => 'Access revoked',
-            }),
-            const SizedBox(height: 14),
-            if (state.deviceId.isNotEmpty)
-              SelectableText(
-                state.deviceId,
-                style: const TextStyle(fontFamily: 'PlexMono', fontSize: 11),
-              ),
-            if (state.access == DeviceAccess.notEnrolled ||
-                state.access == DeviceAccess.pending) ...[
-              const SizedBox(height: 18),
-              DeviceAccessButton(controller: controller),
-            ],
-          ]),
-        ),
-        if (state.encryptionMode case final mode?)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.lock_outline),
-            title: const Text('Account data encryption'),
-            subtitle: Text(switch (mode) {
-              AccountEncryptionMode.off => 'Off',
-              AccountEncryptionMode.on => 'On',
-              AccountEncryptionMode.enabling =>
-                'Turning on · Waiting for a verified Atem',
-              AccountEncryptionMode.disabling =>
-                'Turning off · Waiting for a verified Atem',
-            }),
-            // Encryption can be turned on, never off (Atem #130).
-            trailing: mode == AccountEncryptionMode.off
-                ? const Icon(Icons.chevron_right)
-                : null,
-            onTap: controller.busy || mode != AccountEncryptionMode.off
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final environment in ServerEnvironment.values)
+                  ChoiceChip(
+                    label: Text(environment.label),
+                    selected: state.environment == environment,
+                    onSelected: controller.busy
+                        ? null
+                        : (_) async {
+                            if (environment != state.environment &&
+                                await _confirm(
+                                  context,
+                                  'Change servers?',
+                                  'Sign out and connect to ${environment.label.toLowerCase()} servers?',
+                                  'Change servers',
+                                )) {
+                              await controller.selectEnvironment(environment);
+                            }
+                          },
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 28),
+          if (state.loginAvailable && !state.preview)
+            OutlinedButton.icon(
+              onPressed: controller.busy || !controller.foreground
+                  ? null
+                  : () => controller.signIn(chooseAccount: true),
+              icon: const Icon(Icons.switch_account_outlined),
+              label: const Text('Switch account'),
+            ),
+          OutlinedButton(
+            onPressed: controller.busy
                 ? null
-                : () => controller.changeHomeEncryption(state),
+                : () async {
+                    if (await _confirm(
+                      context,
+                      'Sign out?',
+                      'Close this device’s current connections and sign out of Agora.Build?',
+                      'Sign out',
+                    )) {
+                      await controller.signOut();
+                    }
+                  },
+            child: const Text('Sign out'),
           ),
-        if (state.managesDeviceList &&
-            state.encryptionMode != null &&
-            state.encryptionMode != AccountEncryptionMode.off)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.key_outlined),
-            title: const Text('Show encryption recovery key'),
-            subtitle: const Text('Recovers encrypted Atem data'),
-            onTap: !controller.foreground || controller.busy
-                ? null
-                : () => controller.showEncryptionRecoveryKey(state),
-          ),
-        const SectionLabel('Preferences'),
-        _setting(
-          'Notifications',
-          Icons.notifications_none,
-          () => _info(context, 'Notifications', const [
-            Text('Pending approvals appear in Chats while you are connected.'),
-            SizedBox(height: 16),
-            Text(
-              'Offline push setup is not available in this foundation build.',
-              style: TextStyle(color: AppColors.muted, height: 1.7),
-            ),
-          ]),
-        ),
-        _setting(
-          'Station',
-          Icons.hub_outlined,
-          () => _info(context, 'Station', [
-            Text(
-              state.station == state.environment.station
-                  ? 'Built-in Station'
-                  : 'Custom Station',
-            ),
-            const SizedBox(height: 14),
-            SelectableText(
-              state.station,
-              style: const TextStyle(fontFamily: 'PlexMono', fontSize: 12),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'This device connects to the Station independently of your Mac.',
-              style: TextStyle(color: AppColors.muted, height: 1.7),
-            ),
-            Builder(
-              builder: (sheet) => TextButton(
-                onPressed: controller.busy
-                    ? null
-                    : () async {
-                        final station = await chooseStation(sheet, state);
-                        if (station == null ||
-                            station == state.station ||
-                            !sheet.mounted ||
-                            ModalRoute.of(sheet)?.isCurrent != true) {
-                          return;
-                        }
-                        Navigator.pop(sheet);
-                        await controller.selectStation(state, station);
-                      },
-                child: const Text('Change Station'),
+          const Divider(height: 40),
+          _setting(
+            'About Astation',
+            Icons.info_outline,
+            () => _info(context, 'Astation', const [
+              Text('Keep building. Anywhere. Your way.'),
+              SizedBox(height: 16),
+              Text(
+                'Version 0.1.0 · Mobile foundation',
+                style: TextStyle(color: AppColors.muted),
               ),
-            ),
-            if (state.loginAvailable && !state.preview)
-              _StationOwnershipReview(controller: controller, reviewed: state),
-            if (state.enrolled && state.managesDeviceList && !state.preview)
-              StationServersTile(controller: controller, reviewed: state),
-          ]),
-        ),
-        if (state.canChangeEnvironment) ...[
-          const SectionLabel('Development'),
-          const Text(
-            'Changing servers signs out and closes this device’s connections.',
-            style: TextStyle(color: AppColors.muted, fontSize: 11, height: 1.6),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final environment in ServerEnvironment.values)
-                ChoiceChip(
-                  label: Text(environment.label),
-                  selected: state.environment == environment,
-                  onSelected: controller.busy
-                      ? null
-                      : (_) async {
-                          if (environment != state.environment &&
-                              await _confirm(
-                                context,
-                                'Change servers?',
-                                'Sign out and connect to ${environment.label.toLowerCase()} servers?',
-                                'Change servers',
-                              )) {
-                            await controller.selectEnvironment(environment);
-                          }
-                        },
-                ),
-            ],
+              SizedBox(height: 8),
+              Text(
+                'iOS + Android · phone, tablet and folding displays',
+                style: TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+            ]),
           ),
         ],
-        const SizedBox(height: 28),
-        if (state.loginAvailable && !state.preview)
-          OutlinedButton.icon(
-            onPressed: controller.busy || !controller.foreground
-                ? null
-                : () => controller.signIn(chooseAccount: true),
-            icon: const Icon(Icons.switch_account_outlined),
-            label: const Text('Switch account'),
-          ),
-        OutlinedButton(
-          onPressed: controller.busy
-              ? null
-              : () async {
-                  if (await _confirm(
-                    context,
-                    'Sign out?',
-                    'Close this device’s current connections and sign out of Agora.Build?',
-                    'Sign out',
-                  )) {
-                    await controller.signOut();
-                  }
-                },
-          child: const Text('Sign out'),
-        ),
-        const Divider(height: 40),
-        _setting(
-          'About Astation',
-          Icons.info_outline,
-          () => _info(context, 'Astation', const [
-            Text('Keep building. Anywhere. Your way.'),
-            SizedBox(height: 16),
-            Text(
-              'Version 0.1.0 · Mobile foundation',
-              style: TextStyle(color: AppColors.muted),
-            ),
-            SizedBox(height: 8),
-            Text(
-              'iOS + Android · phone, tablet and folding displays',
-              style: TextStyle(fontSize: 12, color: AppColors.muted),
-            ),
-          ]),
-        ),
-      ],
+      ),
     );
   }
 
@@ -2314,22 +2341,24 @@ Future<void> _info(BuildContext context, String title, List<Widget> children) =>
       useSafeArea: true,
       builder: (context) => SizedBox(
         width: double.infinity,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 30),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w500,
+        child: RevealNewContent(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 30),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              ...children,
-            ],
+                const SizedBox(height: 20),
+                ...children,
+              ],
+            ),
           ),
         ),
       ),
@@ -2371,14 +2400,16 @@ class CodeLabel extends StatelessWidget {
       color: AppColors.sage,
       borderRadius: BorderRadius.circular(9),
     ),
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SelectableText(
-        text,
-        style: const TextStyle(
-          fontFamily: 'PlexMono',
-          fontSize: 11,
-          height: 1.6,
+    child: RevealNewContent(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SelectableText(
+          text,
+          style: const TextStyle(
+            fontFamily: 'PlexMono',
+            fontSize: 11,
+            height: 1.6,
+          ),
         ),
       ),
     ),

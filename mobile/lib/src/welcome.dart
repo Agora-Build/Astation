@@ -8,6 +8,7 @@ import 'controller.dart';
 import 'models.dart';
 import 'station_selection.dart';
 import 'theme.dart';
+import 'reveal.dart';
 
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key, required this.controller});
@@ -54,11 +55,13 @@ class WelcomeScreen extends StatelessWidget {
             Positioned.fromRect(
               rect: right,
               child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(32),
-                  child: FeatureCarousel(
-                    controller: controller,
-                    expanded: true,
+                child: RevealNewContent(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(32),
+                    child: FeatureCarousel(
+                      controller: controller,
+                      expanded: true,
+                    ),
                   ),
                 ),
               ),
@@ -95,165 +98,171 @@ class _WelcomeCopy extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final padding = expanded ? 38.0 : 26.0;
-      return SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: Padding(
-            padding: EdgeInsets.all(padding),
-            child: Column(
-              mainAxisAlignment: expanded
-                  ? MainAxisAlignment.center
-                  : MainAxisAlignment.start,
-              crossAxisAlignment: centered
-                  ? CrossAxisAlignment.center
-                  : CrossAxisAlignment.start,
-              children: [
-                const AstationBrand(),
-                SizedBox(height: expanded ? 48 : 42),
-                Text(
-                  'A LITTLE CLOSER TO YOUR AGENTS',
-                  textAlign: centered ? TextAlign.center : TextAlign.left,
-                  style: const TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 9,
-                    letterSpacing: 1.2,
-                    color: AppColors.muted,
-                  ),
-                ),
-                const SizedBox(height: 15),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: centered ? Alignment.center : Alignment.centerLeft,
-                  child: Text(
-                    'Your agents.\nWithin reach.',
-                    textAlign: centered ? TextAlign.center : TextAlign.left,
-                    style: TextStyle(
-                      fontFamily: 'PlexSerif',
-                      fontSize: expanded ? 49 : 39,
-                      letterSpacing: -1.8,
-                      height: 1.17,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Keep building. Anywhere. Your way.',
-                  textAlign: centered ? TextAlign.center : TextAlign.left,
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 14,
-                    height: 1.6,
-                  ),
-                ),
-                if (carousel != null) ...[
-                  const SizedBox(height: 26),
-                  carousel!,
-                ],
-                SizedBox(height: expanded ? 30 : 26),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 340),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      key: const ValueKey('sign-in'),
-                      onPressed:
-                          controller.busy ||
-                              controller.snapshot?.loginAvailable != true
-                          ? null
-                          : controller.signIn,
-                      icon: controller.busy
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.open_in_new, size: 18),
-                      label: const Text('Continue with Agora.Build'),
-                    ),
-                  ),
-                ),
-                if (controller.snapshot?.loginAvailable == true &&
-                    controller.snapshot?.preview == false)
-                  TextButton(
-                    onPressed: controller.busy
-                        ? null
-                        : () => controller.signIn(chooseAccount: true),
-                    child: const Text('Use another account'),
-                  ),
-                const SizedBox(height: 12),
-                const SizedBox(
-                  width: 340,
-                  child: Text(
-                    'Sign in or create an account with GitHub\nor your Agora.Build account.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.7,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                ),
-                if (controller.snapshot?.notice case final String notice) ...[
-                  const SizedBox(height: 16),
+      return RevealNewContent(
+        child: SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: EdgeInsets.all(padding),
+              child: Column(
+                mainAxisAlignment: expanded
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                crossAxisAlignment: centered
+                    ? CrossAxisAlignment.center
+                    : CrossAxisAlignment.start,
+                children: [
+                  const AstationBrand(),
+                  SizedBox(height: expanded ? 48 : 42),
                   Text(
-                    notice,
+                    'A LITTLE CLOSER TO YOUR AGENTS',
+                    textAlign: centered ? TextAlign.center : TextAlign.left,
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontFamily: 'PlexMono',
+                      fontSize: 9,
+                      letterSpacing: 1.2,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 15),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: centered
+                        ? Alignment.center
+                        : Alignment.centerLeft,
+                    child: Text(
+                      'Your agents.\nWithin reach.',
+                      textAlign: centered ? TextAlign.center : TextAlign.left,
+                      style: TextStyle(
+                        fontFamily: 'PlexSerif',
+                        fontSize: expanded ? 49 : 39,
+                        letterSpacing: -1.8,
+                        height: 1.17,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'Keep building. Anywhere. Your way.',
+                    textAlign: centered ? TextAlign.center : TextAlign.left,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 14,
                       height: 1.6,
+                    ),
+                  ),
+                  if (carousel != null) ...[
+                    const SizedBox(height: 26),
+                    carousel!,
+                  ],
+                  SizedBox(height: expanded ? 30 : 26),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        key: const ValueKey('sign-in'),
+                        onPressed:
+                            controller.busy ||
+                                controller.snapshot?.loginAvailable != true
+                            ? null
+                            : controller.signIn,
+                        icon: controller.busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.open_in_new, size: 18),
+                        label: const Text('Continue with Agora.Build'),
+                      ),
+                    ),
+                  ),
+                  if (controller.snapshot?.loginAvailable == true &&
+                      controller.snapshot?.preview == false)
+                    TextButton(
+                      onPressed: controller.busy
+                          ? null
+                          : () => controller.signIn(chooseAccount: true),
+                      child: const Text('Use another account'),
+                    ),
+                  const SizedBox(height: 12),
+                  const SizedBox(
+                    width: 340,
+                    child: Text(
+                      'Sign in or create an account with GitHub\nor your Agora.Build account.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.7,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ),
+                  if (controller.snapshot?.notice case final String notice) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      notice,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        height: 1.6,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ],
+                  if (controller.snapshot case final state?)
+                    TextButton.icon(
+                      onPressed: controller.busy
+                          ? null
+                          : () async {
+                              final selected = await chooseStation(
+                                context,
+                                state,
+                              );
+                              if (selected != null) {
+                                await controller.selectStation(state, selected);
+                              }
+                            },
+                      icon: const Icon(Icons.hub_outlined, size: 16),
+                      label: Text(
+                        state.station == state.environment.station
+                            ? 'Choose Station'
+                            : state.station,
+                      ),
+                    ),
+                  if (controller.snapshot?.canChangeEnvironment == true) ...[
+                    const SizedBox(height: 20),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final environment in ServerEnvironment.values)
+                          ChoiceChip(
+                            label: Text('${environment.label} servers'),
+                            selected:
+                                controller.snapshot!.environment == environment,
+                            onSelected: controller.busy
+                                ? null
+                                : (_) =>
+                                      controller.selectEnvironment(environment),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 28),
+                  Text(
+                    'YOUR MACHINES. YOUR AGENTS. YOUR CONTEXT.',
+                    textAlign: centered ? TextAlign.center : TextAlign.left,
+                    style: const TextStyle(
+                      fontFamily: 'PlexMono',
+                      fontSize: 8,
+                      letterSpacing: .4,
                       color: AppColors.muted,
                     ),
                   ),
                 ],
-                if (controller.snapshot case final state?)
-                  TextButton.icon(
-                    onPressed: controller.busy
-                        ? null
-                        : () async {
-                            final selected = await chooseStation(
-                              context,
-                              state,
-                            );
-                            if (selected != null) {
-                              await controller.selectStation(state, selected);
-                            }
-                          },
-                    icon: const Icon(Icons.hub_outlined, size: 16),
-                    label: Text(
-                      state.station == state.environment.station
-                          ? 'Choose Station'
-                          : state.station,
-                    ),
-                  ),
-                if (controller.snapshot?.canChangeEnvironment == true) ...[
-                  const SizedBox(height: 20),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final environment in ServerEnvironment.values)
-                        ChoiceChip(
-                          label: Text('${environment.label} servers'),
-                          selected:
-                              controller.snapshot!.environment == environment,
-                          onSelected: controller.busy
-                              ? null
-                              : (_) =>
-                                    controller.selectEnvironment(environment),
-                        ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 28),
-                Text(
-                  'YOUR MACHINES. YOUR AGENTS. YOUR CONTEXT.',
-                  textAlign: centered ? TextAlign.center : TextAlign.left,
-                  style: const TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 8,
-                    letterSpacing: .4,
-                    color: AppColors.muted,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -597,10 +606,12 @@ class _FeatureCard extends StatelessWidget {
       ),
     );
     final child = LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: IntrinsicHeight(child: content),
+      builder: (context, constraints) => RevealNewContent(
+        child: SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IntrinsicHeight(child: content),
+          ),
         ),
       ),
     );
