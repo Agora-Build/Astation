@@ -1,6 +1,6 @@
 {
   "repository": "Agora-Build/Atem",
-  "revision": "e655faa08df4c3bd88f528f0689c6e959af74803",
+  "revision": "fed72241c2216e1f3db9ff22b12b01a8a0a2c4e6",
   "run_id": 47948278532,
   "package": "atem-client-0.1.0-caa75156e9ad-apple-swiftpm.zip",
   "source": "atem-client-0.1.0-caa75156e9ad-SOURCE-apple-swiftpm.json",
@@ -9,7 +9,7 @@
     "atem-client-0.1.0-caa75156e9ad-atem_client_ffiFFI.h": "528cdee6de4caf7c6b77664f24c660501861e352f9961464a056534c26c9f484",
     "atem-client-0.1.0-caa75156e9ad-SOURCE-apple-swiftpm.json": "2e05bf9163f99d8f50aba8008ca75ece85391efb711b7a1ed05b179b93002d53",
     "atem-client-0.1.0-caa75156e9ad-station-route-v1.json": "557516203b77b6739f7a6968eee5fa7ac38438bfb9afcc9c3b08298cdbfa49ce",
-    "atem-client-0.1.0-e655faa-host-work-requests-v1.json": "1028f9531e3ee8b55d272aa4b1640a6d107961aa9ed030d12cc42d3a271884ac",
+    "atem-client-0.1.0-fed7224-host-work-requests-v1.json": "268879e93b098fdad3af8b674471471473a98258901b539b9c31c0cc19f6fc29",
     "atem-client-0.1.0-caa75156e9ad-host-work-prompt-framing-v1.json": "fc6ed81aad67d1f7908fe7630290ae3f4391642b5228dd36682897d6abf8187d",
     "atem-client-0.1.0-caa75156e9ad-host-work-framing-size-v1.json": "07b3abf0c0bb8737e5003755c93a0c761c84254023414289fe30df5ce5a20eb5",
     "atem-client-0.1.0-caa75156e9ad-host-work-framing-host-result-v1.json": "8652eac253151fdab100b5bd0eed2aee9f15b3b833887f0a616777bd71435c3b",
@@ -42,7 +42,7 @@
   },
   "host_work_fixture": {
     "path": "designs/protocol/fixtures/host-work/requests-v1.json",
-    "payload": "atem-client-0.1.0-e655faa-host-work-requests-v1.json"
+    "payload": "atem-client-0.1.0-fed7224-host-work-requests-v1.json"
   },
   "delegated_fixtures": [
     "atem-client-0.1.0-600b421abbbb-r9-control-ack-deadline.json",
