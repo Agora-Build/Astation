@@ -1316,7 +1316,41 @@ class WorkspaceController extends ChangeNotifier {
     } catch (_) {
       /* Resume refresh exposes connection state without a background alert. */
     }
-    if (value && !_disposed) await refresh();
+    if (value && !_disposed) {
+      await refresh();
+      await _reconnectSelectedHost();
+    }
+  }
+
+  /// Leaving the app closes the host connection; the host page, chat or
+  /// launch sheet that was open shouldn't need Reconnect on return.
+  Future<void> _reconnectSelectedHost() async {
+    final id = selectedHost;
+    final state = snapshot;
+    final machine = id == null ? null : host(id);
+    final trust = machine?.trustGeneration;
+    if (_disposed ||
+        !foreground ||
+        id == null ||
+        state == null ||
+        !state.enrolled ||
+        state.account == null ||
+        machine == null ||
+        trust == null ||
+        machine.online == true ||
+        machine.connecting) {
+      return;
+    }
+    try {
+      await gateway.connectHost(state.context, id, trust);
+    } catch (failure) {
+      if (!_disposed &&
+          snapshot?.context == state.context &&
+          selectedHost == id) {
+        error = _message(failure);
+        notifyListeners();
+      }
+    }
   }
 
   void clearError() {

@@ -156,6 +156,25 @@ void main() {
     },
   );
 
+  test('the host open when the app left reconnects on return', () async {
+    await controller.selectHost(controller.host('genie-preview')!);
+    expect(gateway.connects, ['genie-preview']);
+    await controller.setForeground(false);
+    gateway.genieOnline = false;
+    gateway.emit();
+    await Future<void>.delayed(Duration.zero);
+    await controller.setForeground(true);
+    expect(gateway.connects, ['genie-preview', 'genie-preview']);
+
+    // A host still connected is left as it is.
+    gateway.genieOnline = true;
+    gateway.emit();
+    await Future<void>.delayed(Duration.zero);
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    expect(gateway.connects, ['genie-preview', 'genie-preview']);
+  });
+
   test(
     'approval answers use host-offered exact rules without taking a lease',
     () async {

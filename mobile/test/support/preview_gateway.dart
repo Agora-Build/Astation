@@ -668,7 +668,11 @@ class PreviewGateway implements AstationGateway {
     String context,
     String host,
     int trustGeneration,
-  ) async {}
+  ) async {
+    connects.add(host);
+  }
+
+  final connects = <String>[];
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {}
   @override
