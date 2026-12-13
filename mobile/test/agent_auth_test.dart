@@ -289,6 +289,13 @@ void main() {
     expect(gateway.lastSignIn?.host, 'claude.ai');
     expect(gateway.lastExternal, isNull);
 
+    final codeField = tester.widget<TextField>(
+      find.byKey(const ValueKey('sign-in-code')),
+    );
+    expect(codeField.autocorrect, isFalse);
+    expect(codeField.smartDashesType, SmartDashesType.disabled);
+    expect(codeField.smartQuotesType, SmartQuotesType.disabled);
+
     final continueButton = find.widgetWithText(FilledButton, 'Continue');
     expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
     await tester.enterText(

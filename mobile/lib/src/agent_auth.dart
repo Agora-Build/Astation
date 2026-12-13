@@ -304,8 +304,12 @@ class _SignInCardState extends State<SignInCard> {
                   key: const ValueKey('sign-in-code'),
                   controller: _code,
                   autocorrect: false,
-                  enableSuggestions: false,
-                  maxLength: 4096,
+                        enableSuggestions: false,
+                        // A typed code must arrive as typed: no -- to dash.
+                        smartDashesType: SmartDashesType.disabled,
+                        smartQuotesType: SmartQuotesType.disabled,
+                        textCapitalization: TextCapitalization.none,
+                        maxLength: 4096,
                   decoration: const InputDecoration(
                     labelText: 'Paste the code from the page',
                     counterText: '',
