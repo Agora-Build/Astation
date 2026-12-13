@@ -654,9 +654,13 @@ class StatusDot extends StatelessWidget {
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       ),
       const SizedBox(width: 6),
-      Text(
-        label,
-        style: TextStyle(fontSize: fontSize, color: color),
+      Flexible(
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: fontSize, color: color),
+        ),
       ),
     ],
   );
@@ -1065,7 +1069,7 @@ class _MachineCard extends StatelessWidget {
             children: [
               const Icon(Icons.dns_outlined, color: AppColors.muted),
               const SizedBox(width: 10),
-              Expanded(
+              Flexible(
                 child: Text(
                   machine,
                   maxLines: 1,
@@ -1076,6 +1080,19 @@ class _MachineCard extends StatelessWidget {
                   ),
                 ),
               ),
+              if (hosts.any((host) => host.online == true)) ...[
+                const SizedBox(width: 8),
+                Container(
+                  key: ValueKey('machine-live-$machine'),
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    color: AppColors.live,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+              const Spacer(),
               if (hosts.length > 1)
                 Text(
                   '${hosts.length} Atem hosts',
@@ -1119,21 +1136,28 @@ class _HostRow extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Icon(
-              Icons.circle,
-              size: 7,
-              color: online == true ? AppColors.olive : AppColors.muted,
-            ),
           ],
         ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            online == null
-                ? host.platform
-                : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
-            style: const TextStyle(fontSize: 11, color: AppColors.muted),
+          child: StatusDot(
+            key: ValueKey('host-status-${host.id}'),
+            fontSize: 11,
+            color: online == true ? AppColors.live : AppColors.muted,
+            label: [
+              switch (online) {
+                true => switch (controller.recentAgents
+                    .where((a) => a.target.host == host.id)
+                    .length) {
+                  1 => 'Connected · 1 agent',
+                  final count => 'Connected · $count agents',
+                },
+                false => 'Offline',
+                null when host.connecting => 'Connecting…',
+                null => 'Not connected',
+              },
+              if (host.platform != 'Atem host') host.platform,
+            ].join(' · '),
           ),
         ),
         Wrap(

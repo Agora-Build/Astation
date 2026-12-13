@@ -388,6 +388,20 @@ void main() {
       lessThan(top(find.byKey(const ValueKey('host-Genie-c6ed4e4-af571944')))),
     );
 
+    // Connected reads green on the host and its machine; the rest say why not.
+    StatusDot status(String id) =>
+        tester.widget<StatusDot>(find.byKey(ValueKey('host-status-$id')));
+    expect(status('Genie-0fed436-b744b8c3').label, startsWith('Connected · '));
+    expect(status('Genie-0fed436-b744b8c3').color, AppColors.live);
+    expect(status('Genie-c6ed4e4-af571944').label, 'Not connected');
+    expect(status('Genie-c6ed4e4-af571944').color, AppColors.muted);
+    expect(status('Brents-Stati-491a943f').label, 'Not connected');
+    expect(find.byKey(const ValueKey('machine-live-Genie')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('machine-live-Brents-Stati')),
+      findsNothing,
+    );
+
     // Searching the machine keeps all its hosts; searching an ID, just that.
     await tester.enterText(find.byType(TextField).first, 'genie');
     await tester.pumpAndSettle();

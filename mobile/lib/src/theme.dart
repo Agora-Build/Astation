@@ -10,6 +10,9 @@ abstract final class AppColors {
   static const deep = Color(0xFF455C37);
   static const sage = Color(0xFFEDF0E7);
   static const amber = Color(0xFFA77731);
+
+  /// A host this phone is connected to.
+  static const live = Color(0xFF3F9A55);
 }
 
 ThemeData astationTheme() => ThemeData(
