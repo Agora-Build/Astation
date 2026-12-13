@@ -852,10 +852,17 @@ class _AgentsHomeState extends State<AgentsHome> {
           padding: const EdgeInsets.all(22),
           children: [
             if (selectedHost != null) ...[
-              TextButton.icon(
-                onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                icon: const Icon(Icons.chevron_left),
-                label: const Text('All machines'),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  key: const ValueKey('all-machines'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsetsDirectional.only(end: 12),
+                  ),
+                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                  icon: const Icon(Icons.chevron_left),
+                  label: const Text('All machines'),
+                ),
               ),
               Text(
                 selectedHost.name,

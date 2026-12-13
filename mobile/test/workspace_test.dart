@@ -448,6 +448,25 @@ void main() {
       ),
     );
 
+    // A host's page starts with All machines at the left, above its name.
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('host-Genie-0fed436-b744b8c3')),
+        matching: find.text('View agents'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final back = find.byKey(const ValueKey('all-machines'));
+    final heading = tester.getRect(find.text('Genie-0fed436-b744b8c3').first);
+    final chevron = find.descendant(
+      of: back,
+      matching: find.byIcon(Icons.chevron_left),
+    );
+    expect(tester.getRect(chevron).left, heading.left);
+    expect(tester.getRect(back).width, lessThan(300));
+    await tester.tap(find.byKey(const ValueKey('all-machines')));
+    await tester.pumpAndSettle();
+
     // Searching the machine keeps all its hosts; searching an ID, just that.
     await tester.enterText(find.byType(TextField).first, 'genie');
     await tester.pumpAndSettle();
