@@ -359,6 +359,7 @@ abstract class AstationGateway {
   );
   Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
+  Future<void> openSignIn(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> leaveConversation(String context, AgentTarget target);
   Future<bool> requestControl(
@@ -1167,6 +1168,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});
+  @override
+  Future<void> openSignIn(Uri uri) =>
+      _invoke<void>('openSignIn', {'url': uri.toString()});
   Map<String, Object?> _target(String context, AgentTarget target) => {
     'context': context,
     'target': target.toJson(),

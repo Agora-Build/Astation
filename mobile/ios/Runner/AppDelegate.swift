@@ -1,5 +1,6 @@
 import Flutter
 import LocalAuthentication
+import SafariServices
 import UIKit
 import AstationRemote
 import AtemClient
@@ -376,6 +377,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     } onCancel: { context.invalidate() }
   }
 
+  private func foregroundPresenter() -> UIViewController? {
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      .first(where: { $0.activationState == .foregroundActive }),
+      var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+    while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+    return top
+  }
+
   private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
     guard current(), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
       .first(where: { $0.activationState == .foregroundActive }),
@@ -611,11 +620,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Open Station settings again.", details: nil)); return
       }
       selectServer(environment: environment, station: station, reply: reply)
-    case "openExternal":
+    case "openExternal", "openSignIn":
       guard let text = args["url"] as? String, let url = URL(string: text),
             url.scheme == "https", let host = url.host, !host.isEmpty,
             url.user == nil, url.password == nil else {
         reply(FlutterError(code: "invalid_url", message: "This link cannot be opened safely.", details: nil))
+        return
+      }
+      if call.method == "openSignIn" {
+        // Leaving the app closes the agent connection (`suspendHome`), and the
+        // host ends a sign-in whose connection is gone. A sheet keeps the app
+        // active and the page underneath in place.
+        guard let presenter = foregroundPresenter() else {
+          reply(FlutterError(code: "browser_unavailable", message: "Open Astation again to sign in.", details: nil)); return
+        }
+        let page = SFSafariViewController(url: url)
+        page.modalPresentationStyle = .pageSheet
+        presenter.present(page, animated: true) { reply(nil) }
         return
       }
       UIApplication.shared.open(url, options: [:]) { opened in

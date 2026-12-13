@@ -1274,13 +1274,19 @@ class WorkspaceController extends ChangeNotifier {
         () =>
             gateway.lookupReceipt(snapshot!.context, target, requestId.trim()),
       );
-  Future<void> openExternal(Uri uri) async {
+  Future<void> openExternal(Uri uri) => _open(uri, gateway.openExternal);
+
+  /// Opens over the app where the platform allows: a phone that leaves the
+  /// app closes the connection the host's sign-in waits on.
+  Future<void> openSignIn(Uri uri) => _open(uri, gateway.openSignIn);
+
+  Future<void> _open(Uri uri, Future<void> Function(Uri) open) async {
     if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
       error = 'This link cannot be opened safely.';
       notifyListeners();
       return;
     }
-    await _perform(() => gateway.openExternal(uri));
+    await _perform(() => open(uri));
   }
 
   Future<void> setForeground(bool value) async {

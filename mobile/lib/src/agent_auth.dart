@@ -59,7 +59,7 @@ String launchRefusalMessage(String refusal) => switch (refusal) {
   'sign_in_failed' => "Sign-in didn't finish. Try again.",
   'sign_in_expired' => 'Sign-in timed out. Launch again for a new link.',
   'sign_in_link_rejected' => "The host's sign-in link pointed to an unexpected site, so it wasn't shown.",
-  'sign_in_canceled' => 'Sign-in canceled.',
+  'sign_in_canceled' => 'Sign-in stopped: it was canceled, or this phone disconnected while it waited.',
   _ => 'The host refused this launch.',
 };
 

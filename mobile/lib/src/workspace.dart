@@ -1445,6 +1445,8 @@ Future<void> showLaunchAgent(
                           _ => 'The host refused this launch.',
                         },
                         'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
+                        _ when signIn != null && !connected =>
+                          'Reconnect to this host to check the sign-in.',
                         _ when signIn != null =>
                           'Sign in to finish starting the agent.',
                         _ when receipt?.pending == true =>
@@ -1490,7 +1492,7 @@ Future<void> showLaunchAgent(
                       ),
                       onOpen: () {
                         if (signIn.url case final url? when sheetActive()) {
-                          unawaited(controller.openExternal(url));
+                          unawaited(controller.openSignIn(url));
                         }
                       },
                       onCode: (code) => step(

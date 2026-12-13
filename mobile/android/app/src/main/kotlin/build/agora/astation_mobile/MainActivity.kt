@@ -426,7 +426,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 selectServer(environment, station, result)
             }
-            "openExternal" -> {
+            // A backgrounded Android app keeps its host connection, so a sign-in
+            // page may open in the browser like any other link.
+            "openExternal", "openSignIn" -> {
                 val uri = call.argument<String>("url")?.let(Uri::parse)
                 if (uri == null || uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
                     result.error("invalid_url", "This link cannot be opened safely.", null)

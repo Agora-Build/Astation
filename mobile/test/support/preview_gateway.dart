@@ -144,6 +144,7 @@ class PreviewGateway implements AstationGateway {
   final _changes = StreamController<WorkspaceSnapshot>.broadcast();
   bool signedIn;
   bool foreground = true;
+  bool genieOnline = true;
   DeviceAccess access = DeviceAccess.control;
   int revision = 0;
   int generation = 0;
@@ -161,6 +162,7 @@ class PreviewGateway implements AstationGateway {
   String? lastDecision;
   String? lastRule;
   Uri? lastExternal;
+  Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
 
   List<LaunchProfile> profiles = const [
@@ -242,7 +244,7 @@ class PreviewGateway implements AstationGateway {
               id: 'genie-preview',
               name: 'Genie',
               platform: 'Linux',
-              online: true,
+              online: genieOnline,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
@@ -646,6 +648,11 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> openExternal(Uri uri) async {
     lastExternal = uri;
+  }
+
+  @override
+  Future<void> openSignIn(Uri uri) async {
+    lastSignIn = uri;
   }
 
   @override

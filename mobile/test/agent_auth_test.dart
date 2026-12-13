@@ -183,7 +183,10 @@ void main() {
         'sign_in_link_rejected',
         "The host's sign-in link pointed to an unexpected site, so it wasn't shown.",
       ),
-      ('sign_in_canceled', 'Sign-in canceled.'),
+      (
+        'sign_in_canceled',
+        'Sign-in stopped: it was canceled, or this phone disconnected while it waited.',
+      ),
     ]) {
       gateway.launchRefusal = refusal;
       await tapText(tester, 'Create agent');
@@ -283,7 +286,8 @@ void main() {
     expect(find.text('Claude subscription'), findsNothing);
     await tapText(tester, 'Open sign-in page');
     await tester.pumpAndSettle();
-    expect(gateway.lastExternal?.host, 'claude.ai');
+    expect(gateway.lastSignIn?.host, 'claude.ai');
+    expect(gateway.lastExternal, isNull);
 
     final continueButton = find.widgetWithText(FilledButton, 'Continue');
     expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
@@ -327,9 +331,38 @@ void main() {
     await tapText(tester, 'Cancel');
     await tester.pumpAndSettle();
     expect(gateway.signInCancels, 1);
-    expect(find.text('Sign-in canceled.'), findsOneWidget);
+    expect(
+      find.text(
+        'Sign-in stopped: it was canceled, or this phone disconnected while it waited.',
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Opens claude.ai'), findsNothing);
     expect(find.text('Try again'), findsOneWidget);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets('a sign-in asks to reconnect once the host is gone', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Claude subscription');
+    await tester.pumpAndSettle();
+    expect(find.text('Opens claude.ai'), findsOneWidget);
+
+    gateway.genieOnline = false;
+    await emit(tester);
+    expect(find.text('Opens claude.ai'), findsNothing);
+    expect(find.text('Sign in to finish starting the agent.'), findsNothing);
+    expect(
+      find.text('Reconnect to this host to check the sign-in.'),
+      findsOneWidget,
+    );
     await closeSheet(tester);
     await tearDownView(tester);
   });
