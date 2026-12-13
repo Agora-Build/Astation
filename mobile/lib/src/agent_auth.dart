@@ -13,19 +13,49 @@ String providerName(String provider) {
 
 String authModeLabel(String mode, String provider) => switch (mode) {
   'oauth' => '${providerName(provider)} sign-in',
-  'env' => 'Host settings',
-  _ => "Host's own setup",
+  'env' => 'API key',
+  _ => 'Host setup',
 };
 
 String authModeLine(String mode, String provider) => switch (mode) {
-  'oauth' => 'Signs in with ${providerName(provider)} sign-in',
-  'env' => "Uses the host's settings",
-  _ => 'Uses ${providerName(provider)} as set up on the host',
+  'oauth' =>
+    'Your ${providerName(provider) == 'Codex' ? 'ChatGPT' : providerName(provider)} account, signed in on the host',
+  'env' => 'The API key set for this profile on the host',
+  _ => '${providerName(provider)} as already set up on the host',
 };
+
+const _modelFamilies = {'opus', 'sonnet', 'haiku', 'fable'};
+
+/// A model as people read it: `claude-opus-5-5` is "Opus 5.5", the alias
+/// `opus` "Opus (latest)", and a `[1m]` suffix adds "1M context". Any other
+/// name is shown as given.
+String modelLabel(String name) {
+  var base = name;
+  var extra = '';
+  if (name.endsWith('[1m]')) {
+    base = name.substring(0, name.length - 4);
+    extra = ' · 1M context';
+  }
+  String family(String f) => '${f[0].toUpperCase()}${f.substring(1)}';
+  String version(String major, String? minor) =>
+      minor == null ? major : '$major.$minor';
+  if (_modelFamilies.contains(base)) return '${family(base)} (latest)$extra';
+  final current = RegExp(r'^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$')
+      .firstMatch(base);
+  if (current != null && _modelFamilies.contains(current[1])) {
+    return '${family(current[1]!)} ${version(current[2]!, current[3])}$extra';
+  }
+  final older = RegExp(r'^claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8})?$')
+      .firstMatch(base);
+  if (older != null && _modelFamilies.contains(older[3])) {
+    return '${family(older[3]!)} ${version(older[1]!, older[2])}$extra';
+  }
+  return name;
+}
 
 String launchRefusalMessage(String refusal) => switch (refusal) {
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
-  'settings_key' => "This host's Claude settings choose a key or another platform. Use the host's own setup, or remove that setting.",
+  'settings_key' => "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
   'sign_in_failed' => "Sign-in didn't finish. Try again.",
   'sign_in_expired' => 'Sign-in timed out. Launch again for a new link.',
   'sign_in_link_rejected' => "The host's sign-in link pointed to an unexpected site, so it wasn't shown.",
@@ -39,11 +69,14 @@ String? launchReportSummary(LaunchReport report, String? provider) {
     'signed_in' when provider != null =>
       'Signed in with ${providerName(provider)}',
     'signed_in' => 'Signed in',
-    'key' => "Using the host's key",
+    'key' => "Using the host's API key",
     'not_checked' when report.mode == 'oauth' => 'Sign-in not checked',
     _ => null,
   };
-  final parts = [?auth, if (report.model case final model?) 'Model: $model'];
+  final parts = [
+    ?auth,
+    if (report.model case final model?) 'Model: ${modelLabel(model)}',
+  ];
   return parts.isEmpty ? null : parts.join(' · ');
 }
 
@@ -78,24 +111,24 @@ class LaunchOptions extends StatelessWidget {
       children: [
         if (modes.length > 1) ...[
           const SectionLabel('Sign in'),
-          SegmentedButton<String>(
+          Column(
             key: const ValueKey('launch-auth'),
-            expandedInsets: EdgeInsets.zero,
-            showSelectedIcon: false,
-            segments: [
+            children: [
               for (final mode in modes)
-                ButtonSegment(
-                  value: mode,
-                  label: Text(
-                    authModeLabel(mode, profile.provider),
-                    textAlign: TextAlign.center,
+                ListTile(
+                  key: ValueKey('launch-auth-$mode'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(authModeLabel(mode, profile.provider)),
+                  subtitle: Text(authModeLine(mode, profile.provider)),
+                  trailing: Icon(
+                    mode == (auth ?? modes.first)
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                    color: AppColors.olive,
                   ),
+                  onTap: enabled ? () => onAuth(mode) : null,
                 ),
             ],
-            selected: {auth ?? modes.first},
-            onSelectionChanged: enabled
-                ? (value) => onAuth(value.single)
-                : null,
           ),
         ] else if (modes.length == 1)
           Padding(
@@ -114,7 +147,7 @@ class LaunchOptions extends StatelessWidget {
             children: [
               for (final name in models)
                 ChoiceChip(
-                  label: Text(name),
+                  label: Text(modelLabel(name)),
                   selected: name == model,
                   onSelected: enabled
                       ? (chosen) => onModel(chosen ? name : null)
@@ -122,10 +155,15 @@ class LaunchOptions extends StatelessWidget {
                 ),
             ],
           ),
+          if (model case final name? when modelLabel(name) != name)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(name, style: _quiet),
+            ),
         ] else if (models.length == 1)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text('Model: ${models.single}', style: _quiet),
+            child: Text('Model: ${modelLabel(models.single)}', style: _quiet),
           ),
       ],
     );
@@ -344,7 +382,7 @@ class ModelChip extends StatelessWidget {
     child: ActionChip(
       key: const ValueKey('model-chip'),
       label: Text(
-        agent.model ?? 'Model',
+        agent.model == null ? 'Model' : modelLabel(agent.model!),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -376,7 +414,8 @@ Future<String?> showModelPicker(BuildContext context, AgentSummary agent) =>
             for (final name in agent.models)
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: Text(name),
+                title: Text(modelLabel(name)),
+                subtitle: modelLabel(name) == name ? null : Text(name),
                 trailing: name == agent.model
                     ? const Icon(Icons.check, color: AppColors.olive)
                     : null,

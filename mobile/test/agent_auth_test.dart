@@ -112,37 +112,49 @@ void main() {
     await emit(tester);
     await openSheet(tester);
     await tapText(tester, 'Codex');
-    expect(find.byType(SegmentedButton<String>), findsNothing);
+    expect(find.byKey(const ValueKey('launch-auth')), findsNothing);
     expect(find.byType(ChoiceChip), findsNothing);
     expect(find.textContaining('Model:'), findsNothing);
-    expect(find.textContaining('Signs in'), findsNothing);
+    expect(find.textContaining('signed in on the host'), findsNothing);
 
     await tapText(tester, 'Claude subscription');
-    expect(find.byType(SegmentedButton<String>), findsNothing);
-    expect(find.text('Signs in with Claude sign-in'), findsOneWidget);
-    expect(find.text('Model: sonnet'), findsOneWidget);
+    expect(find.byKey(const ValueKey('launch-auth')), findsNothing);
+    expect(
+      find.text('Your Claude account, signed in on the host'),
+      findsOneWidget,
+    );
+    expect(find.text('Model: Sonnet (latest)'), findsOneWidget);
     expect(find.byType(ChoiceChip), findsNothing);
     await tapText(tester, 'Claude key');
-    expect(find.text("Uses the host's settings"), findsOneWidget);
+    expect(
+      find.text('The API key set for this profile on the host'),
+      findsOneWidget,
+    );
     await tapText(tester, 'Claude on Bedrock');
-    expect(find.text('Uses Claude as set up on the host'), findsOneWidget);
+    expect(find.text('Claude as already set up on the host'), findsOneWidget);
 
     await tapText(tester, 'Claude');
-    expect(find.byType(SegmentedButton<String>), findsOneWidget);
+    expect(find.byKey(const ValueKey('launch-auth')), findsOneWidget);
     expect(find.text('Claude sign-in'), findsOneWidget);
-    expect(find.text('Host settings'), findsOneWidget);
+    expect(find.text('API key'), findsOneWidget);
     final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
-    expect(chips.map((chip) => (chip.label as Text).data), ['sonnet', 'opus']);
+    expect(chips.map((chip) => (chip.label as Text).data), [
+      'Sonnet (latest)',
+      'Opus (latest)',
+    ]);
     expect(chips.map((chip) => chip.selected), [true, false]);
 
-    await tapText(tester, 'Host settings');
-    await tapText(tester, 'opus');
+    await tapText(tester, 'API key');
+    await tapText(tester, 'Opus (latest)');
     await tester.pumpAndSettle();
     await tapText(tester, 'Agora.Build/Astation');
     await tapText(tester, 'Create agent');
     expect(gateway.lastAuth, 'env');
     expect(gateway.lastModel, 'opus');
-    expect(find.text("Using the host's key · Model: opus"), findsOneWidget);
+    expect(
+      find.text("Using the host's API key · Model: Opus (latest)"),
+      findsOneWidget,
+    );
     await tester.pumpAndSettle();
     expect(controller.selected?.session, startsWith('preview-session-'));
     await tearDownView(tester);
@@ -154,7 +166,7 @@ void main() {
     await setUpView(tester);
     await openSheet(tester);
     await choose(tester, 'Claude');
-    await tapText(tester, 'Host settings');
+    await tapText(tester, 'API key');
     for (final (refusal, message) in [
       (
         'no_key',
@@ -162,7 +174,7 @@ void main() {
       ),
       (
         'settings_key',
-        "This host's Claude settings choose a key or another platform. Use the host's own setup, or remove that setting.",
+        "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
       ),
       ('sign_in_failed', "Sign-in didn't finish. Try again."),
       ('sign_in_expired', 'Sign-in timed out. Launch again for a new link.'),
@@ -204,6 +216,25 @@ void main() {
     await tearDownView(tester);
   });
 
+  test('models read as people name them', () {
+    expect(modelLabel('claude-opus-5-5'), 'Opus 5.5');
+    expect(modelLabel('claude-sonnet-5-5-20261101'), 'Sonnet 5.5');
+    expect(modelLabel('claude-sonnet-4-20250514'), 'Sonnet 4');
+    expect(modelLabel('claude-3-5-haiku-20241022'), 'Haiku 3.5');
+    expect(modelLabel('claude-fable-5-2'), 'Fable 5.2');
+    expect(modelLabel('opus'), 'Opus (latest)');
+    expect(modelLabel('opus[1m]'), 'Opus (latest) · 1M context');
+    expect(modelLabel('claude-opus-5-5[1m]'), 'Opus 5.5 · 1M context');
+    for (final name in [
+      'gpt-5.5-codex',
+      'opusplan',
+      'claude-unknown-5-5',
+      '',
+    ]) {
+      expect(modelLabel(name), name);
+    }
+  });
+
   test('report lines name how the launch signed in and its model', () {
     String? line(String mode, String check, [String? model]) =>
         launchReportSummary(
@@ -212,12 +243,12 @@ void main() {
         );
     expect(
       line('oauth', 'signed_in', 'sonnet'),
-      'Signed in with Claude · Model: sonnet',
+      'Signed in with Claude · Model: Sonnet (latest)',
     );
-    expect(line('env', 'key'), "Using the host's key");
+    expect(line('env', 'key'), "Using the host's API key");
     expect(line('oauth', 'not_checked'), 'Sign-in not checked');
     expect(line('none', 'not_checked'), isNull);
-    expect(line('none', 'not_checked', 'opus'), 'Model: opus');
+    expect(line('none', 'not_checked', 'opus'), 'Model: Opus (latest)');
     expect(line('oauth', 'pending'), isNull);
     expect(
       launchReportSummary(
@@ -319,7 +350,10 @@ void main() {
     await emit(tester);
     await openSheet(tester);
     await choose(tester, 'Codex');
-    expect(find.text('Signs in with Codex sign-in'), findsOneWidget);
+    expect(
+      find.text('Your ChatGPT account, signed in on the host'),
+      findsOneWidget,
+    );
     await tapText(tester, 'Create agent');
     await tester.pumpAndSettle();
     expect(find.text('Sign in to Codex on Genie'), findsOneWidget);
@@ -373,21 +407,27 @@ void main() {
 
     await openChat(tester, PreviewGateway.claude);
     final chip = find.byKey(const ValueKey('model-chip'));
-    expect(find.descendant(of: chip, matching: find.text('sonnet')), findsOne);
+    expect(
+      find.descendant(of: chip, matching: find.text('Sonnet (latest)')),
+      findsOne,
+    );
     await tester.tap(chip);
     await tester.pumpAndSettle();
     expect(
       find.descendant(
-        of: find.widgetWithText(ListTile, 'sonnet'),
+        of: find.widgetWithText(ListTile, 'Sonnet (latest)'),
         matching: find.byIcon(Icons.check),
       ),
       findsOneWidget,
     );
-    await tester.tap(find.widgetWithText(ListTile, 'opus'));
+    await tester.tap(find.widgetWithText(ListTile, 'Opus (latest)'));
     await tester.pumpAndSettle();
     expect(gateway.lastSetModel, 'opus');
     expect(find.text('Switch to opus · Completed'), findsOneWidget);
-    expect(find.descendant(of: chip, matching: find.text('opus')), findsOne);
+    expect(
+      find.descendant(of: chip, matching: find.text('Opus (latest)')),
+      findsOne,
+    );
 
     gateway.claudeActivity = AgentActivity.working;
     await emit(tester);
@@ -395,7 +435,7 @@ void main() {
     expect(find.byTooltip('Busy'), findsOneWidget);
     await tester.tap(chip, warnIfMissed: false);
     await tester.pump();
-    expect(find.widgetWithText(ListTile, 'sonnet'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Sonnet (latest)'), findsNothing);
     expect(gateway.commandCount, 1);
     await tearDownView(tester);
   });
@@ -441,7 +481,7 @@ void main() {
     await emit(tester);
     await openSheet(tester);
     await choose(tester, 'Claude');
-    expect(find.text("Host's own setup"), findsOneWidget);
+    expect(find.text('Host setup'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tapText(tester, 'Create agent');
     await tester.pumpAndSettle();

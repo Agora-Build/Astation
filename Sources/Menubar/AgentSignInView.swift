@@ -14,23 +14,47 @@ enum AgentAuthText {
     static func modeLabel(_ mode: String, provider: String) -> String {
         switch mode {
         case "oauth": return "\(self.provider(provider)) sign-in"
-        case "env": return "Host settings"
-        default: return "Host's own setup"
+        case "env": return "API key"
+        default: return "Host setup"
         }
     }
 
     static func modeLine(_ mode: String, provider: String) -> String {
+        let name = self.provider(provider)
         switch mode {
-        case "oauth": return "Signs in with \(self.provider(provider)) sign-in"
-        case "env": return "Uses the host's settings"
-        default: return "Uses \(self.provider(provider)) as set up on the host"
+        case "oauth": return "Your \(name == "Codex" ? "ChatGPT" : name) account, signed in on the host"
+        case "env": return "The API key set for this profile on the host"
+        default: return "\(name) as already set up on the host"
         }
+    }
+
+    private static let modelFamilies: Set<String> = ["opus", "sonnet", "haiku", "fable"]
+
+    /// A model as people read it: `claude-opus-5-5` is "Opus 5.5", the alias `opus` "Opus (latest)",
+    /// and a `[1m]` suffix adds "1M context". Any other name is shown as given.
+    static func modelLabel(_ name: String) -> String {
+        var base = name
+        var extra = ""
+        if name.hasSuffix("[1m]") {
+            base = String(name.dropLast(4))
+            extra = " · 1M context"
+        }
+        func family(_ f: Substring) -> String { f.prefix(1).uppercased() + f.dropFirst() }
+        func version(_ major: Substring, _ minor: Substring?) -> String { minor.map { "\(major).\($0)" } ?? String(major) }
+        if modelFamilies.contains(base) { return "\(family(Substring(base))) (latest)\(extra)" }
+        if let m = base.wholeMatch(of: #/claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?/#), modelFamilies.contains(String(m.1)) {
+            return "\(family(m.1)) \(version(m.2, m.3))\(extra)"
+        }
+        if let m = base.wholeMatch(of: #/claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)(?:-\d{8})?/#), modelFamilies.contains(String(m.3)) {
+            return "\(family(m.3)) \(version(m.1, m.2))\(extra)"
+        }
+        return name
     }
 
     static func refusal(_ code: String) -> String {
         switch code {
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
-        case "settings_key": return "This host's Claude settings choose a key or another platform. Use the host's own setup, or remove that setting."
+        case "settings_key": return "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting."
         case "sign_in_failed": return "Sign-in didn't finish. Try again."
         case "sign_in_expired": return "Sign-in timed out. Launch again for a new link."
         case "sign_in_link_rejected": return "The host's sign-in link pointed to an unexpected site, so it wasn't shown."
@@ -44,14 +68,14 @@ enum AgentAuthText {
         let check: String?
         switch report.auth.check {
         case "pending": check = "Checking sign-in"
-        case "key": check = "Using the host's key"
+        case "key": check = "Using the host's API key"
         case "signed_in": check = "Signed in with \(self.provider(provider))"
         case "signing_in": check = "Waiting for sign-in"
         case "not_checked": check = report.auth.mode == "oauth" ? "Sign-in not checked" : nil
         default: check = nil
         }
         let parts = [check ?? (report.auth.check == "refused" ? nil : modeLabel(report.auth.mode, provider: provider)),
-                     report.model.map { "Model: \($0)" }].compactMap { $0 }
+                     report.model.map { "Model: \(modelLabel($0))" }].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -73,16 +97,18 @@ struct AgentLaunchOptionsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                Text(AgentAuthText.modeLine(auth ?? options.auth[0], provider: provider))
+                    .font(.caption).foregroundStyle(.secondary)
             } else if let mode = options.auth.first {
                 Text(AgentAuthText.modeLine(mode, provider: provider)).font(.caption).foregroundStyle(.secondary)
             }
             if options.models.count > 1 {
                 Picker("Model", selection: Binding(get: { model ?? options.model }, set: { model = $0 })) {
                     if options.model == nil { Text("Agent default").tag(String?.none) }
-                    ForEach(options.models, id: \.self) { Text($0).tag(Optional($0)) }
+                    ForEach(options.models, id: \.self) { Text(AgentAuthText.modelLabel($0)).tag(Optional($0)) }
                 }
             } else if let only = options.models.first {
-                Text("Model: \(only)").font(.caption).foregroundStyle(.secondary)
+                Text("Model: \(AgentAuthText.modelLabel(only))").font(.caption).foregroundStyle(.secondary)
             }
         }
         .disabled(!enabled)

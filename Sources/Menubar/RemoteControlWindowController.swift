@@ -314,9 +314,10 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
             displayedModels = models
             displayedModel = descriptor?.model
             modelButton.removeAllItems()
-            modelButton.addItem(withTitle: descriptor?.model.map { "Model: " + $0 } ?? "Model")
+            modelButton.addItem(withTitle: descriptor?.model.map { "Model: " + AgentAuthText.modelLabel($0) } ?? "Model")
             for name in models {
-                modelButton.addItem(withTitle: name)
+                modelButton.addItem(withTitle: AgentAuthText.modelLabel(name))
+                modelButton.lastItem?.toolTip = name
                 modelButton.lastItem?.representedObject = name
                 modelButton.lastItem?.state = name == descriptor?.model ? .on : .off
             }
