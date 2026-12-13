@@ -214,6 +214,33 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         }
     }
 
+    /// A device-list change stops before its review when a verifier hasn't confirmed support. The status line
+    /// alone reads as a dead button, so these refusals also get an alert saying what to do.
+    static func blockedChangeAlert(_ error: Error) -> (title: String, text: String)? {
+        guard let gate = error as? RemoteVerifierGateError else { return nil }
+        switch gate {
+        case .unconfirmedHosts(let ids):
+            return ("Waiting for Atem hosts",
+                "Astation signs a device-list change only after every Atem host on the account confirms, over a live session with this Mac, that it supports the change. These hosts haven't:\n\n" +
+                ids.map { "• " + $0 }.joined(separator: "\n") +
+                "\n\nStart each one with a current Atem and let it connect, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.")
+        case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory, .invalidRoster, .expiredEnrolledService:
+            return ("This change can't be signed yet", gate.localizedDescription)
+        default:
+            return nil
+        }
+    }
+
+    /// Why a messaging button is disabled, or nil when it isn't.
+    static func messagingHints(hasKey: Bool, hostReady: Bool, peerReady: Bool) -> (enroll: String?, project: String?) {
+        let connect = "Connect this host with an Atem that supports host messaging first."
+        let enroll = hasKey ? "This host's messaging key is already confirmed." : hostReady ? nil : connect
+        let project = !hasKey ? "Confirm this host's messaging key first."
+            : !hostReady ? connect
+            : peerReady ? nil : "Confirm a messaging key on a second connected host first."
+        return (enroll, project)
+    }
+
     static func interruptExplanation(_ review: AstationRecoveryCoordinator.HostInterruptReview) -> String {
         let stations = [review.stationOrigin] + review.additionalStationOrigins
         return "Request interruption of tasks sent by \(review.hostID) before revoke #\(review.body.revokeSeq ?? 0). " +
@@ -345,6 +372,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 links[peer.hostID]?.canEnrollMessaging(allowLegacy: legacy) == true
         }
         createProject.isEnabled = canReview && hostReady && row?.revoked == false && row?.hasMessagingKey == true && peerReady
+        let hints = row.map { Self.messagingHints(hasKey: $0.hasMessagingKey, hostReady: hostReady, peerReady: peerReady) }
+        enrollKey.toolTip = enrollKey.isEnabled ? nil : hints?.enroll
+        createProject.toolTip = createProject.isEnabled ? nil : hints?.project
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange
         readmit.isEnabled = ready && row?.revoked == true && !hasSavedChange
         interrupt.isEnabled = interruptReady && row?.latestRevokeSeq != nil && !hasSavedChange
@@ -419,7 +449,16 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 guard current() else { return }
                 try populate(log: updated, coordinator: coordinator)
                 status.stringValue = "Messaging access saved."
-            } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
+            } catch {
+                guard generation == epoch else { return }
+                status.stringValue = error.localizedDescription
+                if let blocked = Self.blockedChangeAlert(error), let window {
+                    let alert = NSAlert()
+                    alert.messageText = blocked.title
+                    alert.informativeText = blocked.text
+                    alert.beginSheetModal(for: window, completionHandler: nil)
+                }
+            }
         }
         render()
     }
