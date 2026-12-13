@@ -377,7 +377,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                     children: [
                       Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          // One line is as tall as the send button's 48 px
+                          // target, so it centers on the button.
+                          padding: const EdgeInsets.symmetric(vertical: 12.8),
                           child: TextField(
                             key: const ValueKey('message-composer'),
                             controller: _draft,
@@ -401,7 +403,11 @@ class _ConversationPaneState extends State<ConversationPane> {
                               contentPadding: EdgeInsets.zero,
                               counterText: '',
                             ),
-                            style: const TextStyle(fontSize: 16, height: 1.4),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              height: 1.4,
+                              leadingDistribution: TextLeadingDistribution.even,
+                            ),
                           ),
                         ),
                       ),
@@ -612,6 +618,8 @@ class _ModeSwitch extends StatelessWidget {
         border: Border.all(color: AppColors.line),
       ),
       child: Stack(
+        // The label row fills the pill, so its labels center in it.
+        fit: StackFit.expand,
         children: [
           AnimatedAlign(
             duration: _motion,
