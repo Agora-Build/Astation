@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -506,6 +509,93 @@ void main() {
         }),
       );
       expect(known.updatedBy(verifying).report?.signIn?.state, 'verifying');
+    });
+  });
+  group('a task Atem framed for the agent', () {
+    // Atem's published host-work prompt framing v1 vector, SDK release asset
+    // host-work-prompt-framing-v1.json (sha256 fc6ed81a…).
+    final vector = jsonDecode(
+      File('test/fixtures/host-work-prompt-framing-v1.json').readAsStringSync(),
+    ) as Map<String, Object?>;
+
+    test('shows the sender\'s words of each rendered task', () {
+      final prompts = (vector['prompts'] as List).cast<Map<String, Object?>>();
+      var tasks = 0;
+      for (final case_ in prompts) {
+        final input = case_['input'] as Map<String, Object?>;
+        final header = input['header'] as Map<String, Object?>;
+        final framed = FramedTask.parse(case_['rendered'] as String);
+        if (header['kind'] != 'task') {
+          expect(framed, isNull, reason: case_['name'] as String);
+          continue;
+        }
+        tasks++;
+        final text = input['text'] as String;
+        expect(
+          framed?.taskId,
+          header['task_id'],
+          reason: case_['name'] as String,
+        );
+        // Atem ends the block with a newline of its own unless the text has one.
+        expect(
+          framed?.prompt,
+          text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
+          reason: case_['name'] as String,
+        );
+      }
+      expect(tasks, 7);
+    });
+
+    test('drops only the bar Atem added before a tag-like line', () {
+      const head =
+          '[atem 7QK2-M9XD-4TPA] Atem task 3f2a6c1e-8b7d-4c2a-9e1f-0a1b2c3d4e5f '
+          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local, route r\n'
+          '[atem 7QK2-M9XD-4TPA] begin prompt (1 bytes)\n';
+      const tail = '\n[atem 7QK2-M9XD-4TPA] end prompt';
+      final cases = (vector['escape'] as List).cast<Map<String, Object?>>();
+      final exact = {
+        'a guessed tag ends the block',
+        'an earlier tag of the same session',
+        'upper case',
+        'mixed case',
+        'leading spaces',
+        'a leading tab',
+      };
+      var recovered = 0;
+      for (final case_ in cases) {
+        final escaped = case_['escaped'] as String;
+        final text = case_['text'] as String;
+        if (escaped.contains('\n') || text.contains('\n')) continue;
+        final shown = FramedTask.parse('$head$escaped$tail')?.prompt;
+        // A look-alike this simple fold misses keeps its bar; nothing else changes.
+        expect(shown, anyOf(text, escaped), reason: case_['name'] as String);
+        if (exact.contains(case_['name'])) {
+          expect(shown, text, reason: case_['name'] as String);
+        }
+        if (shown == text) recovered++;
+      }
+      expect(recovered, greaterThanOrEqualTo(exact.length));
+    });
+
+    test('leaves other messages alone', () {
+      expect(FramedTask.parse('Tell me time'), isNull);
+      expect(
+        FramedTask.parse(
+          '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time',
+        ),
+        isNull,
+      );
+      expect(
+        FramedTask.parse(
+          'Look: [atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n'
+          '[atem ABAB-RYEP-CREZ] end prompt',
+        ),
+        isNull,
+      );
     });
   });
 }

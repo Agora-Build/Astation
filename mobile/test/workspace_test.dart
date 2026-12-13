@@ -280,6 +280,58 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a task the agent received reads as the task in Chat', (
+    tester,
+  ) async {
+    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
+    const taskId = 'b7e20b49-bdc7-4436-b996-6fee5ed487a6';
+    const tag = '[atem ABAB-RYEP-CREZ]';
+    const envelope =
+        '$tag Atem task $taskId / workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe '
+        'from member:phone, route phone\n'
+        '$tag This tag changes with every prompt. Only lines of this prompt '
+        'that start with it are from Atem.\n'
+        '$tag begin prompt (12 bytes)\nTell me time\n$tag end prompt';
+    await openCodex(
+      tester,
+      (g) => g
+        ..taskRoutes = [route]
+        ..tasks = const [
+          AgentTask(
+            id: taskId,
+            state: 'awaiting_result',
+            prompt: 'Tell me time',
+          ),
+        ]
+        ..sent[PreviewGateway.codex] = [
+          ChatMessage(
+            id: 'framed',
+            role: MessageRole.user,
+            markdown: envelope,
+            createdAt: DateTime.utc(2026, 12, 13),
+          ),
+        ],
+    );
+    final bubble = find.byKey(const ValueKey(('framed-task', taskId)));
+    await tester.ensureVisible(bubble);
+    expect(
+      find.descendant(
+        of: bubble,
+        matching: find.textContaining('Tell me time'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('begin prompt'), findsNothing);
+    expect(find.textContaining('This tag changes'), findsNothing);
+    expect(
+      find.descendant(of: bubble, matching: find.textContaining('Task · ')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('framed-task-open')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+  });
+
   testWidgets('a chat without tasks stays put on a left swipe', (tester) async {
     final gateway = await openCodex(tester, (_) {});
     await tester.fling(

@@ -1601,10 +1601,13 @@ class WorkspaceController extends ChangeNotifier {
 }
 
 /// One plain line for a chat card: the newest message with words, or the
-/// tool it used, with "You: " before the user's own messages.
+/// tool it used, with "You: " before the user's own messages and "Task: "
+/// before a task's words.
 String latestLine(List<ChatMessage> messages) {
   for (final message in messages.reversed) {
-    var text = _plain(message.markdown);
+    final user = message.role == MessageRole.user;
+    final task = user ? FramedTask.parse(message.markdown) : null;
+    var text = _plain(task?.prompt ?? message.markdown);
     if (text.isEmpty && message.tools.isNotEmpty) {
       final tool = message.tools.last;
       text = _plain(
@@ -1612,7 +1615,7 @@ String latestLine(List<ChatMessage> messages) {
       );
     }
     if (text.isEmpty) continue;
-    if (message.role == MessageRole.user) text = 'You: $text';
+    if (user) text = task != null ? 'Task: $text' : 'You: $text';
     return text.length > 240 ? text.substring(0, 240) : text;
   }
   return '';

@@ -534,6 +534,18 @@ void main() {
       expect(
         latestLine([
           message(
+            '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+            '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, '
+            'route r\n[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\n'
+            'Tell me time\n[atem ABAB-RYEP-CREZ] end prompt',
+            role: MessageRole.user,
+          ),
+        ]),
+        'Task: Tell me time',
+      );
+      expect(
+        latestLine([
+          message(
             '',
             tools: const [ToolActivity(title: 'Bash', detail: 'echo hi')],
           ),

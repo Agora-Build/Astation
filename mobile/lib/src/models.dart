@@ -473,6 +473,50 @@ class ChatMessage {
   );
 }
 
+/// A task as Atem frames it for the agent (host-work prompt framing v1): a
+/// tagged header naming the task, then the sender's text between the tag's
+/// begin and end prompt lines, with a `|` added before lines that look like
+/// a tag. Display only: it decides nothing about who sent the text.
+@immutable
+class FramedTask {
+  const FramedTask(this.taskId, this.prompt);
+  final String taskId;
+  final String prompt;
+
+  static final _header = RegExp(
+    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem task '
+    r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) '
+    r'/ workflow ',
+  );
+
+  static FramedTask? parse(String text) {
+    final lines = text.split('\n');
+    final header = _header.firstMatch(lines.first);
+    if (header == null) return null;
+    final tag = '[atem ${header[1]}]';
+    final begin = RegExp(
+      '^${RegExp.escape(tag)} begin prompt \\(\\d+ bytes?\\)\$',
+    );
+    final start = lines.indexWhere(begin.hasMatch);
+    if (start < 0) return null;
+    final end = lines.indexOf('$tag end prompt', start + 1);
+    if (end < 0) return null;
+    final prompt = lines.sublist(start + 1, end).map(_unescape).join('\n');
+    return FramedTask(header[2]!, prompt);
+  }
+
+  // Atem's fold also catches look-alike letters; a line it escaped that
+  // this misses keeps its `|`, which only shows.
+  static String _unescape(String line) {
+    if (!line.startsWith('|')) return line;
+    final rest = line.substring(1);
+    final probe = rest.replaceFirst(RegExp(r'^\|*\s*'), '').toLowerCase();
+    return probe.startsWith('[atem') || probe.startsWith('[atern')
+        ? rest
+        : line;
+  }
+}
+
 @immutable
 class ChatRequestStatus {
   const ChatRequestStatus(this.id, this.status, this.detail, {this.kind});

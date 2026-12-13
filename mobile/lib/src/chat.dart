@@ -313,6 +313,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                               message: message,
                               provider: agent.provider,
                               controller: controller,
+                              target: agent.target,
                             ),
                           for (final request
                               in controller.snapshot?.approvals.where(
@@ -1311,16 +1312,19 @@ class MessageView extends StatelessWidget {
     required this.message,
     required this.provider,
     required this.controller,
+    this.target,
   });
   final ChatMessage message;
   final String provider;
   final WorkspaceController controller;
+  final AgentTarget? target;
 
   @override
   Widget build(BuildContext context) {
     final user = message.role == MessageRole.user;
+    final framed = user ? FramedTask.parse(message.markdown) : null;
     final body = MarkdownBody(
-      data: message.markdown,
+      data: framed?.prompt ?? message.markdown,
       selectable: true,
       imageBuilder: (_, _, alt) => Text(
         alt?.isNotEmpty == true ? '[Image: $alt]' : '[Image]',
@@ -1373,7 +1377,7 @@ class MessageView extends StatelessWidget {
                     bottomRight: Radius.circular(6),
                   ),
                 ),
-                child: body,
+                child: framed == null ? body : _framedTask(framed, body),
               ),
             ),
           ),
@@ -1483,6 +1487,69 @@ class MessageView extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  /// A task the agent received shows its words under a Task label, with its
+  /// state and a way to its card when this phone tracks it.
+  Widget _framedTask(FramedTask framed, Widget body) {
+    final target = this.target;
+    final task = target == null
+        ? null
+        : controller
+              .conversation(target)
+              ?.tasks
+              .where((item) => item.id == framed.taskId)
+              .firstOrNull;
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.checklist_rounded, size: 16, color: AppColors.olive),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            task == null ? 'Task' : 'Task · ${task.label}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppColors.deep,
+            ),
+          ),
+        ),
+        if (task != null)
+          const Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: AppColors.deep,
+          ),
+      ],
+    );
+    return Column(
+      key: ValueKey(('framed-task', framed.taskId)),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (task != null && target != null)
+          Semantics(
+            button: true,
+            label: 'See task in Tasks',
+            child: InkWell(
+              key: const ValueKey('framed-task-open'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => controller.setComposingTask(target, true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: label,
+              ),
+            ),
+          )
+        else
+          label,
+        const SizedBox(height: 4),
+        body,
+      ],
     );
   }
 }
