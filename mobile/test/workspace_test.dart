@@ -246,4 +246,17 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
+
+  testWidgets('the a tile and station read as Astation', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      MaterialApp(theme: astationTheme(), home: const AstationBrand()),
+    );
+    expect(find.text('a'), findsOneWidget);
+    expect(find.text('station'), findsOneWidget);
+    expect(find.text('astation'), findsNothing);
+    expect(find.bySemanticsLabel('Astation'), findsOneWidget);
+    expect(find.bySemanticsLabel('station'), findsNothing);
+    semantics.dispose();
+  });
 }

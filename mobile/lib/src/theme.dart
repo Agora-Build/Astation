@@ -76,42 +76,47 @@ ThemeData astationTheme() => ThemeData(
   ),
 );
 
+/// The "a" tile and "station" read together as astation.
 class AstationBrand extends StatelessWidget {
   const AstationBrand({super.key});
   @override
-  Widget build(BuildContext context) => FittedBox(
-    fit: BoxFit.scaleDown,
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 31,
-          height: 31,
-          decoration: BoxDecoration(
-            color: AppColors.ink,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          alignment: Alignment.center,
-          child: const Text(
-            'a',
-            style: TextStyle(
-              fontFamily: 'PlexSerif',
-              height: 1,
-              fontSize: 32,
-              color: AppColors.surface,
+  Widget build(BuildContext context) => Semantics(
+    label: 'Astation',
+    excludeSemantics: true,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 31,
+            height: 31,
+            decoration: BoxDecoration(
+              color: AppColors.ink,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            alignment: Alignment.center,
+            child: const Text(
+              'a',
+              style: TextStyle(
+                fontFamily: 'PlexSerif',
+                height: 1,
+                fontSize: 32,
+                color: AppColors.surface,
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 8),
-        const Text(
-          'astation',
-          style: TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: 22,
-            letterSpacing: -.8,
+          const SizedBox(width: 3),
+          const Text(
+            'station',
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 22,
+              letterSpacing: -.8,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }
