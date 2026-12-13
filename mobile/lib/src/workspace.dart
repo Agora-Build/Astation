@@ -15,6 +15,7 @@ import 'station_servers.dart';
 import 'station_selection.dart';
 import 'integrations.dart';
 import 'models.dart';
+import 'note.dart';
 import 'theme.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
@@ -1984,12 +1985,33 @@ class AccountHome extends StatelessWidget {
             state.account!.displayName,
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 21),
           ),
-          const SizedBox(height: 5),
-          Text(
-            !state.preview && state.account!.id.length >= 5
-                ? 'Agora.Build account · …${state.account!.id.substring(state.account!.id.length - 5)}'
-                : 'Signed in with Agora.Build',
-            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  state.account!.id,
+                  key: const ValueKey('account-id'),
+                  style: const TextStyle(
+                    fontFamily: 'PlexMono',
+                    fontSize: 12,
+                    color: AppColors.muted,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('copy-account-id'),
+                tooltip: 'Copy account ID',
+                visualDensity: VisualDensity.compact,
+                color: AppColors.muted,
+                icon: const Icon(Icons.copy_outlined, size: 15),
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: state.account!.id),
+                  );
+                  if (context.mounted) showNote(context, 'Account ID copied');
+                },
+              ),
+            ],
           ),
           const SectionLabel('Your account'),
           if (state.recoveryRequests.isNotEmpty)

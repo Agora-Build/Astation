@@ -9,6 +9,7 @@ import 'package:astation_mobile/src/welcome.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
@@ -400,6 +401,53 @@ void main() {
     );
     expect(find.byKey(const ValueKey('machine-Brents-Stati')), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('Account shows the full account ID with a copy button', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Account').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('account-id'))).data,
+      'preview-account',
+    );
+    expect(find.textContaining('Agora.Build account ·'), findsNothing);
+    final id = tester.getRect(find.byKey(const ValueKey('account-id')));
+    final copy = tester.getRect(find.byKey(const ValueKey('copy-account-id')));
+    expect(copy.left, greaterThanOrEqualTo(id.right));
+    expect(copy.center.dy, closeTo(id.center.dy, 4));
+    await tester.tap(find.byKey(const ValueKey('copy-account-id')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(copied, 'preview-account');
+    expect(find.text('Account ID copied'), findsOneWidget);
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
