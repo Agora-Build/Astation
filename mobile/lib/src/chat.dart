@@ -1403,6 +1403,7 @@ Future<void> _activity(
                       title: Text(switch (item.kind) {
                         'interrupt' => 'Interrupt · ${item.label}',
                         'stop' => 'Stop agent · ${item.label}',
+                        'model' => 'Switch model · ${item.label}',
                         _ => item.label,
                       }),
                       subtitle: Text(
