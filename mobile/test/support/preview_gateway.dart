@@ -230,6 +230,10 @@ class PreviewGateway implements AstationGateway {
   List<RecentChat> savedChats = const [];
   bool genieConnecting = false;
 
+  /// Offers Pair an Atem, and counts the requests.
+  bool hostPairing = false;
+  int pairRequests = 0;
+
   /// connectHost records the host, then throws this.
   Object? connectFailure;
 
@@ -259,6 +263,7 @@ class PreviewGateway implements AstationGateway {
         : null,
     access: signedIn ? access : DeviceAccess.notEnrolled,
     deviceName: 'Preview phone',
+    hostPairingAvailable: signedIn && hostPairing,
     deviceId: 'preview-device',
     savedChats: signedIn ? savedChats : const [],
     deviceListGenesis: signedIn ? '1' * 64 : null,
@@ -487,8 +492,11 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> pairHost(String context) async =>
-      throw const GatewayFailure('preview', 'Pairing requires the native app.');
+  Future<void> pairHost(String context) async {
+    pairRequests++;
+    throw const GatewayFailure('preview', 'Pairing requires the native app.');
+  }
+
   @override
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,

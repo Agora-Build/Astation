@@ -913,34 +913,36 @@ class _AgentsHomeState extends State<AgentsHome> {
                 label: const Text('New agent'),
               ),
             ] else ...[
-              const Text(
-                'Agents',
-                style: TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Agents',
+                    style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+                  ),
+                  if (state.enrolled &&
+                      (state.enrollmentAvailable || state.hostPairingAvailable))
+                    IconButton(
+                      key: const ValueKey('agents-pair'),
+                      tooltip: 'Pair an Atem',
+                      onPressed:
+                          !state.hostPairingAvailable ||
+                              controller.busy ||
+                              !controller.foreground
+                          ? null
+                          : controller.pairHost,
+                      icon: const Icon(Icons.add_link_rounded),
+                    ),
+                ],
               ),
-              if (state.hosts.isNotEmpty) ...[
-                const SizedBox(height: 8),
+              if (state.hosts.isNotEmpty)
                 const Text(
                   'Choose a machine to find your agents.',
                   style: TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
-              ],
               if (state.enrolled &&
                   (state.enrollmentAvailable ||
                       state.hostPairingAvailable)) ...[
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    onPressed:
-                        !state.hostPairingAvailable ||
-                            controller.busy ||
-                            !controller.foreground
-                        ? null
-                        : controller.pairHost,
-                    icon: const Icon(Icons.add_link_rounded),
-                    label: const Text('Pair an Atem'),
-                  ),
-                ),
                 if (!state.hostPairingAvailable) ...[
                   const SizedBox(height: 8),
                   Text(switch (state) {

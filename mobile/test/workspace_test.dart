@@ -486,6 +486,35 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('Agents pairs an Atem from the plus beside its title', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true)..hostPairing = true;
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').last);
+    await tester.pumpAndSettle();
+    final plus = find.byKey(const ValueKey('agents-pair'));
+    final title = tester.getRect(find.text('Agents').first);
+    expect(tester.getRect(plus).center.dy, closeTo(title.center.dy, 4));
+    expect(402 - tester.getRect(plus).right, lessThan(32));
+    expect(find.byTooltip('Pair an Atem'), findsOneWidget);
+    expect(
+      find.descendant(of: plus, matching: find.byIcon(Icons.add_link_rounded)),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(OutlinedButton, 'Pair an Atem'), findsNothing);
+    await tester.tap(plus);
+    await tester.pumpAndSettle();
+    expect(gateway.pairRequests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('a host page lists agents as Chats shows them', (tester) async {
     tester.view.physicalSize = const Size(402, 1600);
     tester.view.devicePixelRatio = 1;
