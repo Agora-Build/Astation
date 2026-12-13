@@ -224,18 +224,21 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 "Astation signs a device-list change only after every Atem host on the account confirms, over a live session with this Mac, that it supports the change. These hosts haven't:\n\n" +
                 ids.map { "• " + $0 }.joined(separator: "\n") +
                 "\n\nStart each one with a current Atem and let it connect, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.")
-        case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory, .invalidRoster, .expiredEnrolledService:
+        case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory, .invalidRoster, .expiredEnrolledService,
+             .processConflict, .processMismatch:
             return ("This change can't be signed yet", gate.localizedDescription)
-        default:
+        case .staleMembership, .staleConnection, .expiredProposedService, .unsupportedEntry:
             return nil
         }
     }
 
-    /// Why a messaging button is disabled, or nil when it isn't.
-    static func messagingHints(hasKey: Bool, hostReady: Bool, peerReady: Bool) -> (enroll: String?, project: String?) {
+    /// Why a messaging button is disabled, given the window could review a change; nil when it isn't.
+    /// These inputs are the buttons' whole enablement beyond that.
+    static func messagingHints(hasKey: Bool, hostReady: Bool, peerReady: Bool, revoked: Bool) -> (enroll: String?, project: String?) {
         let connect = "Connect this host with an Atem that supports host messaging first."
         let enroll = hasKey ? "This host's messaging key is already confirmed." : hostReady ? nil : connect
-        let project = !hasKey ? "Confirm this host's messaging key first."
+        let project = revoked ? "This host is revoked as a sender."
+            : !hasKey ? "Confirm this host's messaging key first."
             : !hostReady ? connect
             : peerReady ? nil : "Confirm a messaging key on a second connected host first."
         return (enroll, project)
@@ -372,7 +375,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 links[peer.hostID]?.canEnrollMessaging(allowLegacy: legacy) == true
         }
         createProject.isEnabled = canReview && hostReady && row?.revoked == false && row?.hasMessagingKey == true && peerReady
-        let hints = row.map { Self.messagingHints(hasKey: $0.hasMessagingKey, hostReady: hostReady, peerReady: peerReady) }
+        // A busy window or a saved change is no messaging reason, so it gets no hint.
+        let hints = canReview ? row.map {
+            Self.messagingHints(hasKey: $0.hasMessagingKey, hostReady: hostReady, peerReady: peerReady, revoked: $0.revoked)
+        } : nil
         enrollKey.toolTip = enrollKey.isEnabled ? nil : hints?.enroll
         createProject.toolTip = createProject.isEnabled ? nil : hints?.project
         revoke.isEnabled = ready && row?.revoked == false && !hasSavedChange
