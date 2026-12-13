@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'agent_auth.dart';
@@ -991,6 +992,10 @@ Future<void> showLaunchAgent(
   final scroll = ScrollController();
   String? shownProgress;
   Timer? follow;
+  // Taps that moved the launch on, and fingers on the sheet now.
+  var steps = 0;
+  var touching = 0;
+  var checking = false;
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1148,8 +1153,42 @@ Future<void> showLaunchAgent(
                 controller.busy) {
               return;
             }
+            steps++;
             final next = await action(saved, trust);
             if (context.mounted && sameManager() && next != null) {
+              setState(() => receipt = receipt?.updatedBy(next));
+            }
+          }
+
+          // A poll's answer is dropped once a tap has moved the launch on:
+          // replies aren't ordered, and an older one would undo that step.
+          Future<void> autoCheck() async {
+            final saved = receipt;
+            final before = steps;
+            if (trust == null ||
+                saved == null ||
+                !saved.pending ||
+                !sheetActive() ||
+                checking) {
+              return;
+            }
+            checking = true;
+            final LaunchReceipt? next;
+            try {
+              next = await controller.queryLaunch(
+                reviewed.context,
+                host.id,
+                trust,
+                saved,
+                quiet: true,
+              );
+            } finally {
+              checking = false;
+            }
+            if (context.mounted &&
+                sameManager() &&
+                next != null &&
+                before == steps) {
               setState(() => receipt = receipt?.updatedBy(next));
             }
           }
@@ -1172,7 +1211,7 @@ Future<void> showLaunchAgent(
               poll = null;
               if (!sheetActive()) return;
               if (!awaitingSignIn()) automaticChecks++;
-              unawaited(check());
+              unawaited(autoCheck());
             });
           } else {
             poll?.cancel();
@@ -1199,410 +1238,436 @@ Future<void> showLaunchAgent(
             if (progress != null) {
               follow?.cancel();
               follow = Timer(revealSettle, () {
-                if (!scroll.hasClients) return;
+                // Never pull the page from under a finger or a fling.
+                if (!scroll.hasClients ||
+                    touching > 0 ||
+                    scroll.position.userScrollDirection !=
+                        ScrollDirection.idle) {
+                  return;
+                }
                 unawaited(
                   glide(scroll.position, scroll.position.maxScrollExtent),
                 );
               });
             }
           }
-          return SingleChildScrollView(
-            controller: scroll,
-            padding: EdgeInsets.fromLTRB(
-              22,
-              6,
-              22,
-              24 + MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'New agent',
-                        style: TextStyle(fontFamily: 'PlexSerif', fontSize: 28),
+          return Listener(
+            onPointerDown: (_) => touching++,
+            onPointerUp: (_) => touching--,
+            onPointerCancel: (_) => touching--,
+            child: SingleChildScrollView(
+              controller: scroll,
+              padding: EdgeInsets.fromLTRB(
+                22,
+                6,
+                22,
+                24 + MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'New agent',
+                          style: TextStyle(
+                            fontFamily: 'PlexSerif',
+                            fontSize: 28,
+                          ),
+                        ),
                       ),
-                    ),
-                    if (connected && machine?.profileReconnectRequired != true)
-                      IconButton(
-                        onPressed: controller.busy || loadingList
-                            ? null
-                            : refreshOptions,
-                        icon: const Icon(Icons.refresh),
-                        tooltip: 'Refresh profiles and workspaces',
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Run on ${host.displayName}',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-                if (receipt == null &&
-                    previousLaunch != null &&
-                    (!submitted ||
-                        (!controller.busy &&
-                            previousLaunch.requestId != launchBeforeSubmit)))
-                  TextButton.icon(
-                    icon: const Icon(Icons.history),
-                    label: Text(
-                      previousLaunch.pending
-                          ? 'Check pending launch'
-                          : 'Check last launch',
-                    ),
-                    onPressed: controller.busy || !controller.foreground
-                        ? null
-                        : () {
-                            final current = controller
-                                .host(host.id)
-                                ?.lastLaunch;
-                            if (!sheetActive() ||
-                                current?.requestId !=
-                                    previousLaunch.requestId) {
-                              return;
-                            }
-                            setState(() {
-                              receipt = previousLaunch;
-                              submitted = true;
-                            });
-                            if (previousLaunch.pending) unawaited(check());
-                          },
+                      if (connected &&
+                          machine?.profileReconnectRequired != true)
+                        IconButton(
+                          onPressed: controller.busy || loadingList
+                              ? null
+                              : refreshOptions,
+                          icon: const Icon(Icons.refresh),
+                          tooltip: 'Refresh profiles and workspaces',
+                        ),
+                    ],
                   ),
-                const SizedBox(height: 20),
-                if (profiles.isEmpty)
+                  const SizedBox(height: 8),
                   Text(
-                    connected
-                        ? (machine?.profileNotice ??
-                              'No agent profiles are approved for this phone on Atem.')
-                        : (sameManager() ? machine?.connectionNotice : null) ??
-                              'Reconnect to this Atem to choose an agent.',
-                    style: const TextStyle(color: AppColors.muted, height: 1.6),
-                  ),
-                if (sameManager() &&
-                    machine != null &&
-                    machine.trustGeneration == host.trustGeneration &&
-                    !machine.connecting &&
-                    (!connected || machine.profileReconnectRequired))
-                  TextButton(
-                    onPressed: controller.busy || !controller.foreground
-                        ? null
-                        : () => controller.selectHost(machine),
-                    child: const Text('Reconnect to host'),
-                  ),
-                for (final profile in profiles)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: ProviderSymbol(provider: profile.provider),
-                    title: Text(profile.name),
-                    subtitle: profile.name == profile.provider
-                        ? null
-                        : Text(profile.provider),
-                    trailing: Icon(
-                      selected?.id == profile.id &&
-                              selected?.revision == profile.revision
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_off,
-                      color: AppColors.olive,
+                    'Run on ${host.displayName}',
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
                     ),
-                    onTap: submitted
-                        ? null
-                        : () => setState(() {
-                            selected = profile;
-                            authChoice = null;
-                            modelChoice = null;
-                          }),
                   ),
-                if (profile != null)
-                  LaunchOptions(
-                    profile: profile,
-                    auth: auth,
-                    model: model,
-                    enabled: !submitted,
-                    onAuth: (value) => setState(() => authChoice = value),
-                    onModel: (value) => setState(() => modelChoice = value),
-                  ),
-                const SizedBox(height: 20),
-                if (profile != null) ...[
-                  const SectionLabel('Workspace'),
-                  if (loadingList)
-                    const LinearProgressIndicator()
-                  else if (listError != null && scope != null) ...[
-                    Text(listError!),
-                    TextButton(
-                      onPressed: () => load(scope),
-                      child: const Text('Retry workspace list'),
+                  if (receipt == null &&
+                      previousLaunch != null &&
+                      (!submitted ||
+                          (!controller.busy &&
+                              previousLaunch.requestId != launchBeforeSubmit)))
+                    TextButton.icon(
+                      icon: const Icon(Icons.history),
+                      label: Text(
+                        previousLaunch.pending
+                            ? 'Check pending launch'
+                            : 'Check last launch',
+                      ),
+                      onPressed: controller.busy || !controller.foreground
+                          ? null
+                          : () {
+                              final current = controller
+                                  .host(host.id)
+                                  ?.lastLaunch;
+                              if (!sheetActive() ||
+                                  current?.requestId !=
+                                      previousLaunch.requestId) {
+                                return;
+                              }
+                              setState(() {
+                                receipt = previousLaunch;
+                                submitted = true;
+                              });
+                              if (previousLaunch.pending) unawaited(check());
+                            },
                     ),
-                  ] else if (choices.isEmpty &&
-                      choice == null &&
-                      (catalog?.roots.isEmpty ?? true))
+                  const SizedBox(height: 20),
+                  if (profiles.isEmpty)
                     Text(
-                      supportsWorkspaces
-                          ? 'No recorded workspaces on this Atem.'
-                          : 'Workspace launch is unavailable on this connection.',
-                      style: const TextStyle(color: AppColors.muted),
+                      connected
+                          ? (machine?.profileNotice ??
+                                'No agent profiles are approved for this phone on Atem.')
+                          : (sameManager()
+                                    ? machine?.connectionNotice
+                                    : null) ??
+                                'Reconnect to this Atem to choose an agent.',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        height: 1.6,
+                      ),
                     ),
-                  if (catalog != null && choices.length > 3)
-                    Builder(
-                      builder: (button) => ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.folder_outlined),
-                        title: Text(choice?.path ?? 'Choose saved workspace'),
-                        subtitle: Text(
-                          choice?.root ?? '${choices.length} saved workspaces',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: submitted || controller.busy
-                            ? null
-                            : () => chooseWorkspace(
-                                button,
-                                SavedWorkspacePicker(
-                                  controller: controller,
-                                  catalog: catalog,
-                                  selected: choice,
+                  if (sameManager() &&
+                      machine != null &&
+                      machine.trustGeneration == host.trustGeneration &&
+                      !machine.connecting &&
+                      (!connected || machine.profileReconnectRequired))
+                    TextButton(
+                      onPressed: controller.busy || !controller.foreground
+                          ? null
+                          : () => controller.selectHost(machine),
+                      child: const Text('Reconnect to host'),
+                    ),
+                  for (final profile in profiles)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: ProviderSymbol(provider: profile.provider),
+                      title: Text(profile.name),
+                      subtitle: profile.name == profile.provider
+                          ? null
+                          : Text(profile.provider),
+                      trailing: Icon(
+                        selected?.id == profile.id &&
+                                selected?.revision == profile.revision
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_off,
+                        color: AppColors.olive,
+                      ),
+                      onTap: submitted
+                          ? null
+                          : () => setState(() {
+                              selected = profile;
+                              authChoice = null;
+                              modelChoice = null;
+                            }),
+                    ),
+                  if (profile != null)
+                    LaunchOptions(
+                      profile: profile,
+                      auth: auth,
+                      model: model,
+                      enabled: !submitted,
+                      onAuth: (value) => setState(() => authChoice = value),
+                      onModel: (value) => setState(() => modelChoice = value),
+                    ),
+                  const SizedBox(height: 20),
+                  if (profile != null) ...[
+                    const SectionLabel('Workspace'),
+                    if (loadingList)
+                      const LinearProgressIndicator()
+                    else if (listError != null && scope != null) ...[
+                      Text(listError!),
+                      TextButton(
+                        onPressed: () => load(scope),
+                        child: const Text('Retry workspace list'),
+                      ),
+                    ] else if (choices.isEmpty &&
+                        choice == null &&
+                        (catalog?.roots.isEmpty ?? true))
+                      Text(
+                        supportsWorkspaces
+                            ? 'No recorded workspaces on this Atem.'
+                            : 'Workspace launch is unavailable on this connection.',
+                        style: const TextStyle(color: AppColors.muted),
+                      ),
+                    if (catalog != null && choices.length > 3)
+                      Builder(
+                        builder: (button) => ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.folder_outlined),
+                          title: Text(choice?.path ?? 'Choose saved workspace'),
+                          subtitle: Text(
+                            choice?.root ??
+                                '${choices.length} saved workspaces',
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: submitted || controller.busy
+                              ? null
+                              : () => chooseWorkspace(
+                                  button,
+                                  SavedWorkspacePicker(
+                                    controller: controller,
+                                    catalog: catalog,
+                                    selected: choice,
+                                  ),
                                 ),
-                              ),
-                      ),
-                    )
-                  else
-                    for (final entry in [
-                      ...choices,
-                      if (choice != null &&
-                          !choices.any((entry) => entry.id == choice.id))
-                        choice,
-                    ])
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.folder_outlined),
-                        title: Text(
-                          entry.path.isEmpty ? entry.root : entry.path,
                         ),
-                        subtitle: entry.path.isEmpty ? null : Text(entry.root),
-                        trailing: Icon(
-                          choice != null && entry.id == choice.id
-                              ? Icons.radio_button_checked
-                              : Icons.radio_button_off,
-                          color: AppColors.olive,
+                      )
+                    else
+                      for (final entry in [
+                        ...choices,
+                        if (choice != null &&
+                            !choices.any((entry) => entry.id == choice.id))
+                          choice,
+                      ])
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.folder_outlined),
+                          title: Text(
+                            entry.path.isEmpty ? entry.root : entry.path,
+                          ),
+                          subtitle: entry.path.isEmpty
+                              ? null
+                              : Text(entry.root),
+                          trailing: Icon(
+                            choice != null && entry.id == choice.id
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_off,
+                            color: AppColors.olive,
+                          ),
+                          onTap: submitted
+                              ? null
+                              : () => setState(() => workspace = entry),
                         ),
-                        onTap: submitted
-                            ? null
-                            : () => setState(() => workspace = entry),
+                    if (catalog?.more == true)
+                      const Text(
+                        'Atem returned its 256 most recently used workspaces. Browse folders to find others.',
                       ),
-                  if (catalog?.more == true)
-                    const Text(
-                      'Atem returned its 256 most recently used workspaces. Browse folders to find others.',
-                    ),
-                  if (scope != null && catalog?.roots.isNotEmpty == true)
-                    Builder(
-                      builder: (buttonContext) => TextButton.icon(
-                        icon: const Icon(Icons.folder_open_outlined),
-                        label: const Text('Browse folders'),
-                        onPressed: submitted || controller.busy
-                            ? null
-                            : () => chooseWorkspace(
-                                buttonContext,
-                                WorkspaceBrowser(
-                                  controller: controller,
-                                  scope: scope,
+                    if (scope != null && catalog?.roots.isNotEmpty == true)
+                      Builder(
+                        builder: (buttonContext) => TextButton.icon(
+                          icon: const Icon(Icons.folder_open_outlined),
+                          label: const Text('Browse folders'),
+                          onPressed: submitted || controller.busy
+                              ? null
+                              : () => chooseWorkspace(
+                                  buttonContext,
+                                  WorkspaceBrowser(
+                                    controller: controller,
+                                    scope: scope,
+                                  ),
                                 ),
-                              ),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                  ],
+                  if (!submitted)
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed:
+                            profile == null ||
+                                choice == null ||
+                                scope == null ||
+                                previousLaunch?.pending == true ||
+                                !supportsWorkspaces ||
+                                !controller.foreground ||
+                                state.access != DeviceAccess.control ||
+                                controller.busy
+                            ? null
+                            : () async {
+                                if (submitted) return;
+                                launchBeforeSubmit = previousLaunch?.requestId;
+                                setState(() {
+                                  submitted = true;
+                                  launched = profile;
+                                });
+                                final result = await controller.launch(
+                                  profile,
+                                  choice,
+                                  scope,
+                                  auth: auth,
+                                  model: model,
+                                );
+                                if (context.mounted && sameManager()) {
+                                  setState(() => receipt = result);
+                                }
+                              },
+                        child: Text(
+                          controller.busy ? 'Creating agent…' : 'Create agent',
+                        ),
                       ),
                     ),
-                  const SizedBox(height: 16),
-                ],
-                if (!submitted)
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed:
-                          profile == null ||
-                              choice == null ||
-                              scope == null ||
-                              previousLaunch?.pending == true ||
-                              !supportsWorkspaces ||
-                              !controller.foreground ||
-                              state.access != DeviceAccess.control ||
-                              controller.busy
+                  if (submitted && sameManager())
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: Text(
+                        switch (receipt?.status) {
+                          _ when refusal != null => launchRefusalMessage(
+                            refusal,
+                          ),
+                          'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
+                          'started'
+                              when session != null &&
+                                  (target != session.target ||
+                                      session.lifecycle !=
+                                          AgentLifecycle.running) =>
+                            'The original agent process has ended. Open Agents to see what is running.',
+                          'started' when session?.chatAvailable == false => 'Agent started. This session does not support chat.',
+                          'started' =>
+                            'Agent started. Waiting for its chat on this host.',
+                          'failed' => switch (receipt?.detail) {
+                            final detail? =>
+                              'The agent failed to start: $detail.',
+                            null => 'The agent failed to start.',
+                          },
+                          'refused' => switch (receipt?.refusalCode) {
+                            'busy' =>
+                              'Atem was busy when it received this launch.',
+                            'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
+                            'invalid_request' => 'Atem could not accept the launch request as sent.',
+                            'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
+                            _ => 'The host refused this launch.',
+                          },
+                          'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
+                          _ when signIn != null && !connected =>
+                            'Reconnect to this host to check the sign-in.',
+                          _ when signIn != null =>
+                            'Sign in to finish starting the agent.',
+                          _ when receipt?.pending == true =>
+                            'Checking the original launch…',
+                          _ when controller.busy => 'Starting agent…',
+                          _ => 'Could not confirm this launch. Check the host’s agents before starting another.',
+                        },
+                        style: const TextStyle(
+                          fontSize: 12,
+                          height: 1.6,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                  if (submitted && sameManager() && summary != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        summary,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          height: 1.6,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                  if (submitted && sameManager() && connected && signIn != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: SignInCard(
+                        key: ValueKey(('sign-in', receipt?.requestId)),
+                        signIn: signIn,
+                        hostName: machine?.name ?? host.name,
+                        enabled: !controller.busy && controller.foreground,
+                        onStart: (kind) => step(
+                          (saved, trust) => controller.signInStart(
+                            reviewed.context,
+                            host.id,
+                            trust,
+                            saved,
+                            kind,
+                          ),
+                        ),
+                        onOpen: () {
+                          if (signIn.url case final url? when sheetActive()) {
+                            unawaited(controller.openSignIn(url));
+                          }
+                        },
+                        onCode: (code) => step(
+                          (saved, trust) => controller.signInCode(
+                            reviewed.context,
+                            host.id,
+                            trust,
+                            saved,
+                            code,
+                          ),
+                        ),
+                        onCancel: () => step(
+                          (saved, trust) => controller.signInCancel(
+                            reviewed.context,
+                            host.id,
+                            trust,
+                            saved,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (refusal != null && scope != null)
+                    TextButton(
+                      onPressed: controller.busy
+                          ? null
+                          : () {
+                              if (!sheetActive()) return;
+                              setState(() {
+                                receipt = null;
+                                submitted = false;
+                                automaticChecks = 0;
+                              });
+                            },
+                      child: const Text('Try again'),
+                    ),
+                  if (receipt?.status == 'refused' &&
+                      const {
+                        'busy',
+                        'forbidden',
+                        'invalid_request',
+                      }.contains(receipt?.refusalCode) &&
+                      scope != null)
+                    TextButton(
+                      onPressed: controller.busy || loadingList
                           ? null
                           : () async {
-                              if (submitted) return;
-                              launchBeforeSubmit = previousLaunch?.requestId;
+                              if (!sheetActive() || controller.busy) return;
                               setState(() {
-                                submitted = true;
-                                launched = profile;
+                                receipt = null;
+                                submitted = false;
+                                selected = null;
+                                workspace = null;
+                                automaticChecks = 0;
                               });
-                              final result = await controller.launch(
-                                profile,
-                                choice,
-                                scope,
-                                auth: auth,
-                                model: model,
-                              );
-                              if (context.mounted && sameManager()) {
-                                setState(() => receipt = result);
-                              }
+                              await refreshOptions();
                             },
-                      child: Text(
-                        controller.busy ? 'Creating agent…' : 'Create agent',
-                      ),
+                      child: const Text('Choose profile and workspace again'),
                     ),
-                  ),
-                if (submitted && sameManager())
-                  Padding(
-                    padding: const EdgeInsets.only(top: 14),
-                    child: Text(
-                      switch (receipt?.status) {
-                        _ when refusal != null => launchRefusalMessage(refusal),
-                        'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
-                        'started'
-                            when session != null &&
-                                (target != session.target ||
-                                    session.lifecycle !=
-                                        AgentLifecycle.running) =>
-                          'The original agent process has ended. Open Agents to see what is running.',
-                        'started' when session?.chatAvailable == false =>
-                          'Agent started. This session does not support chat.',
-                        'started' =>
-                          'Agent started. Waiting for its chat on this host.',
-                        'failed' => switch (receipt?.detail) {
-                          final detail? =>
-                            'The agent failed to start: $detail.',
-                          null => 'The agent failed to start.',
-                        },
-                        'refused' => switch (receipt?.refusalCode) {
-                          'busy' =>
-                            'Atem was busy when it received this launch.',
-                          'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
-                          'invalid_request' =>
-                            'Atem could not accept the launch request as sent.',
-                          'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
-                          _ => 'The host refused this launch.',
-                        },
-                        'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
-                        _ when signIn != null && !connected =>
-                          'Reconnect to this host to check the sign-in.',
-                        _ when signIn != null =>
-                          'Sign in to finish starting the agent.',
-                        _ when receipt?.pending == true =>
-                          'Checking the original launch…',
-                        _ when controller.busy => 'Starting agent…',
-                        _ => 'Could not confirm this launch. Check the host’s agents before starting another.',
-                      },
-                      style: const TextStyle(
-                        fontSize: 12,
-                        height: 1.6,
-                        color: AppColors.muted,
-                      ),
+                  if (connected &&
+                      receipt?.pending == true &&
+                      signIn == null &&
+                      automaticChecks >= 6)
+                    TextButton(
+                      onPressed: controller.busy || !controller.foreground
+                          ? null
+                          : check,
+                      child: const Text('Check launch'),
                     ),
-                  ),
-                if (submitted && sameManager() && summary != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      summary,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        height: 1.6,
-                        color: AppColors.muted,
-                      ),
+                  if (controller.error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(controller.error!),
                     ),
-                  ),
-                if (submitted && sameManager() && connected && signIn != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 14),
-                    child: SignInCard(
-                      key: ValueKey(('sign-in', receipt?.requestId)),
-                      signIn: signIn,
-                      hostName: machine?.name ?? host.name,
-                      enabled: !controller.busy && controller.foreground,
-                      onStart: (kind) => step(
-                        (saved, trust) => controller.signInStart(
-                          reviewed.context,
-                          host.id,
-                          trust,
-                          saved,
-                          kind,
-                        ),
-                      ),
-                      onOpen: () {
-                        if (signIn.url case final url? when sheetActive()) {
-                          unawaited(controller.openSignIn(url));
-                        }
-                      },
-                      onCode: (code) => step(
-                        (saved, trust) => controller.signInCode(
-                          reviewed.context,
-                          host.id,
-                          trust,
-                          saved,
-                          code,
-                        ),
-                      ),
-                      onCancel: () => step(
-                        (saved, trust) => controller.signInCancel(
-                          reviewed.context,
-                          host.id,
-                          trust,
-                          saved,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (refusal != null && scope != null)
-                  TextButton(
-                    onPressed: controller.busy
-                        ? null
-                        : () {
-                            if (!sheetActive()) return;
-                            setState(() {
-                              receipt = null;
-                              submitted = false;
-                              automaticChecks = 0;
-                            });
-                          },
-                    child: const Text('Try again'),
-                  ),
-                if (receipt?.status == 'refused' &&
-                    const {
-                      'busy',
-                      'forbidden',
-                      'invalid_request',
-                    }.contains(receipt?.refusalCode) &&
-                    scope != null)
-                  TextButton(
-                    onPressed: controller.busy || loadingList
-                        ? null
-                        : () async {
-                            if (!sheetActive() || controller.busy) return;
-                            setState(() {
-                              receipt = null;
-                              submitted = false;
-                              selected = null;
-                              workspace = null;
-                              automaticChecks = 0;
-                            });
-                            await refreshOptions();
-                          },
-                    child: const Text('Choose profile and workspace again'),
-                  ),
-                if (connected &&
-                    receipt?.pending == true &&
-                    signIn == null &&
-                    automaticChecks >= 6)
-                  TextButton(
-                    onPressed: controller.busy || !controller.foreground
-                        ? null
-                        : check,
-                    child: const Text('Check launch'),
-                  ),
-                if (controller.error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(controller.error!),
-                  ),
-              ],
+                ],
+              ),
             ),
           );
         },

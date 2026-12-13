@@ -1148,13 +1148,15 @@ class WorkspaceController extends ChangeNotifier {
     String context,
     String hostId,
     int trust,
-    LaunchReceipt original,
-  ) => _launchStep(
+    LaunchReceipt original, {
+    bool quiet = false,
+  }) => _launchStep(
     context,
     hostId,
     trust,
     original,
     () => gateway.queryLaunch(context, hostId, trust, original.requestId),
+    quiet: quiet,
   );
 
   Future<LaunchReceipt?> signInStart(
@@ -1231,6 +1233,7 @@ class WorkspaceController extends ChangeNotifier {
     LaunchReceipt original,
     Future<LaunchReceipt> Function() call, {
     bool control = false,
+    bool quiet = false,
   }) async {
     if (!foreground ||
         busy ||
@@ -1242,7 +1245,7 @@ class WorkspaceController extends ChangeNotifier {
         !original.pending) {
       return null;
     }
-    return _result(() async {
+    Future<LaunchReceipt> checked() async {
       final receipt = await call();
       if (receipt.requestId != original.requestId ||
           (original.target != null && original.target != receipt.target)) {
@@ -1253,7 +1256,22 @@ class WorkspaceController extends ChangeNotifier {
       }
       _checkLaunchTarget(receipt, hostId, trust);
       return receipt;
-    });
+    }
+
+    if (!quiet) return _result(checked);
+    // An automatic check isn't busy: the page would flash disabled, and
+    // drop a tap, at every poll.
+    final generation = _generation;
+    try {
+      final receipt = await checked();
+      return generation == _generation && !_disposed ? receipt : null;
+    } catch (failure) {
+      if (generation == _generation && !_disposed) {
+        error = _message(failure);
+        notifyListeners();
+      }
+      return null;
+    }
   }
 
   void _checkLaunchTarget(LaunchReceipt receipt, String hostId, int trust) {

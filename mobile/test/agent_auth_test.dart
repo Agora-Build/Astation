@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:astation_mobile/src/agent_auth.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -625,6 +627,85 @@ void main() {
       tester.getRect(find.text('Anthropic Console')).bottom,
       lessThanOrEqualTo(700),
     );
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets(
+    'a poll keeps the sign-in usable and a late answer undoes nothing',
+    (tester) async {
+      await setUpView(tester);
+      await openSheet(tester);
+      await choose(tester, 'Claude');
+      await tapText(tester, 'Create agent');
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Claude subscription');
+      await tester.pumpAndSettle();
+      expect(find.text('Opens claude.ai'), findsOneWidget);
+
+      // Only the replies themselves: a journal that has caught up would
+      // mend an undone step anyway.
+      gateway.journalLaunch = false;
+      final gate = gateway.queryGate = Completer<void>();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(controller.busy, isFalse);
+      final open = find.ancestor(
+        of: find.text('Open sign-in page'),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      );
+      expect(tester.widget<ButtonStyleButton>(open).onPressed, isNotNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('sign-in-code')),
+        'fake-code',
+      );
+      await tester.pump();
+      await tapText(tester, 'Continue');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Checking sign-in…'), findsOneWidget);
+
+      // The poll sent before Continue answers now, with the code step.
+      gateway.queryGate = null;
+      gate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Checking sign-in…'), findsOneWidget);
+      expect(find.byKey(const ValueKey('sign-in-code')), findsNothing);
+      await closeSheet(tester);
+      await tearDownView(tester);
+    },
+  );
+
+  testWidgets('a new launch step never pulls the sheet from under a finger', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    tester.view.physicalSize = const Size(402, 700);
+    gateway.openingStep = true;
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Use SSO');
+    expect(find.text('Getting the sign-in link…'), findsOneWidget);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.text('Getting the sign-in link…')),
+    );
+    final sheet = tester
+        .widgetList<SingleChildScrollView>(find.byType(SingleChildScrollView))
+        .singleWhere((view) => view.controller != null);
+    final position = sheet.controller!.position;
+    final before = position.pixels;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Opens claude.ai'), findsOneWidget);
+    expect(position.pixels, before);
+    expect(position.maxScrollExtent, greaterThan(before));
+    await finger.up();
+    await tester.pumpAndSettle();
     await closeSheet(tester);
     await tearDownView(tester);
   });

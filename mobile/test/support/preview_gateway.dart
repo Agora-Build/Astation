@@ -206,6 +206,14 @@ class PreviewGateway implements AstationGateway {
   String? lastSetModel;
   int signInCancels = 0;
 
+  /// Holds each launch check until completed, then answers with the launch
+  /// as it was when asked: an old reply arriving late.
+  Completer<void>? queryGate;
+
+  /// Whether the host summary carries the latest launch, as the native
+  /// journal does once it has caught up.
+  bool journalLaunch = true;
+
   static const codex = AgentTarget(
     account: 'preview-account',
     host: 'genie-preview',
@@ -248,7 +256,7 @@ class PreviewGateway implements AstationGateway {
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
-              lastLaunch: access == DeviceAccess.control
+              lastLaunch: access == DeviceAccess.control && journalLaunch
                   ? _receipts.values.lastOrNull
                   : null,
             ),
@@ -1091,6 +1099,11 @@ class PreviewGateway implements AstationGateway {
     int trust,
     String requestId,
   ) async {
+    if (queryGate case final gate?) {
+      final asked = _receipts[requestId]!;
+      await gate.future;
+      return asked;
+    }
     final receipt = _receipts[requestId];
     final launch = _signIns[requestId];
     final signIn = receipt?.report?.signIn;

@@ -25,6 +25,13 @@ void main() {
                     onPressed: () => added.value += 200,
                     child: const Text('Add'),
                   ),
+                  TextButton(
+                    onPressed: () => Future<void>.delayed(
+                      const Duration(seconds: 1),
+                      () => added.value += 200,
+                    ),
+                    child: const Text('Add later'),
+                  ),
                   const SizedBox(height: 200),
                   if (height > 0)
                     SizedBox(key: const ValueKey('added'), height: height),
@@ -80,6 +87,18 @@ void main() {
     added.value += 400;
     await settle(tester);
     expect(offset(tester), after);
+  });
+
+  testWidgets('content never glides from under a finger', (tester) async {
+    await pumpPage(tester);
+    await tester.tap(find.text('Add later'));
+    await tester.pump();
+    final finger = await tester.startGesture(const Offset(200, 100));
+    await tester.pump(const Duration(seconds: 1));
+    await settle(tester);
+    expect(offset(tester), 0);
+    await finger.up();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('the tapped spot never scrolls off the top', (tester) async {

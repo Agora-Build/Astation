@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 /// Content that lands over a few frames is revealed in one glide, not a
@@ -47,6 +48,7 @@ class _RevealNewContentState extends State<RevealNewContent> {
   double _inset = 0;
   double? _insetSeen;
   Offset? _down;
+  var _touching = 0;
   double? _tapInContent;
   Timer? _armed;
   Timer? _settle;
@@ -100,7 +102,13 @@ class _RevealNewContentState extends State<RevealNewContent> {
     }
     _settle?.cancel();
     _settle = Timer(revealSettle, () {
-      if (!mounted || !position.hasPixels) return;
+      // Never pull the page from under a finger or a fling.
+      if (!mounted ||
+          !position.hasPixels ||
+          _touching > 0 ||
+          position.userScrollDirection != ScrollDirection.idle) {
+        return;
+      }
       unawaited(
         glide(
           position,
@@ -123,9 +131,18 @@ class _RevealNewContentState extends State<RevealNewContent> {
     _inset = MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0;
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (event) => _down = event.position,
-      onPointerCancel: (_) => _down = null,
-      onPointerUp: _pointerUp,
+      onPointerDown: (event) {
+        _touching++;
+        _down = event.position;
+      },
+      onPointerCancel: (_) {
+        _touching--;
+        _down = null;
+      },
+      onPointerUp: (event) {
+        _touching--;
+        _pointerUp(event);
+      },
       child: NotificationListener<ScrollMetricsNotification>(
         onNotification: _metrics,
         child: widget.child,
