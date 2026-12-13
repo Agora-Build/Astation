@@ -18,6 +18,52 @@ public struct RemoteLaunchProfile: Codable, Equatable, Identifiable, Sendable {
     public let provider: String
 }
 
+/// A profile's approved sign-in modes and models (`host.agent_options`). The first mode is preselected.
+public struct RemoteAgentOptions: Decodable, Equatable, Sendable {
+    public let profile_id: String
+    public let profile_revision: UInt64
+    public let auth: [String]
+    public let model: String?
+    public let models: [String]
+
+    public func matches(_ profile: RemoteLaunchProfile) -> Bool {
+        profile_id == profile.id && profile_revision == profile.revision
+    }
+}
+
+/// The provider sign-in a launch waits on. `url` is checked by the shared core:
+/// https, its host equal to `domain`, and `domain` on the provider's list.
+public struct RemoteLaunchSignIn: Codable, Equatable, Sendable {
+    public let provider: String
+    public let state: String
+    public let expires_at: UInt64
+    public let kinds: [String]?
+    public let url: String?
+    public let domain: String?
+    public let code: String?
+    public let user_code: String?
+}
+
+public struct RemoteLaunchReport: Codable, Equatable, Sendable {
+    public struct Auth: Codable, Equatable, Sendable {
+        public let mode: String
+        public let check: String
+    }
+    public let request_id: String
+    public let auth: Auth
+    public let model: String?
+    public let refusal: String?
+    public let sign_in: RemoteLaunchSignIn?
+    /// The host has nothing more to say about this launch's sign-in.
+    public var settled: Bool { !["pending", "signing_in"].contains(auth.check) }
+}
+
+public enum RemoteLaunchSignInAction: Equatable, Sendable {
+    case start(kind: String)
+    case code(String)
+    case cancel
+}
+
 public struct RemoteHostRoute: Decodable, Equatable, Identifiable, Sendable {
     public let id: String
     public let revision: UInt64
@@ -44,6 +90,11 @@ public struct RemoteLaunchRecord: Codable, Equatable, Identifiable, Sendable {
     public let expiresAt: UInt64
     public var status: RemoteLaunchStatus?
     public var refusal: String?
+    /// The mode and model this launch asked for, and whether its host listed `host.agent_options`.
+    public var auth: String?
+    public var model: String?
+    public var reportable: Bool?
+    public var report: RemoteLaunchReport?
     public var id: String { requestID }
     fileprivate var awaitingResult: Bool { refusal == nil && (status == nil || status?.state == .starting) }
 }
@@ -129,11 +180,14 @@ public struct RemoteMessageProgress: Decodable, Equatable, Identifiable, Sendabl
 @MainActor
 public final class RemoteHostWork {
     public private(set) var profiles: [RemoteLaunchProfile] = []
+    /// Empty unless the host lists `host.agent_options`.
+    public private(set) var agentOptions: [RemoteAgentOptions] = []
+    public private(set) var agentOptionsFailed = false
     public private(set) var launches: [RemoteLaunchRecord]
     public private(set) var work: [RemoteWorkProgress] = []
     public private(set) var messages: [RemoteMessageProgress] = []
     public private(set) var status = "Connect a verified Atem to launch an agent."
-    public private(set) var loadingProfiles = false
+    public var loadingProfiles: Bool { readingProfiles || readingOptions }
     public private(set) var available = false
     public private(set) var storageFailed = false
     public private(set) var needsReconnect = false
@@ -144,6 +198,7 @@ public final class RemoteHostWork {
     public private(set) var alertsLoaded = false
     public private(set) var alertStatus: String?
     public private(set) var resolutionStatus: String?
+    public private(set) var signInStatus: String?
     public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
@@ -157,6 +212,9 @@ public final class RemoteHostWork {
         let onRead: ((Result<[String: Any], RemoteHostRouteError>) -> Void)?
         let workspaceRetriesLeft: Int
     }
+    private var readingProfiles = false
+    private var readingOptions = false
+    private var unreportable: Set<String> = []
     private var host: RemoteWorkHost?
     private var attachment: String?
     private var features: Set<String> = []
@@ -199,7 +257,8 @@ public final class RemoteHostWork {
             let records = try load()
             guard records.count <= 4096, Set(records.map(\.requestID)).count == records.count,
                   records.allSatisfy({ Self.uuid($0.requestID) && $0.expiresAt <= 9_007_199_254_740_991
-                      && ($0.status == nil || $0.status?.request_id == $0.requestID) }) else {
+                      && ($0.status == nil || $0.status?.request_id == $0.requestID)
+                      && ($0.report == nil || $0.report?.request_id == $0.requestID) }) else {
                 throw RemoteChannelError.invalidInput
             }
             launches = records
@@ -218,7 +277,8 @@ public final class RemoteHostWork {
         available = host != nil && attachment != nil && control && features.contains("host.launch")
         let retiredReads = pending.values.compactMap(\.onRead)
         waitingForWorkspace = nil
-        pending = [:]; profiles = []; work = []; messages = []; loadingProfiles = false; lastQuery = 0; needsReconnect = false
+        pending = [:]; profiles = []; work = []; messages = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
+        agentOptions = []; agentOptionsFailed = false; readingOptions = false; unreportable = []; signInStatus = nil
         trackingStatus = nil; replyLookup = nil; selectedTask = nil
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
         outcomeGeneration = UUID()
@@ -299,26 +359,48 @@ public final class RemoteHostWork {
     }
     private var canQueryReceipts: Bool { host != nil && attachment != nil && !storageFailed && !needsReconnect }
 
+    public var supportsAgentOptions: Bool { features.contains("host.agent_options") }
+
+    public func agentOptions(for profile: RemoteLaunchProfile) -> RemoteAgentOptions? {
+        supportsAgentOptions ? agentOptions.first { $0.matches(profile) } : nil
+    }
+
     public func refreshProfiles() {
         guard available, !loadingProfiles, !storageFailed, !needsReconnect else { return }
-        loadingProfiles = true
+        readingProfiles = true
         if !request("host_profiles") {
-            loadingProfiles = false
+            readingProfiles = false
             profiles = []
             status = "Could not request the agent profiles. Refresh to try again."
+        } else if supportsAgentOptions {
+            readingOptions = true
+            agentOptionsFailed = false
+            if !request("host_agent_options") { readingOptions = false; agentOptions = []; agentOptionsFailed = true }
         }
         onChange?()
     }
 
+    /// A host listing `host.agent_options` needs `auth`, one of the profile's modes, and
+    /// takes `model` only from its `models`. Any other host takes neither.
     @discardableResult
-    public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String]) -> String? {
+    public func launch(_ profile: RemoteLaunchProfile, workspace: [String: String],
+                       auth: String? = nil, model: String? = nil) -> String? {
         guard workspaceAttachment != nil, let host, profiles.contains(profile), launches.count < 4096,
               !currentLaunches.contains(where: \.awaitingResult) else { return nil }
-        let record = RemoteLaunchRecord(host: host, requestID: makeID(), profile: profile,
-            expiresAt: clock() + 5 * 60_000, status: nil, refusal: nil)
+        if supportsAgentOptions {
+            guard !readingOptions, let options = agentOptions(for: profile), let auth, options.auth.contains(auth),
+                  model.map(options.models.contains) != false else { return nil }
+        } else if auth != nil || model != nil { return nil }
+        // A sign-in may take the host's full ten minutes before the agent is spawned.
+        var record = RemoteLaunchRecord(host: host, requestID: makeID(), profile: profile,
+            expiresAt: clock() + (auth == "oauth" ? 15 : 5) * 60_000, status: nil, refusal: nil)
+        record.auth = auth; record.model = model
+        if supportsAgentOptions { record.reportable = true }
         guard Self.uuid(record.requestID) else { return nil }
-        let fields: [String: Any] = ["request_id": record.requestID, "profile_id": profile.id,
+        var fields: [String: Any] = ["request_id": record.requestID, "profile_id": profile.id,
             "profile_revision": profile.revision, "expires_at": record.expiresAt, "workspace": workspace]
+        if let auth { fields["auth"] = auth }
+        if let model { fields["model"] = model }
         // Validate before journaling. Once persisted, even a failed write to the socket needs a lookup.
         var recorded = false
         _ = request("host_launch", identity: record.requestID, fields: fields, beforeSend: {
@@ -335,13 +417,69 @@ public final class RemoteHostWork {
         guard available, !storageFailed, !needsReconnect,
               let record = launches.first(where: { $0.host == host && $0.requestID == requestID }) else { return nil }
         queryIfPending(record)
+        queryReportIfNeeded(record)
         return presentedLaunch(record)
     }
 
     private func queryIfPending(_ record: RemoteLaunchRecord) {
         if record.awaitingResult && waitingForWorkspace?.id != record.requestID &&
-            !pending.values.contains(where: { $0.identity == record.requestID }) {
+            !pending.values.contains(where: { $0.identity == record.requestID && Self.launchOps.contains($0.op) }) {
             _ = request("host_launch_query", identity: record.requestID, fields: ["request_id": record.requestID])
+        }
+    }
+
+    /// A launch the host may still be checking or signing in, or a reportable one not yet reported.
+    private func queryReportIfNeeded(_ record: RemoteLaunchRecord) {
+        guard supportsAgentOptions, record.refusal == nil, waitingForWorkspace?.id != record.requestID,
+              !unreportable.contains(record.requestID), isReporting(record.requestID) == false,
+              // Ask only after the host has answered the launch: before that it may not know the request.
+              record.report.map({ !$0.settled }) ?? (record.status != nil && (record.awaitingResult || record.reportable == true))
+        else { return }
+        _ = request("host_launch_report", identity: record.requestID, fields: ["request_id": record.requestID])
+    }
+
+    private func isReporting(_ requestID: String) -> Bool {
+        pending.values.contains { $0.identity == requestID && Self.reportOps.contains($0.op) }
+    }
+
+    /// Whether a sign-in step fits the launch's reported sign-in and no other step is outstanding.
+    public func canSignIn(requestID: String, _ action: RemoteLaunchSignInAction) -> Bool {
+        guard available, supportsAgentOptions, !storageFailed, !needsReconnect,
+              let record = launches.first(where: { $0.host == host && $0.requestID == requestID }),
+              record.awaitingResult, let report = record.report, report.auth.check == "signing_in",
+              let signIn = report.sign_in,
+              !pending.values.contains(where: { $0.identity == requestID && $0.op == "host_launch_sign_in" }) else { return false }
+        switch action {
+        case .start(let kind): return signIn.state == "choose" && signIn.kinds?.contains(kind) == true
+        case .code(let code):
+            return signIn.state == "open" && signIn.code == "required" && Self.signInCode(code)
+        case .cancel: return true
+        }
+    }
+
+    public func isSigningIn(requestID: String) -> Bool {
+        pending.values.contains { $0.identity == requestID && $0.op == "host_launch_sign_in" }
+    }
+
+    /// The code is never stored: it lives only in the outstanding exchange until the host answers.
+    @discardableResult
+    public func signIn(requestID: String, _ action: RemoteLaunchSignInAction) -> Bool {
+        guard canSignIn(requestID: requestID, action) else { return false }
+        var fields: [String: Any] = ["request_id": requestID]
+        switch action {
+        case .start(let kind): fields["action"] = "start"; fields["kind"] = kind
+        case .code(let code): fields["action"] = "code"; fields["code"] = code
+        case .cancel: fields["action"] = "cancel"
+        }
+        let sent = request("host_launch_sign_in", identity: requestID, fields: fields)
+        signInStatus = sent ? nil : "Could not send the sign-in step. Check the connection and try again."
+        onChange?()
+        return sent
+    }
+
+    static func signInCode(_ code: String) -> Bool {
+        (1...4096).contains(code.utf8.count) && !code.unicodeScalars.contains {
+            $0.properties.isWhitespace || $0.properties.generalCategory == .control
         }
     }
 
@@ -351,6 +489,8 @@ public final class RemoteHostWork {
             for record in currentLaunches {
                 guard pending.count < 32 else { break }
                 queryIfPending(record)
+                guard pending.count < 32 else { break }
+                queryReportIfNeeded(record)
             }
         }
         var taskIDs = trackedTasks[host] ?? []
@@ -424,7 +564,8 @@ public final class RemoteHostWork {
         let expired = pending.filter { time >= $0.value.sent && time - $0.value.sent >= 15_000 }
         for (id, exchange) in expired {
             pending.removeValue(forKey: id)
-            if exchange.op == "host_profiles" { loadingProfiles = false }
+            if exchange.op == "host_profiles" { readingProfiles = false }
+            if exchange.op == "host_agent_options" { readingOptions = false; agentOptionsFailed = true }
             if exchange.op == "alert_list" { loadingAlerts = false; alertScan = [] }
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Reconnect to read the reply again."))
@@ -458,7 +599,8 @@ public final class RemoteHostWork {
             }
             onChange?()
         }
-        if time >= lastQuery && time - lastQuery >= 5_000 { refresh() }
+        let signingIn = currentLaunches.contains { $0.awaitingResult && $0.report?.settled == false }
+        if time >= lastQuery && time - lastQuery >= (signingIn ? 2_000 : 5_000) { refresh() }
         if time >= lastAlertQuery && time - lastAlertQuery >= 30_000 { refreshAlerts() }
     }
 
@@ -471,8 +613,25 @@ public final class RemoteHostWork {
               let re = data["re"] as? String, let exchange = pending[re] else { return false }
         if data["op"] as? String == "error" {
             pending.removeValue(forKey: re)
-            if exchange.op == "host_profiles" { loadingProfiles = false }
+            if exchange.op == "host_profiles" { readingProfiles = false }
             let code = data["code"] as? String ?? "unknown_error"
+            switch exchange.op {
+            case "host_agent_options":
+                readingOptions = false; agentOptions = []; agentOptionsFailed = true
+                onChange?(); return true
+            case "host_launch_report":
+                // A busy host is asked again on the next refresh; any other refusal ends the reads for this launch.
+                if code != "busy", let id = exchange.identity { unreportable.insert(id) }
+                onChange?(); return true
+            case "host_launch_sign_in":
+                signInStatus = code == "invalid_request" ? "The sign-in moved on. Check the latest step and try again."
+                    : "Atem refused the sign-in step (\(code))."
+                if let id = exchange.identity, let record = launches.first(where: { $0.host == host && $0.requestID == id }) {
+                    queryReportIfNeeded(record)
+                }
+                onChange?(); return true
+            default: break
+            }
             if let complete = exchange.onRead {
                 complete(.failure(.refused(code)))
                 return true
@@ -537,9 +696,23 @@ public final class RemoteHostWork {
                     guard reply.result_id == hostWorkResultId(taskId: taskID) else { return false }
                     replyLookup = .init(taskID: taskID, state: .answered(reply))
                 }
+            case "agent_options" where exchange.op == "host_agent_options":
+                let options = try Self.decode([RemoteAgentOptions].self, result["options"] as Any)
+                readingOptions = false
+                agentOptions = options
+                agentOptionsFailed = false
+            case "launch_report" where Self.reportOps.contains(exchange.op):
+                let report = try Self.decode(RemoteLaunchReport.self, result["report"] as Any)
+                guard report.request_id == exchange.identity,
+                      let index = launches.firstIndex(where: { $0.host == host && $0.requestID == report.request_id }) else { return false }
+                if exchange.op == "host_launch_sign_in" { signInStatus = nil }
+                if launches[index].report != report {
+                    var next = launches; next[index].report = report
+                    guard persist(next) else { return true }
+                }
             case "profiles" where exchange.op == "host_profiles":
                 let choices = try Self.decode([RemoteLaunchProfile].self, result["profiles"] as Any)
-                loadingProfiles = false
+                readingProfiles = false
                 if Set(choices.map(\.id)).count == choices.count {
                     profiles = choices
                     status = profiles.isEmpty ? "No launch profiles are approved for this device on Atem." : "Choose a launch profile approved on this host."
@@ -563,6 +736,7 @@ public final class RemoteHostWork {
                     : launch.state == .outcome_unknown ? "Launch outcome is unknown. Check the host before starting another agent."
                     : "Agent launch failed. Review the approved profile on the host."
                 if launch.state == .started && previous?.state != .started { onStarted?(launch) }
+                if previous == nil { queryReportIfNeeded(next[index]) }
             case "work" where ["work_query", "work_resolve", "work_enqueue"].contains(exchange.op):
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
@@ -686,7 +860,8 @@ public final class RemoteHostWork {
         data["host"] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id, "host_trust_gen": host.host_trust_gen]
         guard let bytes = try? JSONSerialization.data(withJSONObject: ["type": "session", "data": data]),
               let json = String(data: bytes, encoding: .utf8) else { return false }
-        let checkResult = onRead != nil || ["host_launch", "host_launch_query", "work_resolve", "alert_list"].contains(op)
+        let checkResult = onRead != nil || ["host_launch", "host_launch_query", "work_resolve", "alert_list",
+            "host_agent_options", "host_launch_report", "host_launch_sign_in"].contains(op)
         if (checkResult || op == "reply_query" || op == "work_enqueue"), !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
@@ -708,6 +883,9 @@ public final class RemoteHostWork {
             onChange?(); return false
         }
     }
+
+    private static let launchOps: Set<String> = ["host_launch", "host_launch_query"]
+    private static let reportOps: Set<String> = ["host_launch_report", "host_launch_sign_in"]
 
     private static func uuid(_ value: String) -> Bool {
         value.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil

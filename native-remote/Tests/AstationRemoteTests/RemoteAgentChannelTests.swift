@@ -108,6 +108,7 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(h.readyCount, 1)
         let operations: [RemoteAgentOperation] = [
             .prompt(session: "session", request: "durable-id", text: "test"),
+            .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
             .hostSendersStatus,
