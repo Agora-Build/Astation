@@ -388,12 +388,23 @@ final class AtemSessionClient {
         return true
     }
 
+    /// A host listing `session.model` switches only to a name in the session's `models`, under the
+    /// held lease and never mid-turn; it also refuses while an approval is open.
+    func canSubmitModel(_ target: AtemSessionTarget, model: String? = nil, owner: String = "native") -> Bool {
+        guard features.contains("session.model"), target == self.target(sessionId: target.session_id, process: target.process_gen),
+              let descriptor = registry[target.session_id], descriptor.state == "running", !["working", "waiting"].contains(descriptor.activity),
+              let models = descriptor.models, models.count > 1 else { return false }
+        return model.map(models.contains) != false
+    }
+
+    /// `text` is the prompt, or the model name for `model`.
     @discardableResult
     func submit(_ target: AtemSessionTarget, kind: String, text: String? = nil,
                 requestID: String = UUID().uuidString.lowercased(), takeover: AtemSessionController? = nil,
                 owner: String = "native") -> String? {
         guard pending.count < 64, welcome?.permissions?.contains("control") == true,
-              registry[target.session_id]?.state == "running", ["prompt", "interrupt", "stop"].contains(kind),
+              registry[target.session_id]?.state == "running", ["prompt", "interrupt", "stop", "model"].contains(kind),
+              kind != "model" || canSubmitModel(target, model: text ?? "", owner: owner),
               controlOwner(for: target).map({ $0 == owner }) != false,
               !otherOwnerPending(target, owner: owner) else { return nil }
         if kind == "prompt", registry[target.session_id]?.capabilities.contains("chat-v1") != true {
@@ -401,7 +412,8 @@ final class AtemSessionClient {
             changed()
             return nil
         }
-        let payload: AtemSessionJSON = kind == "prompt" ? .object(["text": .string(text ?? "")]) : .object([:])
+        let payload: AtemSessionJSON = kind == "prompt" ? .object(["text": .string(text ?? "")])
+            : kind == "model" ? .object(["model": .string(text ?? "")]) : .object([:])
         let held = binding(for: target, mutation: true, owner: owner)
         guard let binding = held ?? (kind == "prompt" && features.contains("chat.send_acquire")
             ? binding(for: target, mutation: false) : nil), kind == "prompt" || takeover == nil else { return nil }

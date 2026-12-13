@@ -6,9 +6,10 @@ enum AtemSessionWire {
     static let features: Set<String> = ["chat.history_end", "chat.history", "chat.lookup", "chat.coverage",
         "receipt.result", "approval.session_rules", "approval.card_reason", "chat.send_acquire", "approval.lease_free",
         "membership.carry", "push.sealed", "approval.seen", "grant.revoke", "recovery.wait",
-        "host.launch", "host.workspaces", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated"]
+        "host.launch", "host.workspaces", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated",
+        "host.agent_options", "session.model"]
     static let maximumCounter = UInt64(AtemSessionJSON.maximumInteger)
-    static let submissionKinds = ["prompt", "interrupt", "stop", "approval", "approval_rule_revoke"]
+    static let submissionKinds = ["prompt", "interrupt", "stop", "approval", "approval_rule_revoke", "model"]
     static func diagnosticErrorCode(_ value: String?) -> String {
         let codes: Set<String> = ["unsupported_version", "unauthorized", "forbidden", "stale_target",
             "unknown_session", "lease_held", "stale_lease", "request_id_reused", "receipt_limit",
@@ -27,6 +28,9 @@ enum AtemSessionWire {
     }
     static func session(_ value: String) -> Bool {
         value.range(of: #"^ses-[a-z2-7]{12}$"#, options: .regularExpression) != nil
+    }
+    static func modelName(_ value: String) -> Bool {
+        value.utf8.count <= 128 && value.range(of: #"^[A-Za-z0-9._:/@\[\]-]+$"#, options: .regularExpression) != nil
     }
     static func check(_ condition: Bool) throws { if !condition { throw AtemSessionJSON.Invalid.json } }
 }
@@ -72,9 +76,14 @@ struct AtemSessionDescriptor: Codable, Equatable {
     let controller: AtemSessionController?
     let capabilities: [String]
     let created_at: UInt64
+    /// Optional, omitted when absent (Atem designs/agent-auth.md §4, §5).
+    let model: String?
+    let models: [String]?
+    let sign_in: String?
 
     enum CodingKeys: String, CodingKey {
         case session_id, process_gen, provider, cwd_label, state, activity, activity_since, controller, capabilities, created_at
+        case model, models, sign_in
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -89,6 +98,9 @@ struct AtemSessionDescriptor: Codable, Equatable {
         controller = try c.decodeIfPresent(AtemSessionController.self, forKey: .controller)
         capabilities = try c.decode([String].self, forKey: .capabilities)
         created_at = try c.decode(UInt64.self, forKey: .created_at)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        models = try c.decodeIfPresent([String].self, forKey: .models)
+        sign_in = try c.decodeIfPresent(String.self, forKey: .sign_in)
         try AtemSessionWire.check(valid)
     }
     func encode(to encoder: Encoder) throws {
@@ -103,6 +115,9 @@ struct AtemSessionDescriptor: Codable, Equatable {
         try c.encode(controller, forKey: .controller)
         try c.encode(capabilities, forKey: .capabilities)
         try c.encode(created_at, forKey: .created_at)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(models, forKey: .models)
+        try c.encodeIfPresent(sign_in, forKey: .sign_in)
     }
     var valid: Bool {
         AtemSessionWire.session(session_id) && AtemSessionWire.uuid(process_gen)
@@ -112,6 +127,9 @@ struct AtemSessionDescriptor: Codable, Equatable {
             && activity_since <= AtemSessionWire.maximumCounter && created_at <= AtemSessionWire.maximumCounter
             && controller?.valid != false && capabilities.count <= 32
             && capabilities.allSatisfy { !$0.isEmpty && $0.utf8.count <= 128 }
+            && model.map(AtemSessionWire.modelName) != false
+            && models.map { (1...32).contains($0.count) && Set($0).count == $0.count && $0.allSatisfy(AtemSessionWire.modelName) } != false
+            && sign_in.map { $0 == "needed" } != false
     }
 }
 
@@ -258,12 +276,15 @@ struct AtemSessionMessage: Codable, Equatable {
             try AtemSessionWire.check(acquire == nil || (acquire == true && kind == "prompt" && binding?.lease_epoch == nil))
             try AtemSessionWire.check(takeover == nil || (takeover == true && acquire == true && expected_controller?.valid == true))
             try AtemSessionWire.check(expected_controller == nil || takeover == true)
-            if ["prompt", "interrupt", "stop"].contains(kind ?? ""), acquire != true {
+            if ["prompt", "interrupt", "stop", "model"].contains(kind ?? ""), acquire != true {
                 try AtemSessionWire.check(binding?.lease_epoch != nil)
             }
             if kind == "prompt" {
                 guard case .object(let fields) = payload!, let text = fields["text"]?.string else { throw AtemSessionJSON.Invalid.json }
                 try AtemSessionWire.check(fields.count == 1 && text.utf8.count <= 32_768)
+            } else if kind == "model" {
+                guard case .object(let fields) = payload!, let name = fields["model"]?.string else { throw AtemSessionJSON.Invalid.json }
+                try AtemSessionWire.check(fields.count == 1 && AtemSessionWire.modelName(name))
             } else if kind == "approval_rule_revoke" {
                 guard case .object(let fields) = payload! else { throw AtemSessionJSON.Invalid.json }
                 try AtemSessionWire.check(fields.count == 1 && fields["rule_id"]?.string.map(AtemSessionWire.opaque) == true)

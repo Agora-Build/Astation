@@ -63,6 +63,13 @@ struct AgentLaunchView: View {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(record.profile.label).font(.body.weight(.medium))
                                             Text(record.refusal.map { "Launch refused: \($0)" } ?? launchLabel(record.status)).font(.caption).foregroundStyle(.secondary)
+                                            if let report = record.report {
+                                                if let refusal = report.refusal, !waiting(record) {
+                                                    Text(AgentAuthText.refusal(refusal)).font(.caption).foregroundStyle(.orange)
+                                                } else if let line = AgentAuthText.summary(report, provider: record.profile.provider) {
+                                                    Text(line).font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            }
                                             Text(record.requestID).font(.caption2.monospaced()).textSelection(.enabled)
                                         }
                                         Spacer()
@@ -72,10 +79,15 @@ struct AgentLaunchView: View {
                                             Button("Attach") { onAttach(agent) }
                                         }
                                     }
+                                    if waiting(record), let signIn = record.report?.sign_in {
+                                        AgentSignInCard(work: work, requestID: record.requestID, signIn: signIn,
+                                            hostName: hub.connectedClients.first(where: { $0.id == clientID })?.hostname ?? "this host")
+                                            .id(record.requestID)
+                                    }
                                 }
                             }
                         }
-                        .frame(maxHeight: 210)
+                        .frame(maxHeight: work.currentLaunches.contains { waiting($0) && $0.report?.sign_in != nil } ? 420 : 210)
                     }
                 } else {
                     Text("Reconnect and verify this Atem before launching an agent.").foregroundStyle(.secondary)
@@ -89,6 +101,10 @@ struct AgentLaunchView: View {
             selectedProfile = nil
             work = hub.hostWorkClient(for: clientID)
         }
+    }
+
+    private func waiting(_ record: RemoteLaunchRecord) -> Bool {
+        record.refusal == nil && (record.status == nil || record.status?.state == .starting)
     }
 
     private func launchLabel(_ launch: RemoteLaunchStatus?) -> String {

@@ -2674,3 +2674,97 @@ extension AtemR9PresentationTests {
         XCTAssertFalse(AtemSessionJournal(load: { journal.snapshot }).loadFailed)
     }
 }
+
+/// Session v1 `session.model` and the descriptor's optional `model`, `models` and `sign_in`
+/// (Atem designs/agent-auth.md §4, §5).
+final class AtemSessionModelTests: XCTestCase {
+    private func descriptor(activity: String = "ready", extra: [String: Any]) throws -> AtemSessionDescriptor {
+        var json: [String: Any] = ["session_id": sessionID, "process_gen": processID, "provider": "claude", "cwd_label": "Atem",
+            "state": "running", "activity": activity, "activity_since": 1_760_500_000_000, "controller": NSNull(),
+            "capabilities": ["terminal-v1", "chat-v1"], "created_at": 1_760_490_000_000]
+        json.merge(extra) { _, new in new }
+        return try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testDescriptorCarriesModelsAndSignInOnlyWithinTheirRules() throws {
+        let plain = try descriptor(extra: [:])
+        XCTAssertNil(plain.model); XCTAssertNil(plain.models); XCTAssertNil(plain.sign_in)
+        let plainJSON = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+        XCTAssertFalse(plainJSON.contains("model") || plainJSON.contains("sign_in"))
+
+        let full = try descriptor(extra: ["model": "opus[1m]", "models": ["sonnet", "opus[1m]"], "sign_in": "needed",
+            "future_field": true])
+        XCTAssertEqual(full.model, "opus[1m]")
+        XCTAssertEqual(full.models, ["sonnet", "opus[1m]"])
+        XCTAssertEqual(full.sign_in, "needed")
+        XCTAssertEqual(try JSONDecoder().decode(AtemSessionDescriptor.self, from: JSONEncoder().encode(full)), full)
+
+        for bad: [String: Any] in [["model": "opus 4"], ["model": ""], ["models": []], ["models": ["sonnet", "sonnet"]],
+                                   ["models": (0...32).map { "m\($0)" }], ["sign_in": "required"],
+                                   ["model": String(repeating: "m", count: 129)]] {
+            XCTAssertThrowsError(try descriptor(extra: bad), "\(bad)")
+        }
+    }
+
+    func testModelSwitchNeedsTheFeatureAnOfferedNameTheLeaseAndAnIdleAgent() throws {
+        let models: [String: Any] = ["model": "sonnet", "models": ["sonnet", "opus"]]
+        let old = SessionFixture()
+        try old.handshake(features: AtemSessionWire.features.subtracting(["session.model"]).sorted())
+        try old.snapshot(descriptors: [descriptor(extra: models)]); try old.takeControl()
+        XCTAssertFalse(old.client.canSubmitModel(old.target))
+        XCTAssertNil(old.client.submit(old.target, kind: "model", text: "opus"))
+
+        let f = SessionFixture()
+        try f.handshake(); try f.snapshot(descriptors: [descriptor(extra: models)])
+        XCTAssertTrue(f.client.canSubmitModel(f.target, model: "opus"))
+        XCTAssertNil(f.client.submit(f.target, kind: "model", text: "opus"), "No lease, and a switch never acquires one")
+        try f.takeControl()
+        XCTAssertNil(f.client.submit(f.target, kind: "model", text: "haiku"))
+        let request = try XCTUnwrap(f.client.submit(f.target, kind: "model", text: "opus"))
+        let submit = try XCTUnwrap(f.sent.last(where: { $0.op == "submit" }))
+        XCTAssertEqual(submit.kind, "model")
+        XCTAssertEqual(submit.payload, .object(["model": .string("opus")]))
+        XCTAssertEqual(submit.binding?.lease_epoch, 1)
+        XCTAssertNil(submit.acquire)
+        XCTAssertEqual(f.client.journal.snapshot.requests.last?.kind, "model")
+
+        var receipt = AtemSessionMessage(op: "receipt")
+        receipt.request_id = request; receipt.target = f.target; receipt.kind = "model"
+        receipt.state = .completed; receipt.updated_at = 100
+        try f.receive(receipt)
+        XCTAssertEqual(f.client.journal.snapshot.requests.last?.receipt?.state, .completed)
+
+        let busy = SessionFixture()
+        try busy.handshake(); try busy.snapshot(descriptors: [descriptor(activity: "working", extra: models)]); try busy.takeControl()
+        XCTAssertFalse(busy.client.canSubmitModel(busy.target))
+        XCTAssertNil(busy.client.submit(busy.target, kind: "model", text: "opus"))
+
+        let approving = SessionFixture()
+        try approving.handshake(); try approving.snapshot(descriptors: [descriptor(activity: "waiting", extra: models)])
+        try approving.takeControl()
+        XCTAssertFalse(approving.client.canSubmitModel(approving.target))
+
+        let single = SessionFixture()
+        try single.handshake(); try single.snapshot(descriptors: [descriptor(extra: ["model": "sonnet", "models": ["sonnet"]])])
+        XCTAssertFalse(single.client.canSubmitModel(single.target))
+    }
+
+    func testModelSubmitMessagesValidateTheirPayload() throws {
+        var message = AtemSessionMessage(op: "submit")
+        message.binding = AtemSessionBinding(target: SessionFixture().target, attachment_gen: attachmentID, lease_epoch: 1)
+        message.request_id = "99999999-9999-4999-8999-999999999999"
+        message.kind = "model"
+        message.payload = .object(["model": .string("opus[1m]")])
+        XCTAssertNoThrow(try message.validate())
+        for payload: AtemSessionJSON in [.object([:]), .object(["model": .string("opus 4")]),
+                                         .object(["model": .string("opus"), "extra": .bool(true)])] {
+            message.payload = payload
+            XCTAssertThrowsError(try message.validate())
+        }
+        message.payload = .object(["model": .string("opus")])
+        message.binding?.lease_epoch = nil
+        XCTAssertThrowsError(try message.validate(), "A model switch needs the held lease")
+        message.acquire = true
+        XCTAssertThrowsError(try message.validate(), "Only a prompt may acquire with its submission")
+    }
+}
