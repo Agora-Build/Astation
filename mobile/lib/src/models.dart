@@ -501,6 +501,120 @@ class ChatRequestStatus {
       );
 }
 
+/// An owner-approved route on the host that carries tasks to an agent.
+@immutable
+class TaskRoute {
+  const TaskRoute({
+    required this.id,
+    required this.revision,
+    required this.label,
+  });
+  final String id;
+  final int revision;
+  final String label;
+  factory TaskRoute.fromJson(Map<String, Object?> json) => TaskRoute(
+    id: _string(json, 'id', maximum: 256),
+    revision: _integer(json, 'revision'),
+    label: _string(json, 'label', maximum: 256),
+  );
+  @override
+  bool operator ==(Object other) =>
+      other is TaskRoute && other.id == id && other.revision == revision;
+  @override
+  int get hashCode => Object.hash(id, revision);
+}
+
+/// What reading a task's result found.
+@immutable
+class TaskReply {
+  const TaskReply(this.state, [this.text]);
+  final String state;
+  final String? text;
+  factory TaskReply.fromJson(Map<String, Object?> json) => TaskReply(
+    _string(json, 'state', maximum: 32),
+    json['text'] is String ? json['text'] as String : null,
+  );
+}
+
+/// A task this phone sent to an agent, in Atem's own states.
+@immutable
+class AgentTask {
+  const AgentTask({
+    required this.id,
+    required this.state,
+    this.detail,
+    this.prompt,
+    this.sentAt,
+    this.deadline,
+    this.cancelling = false,
+    this.cancelRefusal,
+    this.reply,
+  });
+  final String id;
+
+  /// Atem's state, or `sent` before the host's first receipt.
+  final String state;
+  final String? detail;
+
+  /// Known only in the run that sent it: saved history keeps no task text.
+  final String? prompt;
+  final DateTime? sentAt;
+  final Duration? deadline;
+  final bool cancelling;
+  final String? cancelRefusal;
+  final TaskReply? reply;
+
+  static const finished = {
+    'completed',
+    'failed',
+    'cancelled',
+    'expired',
+    'outcome_unknown',
+  };
+  bool get isFinished => finished.contains(state);
+
+  /// Its agent hasn't started it, so Atem can withdraw it.
+  bool get notStarted => const {'sent', 'queued', 'blocked'}.contains(state);
+  bool get hasResult => state == 'completed' || state == 'failed';
+
+  String get label => switch (state) {
+    'sent' => 'Sent',
+    'queued' => 'Queued',
+    'blocked' when detail == 'paused' => 'Paused',
+    'blocked' => 'Waiting',
+    'submitting' => 'Starting',
+    'submitted' || 'running' => 'Running',
+    'awaiting_result' => 'Waiting for result',
+    'completed' => 'Done',
+    'failed' => 'Failed',
+    'cancelled' => 'Deleted',
+    'expired' => 'Expired',
+    'outcome_unknown' => 'Outcome unknown',
+    _ => state,
+  };
+
+  factory AgentTask.fromJson(Map<String, Object?> json) {
+    final deadline = json['deadline'];
+    return AgentTask(
+      id: _string(json, 'id', maximum: 64),
+      state: _string(json, 'state', maximum: 64),
+      detail: json['detail'] is String ? json['detail'] as String : null,
+      prompt: json['prompt'] is String ? json['prompt'] as String : null,
+      sentAt: _optionalDate(json['sentAt']),
+      deadline: deadline is int && deadline > 0
+          ? Duration(milliseconds: deadline)
+          : null,
+      cancelling: json['cancelling'] == true,
+      cancelRefusal: json['cancelRefusal'] is String
+          ? json['cancelRefusal'] as String
+          : null,
+      reply: json['reply'] == null
+          ? null
+          : TaskReply.fromJson(_object(json['reply'])),
+    );
+  }
+}
+
 @immutable
 class Conversation {
   const Conversation({
@@ -514,6 +628,9 @@ class Conversation {
     this.requestControlAttachment,
     this.interruptReview,
     this.notice,
+    this.taskRoutes = const [],
+    this.taskNotice,
+    this.tasks = const [],
   });
   final AgentTarget target;
   final List<ChatMessage> messages;
@@ -525,6 +642,13 @@ class Conversation {
   final String? requestControlAttachment;
   final String? interruptReview;
   final String? notice;
+
+  /// Routes that carry a task to this agent; empty when [taskNotice] says why.
+  final List<TaskRoute> taskRoutes;
+  final String? taskNotice;
+
+  /// Newest first.
+  final List<AgentTask> tasks;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
@@ -541,6 +665,13 @@ class Conversation {
     requestControlAttachment: json['requestControlAttachment'] as String?,
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
+    taskRoutes: _list(
+      json['taskRoutes'] ?? [],
+      TaskRoute.fromJson,
+      maximum: 16,
+    ),
+    taskNotice: json['taskNotice'] as String?,
+    tasks: _list(json['tasks'] ?? [], AgentTask.fromJson, maximum: 32),
   );
 }
 

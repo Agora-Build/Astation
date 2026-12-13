@@ -201,6 +201,8 @@ public final class RemoteHostWork {
     public private(set) var alertStatus: String?
     public private(set) var resolutionStatus: String?
     public private(set) var signInStatus: String?
+    /// Why Atem refused to cancel a task, by task ID: `busy` once its agent started it.
+    public private(set) var cancelRefusals: [String: String] = [:]
     public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
@@ -281,7 +283,7 @@ public final class RemoteHostWork {
         waitingForWorkspace = nil
         pending = [:]; profiles = []; work = []; messages = []; readingProfiles = false; lastQuery = 0; needsReconnect = false
         agentOptions = []; agentOptionsFailed = false; readingOptions = false; unreportable = []; signInStatus = nil
-        trackingStatus = nil; replyLookup = nil; selectedTask = nil
+        trackingStatus = nil; replyLookup = nil; selectedTask = nil; cancelRefusals = [:]
         alerts = []; alertScan = []; settledTasks = []; loadingAlerts = false; alertsLoaded = false; alertStatus = nil; lastAlertQuery = 0
         outcomeGeneration = UUID()
         resolutionStatus = nil
@@ -317,9 +319,16 @@ public final class RemoteHostWork {
 
     public func discoverTaskRoutes(for session: SessionInfo,
         completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
-        var fields: [String: Any] = ["session_id": session.sessionId, "process_gen": session.processGen]
+        guard session.state == "running" else { completion(.failure(.unavailable)); return }
+        discoverTaskRoutes(session: session.sessionId, process: session.processGen, completion: completion)
+    }
+
+    /// The routes the host approved for one running session.
+    public func discoverTaskRoutes(session: String, process: String,
+        completion: @escaping (Result<[RemoteHostRoute], RemoteHostRouteError>) -> Void) {
+        var fields: [String: Any] = ["session_id": session, "process_gen": process]
         if hostWorkWorkspaceRoutesAllowed(features: Array(features)) { fields["include_workspace"] = true }
-        guard canDiscoverTaskRoutes, session.state == "running",
+        guard canDiscoverTaskRoutes,
               request("host_routes", fields: fields,
                       onRead: { reply in
                           completion(reply.flatMap { result in
@@ -639,6 +648,10 @@ public final class RemoteHostWork {
                 return true
             }
             if exchange.op == "work_enqueue", let task = exchange.identity { onTaskRefused?(task, code) }
+            if exchange.op == "work_cancel", let task = exchange.identity {
+                cancelRefusals[task] = code
+                onChange?(); return true
+            }
             if exchange.op == "reply_query", let taskID = exchange.identity {
                 replyLookup = .init(taskID: taskID, state: .failed("Atem refused the reply lookup (\(code))."))
                 onChange?(); return true
@@ -739,7 +752,7 @@ public final class RemoteHostWork {
                     : "Agent launch failed. Review the approved profile on the host."
                 if launch.state == .started && previous?.state != .started { onStarted?(launch) }
                 if previous == nil { queryReportIfNeeded(next[index]) }
-            case "work" where ["work_query", "work_resolve", "work_enqueue"].contains(exchange.op):
+            case "work" where ["work_query", "work_resolve", "work_enqueue", "work_cancel"].contains(exchange.op):
                 let progress = try Self.decode(RemoteWorkProgress.self, result["work"] as Any)
                 guard progress.task_id == exchange.identity else { return false }
                 if let index = work.firstIndex(where: { $0.task_id == progress.task_id }) { work[index] = progress }
@@ -798,13 +811,26 @@ public final class RemoteHostWork {
     /// Save the original task identity before its first possible socket write. Recovery only queries that identity.
     @discardableResult
     public func enqueue(session: SessionInfo, routeID: String, revision: UInt64, prompt: String,
+        deadline: UInt64 = 3_600_000,
         remember: (RemoteWorkHost, String) throws -> Void) -> String? {
-        guard canSubmitDelegatedTask, let host, session.state == "running" else { return nil }
+        guard session.state == "running" else { return nil }
+        return enqueue(session: session.sessionId, process: session.processGen, routeID: routeID,
+            revision: revision, prompt: prompt, deadline: deadline, remember: remember)
+    }
+
+    /// Sends a task to one running session; [remember] saves its ID before
+    /// the first possible socket write.
+    @discardableResult
+    public func enqueue(session: String, process: String, routeID: String, revision: UInt64, prompt: String,
+        deadline: UInt64 = 3_600_000,
+        remember: (RemoteWorkHost, String) throws -> Void) -> String? {
+        // Atem takes a deadline from 1 s to 24 h.
+        guard canSubmitDelegatedTask, let host, (1_000...86_400_000).contains(deadline) else { return nil }
         let taskID = makeID()
         let target: [String: Any] = ["account_id": host.account_id, "atem_device_id": host.atem_device_id,
-            "host_trust_gen": host.host_trust_gen, "session_id": session.sessionId, "process_gen": session.processGen]
+            "host_trust_gen": host.host_trust_gen, "session_id": session, "process_gen": process]
         let task: [String: Any] = ["task_id": taskID, "workflow_id": makeID(), "target": target,
-            "expires_at": clock() + 3_600_000, "prompt": prompt, "context": []]
+            "expires_at": clock() + deadline, "prompt": prompt, "context": []]
         var saved = false
         var failure = "Check the route, revision, prompt and connection."
         let sent = request("work_enqueue", identity: taskID,
@@ -830,6 +856,31 @@ public final class RemoteHostWork {
         trackedTasks[host, default: []].insert(taskID)
         refresh()
         onChange?()
+    }
+
+    /// Withdraws a task its agent has not started (`work_cancel`); Atem answers
+    /// `busy` for one that started, kept in [cancelRefusals].
+    @discardableResult
+    public func cancel(taskID: String) -> Bool {
+        guard canSubmitDelegatedTask, Self.uuid(taskID),
+              !pending.values.contains(where: { $0.op == "work_cancel" && $0.identity == taskID }) else { return false }
+        cancelRefusals[taskID] = nil
+        let sent = request("work_cancel", identity: taskID, fields: ["task_id": taskID])
+        onChange?()
+        return sent
+    }
+
+    /// Stops following a task, as a user who no longer needs its result.
+    public func untrack(taskID: String) {
+        if let host { trackedTasks[host]?.remove(taskID) }
+        if selectedTask == taskID { selectedTask = nil }
+        work.removeAll { $0.task_id == taskID }
+        cancelRefusals[taskID] = nil
+        onChange?()
+    }
+
+    public func isCancelling(_ taskID: String) -> Bool {
+        pending.values.contains { $0.op == "work_cancel" && $0.identity == taskID }
     }
 
     /// Follow the receipt currently displayed on the phone, including one restored from history.
@@ -864,7 +915,8 @@ public final class RemoteHostWork {
               let json = String(data: bytes, encoding: .utf8) else { return false }
         let checkResult = onRead != nil || ["host_launch", "host_launch_query", "work_resolve", "alert_list",
             "host_agent_options", "host_launch_report", "host_launch_sign_in"].contains(op)
-        if (checkResult || op == "reply_query" || op == "work_enqueue"), !hostWorkRequestValid(messageJson: json) { return false }
+        if (checkResult || ["reply_query", "work_enqueue", "work_cancel"].contains(op)),
+           !hostWorkRequestValid(messageJson: json) { return false }
         guard beforeSend() else { return false }
         pending[id] = Pending(op: op, identity: identity, sent: clock(),
             checkedRequest: checkResult ? json : nil, onRead: onRead, workspaceRetriesLeft: workspaceRetriesLeft)

@@ -31,6 +31,10 @@ class WorkspaceController extends ChangeNotifier {
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
+  // The composer sends a task instead of a chat message, with these choices.
+  final Set<AgentTarget> _taskMode = {};
+  final Map<AgentTarget, Duration> _taskDeadline = {};
+  final Map<AgentTarget, TaskRoute> _taskRoute = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
   String? _lastOnline;
@@ -165,6 +169,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       _drafts.clear();
+      _clearTaskChoices();
       _previews.clear();
       _lastOnline = null;
       _reopenChat = false;
@@ -261,6 +266,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _clearTaskChoices();
     _previews.clear();
     _lastOnline = null;
     _reopenChat = false;
@@ -795,6 +801,131 @@ class WorkspaceController extends ChangeNotifier {
       notifyListeners();
     }
     return result;
+  }
+
+  static const taskDeadlines = [
+    Duration(hours: 1),
+    Duration(hours: 4),
+    Duration(hours: 24),
+  ];
+
+  bool composingTask(AgentTarget target) => _taskMode.contains(target);
+  void setComposingTask(AgentTarget target, bool task) {
+    if (task ? !_taskMode.add(target) : !_taskMode.remove(target)) return;
+    notifyListeners();
+  }
+
+  Duration taskDeadline(AgentTarget target) =>
+      _taskDeadline[target] ?? taskDeadlines.first;
+  void setTaskDeadline(AgentTarget target, Duration deadline) {
+    if (!taskDeadlines.contains(deadline)) return;
+    _taskDeadline[target] = deadline;
+    notifyListeners();
+  }
+
+  /// The route chosen for [target]'s tasks, else the first the host offers.
+  TaskRoute? taskRoute(AgentTarget target) {
+    final routes = conversation(target)?.taskRoutes ?? const <TaskRoute>[];
+    final chosen = _taskRoute[target];
+    return chosen != null && routes.contains(chosen)
+        ? chosen
+        : routes.firstOrNull;
+  }
+
+  void setTaskRoute(AgentTarget target, TaskRoute route) {
+    if (!(conversation(target)?.taskRoutes.contains(route) ?? false)) return;
+    _taskRoute[target] = route;
+    notifyListeners();
+  }
+
+  void _clearTaskChoices() {
+    _taskMode.clear();
+    _taskDeadline.clear();
+    _taskRoute.clear();
+  }
+
+  // A task goes through the host's route, not the chat's control lease.
+  bool canSendTask(AgentTarget target) =>
+      selected == target && canReview(target) && taskRoute(target) != null;
+
+  /// Sends the draft as a task; answers its ID once the host has it.
+  Future<String?> sendTask(AgentTarget target) async {
+    if (!canSendTask(target)) return null;
+    final text = draft(target).trim();
+    if (text.isEmpty || utf8.encode(text).length > 32768) {
+      error = text.isEmpty
+          ? 'Describe the task first.'
+          : 'This task is too large. Shorten it and try again.';
+      notifyListeners();
+      return null;
+    }
+    final route = taskRoute(target)!;
+    final deadline = taskDeadline(target);
+    final generation = _generation;
+    final id = await _result(
+      () => gateway.sendTask(
+        snapshot!.context,
+        target,
+        text,
+        deadline: deadline,
+        route: route,
+      ),
+    );
+    if (_generation != generation || id == null) return null;
+    if (draft(target).trim() == text) {
+      _drafts.remove(target);
+      notifyListeners();
+    }
+    return id;
+  }
+
+  AgentTask? _task(AgentTarget target, AgentTask task) =>
+      conversation(target)?.tasks
+          .where((item) => item.id == task.id)
+          .firstOrNull;
+
+  /// Withdraws a task its agent hasn't started.
+  Future<void> cancelTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.notStarted ||
+        current.cancelling) {
+      return;
+    }
+    await _perform(
+      () => gateway.cancelTask(snapshot!.context, target, task.id),
+    );
+  }
+
+  /// Forgets a finished task.
+  Future<void> removeTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !foreground ||
+        busy ||
+        current == null ||
+        !current.isFinished) {
+      return;
+    }
+    await _perform(
+      () => gateway.removeTask(snapshot!.context, target, task.id),
+    );
+  }
+
+  Future<void> readTaskResult(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.hasResult ||
+        current.reply?.state == 'reading') {
+      return;
+    }
+    await _perform(
+      () => gateway.readTaskResult(snapshot!.context, target, task.id),
+    );
   }
 
   Future<bool?> requestControl(AgentTarget target, String attachment) async {

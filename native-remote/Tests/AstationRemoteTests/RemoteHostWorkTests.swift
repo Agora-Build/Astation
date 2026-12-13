@@ -94,6 +94,60 @@ final class RemoteHostWorkTests: XCTestCase {
     }
 
     @MainActor
+    func testTaskDeadlineIsChosenWithinAtemsRange() throws {
+        let f = HostWorkFixture()
+        f.connect(features: ["host.work", "host.delegated"])
+        func enqueue(_ deadline: UInt64) -> String? {
+            f.client.enqueue(session: session, routeID: "phone", revision: 1, prompt: "Long job",
+                deadline: deadline) { _, _ in }
+        }
+        XCTAssertNil(enqueue(999))
+        XCTAssertNil(enqueue(86_400_001))
+        XCTAssertTrue(f.sent.isEmpty)
+        _ = try XCTUnwrap(enqueue(14_400_000))
+        let task = try XCTUnwrap(f.sent.last?["task"] as? [String: Any])
+        XCTAssertEqual(task["expires_at"] as? UInt64, f.time + 14_400_000)
+    }
+
+    @MainActor
+    func testCancelWithdrawsAnUnstartedTaskAndKeepsAStartedOnesRefusal() throws {
+        let f = HostWorkFixture()
+        f.connect(features: ["host.work", "host.delegated"])
+        let waiting = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
+            prompt: "Not yet") { _, _ in })
+        let receiptID = UUID().uuidString.lowercased()
+        func progress(_ id: String, _ state: String) -> String {
+            f.reply(["kind": "work", "work": ["task_id": id, "receipt_id": receiptID, "state": state, "detail": state]])
+        }
+        XCTAssertTrue(f.client.receive(progress(waiting, "queued")))
+        XCTAssertFalse(f.client.cancel(taskID: "not-a-uuid"))
+        XCTAssertTrue(f.client.cancel(taskID: waiting))
+        XCTAssertEqual(f.sent.last?["op"] as? String, "work_cancel")
+        XCTAssertEqual(f.sent.last?["task_id"] as? String, waiting)
+        XCTAssertTrue(f.client.isCancelling(waiting))
+        XCTAssertFalse(f.client.cancel(taskID: waiting))
+        XCTAssertTrue(f.client.receive(progress(waiting, "cancelled")))
+        XCTAssertFalse(f.client.isCancelling(waiting))
+        XCTAssertEqual(f.client.work.first { $0.task_id == waiting }?.state, "cancelled")
+
+        let running = try XCTUnwrap(f.client.enqueue(session: session, routeID: "phone", revision: 1,
+            prompt: "Started") { _, _ in })
+        XCTAssertTrue(f.client.cancel(taskID: running))
+        let requestID = try XCTUnwrap(f.sent.last?["id"] as? String)
+        let refusal: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "re": requestID, "code": "busy"]]
+        XCTAssertTrue(f.client.receive(String(decoding: try JSONSerialization.data(withJSONObject: refusal), as: UTF8.self)))
+        XCTAssertEqual(f.client.cancelRefusals[running], "busy")
+
+        f.client.untrack(taskID: waiting)
+        f.client.untrack(taskID: running)
+        XCTAssertNil(f.client.cancelRefusals[running])
+        XCTAssertTrue(f.client.work.isEmpty)
+        let count = f.sent.count
+        f.time += 5_000; f.client.tick()
+        XCTAssertEqual(f.sent.count, count)
+    }
+
+    @MainActor
     func testPhoneRefreshesQueuedReceiptThroughDispatchAndRestoresItWithoutResending() throws {
         let f = HostWorkFixture()
         let features: Set<String> = ["host.work", "host.delegated"]

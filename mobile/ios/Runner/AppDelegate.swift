@@ -1297,7 +1297,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       reply(nil)
     case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
-         "setModel":
+         "setModel", "sendTask", "cancelTask", "removeTask", "readTaskResult":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1324,6 +1324,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
           } else if call.method == "setModel", let model = args["model"] as? String {
             reply(try await agents.setModel(target, model: model))
+          } else if call.method == "sendTask", let text = args["text"] as? String,
+                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]),
+                    let route = args["routeId"] as? String,
+                    let revision = PhoneAgentWorkspace.counter(args["routeRevision"]) {
+            reply(try agents.sendTask(target, text: text, deadline: deadline, routeID: route, revision: revision))
+          } else if let task = args["taskId"] as? String,
+                    ["cancelTask", "removeTask", "readTaskResult"].contains(call.method) {
+            switch call.method {
+            case "cancelTask": try agents.cancelTask(target, taskID: task)
+            case "removeTask": try agents.removeTask(target, taskID: task)
+            default: try agents.readTaskResult(target, taskID: task)
+            }
+            reply(nil)
           } else { throw RemoteChannelError.invalidInput }
         } catch {
           let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."

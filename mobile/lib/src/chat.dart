@@ -155,6 +155,24 @@ class _ConversationPaneState extends State<ConversationPane> {
                       onPressed: () => _chooseModel(controller, agent),
                     ),
                   ),
+                if (conversation != null &&
+                    (conversation.tasks.isNotEmpty ||
+                        conversation.taskRoutes.isNotEmpty))
+                  IconButton(
+                    key: const ValueKey('agent-tasks'),
+                    tooltip: 'Tasks',
+                    onPressed: () =>
+                        showAgentTasks(context, controller, agent.target),
+                    icon: Badge(
+                      isLabelVisible: conversation.tasks.any(
+                        (task) => !task.isFinished,
+                      ),
+                      label: Text(
+                        '${conversation.tasks.where((task) => !task.isFinished).length}',
+                      ),
+                      child: const Icon(Icons.task_alt),
+                    ),
+                  ),
                 IconButton(
                   tooltip: 'Conversation details',
                   onPressed: () => showAgentDetails(context, controller, agent),
@@ -263,6 +281,11 @@ class _ConversationPaneState extends State<ConversationPane> {
               children: [
                 if (agent.signInNeeded)
                   SignInNeededBanner(provider: agent.provider),
+                _ComposerMode(
+                  controller: controller,
+                  target: agent.target,
+                  conversation: conversation,
+                ),
                 // Ready needs no label and Working has its own bubble.
                 if (!agent.connected ||
                     agent.lifecycle == AgentLifecycle.stopped ||
@@ -295,8 +318,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                             maxLines: 6,
                             maxLength: 32768,
                             textCapitalization: TextCapitalization.sentences,
-                            decoration: const InputDecoration(
-                              hintText: 'Message your agent…',
+                            decoration: InputDecoration(
+                              hintText: controller.composingTask(agent.target)
+                                  ? 'Describe a task…'
+                                  : 'Message your agent…',
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               disabledBorder: InputBorder.none,
@@ -323,10 +348,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                         valueListenable: _draft,
                         builder: (context, value, _) => IconButton.filled(
                           key: const ValueKey('send-message'),
-                          tooltip: 'Send',
-                          onPressed:
-                              value.text.trim().isNotEmpty &&
-                                  controller.canOperate(agent.target)
+                          tooltip: controller.composingTask(agent.target)
+                              ? 'Send task'
+                              : 'Send',
+                          onPressed: value.text.trim().isEmpty
+                              ? null
+                              : controller.composingTask(agent.target)
+                              ? controller.canSendTask(agent.target)
+                                    ? () => _sendTask(controller, agent.target)
+                                    : null
+                              : controller.canOperate(agent.target)
                               ? () => _send(controller, agent.target)
                               : null,
                           style: IconButton.styleFrom(
@@ -405,6 +436,26 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
+  Future<void> _sendTask(
+    WorkspaceController controller,
+    AgentTarget target,
+  ) async {
+    final original = _draft.text;
+    final id = await controller.sendTask(target);
+    if (!mounted || controller.selected != target) return;
+    if (id == null) {
+      if (controller.error case final problem?) {
+        showNote(context, problem, problem: true, below: _title);
+        controller.clearError();
+      }
+      return;
+    }
+    if (_draft.text == original && controller.draft(target).isEmpty) {
+      _draft.clear();
+    }
+    showNote(context, 'Task sent. Follow it in Tasks.', below: _title);
+  }
+
   Future<void> _send(WorkspaceController controller, AgentTarget target) async {
     final original = _draft.text;
     var result = await controller.send(target);
@@ -463,6 +514,320 @@ class _ConversationPaneState extends State<ConversationPane> {
         ),
       );
     }
+  }
+}
+
+/// Chat or Task for the composer, with a task's deadline and route.
+class _ComposerMode extends StatelessWidget {
+  const _ComposerMode({
+    required this.controller,
+    required this.target,
+    required this.conversation,
+  });
+  final WorkspaceController controller;
+  final AgentTarget target;
+  final Conversation? conversation;
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = conversation;
+    // Only a host that answered about tasks gets the switch.
+    if (chat == null ||
+        (chat.taskRoutes.isEmpty &&
+            chat.taskNotice == null &&
+            chat.tasks.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    final task = controller.composingTask(target);
+    final routes = chat.taskRoutes;
+    final route = controller.taskRoute(target);
+    final deadline = controller.taskDeadline(target);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SegmentedButton<bool>(
+                key: const ValueKey('composer-mode'),
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Chat')),
+                  ButtonSegment(value: true, label: Text('Task')),
+                ],
+                selected: {task},
+                onSelectionChanged: (value) =>
+                    controller.setComposingTask(target, value.first),
+              ),
+              const Spacer(),
+              if (task && routes.length > 1 && route != null)
+                Flexible(
+                  child: PopupMenuButton<TaskRoute>(
+                    key: const ValueKey('task-route'),
+                    tooltip: 'Task route',
+                    position: PopupMenuPosition.under,
+                    onSelected: (value) =>
+                        controller.setTaskRoute(target, value),
+                    itemBuilder: (_) => [
+                      for (final item in routes)
+                        PopupMenuItem(value: item, child: Text(item.label)),
+                    ],
+                    child: _MenuChip(Icons.alt_route, route.label),
+                  ),
+                ),
+              if (task)
+                PopupMenuButton<Duration>(
+                  key: const ValueKey('task-deadline'),
+                  tooltip: 'Task deadline',
+                  position: PopupMenuPosition.under,
+                  onSelected: (value) =>
+                      controller.setTaskDeadline(target, value),
+                  itemBuilder: (_) => [
+                    for (final item in WorkspaceController.taskDeadlines)
+                      PopupMenuItem(
+                        value: item,
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(_hours(item)),
+                          subtitle: Text(switch (item.inHours) {
+                            1 => 'A stuck task frees the agent soon',
+                            4 => 'For longer jobs',
+                            _ => 'The longest Atem allows; a stalled task holds the agent all day',
+                          }),
+                        ),
+                      ),
+                  ],
+                  child: _MenuChip(Icons.timer_outlined, _hours(deadline)),
+                ),
+            ],
+          ),
+          if (task && chat.taskNotice != null && routes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+              child: Text(
+                chat.taskNotice!,
+                key: const ValueKey('task-notice'),
+                style: const TextStyle(fontSize: 12, color: AppColors.amber),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String _hours(Duration value) => '${value.inHours} h';
+
+class _MenuChip extends StatelessWidget {
+  const _MenuChip(this.icon, this.label);
+  final IconData icon;
+  final String label;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: AppColors.deep),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13, color: AppColors.deep),
+          ),
+        ),
+        const Icon(Icons.arrow_drop_down, size: 18, color: AppColors.deep),
+      ],
+    ),
+  );
+}
+
+/// The agent's tasks from this phone, newest first, in Atem's states.
+Future<void> showAgentTasks(
+  BuildContext context,
+  WorkspaceController controller,
+  AgentTarget target,
+) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      final tasks = controller.conversation(target)?.tasks ?? const [];
+      return RevealNewContent(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 6, 22, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Tasks',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                controller.agent(target)?.name ?? target.session,
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              ),
+              const SizedBox(height: 12),
+              if (tasks.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text(
+                    'No tasks yet. Switch the composer to Task to send one.',
+                    style: TextStyle(color: AppColors.muted),
+                  ),
+                ),
+              for (final task in tasks)
+                TaskTile(
+                  key: ValueKey(('task', task.id)),
+                  controller: controller,
+                  target: target,
+                  task: task,
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  ),
+);
+
+class TaskTile extends StatelessWidget {
+  const TaskTile({
+    super.key,
+    required this.controller,
+    required this.target,
+    required this.task,
+  });
+  final WorkspaceController controller;
+  final AgentTarget target;
+  final AgentTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (task.state) {
+      'submitting' || 'submitted' || 'running' => AppColors.live,
+      'completed' => AppColors.deep,
+      'failed' || 'outcome_unknown' => AppColors.amber,
+      _ => AppColors.muted,
+    };
+    final running = !task.notStarted && !task.isFinished;
+    final reply = task.reply;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 6),
+      decoration: BoxDecoration(
+        border: Border.all(color: AppColors.line),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(
+              task.prompt ?? 'Task ${task.id.substring(0, 8)}',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15,
+                height: 1.4,
+                color: task.prompt == null ? AppColors.muted : AppColors.ink,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text.rich(
+            key: const ValueKey('task-state'),
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: task.label,
+                  style: TextStyle(color: color, fontWeight: FontWeight.w600),
+                ),
+                if (task.detail case final detail?
+                    when detail.isNotEmpty && detail != task.state)
+                  TextSpan(text: ' · $detail'),
+                if (task.deadline case final deadline?)
+                  TextSpan(text: ' · ${_hours(deadline)} deadline'),
+              ],
+            ),
+            style: const TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+          if (task.cancelRefusal case final refusal?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                refusal == 'busy'
+                    ? 'It had already started, so it wasn’t deleted.'
+                    : 'Atem wouldn’t delete it ($refusal).',
+                style: const TextStyle(fontSize: 12, color: AppColors.amber),
+              ),
+            ),
+          if (reply != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, right: 8),
+              child: switch (reply.state) {
+                'reading' => const LinearProgressIndicator(minHeight: 2),
+                'answered' => SelectableText(
+                  reply.text ?? '',
+                  key: const ValueKey('task-result'),
+                  style: const TextStyle(fontSize: 14, height: 1.5),
+                ),
+                'none' => const Text(
+                  'The agent left no result.',
+                  style: TextStyle(fontSize: 13, color: AppColors.muted),
+                ),
+                _ => Text(
+                  reply.text ?? 'Couldn’t read the result.',
+                  style: const TextStyle(fontSize: 13, color: AppColors.amber),
+                ),
+              },
+            ),
+          Row(
+            children: [
+              if (running)
+                const Expanded(
+                  child: Text(
+                    'Deleting a running task needs Atem’s rollback.',
+                    style: TextStyle(fontSize: 11, color: AppColors.muted),
+                  ),
+                )
+              else
+                const Spacer(),
+              if (task.hasResult)
+                TextButton(
+                  onPressed: reply?.state == 'reading'
+                      ? null
+                      : () => controller.readTaskResult(target, task),
+                  child: Text(reply == null ? 'Read result' : 'Read again'),
+                ),
+              TextButton(
+                key: const ValueKey('task-delete'),
+                onPressed: task.cancelling
+                    ? null
+                    : task.notStarted
+                    ? () => controller.cancelTask(target, task)
+                    : task.isFinished
+                    ? () => controller.removeTask(target, task)
+                    : null,
+                child: Text(task.cancelling ? 'Deleting…' : 'Delete'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 

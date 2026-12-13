@@ -677,4 +677,109 @@ void main() {
       },
     );
   });
+
+  group('tasks', () {
+    const codex = PreviewGateway.codex;
+    const phone = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
+    const nightly = TaskRoute(id: 'nightly', revision: 3, label: 'Nightly');
+
+    test('a task goes by the chosen route and deadline', () async {
+      gateway.taskRoutes = const [phone, nightly];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      expect(controller.taskRoute(codex), phone);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      controller.setComposingTask(codex, true);
+      expect(controller.composingTask(codex), isTrue);
+      controller.setTaskDeadline(codex, const Duration(minutes: 30));
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      controller.setTaskDeadline(codex, const Duration(hours: 4));
+      controller.setTaskRoute(codex, nightly);
+      controller.setTaskRoute(
+        codex,
+        const TaskRoute(id: 'gone', revision: 1, label: 'Gone'),
+      );
+      expect(controller.taskRoute(codex), nightly);
+      controller.saveDraft(codex, '  Run the release checks  ');
+      expect(await controller.sendTask(codex), 'task-1');
+      expect(gateway.sentTasks.single, (
+        'Run the release checks',
+        const Duration(hours: 4),
+        nightly,
+      ));
+      expect(controller.draft(codex), isEmpty);
+      expect(gateway.commandCount, 0);
+    });
+
+    test('a task needs a route, an open chat and words', () async {
+      controller.saveDraft(codex, 'Do it');
+      expect(await controller.sendTask(codex), isNull);
+      await controller.selectConversation(codex);
+      expect(controller.canSendTask(codex), isFalse);
+      expect(await controller.sendTask(codex), isNull);
+      gateway.taskRoutes = const [phone];
+      gateway.emit();
+      await pumpEventQueue();
+      controller.saveDraft(codex, '   ');
+      expect(await controller.sendTask(codex), isNull);
+      expect(controller.error, 'Describe the task first.');
+      expect(gateway.sentTasks, isEmpty);
+    });
+
+    test('delete withdraws an unstarted task, forgets a finished one, never a running one', () async {
+      gateway.tasks = const [
+        AgentTask(id: 'queued', state: 'queued'),
+        AgentTask(id: 'running', state: 'submitted'),
+        AgentTask(id: 'done', state: 'completed'),
+      ];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      final [queued, running, done] = controller.conversation(codex)!.tasks;
+      await controller.cancelTask(codex, running);
+      await controller.cancelTask(codex, done);
+      await controller.cancelTask(codex, queued);
+      expect(gateway.cancelledTasks, ['queued']);
+      await controller.removeTask(codex, queued);
+      await controller.removeTask(codex, running);
+      await controller.removeTask(codex, done);
+      expect(gateway.removedTasks, ['done']);
+      await controller.readTaskResult(codex, queued);
+      await controller.readTaskResult(codex, running);
+      gateway.tasks = const [AgentTask(id: 'failed', state: 'failed')];
+      gateway.emit();
+      await pumpEventQueue();
+      await controller.readTaskResult(
+        codex,
+        controller.conversation(codex)!.tasks.single,
+      );
+      expect(gateway.readTasks, ['failed']);
+    });
+
+    test('task choices go with the account', () async {
+      gateway.taskRoutes = const [phone, nightly];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      controller.setComposingTask(codex, true);
+      controller.setTaskDeadline(codex, const Duration(hours: 24));
+      controller.setTaskRoute(codex, nightly);
+      // A new native context alone clears them.
+      gateway.generation++;
+      gateway.emit();
+      await pumpEventQueue();
+      expect(controller.composingTask(codex), isFalse);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      await controller.selectConversation(codex);
+      controller.setComposingTask(codex, true);
+      controller.setTaskDeadline(codex, const Duration(hours: 24));
+      await controller.selectEnvironment(ServerEnvironment.production);
+      await controller.signIn();
+      expect(controller.composingTask(codex), isFalse);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      await controller.selectConversation(codex);
+      expect(controller.taskRoute(codex), phone);
+    });
+  });
 }

@@ -99,6 +99,64 @@ void main() {
     }
   });
 
+  test('a chat carries its task routes and tasks in Atem\'s states', () {
+    final chat = Conversation.fromJson({
+      'target': target(),
+      'messages': [],
+      'loading': false,
+      'canLoadEarlier': false,
+      'taskRoutes': [
+        {'id': 'phone', 'revision': 2, 'label': 'Phone tasks'},
+      ],
+      'tasks': [
+        {
+          'id': 'task-a',
+          'state': 'blocked',
+          'detail': 'paused',
+          'prompt': 'Run the suite',
+          'sentAt': '2026-11-03T12:00:00Z',
+          'deadline': 14400000,
+        },
+        {
+          'id': 'task-b',
+          'state': 'completed',
+          'reply': {'state': 'answered', 'text': 'All green'},
+        },
+        {'id': 'task-c', 'state': 'cancelled', 'cancelRefusal': 'busy'},
+      ],
+    });
+    expect(chat.taskRoutes.single.revision, 2);
+    expect(chat.taskNotice, isNull);
+    final [paused, done, deleted] = chat.tasks;
+    expect(paused.label, 'Paused');
+    expect(paused.notStarted, isTrue);
+    expect(paused.deadline, const Duration(hours: 4));
+    expect(paused.prompt, 'Run the suite');
+    expect(done.label, 'Done');
+    expect(done.hasResult, isTrue);
+    expect(done.reply?.text, 'All green');
+    expect(deleted.label, 'Deleted');
+    expect(deleted.isFinished, isTrue);
+    expect(deleted.cancelRefusal, 'busy');
+
+    final plain = Conversation.fromJson({
+      'target': target(),
+      'messages': [],
+      'loading': false,
+      'canLoadEarlier': false,
+      'taskNotice': 'No task route on the host covers this agent.',
+    });
+    expect(plain.taskRoutes, isEmpty);
+    expect(plain.tasks, isEmpty);
+    expect(plain.taskNotice, contains('No task route'));
+    expect(const AgentTask(id: 'x', state: 'submitted').label, 'Running');
+    expect(const AgentTask(id: 'x', state: 'blocked').label, 'Waiting');
+    expect(
+      const AgentTask(id: 'x', state: 'awaiting_result').notStarted,
+      isFalse,
+    );
+  });
+
   test('a native screen over the app is reported only when said', () {
     expect(WorkspaceSnapshot.fromJson(workspace()).nativeScreen, isFalse);
     expect(

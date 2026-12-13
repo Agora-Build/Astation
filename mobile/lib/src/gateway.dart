@@ -198,6 +198,22 @@ abstract class AstationGateway {
   );
   Future<void> enrollDevice();
   Future<void> pairHost(String context);
+
+  /// Sends [text] as a task to [target] through [route]; answers its ID.
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  });
+  Future<void> cancelTask(String context, AgentTarget target, String taskId);
+  Future<void> removeTask(String context, AgentTarget target, String taskId);
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  );
   Future<HostStorageStatus> hostStorageStatus(
     WorkspaceSnapshot reviewed,
     HostSummary host,
@@ -825,6 +841,54 @@ class NativeGateway implements AstationGateway {
       _invoke<void>('setForeground', {'foreground': foreground});
   @override
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
+  @override
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  }) async {
+    final reply = await _invoke<Map<Object?, Object?>>('sendTask', {
+      'context': context,
+      'target': target.toJson(),
+      'text': text,
+      'deadline': deadline.inMilliseconds,
+      'routeId': route.id,
+      'routeRevision': route.revision,
+    });
+    final id = reply?['taskId'];
+    if (id is! String || id.isEmpty) {
+      throw const GatewayFailure(
+        'invalid_response',
+        'The host sent no task ID.',
+      );
+    }
+    return id;
+  }
+
+  @override
+  Future<void> cancelTask(String context, AgentTarget target, String taskId) =>
+      _task('cancelTask', context, target, taskId);
+  @override
+  Future<void> removeTask(String context, AgentTarget target, String taskId) =>
+      _task('removeTask', context, target, taskId);
+  @override
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) => _task('readTaskResult', context, target, taskId);
+  Future<void> _task(
+    String method,
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) => _invoke<void>(method, {
+    'context': context,
+    'target': target.toJson(),
+    'taskId': taskId,
+  });
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});

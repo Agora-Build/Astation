@@ -186,6 +186,15 @@ class PreviewGateway implements AstationGateway {
   ];
   String claudeModel = 'sonnet';
   AgentActivity claudeActivity = AgentActivity.waiting;
+
+  /// What the Codex chat offers for tasks, and the tasks it lists.
+  List<TaskRoute> taskRoutes = const [];
+  String? taskNotice;
+  List<AgentTask> tasks = [];
+  final sentTasks = <(String, Duration, TaskRoute)>[];
+  final cancelledTasks = <String>[];
+  final removedTasks = <String>[];
+  final readTasks = <String>[];
   bool claudeSignInNeeded = false;
 
   /// Start goes through `opening` until the next query.
@@ -378,6 +387,9 @@ class PreviewGateway implements AstationGateway {
             if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
                 target: codex,
+                taskRoutes: taskRoutes,
+                taskNotice: taskNotice,
+                tasks: tasks,
                 messages: [
                   ChatMessage(
                     id: 'codex-1',
@@ -685,6 +697,50 @@ class PreviewGateway implements AstationGateway {
     'preview',
     'Encryption changes require the home manager.',
   );
+  @override
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  }) async {
+    sentTasks.add((text, deadline, route));
+    final id = 'task-${sentTasks.length}';
+    tasks = [AgentTask(id: id, state: 'sent', prompt: text), ...tasks];
+    emit();
+    return id;
+  }
+
+  @override
+  Future<void> cancelTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    cancelledTasks.add(taskId);
+  }
+
+  @override
+  Future<void> removeTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    removedTasks.add(taskId);
+    tasks = [...tasks.where((task) => task.id != taskId)];
+    emit();
+  }
+
+  @override
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    readTasks.add(taskId);
+  }
+
   @override
   Future<void> enrollDevice() async => throw const GatewayFailure(
     'preview',
