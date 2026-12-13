@@ -256,7 +256,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
-     "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
+     "account": accountLogin?.subject.map { subject -> [String: Any] in
+       var account: [String: Any] = ["id": subject]
+       account["name"] = accountLogin?.profile?.name
+       account["picture"] = accountLogin?.profile?.picture
+       return account
+     } as Any? ?? NSNull(),
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
      "deviceListHead": deviceListHead as Any? ?? NSNull(),

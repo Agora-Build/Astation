@@ -3,8 +3,10 @@ import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/welcome.dart';
+import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -258,5 +260,40 @@ void main() {
     expect(find.bySemanticsLabel('Astation'), findsOneWidget);
     expect(find.bySemanticsLabel('station'), findsNothing);
     semantics.dispose();
+  });
+
+  testWidgets('the avatar shows the picture, else initials, else a person', (
+    tester,
+  ) async {
+    Future<CircleAvatar> show(AccountSummary? account) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(child: AccountAvatar(account: account)),
+        ),
+      );
+      await tester.pump();
+      return tester.widget<CircleAvatar>(
+        find.byKey(const ValueKey('account-avatar')),
+      );
+    }
+
+    var avatar = await show(
+      AccountSummary(
+        id: 'ab1',
+        name: 'Ada Lovelace',
+        picture: Uri.parse('https://images.example/ada.png'),
+      ),
+    );
+    expect(
+      (avatar.foregroundImage! as NetworkImage).url,
+      'https://images.example/ada.png',
+    );
+    expect(find.text('AL'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    avatar = await show(const AccountSummary(id: 'ab1', name: 'Ada'));
+    expect(avatar.foregroundImage, isNull);
+    expect(find.text('A'), findsOneWidget);
+    await show(const AccountSummary(id: 'ab1'));
+    expect(find.byIcon(Icons.person_outline), findsOneWidget);
   });
 }

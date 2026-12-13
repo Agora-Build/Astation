@@ -38,18 +38,7 @@ class WorkspaceMaster extends StatelessWidget {
               IconButton(
                 tooltip: 'Open account',
                 onPressed: () => controller.selectTab(WorkspaceTab.account),
-                icon: CircleAvatar(
-                  radius: 16,
-                  backgroundColor: const Color(0xFFDFE8D2),
-                  child: Text(
-                    _initials(controller.snapshot?.account?.name ?? ''),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.deep,
-                    ),
-                  ),
-                ),
+                icon: AccountAvatar(account: controller.snapshot?.account),
               ),
             ],
           ),
@@ -103,6 +92,41 @@ class WorkspaceMaster extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// The signed-in account's picture, else its initials, else a person.
+class AccountAvatar extends StatelessWidget {
+  const AccountAvatar({super.key, required this.account, this.radius = 16});
+  final AccountSummary? account;
+  final double radius;
+  @override
+  Widget build(BuildContext context) {
+    final initials = _initials(account?.name ?? '');
+    final picture = account?.picture;
+    return CircleAvatar(
+      key: const ValueKey('account-avatar'),
+      radius: radius,
+      backgroundColor: const Color(0xFFDFE8D2),
+      foregroundImage: picture == null
+          ? null
+          : NetworkImage(picture.toString()),
+      onForegroundImageError: picture == null ? null : (_, _) {},
+      child: initials.isEmpty
+          ? Icon(
+              Icons.person_outline,
+              size: radius * 1.1,
+              color: AppColors.deep,
+            )
+          : Text(
+              initials,
+              style: TextStyle(
+                fontSize: radius * .7,
+                fontWeight: FontWeight.w600,
+                color: AppColors.deep,
+              ),
+            ),
+    );
+  }
 }
 
 String _initials(String name) {
@@ -1841,7 +1865,7 @@ class AccountHome extends StatelessWidget {
           ),
           const SizedBox(height: 28),
           Text(
-            state.account!.name,
+            state.account!.displayName,
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 21),
           ),
           const SizedBox(height: 5),

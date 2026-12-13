@@ -41,6 +41,28 @@ Map<String, Object?> target() => {
 };
 
 void main() {
+  test('an account keeps only a real name and an https picture', () {
+    final full = AccountSummary.fromJson({
+      'id': 'ab1',
+      'name': ' Ada Lovelace ',
+      'picture': 'https://images.example/ada.png',
+    });
+    expect(full.name, 'Ada Lovelace');
+    expect(full.displayName, 'Ada Lovelace');
+    expect(full.picture, Uri.parse('https://images.example/ada.png'));
+    for (final json in [
+      {'id': 'ab1'},
+      {'id': 'ab1', 'name': '  ', 'picture': 'http://images.example/a.png'},
+      {'id': 'ab1', 'name': 7, 'picture': 'https:///a.png'},
+      {'id': 'ab1', 'picture': 'https://a.example/${'a' * 2048}'},
+    ]) {
+      final account = AccountSummary.fromJson(json);
+      expect(account.name, isNull, reason: '$json');
+      expect(account.displayName, 'Agora.Build account');
+      expect(account.picture, isNull, reason: '$json');
+    }
+  });
+
   test('device enrollment requires an explicit native capability', () {
     expect(
       WorkspaceSnapshot.fromJson(workspace()).enrollmentAvailable,

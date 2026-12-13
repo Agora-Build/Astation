@@ -157,6 +157,25 @@ public struct AccountLoginAttempt: Sendable {
     }
 }
 
+/// The name and picture from a verified ID token, for display only.
+public struct AccountProfile: Codable, Equatable, Sendable {
+    public let name: String?
+    public let picture: String?
+
+    init?(claims: [String: Any]) {
+        let name = (claims["name"] as? String).flatMap { value in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty || trimmed.count > 200 ? nil : trimmed
+        }
+        let picture = (claims["picture"] as? String).flatMap { value in
+            value.utf8.count <= 2048 && URL(string: value)?.scheme == "https" && URL(string: value)?.host?.isEmpty == false ? value : nil
+        }
+        guard name != nil || picture != nil else { return nil }
+        self.name = name
+        self.picture = picture
+    }
+}
+
 public struct AccountLoginSession: Codable, Equatable, Sendable {
     public let configuration: AccountOIDCConfiguration
     public let subject: String
@@ -164,15 +183,17 @@ public struct AccountLoginSession: Codable, Equatable, Sendable {
     public let refreshToken: String
     public let expiresAt: Date
     public let authenticatedAt: Int64?
+    public var profile: AccountProfile? = nil
 
     func withRefreshToken(_ token: String) -> Self {
         Self(configuration: configuration, subject: subject, accessToken: accessToken, refreshToken: token,
-             expiresAt: expiresAt, authenticatedAt: authenticatedAt)
+             expiresAt: expiresAt, authenticatedAt: authenticatedAt, profile: profile)
     }
 
     public func removingAccessToken() -> Self {
         Self(configuration: configuration, subject: subject, accessToken: "", refreshToken: refreshToken,
-             expiresAt: .distantPast, authenticatedAt: configuration.mobileRedirectURI == nil ? nil : authenticatedAt)
+             expiresAt: .distantPast, authenticatedAt: configuration.mobileRedirectURI == nil ? nil : authenticatedAt,
+             profile: profile)
     }
 }
 
@@ -361,7 +382,8 @@ public actor AccountOIDCClient {
 
     public func exchange(code: String, attempt: AccountLoginAttempt, redirectURI: String) async throws -> AccountLoginSession {
         let (result, id, subject) = try await redeem(code: code, attempt: attempt, redirectURI: redirectURI)
-        let login = try await session(result, for: configuration, expectedSubject: subject, oldRefresh: nil)
+        var login = try await session(result, for: configuration, expectedSubject: subject, oldRefresh: nil)
+        login.profile = AccountProfile(claims: id)
         if configuration.mobileRedirectURI != nil {
             guard let authenticatedAt = integer(id["auth_time"]), login.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
         }
@@ -386,14 +408,17 @@ public actor AccountOIDCClient {
         if resource != configuration { try configuration.validateStationGrant(resource) }
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
             "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget)
+        var profile = old.profile
         if let idToken = result["id_token"] as? String {
             let id = try await claims(idToken, type: "JWT", audience: configuration.clientID)
             guard id["sub"] as? String == old.subject else { throw AccountLoginError.changed }
             if let authenticatedAt = old.authenticatedAt {
                 guard integer(id["auth_time"]) == authenticatedAt else { throw AccountLoginError.rejected }
             }
+            profile = AccountProfile(claims: id) ?? profile
         }
-        let next = try await session(result, for: resource, expectedSubject: old.subject, oldRefresh: old.refreshToken)
+        var next = try await session(result, for: resource, expectedSubject: old.subject, oldRefresh: old.refreshToken)
+        next.profile = profile
         if let authenticatedAt = old.authenticatedAt {
             guard next.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
         }
@@ -563,7 +588,8 @@ public actor AccountTokenProvider {
         }
         if primary { return record }
         let session = AccountLoginSession(configuration: target, subject: record.session.subject, accessToken: "",
-            refreshToken: record.session.refreshToken, expiresAt: .distantPast, authenticatedAt: record.session.authenticatedAt)
+            refreshToken: record.session.refreshToken, expiresAt: .distantPast, authenticatedAt: record.session.authenticatedAt,
+            profile: record.session.profile)
         return AccountSessionRecord(session: session, refreshPending: record.refreshPending, station: record.station)
     }
 

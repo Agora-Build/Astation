@@ -148,7 +148,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "canChangeEnvironment" to developmentBuild,
         "station" to (account?.config?.station ?: savedStation(environment)),
-        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
+        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
         "deviceListHead" to deviceListHead,

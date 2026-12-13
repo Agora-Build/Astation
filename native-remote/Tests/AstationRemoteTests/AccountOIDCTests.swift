@@ -393,6 +393,59 @@ final class AccountOIDCTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(store.read()).refreshPending)
     }
 
+    func testSignInKeepsTheVerifiedNameAndPictureThroughRenewal() async throws {
+        let f = try AccountFixture(requiredScope: "astation.remote", clientID: "astation-ios")
+        try await f.prepare()
+        let authenticated = Int64(f.clock.now().timeIntervalSince1970)
+        try await f.response(access: ["auth_time": authenticated],
+                             id: ["name": "  Ada Lovelace ", "picture": "https://images.example/ada.png"])
+        let old = try await f.client.exchange(code: "abc", attempt: f.attempt, redirectURI: f.config.mobileRedirectURI!)
+        XCTAssertEqual(old.profile?.name, "Ada Lovelace")
+        XCTAssertEqual(old.profile?.picture, "https://images.example/ada.png")
+        let store = AccountTestStorage(old), provider = f.provider(store)
+        // A renewal without an ID token keeps the profile, in memory and in storage.
+        try await f.response(access: ["auth_time": authenticated], refresh: "refresh-two", includeID: false)
+        _ = try await provider.renewToken()
+        let kept = try await provider.current()?.session.profile
+        XCTAssertEqual(kept, old.profile)
+        XCTAssertEqual(try XCTUnwrap(store.read()).session.profile, old.profile)
+        // A renewed ID token replaces it, and only an https picture is kept.
+        try await f.response(access: ["auth_time": authenticated],
+                             id: ["name": "Ada", "picture": "http://images.example/ada.png"], refresh: "refresh-three")
+        _ = try await provider.renewToken()
+        let renewed = try await provider.current()?.session.profile
+        XCTAssertEqual(renewed?.name, "Ada")
+        XCTAssertNil(renewed?.picture)
+        // Sessions saved before profiles existed still load.
+        let legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
+        let loaded = try JSONDecoder().decode(AccountLoginSession.self,
+            from: JSONSerialization.data(withJSONObject: legacy.filter { $0.key != "profile" }))
+        XCTAssertEqual(loaded.subject, old.subject)
+        XCTAssertNil(loaded.profile)
+    }
+
+    func testGroupedSignInGivesPortalAndStationTheProfile() async throws {
+        let f = try portalFixture(), selected = try station(f)
+        try await f.prepare()
+        try await f.http.set("/token", ["id_token": f.jwt(["name": "Ada"], id: true), "token_type": "Bearer",
+            "access_token": f.jwt(), "refresh_token": "portal-refresh"])
+        try await f.http.expectRefresh("portal-refresh", resource: selected.resource,
+            response: ["token_type": "Bearer", "access_token": f.jwt(["aud": selected.resource, "scope": "astation.remote"]),
+                       "refresh_token": "station-refresh"])
+        let pair = try await f.client.exchangeAccountGrants(code: "code", attempt: f.attempt, redirectURI: callback, station: selected)
+        XCTAssertEqual(pair.portal.profile?.name, "Ada")
+        XCTAssertEqual(pair.station.profile?.name, "Ada")
+    }
+
+    func testProfileClaimsAreBoundedAndOptional() {
+        XCTAssertNil(AccountProfile(claims: [:]))
+        XCTAssertNil(AccountProfile(claims: ["name": "   ", "picture": "javascript:alert(1)"]))
+        XCTAssertNil(AccountProfile(claims: ["name": String(repeating: "a", count: 201)]))
+        XCTAssertNil(AccountProfile(claims: ["picture": "https://" + String(repeating: "a", count: 2048)]))
+        XCTAssertEqual(AccountProfile(claims: ["picture": "https://images.example/p.png"])?.picture, "https://images.example/p.png")
+        XCTAssertNil(AccountProfile(claims: ["name": 42, "picture": "https:///p.png"]))
+    }
+
     private func waitUntil(_ predicate: () async -> Bool) async throws {
         for _ in 0..<500 {
             if await predicate() { return }

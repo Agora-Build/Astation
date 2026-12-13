@@ -141,11 +141,30 @@ class AgentTarget {
 
 @immutable
 class AccountSummary {
-  const AccountSummary({required this.id, required this.name});
+  const AccountSummary({required this.id, this.name, this.picture});
   final String id;
-  final String name;
-  factory AccountSummary.fromJson(Map<String, Object?> json) =>
-      AccountSummary(id: _string(json, 'id'), name: _string(json, 'name'));
+
+  /// From the sign-in's ID token, when the account has them.
+  final String? name;
+  final Uri? picture;
+  String get displayName => name ?? 'Agora.Build account';
+  factory AccountSummary.fromJson(Map<String, Object?> json) => AccountSummary(
+    id: _string(json, 'id'),
+    name: switch (json['name']) {
+      final String name when name.trim().isNotEmpty && name.length <= 200 =>
+        name.trim(),
+      _ => null,
+    },
+    picture: switch (json['picture']) {
+      final String link when link.length <= 2048 => switch (Uri.tryParse(
+        link,
+      )) {
+        final Uri uri when uri.isScheme('https') && uri.host.isNotEmpty => uri,
+        _ => null,
+      },
+      _ => null,
+    },
+  );
 }
 
 enum HostStorageStatus {
