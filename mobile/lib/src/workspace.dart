@@ -1953,17 +1953,25 @@ class _RecoveryRequests extends StatelessWidget {
   }
 }
 
-class AccountHome extends StatelessWidget {
+class AccountHome extends StatefulWidget {
   const AccountHome({super.key, required this.controller});
   final WorkspaceController controller;
   @override
+  State<AccountHome> createState() => _AccountHomeState();
+}
+
+class _AccountHomeState extends State<AccountHome> {
+  final _title = GlobalKey();
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final state = controller.snapshot!;
     return RevealNewContent(
       child: ListView(
         padding: const EdgeInsets.all(22),
         children: [
           Row(
+            key: _title,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Flexible(
@@ -2008,7 +2016,9 @@ class AccountHome extends StatelessWidget {
                   await Clipboard.setData(
                     ClipboardData(text: state.account!.id),
                   );
-                  if (context.mounted) showNote(context, 'Account ID copied');
+                  if (context.mounted) {
+                    showNote(context, 'Account ID copied', below: _title);
+                  }
                 },
               ),
             ],

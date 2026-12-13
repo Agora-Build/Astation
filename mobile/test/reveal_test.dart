@@ -1,3 +1,4 @@
+import 'package:astation_mobile/src/note.dart';
 import 'package:astation_mobile/src/reveal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,5 +110,31 @@ void main() {
     await settle(tester);
     expect(offset(tester), greaterThan(0));
     expect(tester.getRect(find.text('Add')).top, greaterThanOrEqualTo(0));
+  });
+
+  testWidgets('a note without a title clears the camera', (tester) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 62);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SafeArea(
+            child: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showNote(context, 'Copied'),
+                child: const Text('Copy'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getRect(find.byKey(const ValueKey('note'))).top, 70);
+    await tester.pump(const Duration(seconds: 3));
   });
 }

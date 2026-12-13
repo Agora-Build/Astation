@@ -10,7 +10,7 @@ OverlayEntry? _shown;
 /// and a tap dismisses it.
 ///
 /// [below] is the page's title row; without it the note sits under the
-/// status bar.
+/// status bar, clear of the camera.
 void showNote(
   BuildContext context,
   String text, {
@@ -19,7 +19,8 @@ void showNote(
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
-  var top = MediaQuery.paddingOf(context).top + 8;
+  // A page's own MediaQuery has the safe area taken out; the view's has not.
+  var top = MediaQueryData.fromView(View.of(context)).padding.top + 8;
   final title = below?.currentContext?.findRenderObject();
   if (title is RenderBox && title.attached) {
     top = title.localToGlobal(Offset(0, title.size.height)).dy + 8;

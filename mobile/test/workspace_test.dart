@@ -447,6 +447,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(copied, 'preview-account');
     expect(find.text('Account ID copied'), findsOneWidget);
+    final title = tester
+        .getRect(
+          find
+              .descendant(
+                of: find.byType(AccountHome),
+                matching: find.text('Account'),
+              )
+              .first,
+        )
+        .bottom;
+    expect(
+      tester.getRect(find.byKey(const ValueKey('note'))).top,
+      greaterThan(title),
+    );
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
