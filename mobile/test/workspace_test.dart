@@ -486,6 +486,41 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a host page lists agents as Chats shows them', (tester) async {
+    tester.view.physicalSize = const Size(402, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').last);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('host-genie-preview')),
+        matching: find.text('View agents'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (target, name, provider) in [
+      (PreviewGateway.codex, 'Astation mobile', 'Codex'),
+      (PreviewGateway.claude, 'Relay reliability', 'Claude'),
+    ]) {
+      final row = find.byKey(ValueKey('agent-${target.key}'));
+      Finder inRow(Finder finder) => find.descendant(of: row, matching: finder);
+      expect(inRow(find.text(name)), findsOneWidget);
+      expect(inRow(find.byType(AgentStatus)), findsOneWidget);
+      expect(inRow(find.byKey(const ValueKey('chat-preview'))), findsOneWidget);
+      // The symbol names the agent and the page names the host.
+      expect(inRow(find.textContaining(provider)), findsNothing);
+      expect(inRow(find.textContaining('genie-preview')), findsNothing);
+      expect(inRow(find.byIcon(Icons.chevron_right)), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('a host page keeps a name the ID does not already say', (
     tester,
   ) async {

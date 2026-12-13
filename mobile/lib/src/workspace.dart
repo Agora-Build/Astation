@@ -675,43 +675,18 @@ class AgentListTile extends StatelessWidget {
   final WorkspaceController controller;
   final AgentSummary agent;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 6),
-    child: ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
-      leading: ProviderSymbol(provider: agent.provider),
-      title: Text(
-        agent.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-      ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Text(
-              '${agent.provider} · ${controller.host(agent.target.host)?.displayName ?? agent.target.host}',
-              style: const TextStyle(fontSize: 10, color: AppColors.muted),
-            ),
-          ),
-          AgentStatus(agent: agent),
-        ],
-      ),
-      trailing: const Icon(Icons.chevron_right, size: 17),
-      onTap: agent.canOpenChat
-          ? () => controller.selectConversation(agent.target)
-          : controller.snapshot!.rules.any(
-                  (row) => row.target == agent.target,
-                ) ||
-                controller.pendingApprovals.any(
-                  (row) => row.target == agent.target,
-                )
-          ? () => showAgentDetails(context, controller, agent)
-          : null,
-      onLongPress: () => showConversationSwitcher(context, controller),
-    ),
+  Widget build(BuildContext context) => _ChatTile(
+    key: ValueKey('agent-${agent.target.key}'),
+    controller: controller,
+    chat: RecentChat.fromAgent(agent),
+    onTap: agent.canOpenChat
+        ? () => controller.selectConversation(agent.target)
+        : controller.snapshot!.rules.any((row) => row.target == agent.target) ||
+              controller.pendingApprovals.any(
+                (row) => row.target == agent.target,
+              )
+        ? () => showAgentDetails(context, controller, agent)
+        : null,
   );
 }
 
@@ -724,12 +699,41 @@ class ChatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final agent = chat.agent;
+    return _ChatTile(
+      key: ValueKey('chat-${chat.target.key}'),
+      controller: controller,
+      chat: chat,
+      host: controller.host(chat.target.host)?.displayName ?? chat.target.host,
+      onTap: agent == null
+          ? controller.busy || !controller.foreground
+                ? null
+                : () => controller.reopenChat(chat.target)
+          : () => controller.selectConversation(agent.target),
+    );
+  }
+}
+
+/// The card Chats and a host's page share. A host's page leaves out [host].
+class _ChatTile extends StatelessWidget {
+  const _ChatTile({
+    super.key,
+    required this.controller,
+    required this.chat,
+    required this.onTap,
+    this.host,
+  });
+  final WorkspaceController controller;
+  final RecentChat chat;
+  final VoidCallback? onTap;
+  final String? host;
+  @override
+  Widget build(BuildContext context) {
+    final agent = chat.agent;
     final preview = controller.chatPreview(chat.target);
     const quiet = TextStyle(fontSize: 10, color: AppColors.muted);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: ListTile(
-        key: ValueKey('chat-${chat.target.key}'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
         leading: chat.provider.isEmpty
             ? const Icon(Icons.chat_bubble_outline)
@@ -795,28 +799,25 @@ class ChatCard extends StatelessWidget {
                           : 'Not connected',
                       color: AppColors.muted,
                     ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      controller.host(chat.target.host)?.displayName ??
-                          chat.target.host,
-                      key: const ValueKey('chat-host'),
-                      textAlign: TextAlign.end,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: quiet,
+                  if (host case final String host) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        host,
+                        key: const ValueKey('chat-host'),
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: quiet,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
           ],
         ),
-        onTap: agent == null
-            ? controller.busy || !controller.foreground
-                  ? null
-                  : () => controller.reopenChat(chat.target)
-            : () => controller.selectConversation(agent.target),
+        onTap: onTap,
         onLongPress: () => showConversationSwitcher(context, controller),
       ),
     );
