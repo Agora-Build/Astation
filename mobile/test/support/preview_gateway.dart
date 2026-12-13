@@ -214,6 +214,15 @@ class PreviewGateway implements AstationGateway {
   /// journal does once it has caught up.
   bool journalLaunch = true;
 
+  /// Like the native apps, carry only these chats' messages (null: all).
+  Set<AgentTarget>? openChats;
+
+  /// Whether agent rows carry the host's own preview line.
+  bool hostPreviews = true;
+
+  /// The Codex session has ended and left the host's list.
+  bool codexEnded = false;
+
   static const codex = AgentTarget(
     account: 'preview-account',
     host: 'genie-preview',
@@ -270,17 +279,20 @@ class PreviewGateway implements AstationGateway {
     agents: !signedIn
         ? const []
         : [
-            AgentSummary(
-              target: codex,
-              name: 'Astation mobile',
-              provider: 'Codex',
-              activity: AgentActivity.ready,
-              lifecycle: AgentLifecycle.running,
-              updatedAt: clock.subtract(const Duration(minutes: 2)),
-              preview: 'The layout is in place. Ready to run the mobile tests.',
-              connected: true,
-              canControl: true,
-            ),
+            if (!codexEnded)
+              AgentSummary(
+                target: codex,
+                name: 'Astation mobile',
+                provider: 'Codex',
+                activity: AgentActivity.ready,
+                lifecycle: AgentLifecycle.running,
+                updatedAt: clock.subtract(const Duration(minutes: 2)),
+                preview: hostPreviews
+                    ? 'The layout is in place. Ready to run the mobile tests.'
+                    : '',
+                connected: true,
+                canControl: true,
+              ),
             AgentSummary(
               target: claude,
               name: 'Relay reliability',
@@ -288,7 +300,9 @@ class PreviewGateway implements AstationGateway {
               activity: claudeActivity,
               lifecycle: AgentLifecycle.running,
               updatedAt: clock.subtract(const Duration(minutes: 9)),
-              preview: 'I need your approval to run the test suite.',
+              preview: hostPreviews
+                  ? 'I need your approval to run the test suite.'
+                  : '',
               connected: true,
               canControl: true,
               model: claudeModel,
@@ -339,52 +353,55 @@ class PreviewGateway implements AstationGateway {
     conversations: !signedIn
         ? const []
         : [
-            Conversation(
-              target: codex,
-              messages: [
-                ChatMessage(
-                  id: 'codex-1',
-                  role: MessageRole.user,
-                  markdown: 'How does the mobile foundation look?',
-                  createdAt: clock.subtract(const Duration(minutes: 3)),
-                ),
-                ChatMessage(
-                  id: 'codex-2',
-                  role: MessageRole.assistant,
-                  markdown:
-                      'The layout is in place. **Here is what I would build next.**\n\n'
-                      '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
-                      '3. Preserve drafts when you switch agents.\n\n'
-                      '```dart\nawait client.refresh();\n```\n\n'
-                      'See the [Astation project](https://github.com/Agora-Build/Astation).',
-                  createdAt: clock.subtract(const Duration(minutes: 2)),
-                  tools: const [
-                    ToolActivity(
-                      title: 'Reviewed the mobile layout',
-                      detail: 'Phone, tablet and separating hinges.',
-                    ),
-                  ],
-                ),
-                ...?sent[codex],
-              ],
-            ),
-            Conversation(
-              target: claude,
-              messages: [
-                ChatMessage(
-                  id: 'claude-1',
-                  role: MessageRole.assistant,
-                  markdown: 'The relay changes are ready. I need your approval to run the test suite.',
-                  createdAt: clock.subtract(const Duration(minutes: 9)),
-                ),
-                ...?sent[claude],
-              ],
-            ),
-            for (final agent in _launches.values)
+            if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
-                target: agent.target,
-                messages: sent[agent.target] ?? const [],
+                target: codex,
+                messages: [
+                  ChatMessage(
+                    id: 'codex-1',
+                    role: MessageRole.user,
+                    markdown: 'How does the mobile foundation look?',
+                    createdAt: clock.subtract(const Duration(minutes: 3)),
+                  ),
+                  ChatMessage(
+                    id: 'codex-2',
+                    role: MessageRole.assistant,
+                    markdown:
+                        'The layout is in place. **Here is what I would build next.**\n\n'
+                        '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
+                        '3. Preserve drafts when you switch agents.\n\n'
+                        '```dart\nawait client.refresh();\n```\n\n'
+                        'See the [Astation project](https://github.com/Agora-Build/Astation).',
+                    createdAt: clock.subtract(const Duration(minutes: 2)),
+                    tools: const [
+                      ToolActivity(
+                        title: 'Reviewed the mobile layout',
+                        detail: 'Phone, tablet and separating hinges.',
+                      ),
+                    ],
+                  ),
+                  ...?sent[codex],
+                ],
               ),
+            if (openChats?.contains(claude) ?? true)
+              Conversation(
+                target: claude,
+                messages: [
+                  ChatMessage(
+                    id: 'claude-1',
+                    role: MessageRole.assistant,
+                    markdown: 'The relay changes are ready. I need your approval to run the test suite.',
+                    createdAt: clock.subtract(const Duration(minutes: 9)),
+                  ),
+                  ...?sent[claude],
+                ],
+              ),
+            for (final agent in _launches.values)
+              if (openChats?.contains(agent.target) ?? true)
+                Conversation(
+                  target: agent.target,
+                  messages: sent[agent.target] ?? const [],
+                ),
           ],
     rules: signedIn ? List.unmodifiable(rules) : const [],
   );

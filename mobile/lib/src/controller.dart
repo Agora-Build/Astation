@@ -31,6 +31,8 @@ class WorkspaceController extends ChangeNotifier {
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
+  // The phone follows one chat at a time, so a card shows the last line seen.
+  final Map<AgentTarget, String> _previews = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   Timer? _expiry;
 
@@ -86,6 +88,15 @@ class WorkspaceController extends ChangeNotifier {
       if (item.target == target) return item;
     }
     return null;
+  }
+
+  /// The open chat's newest line, else the host's preview, else the last
+  /// line this phone saw before the chat was closed.
+  String chatPreview(AgentTarget target) {
+    final seen = _previews[target] ?? '';
+    if (seen.isNotEmpty && conversation(target) != null) return seen;
+    final hosted = agent(target)?.preview ?? '';
+    return hosted.isNotEmpty ? hosted : seen;
   }
 
   String draft(AgentTarget target) => _drafts[target] ?? '';
@@ -149,6 +160,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       _drafts.clear();
+      _previews.clear();
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -196,6 +208,16 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !awaitingRegistry(target)),
     );
+    for (final chat in next.conversations) {
+      final line = latestLine(chat.messages);
+      if (line.isNotEmpty) _previews[chat.target] = line;
+    }
+    final saved = next.savedChats.map((chat) => chat.target).toSet();
+    _previews.removeWhere(
+      (target, _) =>
+          !next.enrolled ||
+          (!targets.contains(target) && !saved.contains(target)),
+    );
     notifyListeners();
   }
 
@@ -227,6 +249,7 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _previews.clear();
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
@@ -1400,3 +1423,40 @@ class WorkspaceController extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// One plain line for a chat card: the newest message with words, or the
+/// tool it used, with "You: " before the user's own messages.
+String latestLine(List<ChatMessage> messages) {
+  for (final message in messages.reversed) {
+    var text = _plain(message.markdown);
+    if (text.isEmpty && message.tools.isNotEmpty) {
+      final tool = message.tools.last;
+      text = _plain(
+        tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
+      );
+    }
+    if (text.isEmpty) continue;
+    if (message.role == MessageRole.user) text = 'You: $text';
+    return text.length > 240 ? text.substring(0, 240) : text;
+  }
+  return '';
+}
+
+String _plain(String markdown) => markdown
+    .split('\n')
+    .where((line) => !line.trimLeft().startsWith('```'))
+    .map(
+      (line) => line.replaceFirst(
+        RegExp(r'^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)'),
+        '',
+      ),
+    )
+    .join(' ')
+    .replaceAllMapped(RegExp(r'!?\[([^\]]*)\]\([^)]*\)'), (match) => match[1]!)
+    .replaceAll(RegExp(r'\*\*|__|~~|`'), '')
+    .replaceAllMapped(
+      RegExp(r'(^|[\s(])\*(\S[^*]*?)\*(?=$|[\s).,!?:;])'),
+      (match) => '${match[1]}${match[2]}',
+    )
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();

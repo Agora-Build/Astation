@@ -432,4 +432,120 @@ void main() {
       expect(gateway.commandCount, 1);
     });
   });
+
+  group('chat card lines', () {
+    const codex = PreviewGateway.codex;
+    const claude = PreviewGateway.claude;
+    Future<void> emit() async {
+      gateway.emit();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    test('a card keeps the last line seen after its chat closes', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(
+        controller.chatPreview(codex),
+        startsWith(
+          'The layout is in place. Here is what I would build next. '
+          'Keep the phone composer within reach. Put approvals',
+        ),
+      );
+      expect(
+        controller.chatPreview(claude),
+        'The relay changes are ready. '
+        'I need your approval to run the test suite.',
+      );
+      controller.saveDraft(codex, 'Run the tests');
+      await controller.send(codex);
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+
+      gateway.openChats = {};
+      await emit();
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+
+      // A closed chat shows the host's line when the host has one; the open
+      // chat shows what the phone sees.
+      gateway.hostPreviews = true;
+      await emit();
+      expect(
+        controller.chatPreview(codex),
+        'The layout is in place. Ready to run the mobile tests.',
+      );
+      gateway.openChats = {codex};
+      await emit();
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+    });
+
+    test('a line goes when its session ends', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(controller.chatPreview(codex), isNotEmpty);
+      gateway.codexEnded = true;
+      await emit();
+      gateway.codexEnded = false;
+      gateway.openChats = {};
+      await emit();
+      expect(controller.chatPreview(codex), isEmpty);
+      expect(controller.chatPreview(claude), isNotEmpty);
+    });
+
+    test('lines are forgotten with the account', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(controller.chatPreview(codex), isNotEmpty);
+      await controller.selectEnvironment(ServerEnvironment.production);
+      gateway.openChats = {};
+      await controller.signIn();
+      expect(controller.snapshot?.agents, isNotEmpty);
+      expect(controller.chatPreview(codex), isEmpty);
+    });
+
+    test('a line is plain text from the newest message with words', () {
+      ChatMessage message(
+        String markdown, {
+        MessageRole role = MessageRole.assistant,
+        List<ToolActivity> tools = const [],
+      }) => ChatMessage(
+        id: markdown,
+        role: role,
+        markdown: markdown,
+        createdAt: clock,
+        tools: tools,
+      );
+      expect(
+        latestLine([
+          message(
+            '## Done\n\n- **Fixed** the `relay` test\n'
+            '> see [the PR](https://example.com/1)\n'
+            '```sh\nmake test\n```\n*All* green',
+          ),
+        ]),
+        'Done Fixed the relay test see the PR make test All green',
+      );
+      expect(
+        latestLine([
+          message('Earlier'),
+          message('Check it', role: MessageRole.user),
+          message(' \n '),
+        ]),
+        'You: Check it',
+      );
+      expect(
+        latestLine([
+          message(
+            '',
+            tools: const [ToolActivity(title: 'Bash', detail: 'echo hi')],
+          ),
+        ]),
+        'Bash: echo hi',
+      );
+      expect(
+        latestLine([message('2*3 and snake_case_name')]),
+        '2*3 and snake_case_name',
+      );
+      expect(latestLine([message('x' * 400)]).length, 240);
+      expect(latestLine(const []), isEmpty);
+    });
+  });
 }

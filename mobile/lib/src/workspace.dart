@@ -229,34 +229,7 @@ class ChatsHome extends StatelessWidget {
                 ),
               ),
             for (final chat in chats)
-              if (chat.agent case final agent?)
-                AgentListTile(
-                  controller: controller,
-                  agent: agent,
-                  recent: true,
-                )
-              else
-                ListTile(
-                  leading: const Icon(Icons.chat_bubble_outline),
-                  title: Text(
-                    chat.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    [
-                      if (chat.provider.isNotEmpty) chat.provider,
-                      controller.host(chat.target.host)?.displayName ??
-                          chat.target.host,
-                    ].join(' · '),
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: controller.busy || !controller.foreground
-                      ? null
-                      : () => controller.reopenChat(chat.target),
-                  onLongPress: () =>
-                      showConversationSwitcher(context, controller),
-                ),
+              ChatCard(controller: controller, chat: chat),
             if (controller.snapshot?.notice case final String notice) ...[
               const SizedBox(height: 18),
               Text(
@@ -594,22 +567,36 @@ class AgentStatus extends StatelessWidget {
             AgentActivity.waiting => 'Waiting',
             AgentActivity.unknown => 'Unknown',
           };
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 6,
-          height: 6,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: TextStyle(fontSize: fontSize, color: color),
-        ),
-      ],
-    );
+    return StatusDot(label: label, color: color, fontSize: fontSize);
   }
+}
+
+class StatusDot extends StatelessWidget {
+  const StatusDot({
+    super.key,
+    required this.label,
+    required this.color,
+    this.fontSize = 10,
+  });
+  final String label;
+  final Color color;
+  final double fontSize;
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 6,
+        height: 6,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+      const SizedBox(width: 6),
+      Text(
+        label,
+        style: TextStyle(fontSize: fontSize, color: color),
+      ),
+    ],
+  );
 }
 
 class AgentListTile extends StatelessWidget {
@@ -617,11 +604,9 @@ class AgentListTile extends StatelessWidget {
     super.key,
     required this.controller,
     required this.agent,
-    this.recent = false,
   });
   final WorkspaceController controller;
   final AgentSummary agent;
-  final bool recent;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
@@ -637,16 +622,6 @@ class AgentListTile extends StatelessWidget {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (recent && agent.preview.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 5),
-              child: Text(
-                agent.preview,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: AppColors.muted),
-              ),
-            ),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Text(
@@ -657,16 +632,7 @@ class AgentListTile extends StatelessWidget {
           AgentStatus(agent: agent),
         ],
       ),
-      trailing: recent
-          ? Text(
-              _relativeTime(agent.updatedAt, controller.now()),
-              style: const TextStyle(
-                fontFamily: 'PlexMono',
-                fontSize: 9,
-                color: AppColors.muted,
-              ),
-            )
-          : const Icon(Icons.chevron_right, size: 17),
+      trailing: const Icon(Icons.chevron_right, size: 17),
       onTap: agent.canOpenChat
           ? () => controller.selectConversation(agent.target)
           : controller.snapshot!.rules.any(
@@ -680,6 +646,111 @@ class AgentListTile extends StatelessWidget {
       onLongPress: () => showConversationSwitcher(context, controller),
     ),
   );
+}
+
+/// A Chats card: name and time, the latest line, then status with the host
+/// at the right. The provider symbol already names the agent.
+class ChatCard extends StatelessWidget {
+  const ChatCard({super.key, required this.controller, required this.chat});
+  final WorkspaceController controller;
+  final RecentChat chat;
+  @override
+  Widget build(BuildContext context) {
+    final agent = chat.agent;
+    final preview = controller.chatPreview(chat.target);
+    const quiet = TextStyle(fontSize: 10, color: AppColors.muted);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: ListTile(
+        key: ValueKey('chat-${chat.target.key}'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
+        leading: chat.provider.isEmpty
+            ? const Icon(Icons.chat_bubble_outline)
+            : ProviderSymbol(provider: chat.provider),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                chat.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (chat.activitySince > 0) ...[
+              const SizedBox(width: 12),
+              Text(
+                _relativeTime(
+                  DateTime.fromMillisecondsSinceEpoch(chat.activitySince),
+                  controller.now(),
+                ),
+                key: const ValueKey('chat-time'),
+                style: const TextStyle(
+                  fontFamily: 'PlexMono',
+                  fontSize: 9,
+                  color: AppColors.muted,
+                ),
+              ),
+            ],
+          ],
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (preview.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  preview,
+                  key: const ValueKey('chat-preview'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.ink.withValues(alpha: .72),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: Row(
+                children: [
+                  if (agent != null)
+                    AgentStatus(agent: agent)
+                  else
+                    const StatusDot(
+                      label: 'Not connected',
+                      color: AppColors.muted,
+                    ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      controller.host(chat.target.host)?.displayName ??
+                          chat.target.host,
+                      key: const ValueKey('chat-host'),
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: quiet,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        onTap: agent == null
+            ? controller.busy || !controller.foreground
+                  ? null
+                  : () => controller.reopenChat(chat.target)
+            : () => controller.selectConversation(agent.target),
+        onLongPress: () => showConversationSwitcher(context, controller),
+      ),
+    );
+  }
 }
 
 String _relativeTime(DateTime date, DateTime now) {

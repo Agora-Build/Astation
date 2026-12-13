@@ -6,6 +6,7 @@ import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/welcome.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
@@ -179,6 +180,70 @@ void main() {
     expect(find.text('Deny'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
+    await gateway.dispose();
+  });
+
+  testWidgets('a chat card shows its latest line, then status and host', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    for (final (target, name, provider, status) in [
+      (PreviewGateway.codex, 'Astation mobile', 'Codex', 'Ready'),
+      (PreviewGateway.claude, 'Relay reliability', 'Claude', 'Waiting'),
+    ]) {
+      final card = find.byKey(ValueKey('chat-${target.key}'));
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      Finder inCard(Finder finder) =>
+          find.descendant(of: card, matching: finder);
+      final preview = inCard(find.byKey(const ValueKey('chat-preview')));
+      final host = inCard(find.byKey(const ValueKey('chat-host')));
+      expect(tester.widget<Text>(host).data, 'genie-preview');
+      expect(inCard(find.textContaining(provider)), findsNothing);
+
+      final line = tester.renderObject<RenderParagraph>(preview);
+      final text = tester.widget<Text>(preview).data!;
+      final boxes = line.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: text.length),
+      );
+      expect(boxes.map((box) => box.top.round()).toSet(), hasLength(1));
+
+      final title = tester.getRect(inCard(find.text(name)));
+      final age = tester.getRect(
+        inCard(find.byKey(const ValueKey('chat-time'))),
+      );
+      final ready = tester.getRect(inCard(find.text(status)));
+      final hostRect = tester.getRect(host);
+      final hostText = tester.renderObject<RenderParagraph>(host);
+      final hostRight =
+          hostRect.left +
+          hostText
+              .getBoxesForSelection(
+                const TextSelection(
+                  baseOffset: 0,
+                  extentOffset: 'genie-preview'.length,
+                ),
+              )
+              .last
+              .right;
+      final cardRect = tester.getRect(card);
+      // Time beside the name, the line below, then status and host together
+      // with the host against the card's right edge.
+      expect(age.center.dy, closeTo(title.center.dy, 2), reason: name);
+      expect(tester.getRect(preview).top, greaterThan(title.bottom));
+      expect(ready.top, greaterThan(tester.getRect(preview).bottom));
+      expect(hostRect.center.dy, closeTo(ready.center.dy, 2), reason: name);
+      expect(cardRect.right - hostRight, lessThan(32), reason: name);
+      expect(age.right, closeTo(hostRight, 2), reason: name);
+    }
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
 }
