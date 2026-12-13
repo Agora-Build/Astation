@@ -5,6 +5,7 @@ import 'package:astation_mobile/src/models.dart';
 import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/workspace.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/preview_gateway.dart';
@@ -490,6 +491,50 @@ void main() {
     await tapText(tester, 'Claude subscription');
     await tester.pumpAndSettle();
     expect(find.text('Opens claude.ai'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets('sign-in rows and model names stay on one line on an iPhone', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    tester.view.physicalSize = const Size(402, 874);
+    gateway.profiles = const [
+      LaunchProfile(
+        host: 'genie-preview',
+        id: 'auth-test',
+        name: 'Claude',
+        provider: 'Claude',
+        revision: 2,
+        auth: ['oauth', 'env', 'none'],
+        model: 'claude-sonnet-5-5',
+        models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
+      ),
+    ];
+    await emit(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    int lines(String text) {
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(text));
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: text.length),
+      );
+      return boxes.map((box) => box.top.round()).toSet().length;
+    }
+
+    for (final title in [
+      'Claude sign-in',
+      'API key',
+      'Host setup',
+      'Sonnet 5.5',
+      'Opus 5.5',
+      'Haiku 5.5',
+    ]) {
+      expect(lines(title), 1, reason: title);
+    }
+    expect(find.text('claude-sonnet-5-5'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await closeSheet(tester);
     await tearDownView(tester);
