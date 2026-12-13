@@ -517,11 +517,11 @@ class _FeatureCard extends StatelessWidget {
                 const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.circle, size: 5, color: AppColors.olive),
+                    Icon(Icons.circle, size: 5, color: AppColors.live),
                     SizedBox(width: 4),
                     Text(
                       'Ready',
-                      style: TextStyle(fontSize: 10, color: AppColors.olive),
+                      style: TextStyle(fontSize: 10, color: AppColors.live),
                     ),
                   ],
                 ),

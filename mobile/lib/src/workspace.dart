@@ -619,7 +619,7 @@ class AgentStatus extends StatelessWidget {
         ? AppColors.muted
         : agent.activity == AgentActivity.waiting
         ? AppColors.amber
-        : AppColors.olive;
+        : AppColors.live;
     final label = !agent.connected
         ? 'Reconnecting'
         : agent.lifecycle == AgentLifecycle.stopped
@@ -1055,59 +1055,63 @@ class _MachineCard extends StatelessWidget {
   final String machine;
   final List<HostSummary> hosts;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 14),
-    child: QuietCard(
-      key: ValueKey('machine-$machine'),
-      color: hosts.every((host) => host.online == false)
-          ? AppColors.sage
-          : AppColors.surface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.dns_outlined, color: AppColors.muted),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  machine,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
+  Widget build(BuildContext context) {
+    final live = hosts.any((host) => host.online == true);
+    final color = live ? AppColors.live : AppColors.muted;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: QuietCard(
+        key: ValueKey('machine-$machine'),
+        color: hosts.every((host) => host.online == false)
+            ? AppColors.sage
+            : AppColors.surface,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.dns_outlined,
+                  key: ValueKey('machine-icon-$machine'),
+                  color: color,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    label: '$machine, ${live ? 'connected' : 'not connected'}',
+                    excludeSemantics: true,
+                    child: Text(
+                      machine,
+                      key: ValueKey('machine-name-$machine'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                        color: color,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              if (hosts.any((host) => host.online == true)) ...[
-                const SizedBox(width: 8),
-                Container(
-                  key: ValueKey('machine-live-$machine'),
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    color: AppColors.live,
-                    shape: BoxShape.circle,
+                if (hosts.length > 1)
+                  Text(
+                    '${hosts.length} Atem hosts',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.muted,
+                    ),
                   ),
-                ),
               ],
-              const Spacer(),
-              if (hosts.length > 1)
-                Text(
-                  '${hosts.length} Atem hosts',
-                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
-                ),
+            ),
+            for (final (index, host) in hosts.indexed) ...[
+              if (index > 0) const Divider(height: 28),
+              _HostRow(controller: controller, host: host),
             ],
-          ),
-          for (final (index, host) in hosts.indexed) ...[
-            if (index > 0) const Divider(height: 28),
-            _HostRow(controller: controller, host: host),
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _HostRow extends StatelessWidget {
@@ -1117,6 +1121,24 @@ class _HostRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final online = host.online;
+    final agents = controller.recentAgents
+        .where((agent) => agent.target.host == host.id)
+        .length;
+    final state = switch (online) {
+      true => 'connected',
+      false => 'offline',
+      null when host.connecting => 'connecting',
+      null => 'not connected',
+    };
+    final detail = [
+      switch (online) {
+        true => agents == 1 ? '1 agent' : '$agents agents',
+        false => 'Offline',
+        null when host.connecting => 'Connecting…',
+        null => null,
+      },
+      if (host.platform != 'Atem host') host.platform,
+    ].nonNulls.join(' · ');
     return Column(
       key: ValueKey('host-${host.id}'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1125,41 +1147,33 @@ class _HostRow extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: Text(
-                host.displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontFamily: 'PlexMono',
-                  fontSize: 12,
-                  color: AppColors.ink,
+              child: Semantics(
+                label: '${host.displayName}, $state',
+                excludeSemantics: true,
+                child: Text(
+                  host.displayName,
+                  key: ValueKey('host-name-${host.id}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'PlexMono',
+                    fontSize: 12,
+                    color: online == true ? AppColors.live : AppColors.muted,
+                  ),
                 ),
               ),
             ),
+            if (detail.isNotEmpty) ...[
+              const SizedBox(width: 12),
+              Text(
+                detail,
+                key: ValueKey('host-detail-${host.id}'),
+                style: const TextStyle(fontSize: 11, color: AppColors.muted),
+              ),
+            ],
           ],
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: StatusDot(
-            key: ValueKey('host-status-${host.id}'),
-            fontSize: 11,
-            color: online == true ? AppColors.live : AppColors.muted,
-            label: [
-              switch (online) {
-                true => switch (controller.recentAgents
-                    .where((a) => a.target.host == host.id)
-                    .length) {
-                  1 => 'Connected · 1 agent',
-                  final count => 'Connected · $count agents',
-                },
-                false => 'Offline',
-                null when host.connecting => 'Connecting…',
-                null => 'Not connected',
-              },
-              if (host.platform != 'Atem host') host.platform,
-            ].join(' · '),
-          ),
-        ),
+        const SizedBox(height: 10),
         Wrap(
           spacing: 8,
           runSpacing: 8,

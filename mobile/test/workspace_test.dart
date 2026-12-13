@@ -196,9 +196,21 @@ void main() {
     final gateway = PreviewGateway(signedIn: true);
     await tester.pumpWidget(AstationApp(gateway: gateway));
     await tester.pumpAndSettle();
-    for (final (target, name, provider, status) in [
-      (PreviewGateway.codex, 'Astation mobile', 'Codex', 'Ready'),
-      (PreviewGateway.claude, 'Relay reliability', 'Claude', 'Waiting'),
+    for (final (target, name, provider, status, color) in [
+      (
+        PreviewGateway.codex,
+        'Astation mobile',
+        'Codex',
+        'Ready',
+        AppColors.live,
+      ),
+      (
+        PreviewGateway.claude,
+        'Relay reliability',
+        'Claude',
+        'Waiting',
+        AppColors.amber,
+      ),
     ]) {
       final card = find.byKey(ValueKey('chat-${target.key}'));
       await tester.ensureVisible(card);
@@ -222,6 +234,11 @@ void main() {
         inCard(find.byKey(const ValueKey('chat-time'))),
       );
       final ready = tester.getRect(inCard(find.text(status)));
+      // The same green as a connected host on Agents.
+      expect(
+        tester.widget<Text>(inCard(find.text(status))).style?.color,
+        color,
+      );
       final hostRect = tester.getRect(host);
       final hostText = tester.renderObject<RenderParagraph>(host);
       final hostRight =
@@ -388,18 +405,47 @@ void main() {
       lessThan(top(find.byKey(const ValueKey('host-Genie-c6ed4e4-af571944')))),
     );
 
-    // Connected reads green on the host and its machine; the rest say why not.
-    StatusDot status(String id) =>
-        tester.widget<StatusDot>(find.byKey(ValueKey('host-status-$id')));
-    expect(status('Genie-0fed436-b744b8c3').label, startsWith('Connected · '));
-    expect(status('Genie-0fed436-b744b8c3').color, AppColors.live);
-    expect(status('Genie-c6ed4e4-af571944').label, 'Not connected');
-    expect(status('Genie-c6ed4e4-af571944').color, AppColors.muted);
-    expect(status('Brents-Stati-491a943f').label, 'Not connected');
-    expect(find.byKey(const ValueKey('machine-live-Genie')), findsOneWidget);
+    // The name's color says connected; the count sits flush right.
+    Color? name(String key) =>
+        tester.widget<Text>(find.byKey(ValueKey(key))).style?.color;
+    expect(name('host-name-Genie-0fed436-b744b8c3'), AppColors.live);
+    expect(name('host-name-Genie-c6ed4e4-af571944'), AppColors.muted);
+    expect(name('host-name-Brents-Stati-491a943f'), AppColors.muted);
+    expect(name('machine-name-Genie'), AppColors.live);
+    expect(name('machine-name-Brents-Stati'), AppColors.muted);
+    Color? icon(String machine) => tester
+        .widget<Icon>(find.byKey(ValueKey('machine-icon-$machine')))
+        .color;
+    expect(icon('Genie'), AppColors.live);
+    expect(icon('Brents-Stati'), AppColors.muted);
+    final detail = find.byKey(
+      const ValueKey('host-detail-Genie-0fed436-b744b8c3'),
+    );
+    expect(tester.widget<Text>(detail).data, endsWith(' agents'));
     expect(
-      find.byKey(const ValueKey('machine-live-Brents-Stati')),
+      find.byKey(const ValueKey('host-detail-Genie-c6ed4e4-af571944')),
       findsNothing,
+    );
+    expect(find.textContaining('Not connected'), findsNothing);
+    final card = tester.getRect(genie);
+    expect(card.right - tester.getRect(detail).right, lessThan(24));
+    expect(
+      card.right -
+          tester
+              .getRect(
+                find.descendant(of: genie, matching: find.text('2 Atem hosts')),
+              )
+              .right,
+      lessThan(24),
+    );
+    // Screen readers still hear what the color shows.
+    expect(
+      tester.getSemantics(genie).label,
+      allOf(
+        contains('Genie, connected'),
+        contains('Genie-0fed436-b744b8c3, connected'),
+        contains('Genie-c6ed4e4-af571944, not connected'),
+      ),
     );
 
     // Searching the machine keeps all its hosts; searching an ID, just that.
