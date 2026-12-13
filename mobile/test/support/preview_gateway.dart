@@ -232,6 +232,9 @@ class PreviewGateway implements AstationGateway {
 
   /// Offers Pair an Atem, and counts the requests.
   bool hostPairing = false;
+
+  /// Tasks or Pair an Atem is open over the app.
+  bool nativeScreen = false;
   int pairRequests = 0;
 
   /// connectHost records the host, then throws this.
@@ -264,6 +267,7 @@ class PreviewGateway implements AstationGateway {
     access: signedIn ? access : DeviceAccess.notEnrolled,
     deviceName: 'Preview phone',
     hostPairingAvailable: signedIn && hostPairing,
+    nativeScreen: nativeScreen,
     deviceId: 'preview-device',
     savedChats: signedIn ? savedChats : const [],
     deviceListGenesis: signedIn ? '1' * 64 : null,

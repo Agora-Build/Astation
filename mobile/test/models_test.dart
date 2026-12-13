@@ -99,6 +99,15 @@ void main() {
     }
   });
 
+  test('a native screen over the app is reported only when said', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).nativeScreen, isFalse);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['nativeScreen'] = true)
+          .nativeScreen,
+      isTrue,
+    );
+  });
+
   test('device enrollment requires an explicit native capability', () {
     expect(
       WorkspaceSnapshot.fromJson(workspace()).enrollmentAvailable,

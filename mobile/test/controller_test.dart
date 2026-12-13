@@ -620,6 +620,28 @@ void main() {
       expect(gateway.connects, ['Truck-1234567-89abcdef']);
     });
 
+    test('closing Tasks or Pair an Atem brings the host back', () async {
+      final (launched, app) = await launch((_) {});
+      expect(launched.connects, isEmpty);
+      // Opening one closes the host connection.
+      launched
+        ..nativeScreen = true
+        ..genieOnline = false
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, isEmpty);
+      launched
+        ..nativeScreen = false
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      // Once only.
+      launched.emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      expect(app.error, isNull);
+    });
+
     test('it never displaces a host that is connecting', () async {
       final (launched, _) = await launch(
         (g) => g

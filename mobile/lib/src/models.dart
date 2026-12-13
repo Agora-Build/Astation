@@ -1351,6 +1351,7 @@ class WorkspaceSnapshot {
     this.enrollmentAvailable = false,
     this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
+    this.nativeScreen = false,
     this.hostSendingManagementAvailable = false,
     this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
@@ -1388,6 +1389,10 @@ class WorkspaceSnapshot {
   final bool enrollmentAvailable;
   final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
+
+  /// A native screen (Tasks, Pair an Atem) is over the app; opening one
+  /// closes the host connection.
+  final bool nativeScreen;
   final bool hostSendingManagementAvailable;
   final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
@@ -1431,6 +1436,7 @@ class WorkspaceSnapshot {
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
+      nativeScreen: json['nativeScreen'] == true,
       hostSendingManagementAvailable:
           json['hostSendingManagementAvailable'] == true,
       integrationReviewAvailable: json['integrationReviewAvailable'] == true,

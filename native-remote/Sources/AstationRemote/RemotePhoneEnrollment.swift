@@ -1869,7 +1869,10 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
+    /// `hostAuthenticated` names each host this link has authenticated. A host
+    /// ends its agent channels when it answers, so open those after.
     public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
+        hostAuthenticated: @escaping (String) -> Void = { _ in },
         confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
@@ -1887,7 +1890,8 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in })
+            policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in },
+            authenticated: hostAuthenticated)
         homeLink = link
         homeEncryptionChanged = {
             do { try await link.synchronizeEncryption() }

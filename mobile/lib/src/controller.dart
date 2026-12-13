@@ -217,6 +217,8 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !awaitingRegistry(target)),
     );
+    // The host comes back once the native screen that closed it goes.
+    if (next.nativeScreen) _owesReconnect = true;
     if (_owesReconnect && !loading) unawaited(_reconnect());
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
@@ -1371,6 +1373,7 @@ class WorkspaceController extends ChangeNotifier {
         !foreground ||
         id == null ||
         state == null ||
+        state.nativeScreen ||
         !state.enrolled ||
         state.account == null ||
         machine == null ||
