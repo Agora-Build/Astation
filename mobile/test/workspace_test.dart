@@ -322,4 +322,85 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
+
+  testWidgets('Agents groups Atem hosts by the machine they run on', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true)
+      ..extraHosts = const [
+        HostSummary(
+          id: 'Genie-c6ed4e4-af571944',
+          name: 'Genie-c6ed4e4-af571944',
+          platform: 'Atem host',
+          online: null,
+        ),
+        HostSummary(
+          id: 'Brents-Stati-491a943f',
+          name: 'Brents-Stati-491a943f',
+          platform: 'Atem host',
+          online: null,
+        ),
+        HostSummary(
+          id: 'Genie-0fed436-b744b8c3',
+          name: 'Genie-0fed436-b744b8c3',
+          platform: 'Atem host',
+          online: true,
+        ),
+      ];
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Agents'), findsWidgets);
+    expect(find.text('Your agents'), findsNothing);
+
+    final genie = find.byKey(const ValueKey('machine-Genie'));
+    expect(genie, findsOneWidget);
+    expect(
+      find.descendant(of: genie, matching: find.text('2 Atem hosts')),
+      findsOneWidget,
+    );
+    for (final id in ['Genie-0fed436-b744b8c3', 'Genie-c6ed4e4-af571944']) {
+      expect(
+        find.descendant(of: genie, matching: find.byKey(ValueKey('host-$id'))),
+        findsOneWidget,
+      );
+    }
+    final station = find.byKey(const ValueKey('machine-Brents-Stati'));
+    expect(
+      find.descendant(of: station, matching: find.textContaining('Atem hosts')),
+      findsNothing,
+    );
+    // The machine with a connected host comes first; the connected host leads.
+    double top(Finder finder) => tester.getRect(finder).top;
+    expect(top(genie), lessThan(top(station)));
+    expect(
+      top(find.byKey(const ValueKey('machine-genie-preview'))),
+      lessThan(top(station)),
+    );
+    expect(
+      top(find.byKey(const ValueKey('host-Genie-0fed436-b744b8c3'))),
+      lessThan(top(find.byKey(const ValueKey('host-Genie-c6ed4e4-af571944')))),
+    );
+
+    // Searching the machine keeps all its hosts; searching an ID, just that.
+    await tester.enterText(find.byType(TextField).first, 'genie');
+    await tester.pumpAndSettle();
+    expect(find.text('2 Atem hosts'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'c6ed4e4');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('machine-Genie')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('host-Genie-0fed436-b744b8c3')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('machine-Brents-Stati')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
 }

@@ -41,6 +41,42 @@ Map<String, Object?> target() => {
 };
 
 void main() {
+  test('a host ID names its machine the way Atem built it', () {
+    // IDs from Atem's own build_atem_id tests, and real hosts.
+    for (final (id, machine) in [
+      ('Genie-dc1649f-956631ec', 'Genie'),
+      ('Genie-0fed436-b744b8c3', 'Genie'),
+      ('Genie-c6ed4e4-af571944', 'Genie'),
+      ('mbp-e29b41d4a-550e8400', 'mbp'),
+      ('dev-1-abcdef0-12345678', 'dev-1'),
+      ('我的电脑-34567890-abcdef12', '我的电脑'),
+      ('私のパソコン端末-e29b-550e8400', '私のパソコン端末'),
+      // Hostnames of 12 or more characters were cut and carry no filler.
+      ('Brents-Stati-491a943f', 'Brents-Stati'),
+      ('Ezras-MacBoo-f74cd032', 'Ezras-MacBoo'),
+      ('MacBookPro20-550e8400', 'MacBookPro20'),
+      ('ip-10-0-0-12-12345678', 'ip-10-0-0-12'),
+      ('ip-10-0-0-13-87654321', 'ip-10-0-0-13'),
+      ('web-e29b41d4-550e8400', 'web-e29b41d4'),
+      ('e29b41d4a716-550e8400', 'e29b41d4a716'),
+      // Not Atem's shape: the whole ID.
+      ('genie-preview', 'genie-preview'),
+      ('atem', 'atem'),
+      ('Genie-0fed43X-b744b8c3', 'Genie-0fed43X'),
+    ]) {
+      expect(
+        HostSummary(
+          id: id,
+          name: id,
+          platform: 'Atem host',
+          online: null,
+        ).machine,
+        machine,
+        reason: id,
+      );
+    }
+  });
+
   test('an account keeps only a real name and an https picture', () {
     final full = AccountSummary.fromJson({
       'id': 'ab1',

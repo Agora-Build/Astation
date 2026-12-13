@@ -894,7 +894,7 @@ class _AgentsHomeState extends State<AgentsHome> {
               ),
             ] else ...[
               const Text(
-                'Your agents',
+                'Agents',
                 style: TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
               ),
               if (state.hosts.isNotEmpty) ...[
@@ -969,94 +969,25 @@ class _AgentsHomeState extends State<AgentsHome> {
                     _ => 'No paired hosts on this device list.',
                   }),
                 ),
-              for (final online in [true, null, false]) ...[
-                if (controller.snapshot?.hosts.any(
-                      (host) => host.online == online,
-                    ) ??
-                    false)
-                  SectionLabel(switch (online) {
-                    true => 'Online',
-                    false => 'Offline',
-                    null => 'Paired machines',
-                  }),
-                for (final host
-                    in controller.snapshot?.hosts ?? <HostSummary>[])
-                  if (host.online == online &&
-                      '${host.name} ${host.id}'.toLowerCase().contains(
-                        _query.toLowerCase(),
-                      ))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: QuietCard(
-                        color: online == false
-                            ? AppColors.sage
-                            : AppColors.surface,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.dns_outlined,
-                                  color: AppColors.muted,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    host.displayName,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w500,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.circle,
-                                  size: 7,
-                                  color: online == true
-                                      ? AppColors.olive
-                                      : AppColors.muted,
-                                ),
-                              ],
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              child: Text(
-                                online == null
-                                    ? host.platform
-                                    : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.muted,
-                                ),
-                              ),
-                            ),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                OutlinedButton(
-                                  onPressed: () => controller.selectHost(host),
-                                  child: const Text('View agents'),
-                                ),
-                                OutlinedButton(
-                                  onPressed:
-                                      host.online != false &&
-                                          controller.foreground
-                                      ? () => showLaunchAgent(
-                                          context,
-                                          controller,
-                                          host,
-                                        )
-                                      : null,
-                                  child: const Text('New agent'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
+              if (_machines(state.hosts, _query) case final machines
+                  when machines.isNotEmpty) ...[
+                SectionLabel(
+                  'Machines',
+                  trailing: Text(
+                    '${machines.length}',
+                    style: const TextStyle(
+                      fontFamily: 'PlexMono',
+                      fontSize: 10,
+                      color: AppColors.muted,
                     ),
+                  ),
+                ),
+                for (final (machine, hosts) in machines)
+                  _MachineCard(
+                    controller: controller,
+                    machine: machine,
+                    hosts: hosts,
+                  ),
               ],
               const SizedBox(height: 8),
               const Text(
@@ -1071,6 +1002,153 @@ class _AgentsHomeState extends State<AgentsHome> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Hosts grouped by machine, machines with a connected host first. The
+/// machine is part of each ID, so searching it keeps all its hosts.
+List<(String, List<HostSummary>)> _machines(
+  List<HostSummary> hosts,
+  String query,
+) {
+  final find = query.trim().toLowerCase();
+  final groups = <String, List<HostSummary>>{};
+  for (final host in hosts) {
+    final machine = host.machine;
+    if (find.isEmpty ||
+        '${host.name} ${host.id}'.toLowerCase().contains(find)) {
+      groups.putIfAbsent(machine, () => []).add(host);
+    }
+  }
+  int rank(List<HostSummary> group) => group.any((h) => h.online == true)
+      ? 0
+      : group.any((h) => h.online == null)
+      ? 1
+      : 2;
+  return [
+    for (final entry in groups.entries)
+      (entry.key, entry.value..sort((a, b) => rank([a]).compareTo(rank([b])))),
+  ]..sort((a, b) {
+    final byState = rank(a.$2).compareTo(rank(b.$2));
+    return byState != 0
+        ? byState
+        : a.$1.toLowerCase().compareTo(b.$1.toLowerCase());
+  });
+}
+
+class _MachineCard extends StatelessWidget {
+  const _MachineCard({
+    required this.controller,
+    required this.machine,
+    required this.hosts,
+  });
+  final WorkspaceController controller;
+  final String machine;
+  final List<HostSummary> hosts;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: QuietCard(
+      key: ValueKey('machine-$machine'),
+      color: hosts.every((host) => host.online == false)
+          ? AppColors.sage
+          : AppColors.surface,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.dns_outlined, color: AppColors.muted),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  machine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+              if (hosts.length > 1)
+                Text(
+                  '${hosts.length} Atem hosts',
+                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
+                ),
+            ],
+          ),
+          for (final (index, host) in hosts.indexed) ...[
+            if (index > 0) const Divider(height: 28),
+            _HostRow(controller: controller, host: host),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class _HostRow extends StatelessWidget {
+  const _HostRow({required this.controller, required this.host});
+  final WorkspaceController controller;
+  final HostSummary host;
+  @override
+  Widget build(BuildContext context) {
+    final online = host.online;
+    return Column(
+      key: ValueKey('host-${host.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                host.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: 'PlexMono',
+                  fontSize: 12,
+                  color: AppColors.ink,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Icon(
+              Icons.circle,
+              size: 7,
+              color: online == true ? AppColors.olive : AppColors.muted,
+            ),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            online == null
+                ? host.platform
+                : '${host.platform} · ${online ? '${controller.recentAgents.where((a) => a.target.host == host.id).length} agents' : 'Offline'}',
+            style: const TextStyle(fontSize: 11, color: AppColors.muted),
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: () => controller.selectHost(host),
+              child: const Text('View agents'),
+            ),
+            OutlinedButton(
+              onPressed: host.online != false && controller.foreground
+                  ? () => showLaunchAgent(context, controller, host)
+                  : null,
+              child: const Text('New agent'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

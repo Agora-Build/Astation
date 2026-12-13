@@ -223,6 +223,9 @@ class PreviewGateway implements AstationGateway {
   /// The Codex session has ended and left the host's list.
   bool codexEnded = false;
 
+  /// More paired hosts, after Genie and Studio.
+  List<HostSummary> extraHosts = const [];
+
   static const codex = AgentTarget(
     account: 'preview-account',
     host: 'genie-preview',
@@ -275,6 +278,7 @@ class PreviewGateway implements AstationGateway {
               platform: 'macOS',
               online: false,
             ),
+            ...extraHosts,
           ],
     agents: !signedIn
         ? const []

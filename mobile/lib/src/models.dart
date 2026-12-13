@@ -221,6 +221,25 @@ class HostSummary {
   final LaunchReceipt? lastLaunch;
   final String? attachment;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
+
+  /// The machine this Atem runs on, read from its ID. Atem names a host
+  /// `<host part>-<8 hex>`; a hostname under 12 characters is padded with a
+  /// dash and hex filler to exactly 13, and only then is the hostname the
+  /// text before that dash. Longer hostnames were cut to 12 and stay whole.
+  String get machine {
+    final cut = id.lastIndexOf('-');
+    if (cut <= 0 || !RegExp(r'^[0-9a-f]{8}$').hasMatch(id.substring(cut + 1))) {
+      return id;
+    }
+    final part = id.substring(0, cut);
+    final dash = part.lastIndexOf('-');
+    return dash > 0 &&
+            part.runes.length == 13 &&
+            RegExp(r'^[0-9a-f]+$').hasMatch(part.substring(dash + 1))
+        ? part.substring(0, dash)
+        : part;
+  }
+
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
