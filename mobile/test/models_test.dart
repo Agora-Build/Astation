@@ -299,6 +299,24 @@ void main() {
       expect(refused.status, 'failed');
     });
 
+    test('only a failed launch keeps a usable detail', () {
+      LaunchReceipt receipt(String status, Object? detail) =>
+          LaunchReceipt.fromJson({
+            'requestId': 'launch-a',
+            'status': status,
+            'detail': detail,
+          });
+      expect(
+        receipt('failed', 'its workspace was never ready').detail,
+        'its workspace was never ready',
+      );
+      expect(receipt('failed', null).detail, isNull);
+      expect(receipt('failed', '   ').detail, isNull);
+      expect(receipt('failed', 'x' * 1025).detail, isNull);
+      expect(receipt('failed', 7).detail, isNull);
+      expect(receipt('starting', 'a starting launch has none').detail, isNull);
+    });
+
     test('a report outside the contract is dropped with the receipt kept', () {
       for (final report in <Object?>[
         {'mode': 'native', 'check': 'signed_in'},

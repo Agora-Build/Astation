@@ -111,7 +111,7 @@ struct AgentLaunchView: View {
         switch launch?.state {
         case .starting: return "Starting agent"
         case .started: return "Started - waiting for its session if Attach is unavailable"
-        case .failed: return "Launch failed - check the host profile"
+        case .failed: return launch?.detail.map { "Launch failed - \($0)" } ?? "Launch failed - check the host profile"
         case .outcome_unknown: return "Outcome unknown - check the host before launching again"
         case nil: return "Awaiting confirmation - the original launch will be queried"
         }

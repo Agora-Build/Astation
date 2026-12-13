@@ -80,6 +80,8 @@ public struct RemoteLaunchStatus: Codable, Equatable, Sendable {
     public let session_id: String
     public let process_gen: String
     public let state: State
+    /// Why a `failed` launch failed (host-work v1, Stage 2): a fixed host text naming no path.
+    public var detail: String? = nil
 }
 
 /// Recovery metadata deliberately excludes message/context contents and credentials.

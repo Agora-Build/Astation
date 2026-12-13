@@ -175,6 +175,21 @@ final class RemoteAgentOptionsTests: XCTestCase {
         XCTAssertFalse(encoded.contains("report") || encoded.contains("\"auth\"") || encoded.contains("reportable"))
     }
 
+    /// A failed launch's detail (workspaces Stage 2) is kept with its record; older records have none.
+    func testAFailedLaunchKeepsItsDetail() throws {
+        let id = UUID().uuidString.lowercased()
+        let status = { (extra: String) in
+            #"{"request_id":"\#(id)","session_id":"ses-aaaaaaaaaaaa","process_gen":"11111111-1111-4111-8111-111111111111","state":"failed"\#(extra)}"#
+        }
+        let failed = try JSONDecoder().decode(RemoteLaunchStatus.self,
+            from: Data(status(#","detail":"its workspace was never ready; nothing was started""#).utf8))
+        XCTAssertEqual(failed.detail, "its workspace was never ready; nothing was started")
+        XCTAssertEqual(try JSONDecoder().decode(RemoteLaunchStatus.self, from: JSONEncoder().encode(failed)), failed)
+        let old = try JSONDecoder().decode(RemoteLaunchStatus.self, from: Data(status("").utf8))
+        XCTAssertNil(old.detail)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(old), as: UTF8.self).contains("detail"))
+    }
+
     @MainActor
     func testOldHostsGetNoOptionsReportsOrNewLaunchFields() throws {
         let f = AgentOptionsFixture()

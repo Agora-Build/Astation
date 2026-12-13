@@ -185,6 +185,25 @@ void main() {
     await tearDownView(tester);
   });
 
+  testWidgets('a failed launch shows why the host says it failed', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    gateway.launchFailureDetail = "its workspace couldn't be created";
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        "The agent failed to start: its workspace couldn't be created.",
+      ),
+      findsOneWidget,
+    );
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
   test('report lines name how the launch signed in and its model', () {
     String? line(String mode, String check, [String? model]) =>
         launchReportSummary(

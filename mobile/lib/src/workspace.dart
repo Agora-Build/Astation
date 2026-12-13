@@ -1430,7 +1430,11 @@ Future<void> showLaunchAgent(
                           'Agent started. This session does not support chat.',
                         'started' =>
                           'Agent started. Waiting for its chat on this host.',
-                        'failed' => 'The agent failed to start.',
+                        'failed' => switch (receipt?.detail) {
+                          final detail? =>
+                            'The agent failed to start: $detail.',
+                          null => 'The agent failed to start.',
+                        },
                         'refused' => switch (receipt?.refusalCode) {
                           'busy' =>
                             'Atem was busy when it received this launch.',

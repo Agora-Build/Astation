@@ -692,12 +692,17 @@ class LaunchReceipt {
     this.target,
     this.refusalCode,
     this.report,
+    this.detail,
   });
   final String requestId;
   final String status;
   final AgentTarget? target;
   final String? refusalCode;
   final LaunchReport? report;
+
+  /// Why a `failed` launch failed, as the host wrote it (a fixed text
+  /// naming no path).
+  final String? detail;
 
   bool get pending => status == 'pending' || status == 'starting';
 
@@ -719,6 +724,7 @@ class LaunchReceipt {
         target: next.target,
         refusalCode: next.refusalCode,
         report: report,
+        detail: next.detail,
       );
     }
     return next;
@@ -746,6 +752,14 @@ class LaunchReceipt {
       target: target,
       refusalCode: status == 'refused' ? json['refusalCode'] as String? : null,
       report: LaunchReport.tryParse(json['report']),
+      detail: switch (json['detail']) {
+        final String text
+            when status == 'failed' &&
+                text.trim().isNotEmpty &&
+                text.length <= 1024 =>
+          text,
+        _ => null,
+      },
     );
   }
 }

@@ -71,13 +71,14 @@ internal data class MobileLaunchReport(val requestId: String, val mode: String, 
 internal data class MobileLaunchReceipt(val id: String, val status: String,
     val session: String? = null, val process: String? = null, val refusalCode: String? = null,
     val auth: String? = null, val model: String? = null, val reportable: Boolean = false,
-    val report: MobileLaunchReport? = null) {
+    val report: MobileLaunchReport? = null, val detail: String? = null) {
     val pending get() = status == "pending" || status == "starting"
 
     init {
         require(uuid.matches(id))
         require(refusalCode == null || status == "refused")
         require(report == null || report.requestId == id)
+        require(detail == null || (status == "failed" && detail.isNotBlank() && detail.toByteArray().size <= 1024))
         when (status) {
             "pending", "refused" -> require(session == null && process == null)
             "starting", "started", "failed", "outcome_unknown" ->
@@ -88,13 +89,14 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
 
     fun json(): JSONObject = JSONObject().put("id", id).put("status", status).put("session", session).put("process", process)
         .put("refusalCode", refusalCode).put("auth", auth).put("model", model)
-        .put("reportable", if (reportable) true else null).put("report", report?.json())
+        .put("reportable", if (reportable) true else null).put("report", report?.json()).put("detail", detail)
 
     fun presentation(owner: String, host: String, trust: Long): Map<String, Any> {
         val row = mutableMapOf<String, Any>("requestId" to id, "status" to status)
         if (status == "refused" && refusalCode != null) row["refusalCode"] = refusalCode
         if (session != null && process != null) row["target"] = MobileChatTarget(host, trust, session, process).presentation(owner)
         report?.let { row["report"] = it.presentation() }
+        detail?.let { row["detail"] = it }
         return row
     }
 
@@ -108,7 +110,8 @@ internal data class MobileLaunchReceipt(val id: String, val status: String,
             if (row.has("auth")) row.get("auth") as String else null,
             if (row.has("model")) row.get("model") as String else null,
             row.optBoolean("reportable", false),
-            row.optJSONObject("report")?.let(MobileLaunchReport::read))
+            row.optJSONObject("report")?.let(MobileLaunchReport::read),
+            if (row.has("detail")) row.getString("detail") else null)
     }
 }
 
@@ -283,7 +286,8 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
             !hostWorkResultAnswers(pending.wire, data.toString())) return false
         val result = data.getJSONObject("result").getJSONObject("launch")
         val receipt = before.copy(id = result.getString("request_id"), status = result.getString("state"),
-            session = result.getString("session_id"), process = result.getString("process_gen"), refusalCode = null)
+            session = result.getString("session_id"), process = result.getString("process_gen"), refusalCode = null,
+            detail = if (result.has("detail")) result.getString("detail") else null)
         if (before.id != receipt.id || !before.pending ||
             (before.session != null && (before.session != receipt.session || before.process != receipt.process))) return false
         journal.saveLaunch(receipt)

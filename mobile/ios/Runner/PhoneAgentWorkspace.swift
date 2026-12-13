@@ -433,6 +433,7 @@ final class PhoneAgentWorkspace {
         host_trust_gen: host.host_trust_gen, session_id: status.session_id, process_gen: status.process_gen)
       guard target.valid else { return nil }
       row["target"] = presentationTarget(target)
+      if status.state == .failed, let detail = status.detail { row["detail"] = detail }
     }
     if let report = record.report { row["report"] = Self.presentReport(report) }
     return row

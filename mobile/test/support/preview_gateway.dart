@@ -194,6 +194,9 @@ class PreviewGateway implements AstationGateway {
 
   /// Every launch fails its sign-in check with this refusal.
   String? launchRefusal;
+
+  /// A failed launch's host detail (workspaces Stage 2), for the next launch.
+  String? launchFailureDetail;
   String? lastAuth;
   String? lastModel;
   String? lastSignInKind;
@@ -866,6 +869,12 @@ class PreviewGateway implements AstationGateway {
     final mode = auth ?? profile.auth.firstOrNull;
     final used = model ?? profile.model;
     final claude = profile.provider.toLowerCase().contains('claude');
+    if (launchFailureDetail case final detail?) {
+      return _record(
+        id,
+        LaunchReceipt(requestId: id, status: 'failed', detail: detail),
+      );
+    }
     if (mode == null && used == null) {
       return _record(id, _start(id, launch, null));
     }
