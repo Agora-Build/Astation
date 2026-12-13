@@ -285,18 +285,6 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(gateway.enrollDevice);
   }
 
-  Future<void> openDeviceTasks() async {
-    if (!foreground ||
-        busy ||
-        snapshot?.account == null ||
-        snapshot?.enrollmentAvailable != true ||
-        snapshot?.deviceTasksAvailable != true ||
-        snapshot?.enrolled != true) {
-      return;
-    }
-    await _perform(gateway.openDeviceTasks);
-  }
-
   Future<void> pairHost() async {
     final state = snapshot;
     if (!foreground ||

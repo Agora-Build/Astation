@@ -233,7 +233,7 @@ class PreviewGateway implements AstationGateway {
   /// Offers Pair an Atem, and counts the requests.
   bool hostPairing = false;
 
-  /// Tasks or Pair an Atem is open over the app.
+  /// Pair an Atem is open over the app.
   bool nativeScreen = false;
   int pairRequests = 0;
 
@@ -684,11 +684,6 @@ class PreviewGateway implements AstationGateway {
   ) async => throw const GatewayFailure(
     'preview',
     'Encryption changes require the home manager.',
-  );
-  @override
-  Future<void> openDeviceTasks() async => throw const GatewayFailure(
-    'native_unavailable',
-    'Open tasks on the enrolled phone.',
   );
   @override
   Future<void> enrollDevice() async => throw const GatewayFailure(

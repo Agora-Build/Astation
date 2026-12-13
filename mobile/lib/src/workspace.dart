@@ -130,22 +130,6 @@ class AccountAvatar extends StatelessWidget {
   }
 }
 
-enum _NewItem { agent, tasks }
-
-class _MenuRow extends StatelessWidget {
-  const _MenuRow(this.icon, this.label);
-  final IconData icon;
-  final String label;
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Icon(icon, size: 19, color: AppColors.deep),
-      const SizedBox(width: 12),
-      Text(label),
-    ],
-  );
-}
-
 String _initials(String name) {
   final parts = name
       .trim()
@@ -162,10 +146,6 @@ class ChatsHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final chats = controller.recentChats;
     final state = controller.snapshot!;
-    final tasks =
-        state.enrolled &&
-        state.enrollmentAvailable &&
-        state.deviceTasksAvailable;
     return RefreshIndicator(
       onRefresh: controller.refresh,
       child: RevealNewContent(
@@ -180,37 +160,12 @@ class ChatsHome extends StatelessWidget {
                   'Chats',
                   style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
                 ),
-                if (tasks)
-                  PopupMenuButton<_NewItem>(
-                    key: const ValueKey('chats-new'),
-                    tooltip: 'New',
-                    icon: const Icon(Icons.add),
-                    position: PopupMenuPosition.under,
-                    onSelected: (item) => switch (item) {
-                      _NewItem.agent => controller.selectTab(
-                        WorkspaceTab.agents,
-                      ),
-                      _NewItem.tasks => unawaited(controller.openDeviceTasks()),
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(
-                        value: _NewItem.agent,
-                        child: _MenuRow(Icons.smart_toy_outlined, 'New agent'),
-                      ),
-                      PopupMenuItem(
-                        value: _NewItem.tasks,
-                        enabled: !controller.busy,
-                        child: const _MenuRow(Icons.task_alt, 'Tasks'),
-                      ),
-                    ],
-                  )
-                else
-                  IconButton(
-                    key: const ValueKey('chats-new'),
-                    tooltip: 'Find or create an agent',
-                    onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                    icon: const Icon(Icons.add),
-                  ),
+                IconButton(
+                  key: const ValueKey('chats-new'),
+                  tooltip: 'Find or create an agent',
+                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                  icon: const Icon(Icons.add),
+                ),
               ],
             ),
             if (state.canPairFirstHost) ...[
@@ -234,9 +189,8 @@ class ChatsHome extends StatelessWidget {
                 'Pick up where you left off.',
                 style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
-            if (!tasks &&
-                (state.access == DeviceAccess.notEnrolled ||
-                    state.access == DeviceAccess.pending)) ...[
+            if (state.access == DeviceAccess.notEnrolled ||
+                state.access == DeviceAccess.pending) ...[
               const SizedBox(height: 20),
               _EnrollmentCard(controller: controller),
             ],

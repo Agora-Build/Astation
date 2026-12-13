@@ -1349,7 +1349,6 @@ class WorkspaceSnapshot {
     this.deviceListHead,
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
-    this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
     this.nativeScreen = false,
     this.hostSendingManagementAvailable = false,
@@ -1387,10 +1386,9 @@ class WorkspaceSnapshot {
   final String? deviceListHead;
   final bool loginAvailable;
   final bool enrollmentAvailable;
-  final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
 
-  /// A native screen (Tasks, Pair an Atem) is over the app; opening one
+  /// A native screen (Pair an Atem) is over the app; opening one
   /// closes the host connection.
   final bool nativeScreen;
   final bool hostSendingManagementAvailable;
@@ -1483,9 +1481,6 @@ class WorkspaceSnapshot {
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
           : false,
-      deviceTasksAvailable: json.containsKey('deviceTasksAvailable')
-          ? _bool(json, 'deviceTasksAvailable')
-          : true,
       hosts: _list(json['hosts'], HostSummary.fromJson, maximum: 256),
       recoveryRequests: _list(
         json['recoveryRequests'] ?? [],

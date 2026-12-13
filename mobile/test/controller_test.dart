@@ -620,7 +620,7 @@ void main() {
       expect(gateway.connects, ['Truck-1234567-89abcdef']);
     });
 
-    test('closing Tasks or Pair an Atem brings the host back', () async {
+    test('closing Pair an Atem brings the host back', () async {
       final (launched, app) = await launch((_) {});
       expect(launched.connects, isEmpty);
       // Opening one closes the host connection.

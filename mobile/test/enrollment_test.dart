@@ -14,12 +14,6 @@ class EnrollmentGateway extends PreviewGateway {
   EnrollmentGateway({this.available = false}) : super(signedIn: true);
   final bool available;
   int enrollmentCalls = 0;
-  int taskOpens = 0;
-
-  @override
-  Future<void> openDeviceTasks() async {
-    taskOpens++;
-  }
 
   Completer<void>? pending;
 
@@ -85,7 +79,7 @@ void main() {
   );
 
   testWidgets(
-    'Chats follows the native saved enrollment and opens the existing tasks',
+    'Chats follows the native saved enrollment and its plus opens Agents',
     (tester) async {
       final gateway = EnrollmentGateway(available: true)
         ..access = DeviceAccess.pending;
@@ -97,19 +91,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Continue setup'), findsNothing);
       expect(find.text('Set up access'), findsNothing);
-      expect(find.text('Open tasks'), findsNothing);
+      // Tasks now go through an agent's chat.
+      expect(find.text('Tasks'), findsNothing);
+      final labels = find.text('Agents').evaluate().length;
       await tester.tap(find.byKey(const ValueKey('chats-new')));
       await tester.pumpAndSettle();
-      expect(find.text('New agent'), findsOneWidget);
-      await tester.tap(find.text('Tasks'));
-      await tester.pumpAndSettle();
-      expect(gateway.taskOpens, 1);
-      await tester.tap(find.byKey(const ValueKey('chats-new')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('New agent'));
-      await tester.pumpAndSettle();
-      expect(find.text('Pick up where you left off.'), findsNothing);
-      expect(gateway.taskOpens, 1);
+      expect(find.text('Tasks'), findsNothing);
+      // The Agents page adds its title to the tab's label.
+      expect(find.text('Agents'), findsNWidgets(labels + 1));
       expect(gateway.enrollmentCalls, 0);
       await tester.pumpWidget(const SizedBox.shrink());
       await gateway.dispose();

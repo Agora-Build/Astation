@@ -197,7 +197,6 @@ abstract class AstationGateway {
     String? reference,
   );
   Future<void> enrollDevice();
-  Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
   Future<HostStorageStatus> hostStorageStatus(
     WorkspaceSnapshot reviewed,
@@ -826,8 +825,6 @@ class NativeGateway implements AstationGateway {
       _invoke<void>('setForeground', {'foreground': foreground});
   @override
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
-  @override
-  Future<void> openDeviceTasks() => _invoke<void>('openDeviceTasks');
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
