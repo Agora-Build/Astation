@@ -11,6 +11,7 @@ private final class HostWorkFixture {
     var time: UInt64 = 1_793_620_800_000
     var failSave = false
     var failSend = false
+    let workspace = ["root": "/projects", "path": "backend"]
     var starts = 0
     var attachment = UUID().uuidString.lowercased()
     lazy var client = makeClient()
@@ -32,7 +33,7 @@ private final class HostWorkFixture {
         return client
     }
 
-    func connect(_ client: RemoteHostWork? = nil, features: Set<String> = ["host.launch", "host.work"], control: Bool = true) {
+    func connect(_ client: RemoteHostWork? = nil, features: Set<String> = ["host.launch", "host.work", "host.workspaces"], control: Bool = true) {
         (client ?? self.client).connected(host: host, attachment: attachment, features: features, control: control)
     }
 
@@ -54,7 +55,7 @@ private final class HostWorkFixture {
 
     func launch() -> String {
         profiles()
-        return client.launch(client.profiles[0])!
+        return client.launch(client.profiles[0], workspace: workspace)!
     }
 
     func launchResult(_ id: String, state: String = "started", process: String = "11111111-1111-4111-8111-111111111111") -> [String: Any] {
@@ -215,6 +216,7 @@ final class RemoteHostWorkTests: XCTestCase {
     func testPersistsBeforeLaunchAndNeverReplaysAfterLostReplyOrAppRestart() {
         let f = HostWorkFixture(), id = f.launch()
         XCTAssertEqual(f.sent.filter { $0["op"] as? String == "host_launch" }.count, 1)
+        XCTAssertEqual(f.sent.last?["workspace"] as? [String: String], f.workspace)
         f.time += 16_000; f.client.tick()
         XCTAssertTrue(f.client.needsReconnect)
         XCTAssertEqual(f.sent.last?["op"] as? String, "host_launch")
@@ -230,7 +232,7 @@ final class RemoteHostWorkTests: XCTestCase {
     @MainActor
     func testFailedPersistenceOrMissingControlNeverLaunches() {
         let f = HostWorkFixture(); f.profiles(); f.failSave = true
-        XCTAssertNil(f.client.launch(f.client.profiles[0]))
+        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace))
         XCTAssertTrue(f.client.storageFailed)
         XCTAssertFalse(f.sent.contains { $0["op"] as? String == "host_launch" })
         f.connect(control: false)
@@ -244,7 +246,7 @@ final class RemoteHostWorkTests: XCTestCase {
         f.client.refreshProfiles()
         let profileRequest = f.sent.last!
         f.failSave = true
-        XCTAssertNil(f.client.launch(f.client.profiles[0]))
+        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace))
         let failure = f.client.status, sent = f.sent.count
         XCTAssertFalse(f.client.receive(f.reply(["kind": "profiles", "profiles": []], request: profileRequest)))
         f.client.refreshProfiles(); f.time += 16_000; f.client.tick()
@@ -275,7 +277,7 @@ final class RemoteHostWorkTests: XCTestCase {
     @MainActor
     func testSendFailureRetainsUnconfirmedIdentityForQuery() {
         let f = HostWorkFixture(); f.profiles(); f.failSend = true
-        let id = f.client.launch(f.client.profiles[0])!
+        let id = f.client.launch(f.client.profiles[0], workspace: f.workspace)!
         XCTAssertEqual(f.saved.last?.requestID, id)
         f.failSend = false; f.client.refresh()
         XCTAssertEqual(f.sent.last?["op"] as? String, "host_launch_query")
@@ -300,6 +302,15 @@ final class RemoteHostWorkTests: XCTestCase {
         f.client.refreshProfiles(); f.client.refresh()
         XCTAssertFalse(f.client.available)
         XCTAssertTrue(f.sent.isEmpty)
+
+        f.connect(features: ["host.launch"])
+        XCTAssertTrue(f.client.receive(f.reply(["kind": "profiles", "profiles": [
+            ["id": "backend", "revision": 2, "label": "Backend OSS", "provider": "codex"]
+        ]])))
+        XCTAssertNil(f.client.workspaceAttachment)
+        XCTAssertNil(f.client.launch(f.client.profiles[0], workspace: f.workspace))
+        XCTAssertTrue(f.saved.isEmpty)
+        XCTAssertFalse(f.sent.contains { $0["op"] as? String == "host_launch" })
     }
 
     @MainActor

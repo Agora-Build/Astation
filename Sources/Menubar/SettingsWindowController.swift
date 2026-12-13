@@ -47,6 +47,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var recoveryStatusLabel: NSTextField?
     private var recoverySetupButton: NSButton?
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
+    private var managerAccessWindow: ManagerAccessWindowController?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
     private var relayIdentityKeyStatusLabel: NSTextField?
@@ -61,7 +62,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var leaveGroupButton: NSButton?
     private var encryptionStatusLabel: NSTextField?
     private var encryptionOnButton: NSButton?
-    private var encryptionOffButton: NSButton?
     private var encryptionRotateButton: NSButton?
     private var encryptionShowButton: NSButton?
     private weak var pendingEncryptionAlert: NSAlert?
@@ -579,15 +579,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         encryptionActions.orientation = .horizontal
         encryptionActions.spacing = 8
         let turnOn = NSButton(title: "Turn On…", target: self, action: #selector(turnOnEncryption))
-        let turnOff = NSButton(title: "Turn Off…", target: self, action: #selector(turnOffEncryption))
         let rotate = NSButton(title: "Rotate Key…", target: self, action: #selector(rotateEncryptionKey))
         let show = NSButton(title: "Show Recovery Key…", target: self, action: #selector(showEncryptionRecoveryKey))
-        for button in [turnOn, turnOff, rotate, show] {
+        // An account never leaves On (Atem #130), so there is no Turn Off.
+        for button in [turnOn, rotate, show] {
             button.bezelStyle = .rounded
             encryptionActions.addArrangedSubview(button)
         }
         encryptionOnButton = turnOn
-        encryptionOffButton = turnOff
         encryptionRotateButton = rotate
         encryptionShowButton = show
         content.addArrangedSubview(encryptionActions)
@@ -643,6 +642,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let addDevice = NSButton(title: "Add Phone or Tablet...", target: self, action: #selector(showDeviceEnrollment))
         addDevice.bezelStyle = .rounded
         content.addArrangedSubview(addDevice)
+        let managerRequests = NSButton(title: "Review Manager Requests...", target: self, action: #selector(showManagerRequests))
+        managerRequests.bezelStyle = .rounded
+        content.addArrangedSubview(managerRequests)
         content.addArrangedSubview(separator())
 
         content.addArrangedSubview(sectionTitle("Host Sending Access"))
@@ -827,7 +829,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         guard let state = hubManager.relayEncryptionState else {
             label.stringValue = hubManager.relayEncryptionStatusMessage ?? "Encryption state unavailable."
             encryptionOnButton?.isEnabled = false
-            encryptionOffButton?.isEnabled = false
             encryptionRotateButton?.isEnabled = false
             encryptionShowButton?.isEnabled = false
             return
@@ -845,7 +846,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         }
         if let message = hubManager.relayEncryptionStatusMessage { label.stringValue += "\n\(message)" }
         encryptionOnButton?.isEnabled = state.mode == "off"
-        encryptionOffButton?.isEnabled = state.mode == "on"
         encryptionRotateButton?.isEnabled = state.mode == "on"
         encryptionShowButton?.isEnabled = ["enabling", "on", "disabling"].contains(state.mode)
     }
@@ -972,31 +972,6 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         } catch {
             hubManager.relayEncryptionStatusMessage = "Couldn't save the encryption key: \(error.localizedDescription)"
         }
-    }
-
-    @objc private func turnOffEncryption() {
-        guard let state = hubManager.relayEncryptionState,
-              state.mode == "on", let kid = state.kid else { return }
-        let stillCurrent = { [weak self] in
-            guard let current = self?.hubManager.relayEncryptionState else { return false }
-            return current.mode == "on" && current.dataAccount == state.dataAccount && current.kid == kid
-        }
-        EncryptionDisableAction.request(
-            confirm: {
-                guard stillCurrent() else { return false }
-                let alert = NSAlert()
-                alert.messageText = "Turn Off End-to-End Encryption?"
-                alert.informativeText = "A paired Atem will decrypt and rewrite all memory, skill, and vault history. The server will be able to read that data again."
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: "Turn Off")
-                alert.addButton(withTitle: "Cancel")
-                return alert.runModal() == .alertFirstButtonReturn
-            },
-            disable: { [weak self] in
-                guard stillCurrent() else { return }
-                self?.hubManager.setRelayEncryption(mode: "disabling", kid: kid)
-            }
-        )
     }
 
     @objc private func showEncryptionRecoveryKey() {
@@ -1251,6 +1226,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     @MainActor @objc private func showDeviceEnrollment() {
         if deviceEnrollmentWindow == nil { deviceEnrollmentWindow = DeviceEnrollmentWindowController(hub: hubManager) }
         deviceEnrollmentWindow?.showWindow(nil)
+    }
+
+    @MainActor @objc private func showManagerRequests() {
+        if managerAccessWindow == nil { managerAccessWindow = ManagerAccessWindowController(hub: hubManager) }
+        managerAccessWindow?.showWindow(nil)
     }
 
     @MainActor @objc private func showHostSenderAccess() {

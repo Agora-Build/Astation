@@ -1,9 +1,13 @@
 package build.agora.astation_mobile
 
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import android.view.WindowManager
+import android.widget.EditText
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -14,7 +18,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import uniffi.atem_client_ffi.uniffiEnsureInitialized
 
 class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
@@ -26,7 +38,55 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var account: MobileAccountAuth? = null
     private var loginResult: MethodChannel.Result? = null
+    private var loginRequest: Int? = null
+    private var nextLoginRequest = 3200
     private var notice: String? = null
+    private var managerJob: Job? = null
+    private var managerDialog: AlertDialog? = null
+    private val managerActivity = MobileActivityResult(this)
+    private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
+    private var credential: CancellableContinuation<Boolean>? = null
+    private var credentialRequest: Int? = null
+    private var nextCredentialRequest = 4382
+    private var credentialApproved = false
+    private var cameraPermission: CancellableContinuation<Boolean>? = null
+    private var managerAccess = "notEnrolled"
+    private var managerContext: Pair<MobileAccountAuth, String>? = null
+    private var hostDirectory = emptyMap<String, Long>()
+    private var deviceListGenesis: String? = null
+    private var deviceListHead: String? = null
+    private var agentWorkspace: MobileAgentWorkspace? = null
+    private var recentChats = emptyList<MobileRecentChat>()
+    private var recentChatsChange = 0L
+    private var agentJob: Job? = null
+    private var tasksJob: Job? = null
+    private var tasksHost: MobileAgentWorkspace? = null
+    private var tasksHead: String? = null
+    private var agentConfirming = false
+    private var hostPairingAvailable = false
+    private var deviceInvitationAvailable = false
+    private var recoveryKitAvailable = false
+    private var verifierCheck: MobileVerifierCheck? = null
+    private var verifierGeneration = UUID.randomUUID()
+    private var stationServerReview: MobileStationServerReview? = null
+    private var integrationReview: MobileIntegrationApproval? = null
+    private var processReview: MobileProcessReview? = null
+    private var processInspectionId: Int? = null
+    private var hostSendingChangeId: Int? = null
+    private var managesList = false
+    private var localDeviceID = ""
+    private var trustedDevices = emptyList<MobileTrustedDevice>()
+    private var recoveryRequests = emptyList<MobileRecoveryRequest>()
+    private var transportPolicy: Map<String, Any>? = null
+    private var encryptionMode: String? = null
+    private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
+    private var directoryJob: Job? = null
+    private val identityLock = Mutex()
+    private var homeJob: Job? = null
+    private var homeHosts = emptySet<String>()
+    private var foreground = false
+
+    private val managerSetupAvailable get() = developmentBuild && environment == "development"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -34,11 +94,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         developmentBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         environment = if (developmentBuild) getPreferences(MODE_PRIVATE)
             .getString("environment", "development") ?: "development" else "production"
-        account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development"))
+        val station = savedStation(environment)
+        if (MobileOAuthConfig.validOrigin(station)) {
+            account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development", station))
+        } else notice = "Choose a valid registered Station to sign in."
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "build.agora.astation/mobile.v1").setMethodCallHandler(::handle)
         EventChannel(messenger, "build.agora.astation/workspace.v1").setStreamHandler(this)
-        val active = account!!
+        val active = account ?: return
         accountScope.launch {
             try { active.restore() }
             catch (error: Exception) { if (account === active) notice = safeError(error) }
@@ -46,44 +109,295 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun savedStation(environment: String) = getPreferences(MODE_PRIVATE).getString("station.$environment", null)
+        ?: MobileOAuthConfig.builtInStation(environment == "development")
+
+    private fun selectServer(selected: String, station: String, result: MethodChannel.Result) {
+        if (!MobileOAuthConfig.validOrigin(station)) {
+            result.error("invalid_station", "Enter the registered HTTPS Station origin.", null)
+            return
+        }
+        if (selected == environment && station == account?.config?.station) { result.success(null); return }
+        val development = selected == "development"
+        val next = MobileAccountAuth(this, MobileOAuthConfig(development, station))
+        cancelPendingLogin()
+        managerJob?.cancel()
+        try {
+            account?.signOut()
+            next.signOut()
+            val edit = getPreferences(MODE_PRIVATE).edit().putString("environment", selected)
+            if (station == MobileOAuthConfig.builtInStation(development)) edit.remove("station.$selected")
+            else edit.putString("station.$selected", station)
+            if (!edit.commit()) throw MobileLoginFailure("storage")
+            account?.dispose()
+            environment = selected
+            account = next
+        } catch (error: Exception) {
+            next.dispose()
+            notice = safeError(error)
+            publish(reset = true)
+            result.error("account_error", notice, null)
+            return
+        }
+        notice = null
+        publish(reset = true)
+        result.success(null)
+    }
+
     private fun snapshot(): Map<String, Any?> = mapOf(
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
-        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") }, "access" to "notEnrolled",
-        "deviceName" to Build.MODEL, "deviceId" to "", "loginAvailable" to (account != null),
-        "enrollmentAvailable" to false,
-        "hosts" to emptyList<Any>(), "agents" to emptyList<Any>(), "profiles" to emptyList<Any>(),
-        "approvals" to emptyList<Any>(), "conversations" to emptyList<Any>(), "rules" to emptyList<Any>(),
-        "notice" to (notice ?: "Verify this device before connecting to your agents.")
+        "canChangeEnvironment" to developmentBuild,
+        "station" to (account?.config?.station ?: savedStation(environment)),
+        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
+        "access" to (agentWorkspace?.access ?: managerAccess),
+        "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
+        "deviceListHead" to deviceListHead,
+        "loginAvailable" to (account != null),
+        "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
+        "transportPolicy" to transportPolicy, "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
+        "deviceInvitationAvailable" to deviceInvitationAvailable,
+        "recoveryKitAvailable" to recoveryKitAvailable,
+        "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
+        "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
+        "integrationReviewAvailable" to managesList,
+        "hosts" to hostDirectory.map { (id, trust) ->
+            val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
+            mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
+                "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
+                "attachment" to workspace?.attachment,
+                "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
+                "relayOnlyPolicy" to workspace?.relayOnlyPolicy, "hostPolicyNotice" to workspace?.hostPolicyNotice,
+                "confirmedPolicyID" to workspace?.confirmedPolicyID,
+                "lastLaunch" to workspace?.lastLaunch,
+                "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
+                "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
+        },
+        "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
+        "savedChats" to account?.subject?.takeIf { managerAccess == "enrolled" && foreground }?.let { owner ->
+            recentChats.filter { hostDirectory[it.target.host] == it.target.trust }.map { it.presentation(owner) }
+        }.orEmpty(),
+        "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
+        "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
+        "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     )
 
     private fun publish(reset: Boolean = false) {
         if (reset) contextId = UUID.randomUUID().toString()
+        val active = account
+        val owner = active?.subject
+        val changed = reset || managerContext != (active to owner)
+        if (changed) {
+            tasksJob?.cancel()
+            integrationReview = null
+            stationServerReview = null
+            processReview = null
+            retireVerifierCheck()
+            disconnectAgents()
+            recentChats = emptyList()
+            directoryJob?.cancel()
+            homeJob?.cancel()
+            homeHosts = emptySet()
+            hostDirectory = emptyMap()
+            deviceListGenesis = null
+            deviceListHead = null
+            recoveryRequests = emptyList()
+            trustedDevices = emptyList()
+            localDeviceID = ""
+            hostPairingAvailable = false
+            deviceInvitationAvailable = false
+            recoveryKitAvailable = false
+            managesList = false
+            transportPolicy = null
+            encryptionMode = null
+        }
+        if (active == null || owner == null || !managerSetupAvailable) {
+            managerContext = null
+            managerAccess = "notEnrolled"
+        } else if (managerContext != (active to owner) || reset) {
+            managerAccess = try {
+                MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { identity ->
+                    val saved = identity.homeCheckpoint(active.config.station)
+                    when {
+                        saved == null -> "notEnrolled"
+                        saved.has("join_invitation") -> if (MobileDeviceApplicant.expired(saved, System.currentTimeMillis())) "notEnrolled" else "pending"
+                        saved.optBoolean("joined") -> {
+                            MobileDeviceApplicant.validateJoined(saved, identity, active.config.issuer, owner, active.config.station)
+                            "enrolled"
+                        }
+                        saved.has("restore_kit") -> if (saved.optBoolean("recovery_active")) "enrolled" else "pending"
+                        saved.getBoolean("kit_saved") -> "enrolled"
+                        else -> "pending"
+                    }
+                }
+            } catch (error: MobileDeviceIdentityFailure) {
+                if (error.reason == "missing_identity") "notEnrolled" else "unavailable"
+            } catch (_: Exception) { "unavailable" }
+            managerContext = if (managerAccess == "unavailable") null else active to owner
+        }
+        if (foreground && managerAccess == "enrolled" && deviceListGenesis != null) updateRecentChats()
+        if (tasksHead != null && (managerAccess != "enrolled" || tasksHead != deviceListHead)) tasksJob?.cancel()
+        tasksHost?.let { if (it !== agentWorkspace || !it.online || hostDirectory[it.host] != it.trust) tasksJob?.cancel() }
         revision++
         events?.success(snapshot())
+        if (changed) refreshHosts()
+    }
+
+    private fun refreshHosts(refreshProfiles: Boolean = false) {
+        val active = account ?: return
+        if (active.authorizing) return
+        val owner = active.subject ?: return
+        val pending = managerAccess == "pending"
+        if (!foreground || (managerAccess != "enrolled" && !pending) || managerJob?.isActive == true) return
+        val context = contextId
+        directoryJob?.cancel()
+        val chatChange = recentChatsChange
+        directoryJob = accountScope.launch {
+            fun current() = foreground && contextId == context && account === active && active.subject == owner
+            try {
+                val directory = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        if (pending) {
+                            val saved = identity.homeCheckpoint(active.config.station)
+                            if (saved?.has("restore_kit") != true || !saved.optBoolean("committed")) return@launch
+                        }
+                        MobileHomeManager(this@MainActivity, active, owner, identity).directory(::current)
+                    }
+                }
+                if (current()) {
+                    managerAccess = "enrolled"
+                    hostDirectory = directory.hosts
+                    if (chatChange == recentChatsChange || deviceListGenesis != directory.genesis || localDeviceID != directory.localDevice)
+                        recentChats = directory.recentChats
+                    deviceListGenesis = directory.genesis
+                    deviceListHead = directory.head
+                    localDeviceID = directory.localDevice
+                    trustedDevices = directory.trustedDevices
+                    recoveryRequests = directory.recoveryRequests
+                    agentWorkspace?.let {
+                        if (hostDirectory[it.host] != it.trust || (it.head != null && it.head != directory.head)) disconnectAgents()
+                        else if (refreshProfiles) it.refreshHostDetails()
+                    }
+                    hostPairingAvailable = directory.canPair
+                    deviceInvitationAvailable = directory.canInvite
+                    recoveryKitAvailable = directory.canExportKit
+                    managesList = directory.managesList
+                    transportPolicy = directory.transportPolicy
+                    encryptionMode = directory.encryptionMode
+                    if (notice == directoryUnavailable) notice = null
+                    publish()
+                    startHome(active, owner, directory.homeHosts)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (pending && failure is MobileDeviceIdentityFailure && failure.reason == "recovery_pending") return@launch
+                if (current()) {
+                    disconnectAgents()
+                    recentChats = emptyList()
+                    hostDirectory = emptyMap()
+                    deviceListGenesis = null
+                    deviceListHead = null
+                    recoveryRequests = emptyList()
+                    trustedDevices = emptyList()
+                    localDeviceID = ""
+                    hostPairingAvailable = false
+                    deviceInvitationAvailable = false
+                    recoveryKitAvailable = false
+                    managesList = false
+                    transportPolicy = null
+                    encryptionMode = null
+                    notice = directoryUnavailable
+                    publish()
+                }
+            }
+        }
+    }
+
+    private fun startHome(active: MobileAccountAuth, owner: String, hosts: Set<String>, paired: MobileHomeRelay.Connection? = null) {
+        if (paired == null && homeHosts == hosts && homeJob?.isActive == true) return
+        val previous = homeJob
+        previous?.cancel()
+        homeHosts = hosts
+        val context = contextId
+        fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
+            managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
+        if (!current() || (hosts.isEmpty() && encryptionMode == null)) { paired?.room?.close(); return }
+        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { request ->
+            val last = request.previous?.let { "\nLast approved unlock: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) }.orEmpty()
+            val boot = request.boot.filterNot(Char::isISOControl).takeIf(String::isNotBlank)?.let { "\nHost boot ID: $it" }.orEmpty()
+            foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
+        }, { if (current()) refreshHosts() }, { host ->
+            if (current()) agentWorkspace?.takeIf { it.host == host }?.refreshPolicy()
+        }, { message -> if (current()) { notice = message; publish() } })
+        homeJob = accountScope.launch {
+            previous?.join()
+            var initial = paired
+            var retry = 2_000L
+            val reconnecting = "Reconnecting to Station for host unlock requests."
+            while (current()) {
+                val started = android.os.SystemClock.elapsedRealtime()
+                try { relay.serve(hosts, initial) { if (current() && notice == reconnecting) { notice = null; publish() } } }
+                catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) { /* Retry a timed-out registration. */ }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { /* A new socket must authenticate before hosting resumes. */ }
+                initial = null
+                if (current()) {
+                    if (notice != reconnecting) { notice = reconnecting; publish() }
+                    if (android.os.SystemClock.elapsedRealtime() - started >= 60_000) retry = 2_000
+                    delay(retry)
+                    retry = (retry * 2).coerceAtMost(30_000)
+                }
+            }
+        }.also { job -> job.invokeOnCompletion { paired?.room?.close() } }
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (account?.authorizing == true) {
+            if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
+            if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
+                result.error("busy", "Finish the current sign-in first.", null); return
+            }
+        }
         when (call.method) {
             "readState" -> result.success(snapshot())
             "refresh", "setForeground" -> {
                 if (account?.subject == null || (call.method == "setForeground" && call.argument<Boolean>("foreground") != true)) result.success(null)
-                else accountOperation(result) { it.refresh(); null }
+                else accountOperation(result) { it.refresh(); refreshHosts(refreshProfiles = call.method == "refresh"); null }
             }
-            "signIn" -> {
-                if (loginResult != null) { result.error("busy", "Finish the current sign-in first.", null); return }
+            "signIn", "switchAccount", "authorizeIntegrations" -> {
+                if (loginResult != null || account?.authorizing == true) { result.error("busy", "Finish the current sign-in first.", null); return }
+                val active = account ?: run { result.error("unavailable", "Sign-in is unavailable.", null); return }
+                val integrationOwner = if (call.method == "authorizeIntegrations") {
+                    val owner = active.subject
+                    if (!managerSetupAvailable || !foreground || !managesList || owner == null ||
+                        call.argument<String>("account") != owner || call.argument<String>("context") != contextId ||
+                        deviceListGenesis == null || call.argument<String>("genesis") != deviceListGenesis) {
+                        result.error("context_changed", "Reopen integrations on the current account.", null); return
+                    }
+                    if (active.hasIntegrationAccess) { result.success(null); return }
+                    owner
+                } else null
                 loginResult = result
-                val active = account ?: run { loginResult = null; result.error("unavailable", "Sign-in is unavailable.", null); return }
                 accountScope.launch {
                     try {
-                        val intent = active.signInIntent()
+                        if (call.method == "switchAccount") {
+                            directoryJob?.cancel(); homeJob?.cancel(); managerJob?.cancel(); disconnectAgents()
+                            retireVerifierCheck(); stationServerReview = null; processReview = null
+                        }
+                        val intent = active.signInIntent(call.method == "switchAccount", integrationOwner)
                         if (account !== active || loginResult !== result) throw MobileLoginFailure("changed")
-                        startActivityForResult(intent, 4381)
+                        val code = nextLoginRequest
+                        nextLoginRequest = if (code == 4379) 3200 else code + 1
+                        loginRequest = code
+                        startActivityForResult(intent, code)
                     }
                     catch (error: Exception) {
                         if (loginResult === result) {
-                            active.cancelSignIn()
                             loginResult = null
-                            result.error("account_error", safeError(error), null)
+                            loginRequest = null
+                            val failure = runCatching { active.cancelSignIn() }.exceptionOrNull() as? Exception ?: error
+                            notice = safeError(failure); publish()
+                            refreshHosts()
+                            result.error("account_error", safeError(failure), null)
                         }
                     }
                 }
@@ -102,14 +416,15 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("invalid_environment", "Server selection is available in development builds.", null)
                     return
                 }
-                cancelPendingLogin()
-                accountOperation(result, reset = true) {
-                    it.signOut(); it.dispose()
-                    environment = selected!!
-                    getPreferences(MODE_PRIVATE).edit().putString("environment", environment).apply()
-                    account = MobileAccountAuth(this, MobileOAuthConfig(environment == "development"))
-                    null
+                selectServer(selected!!, savedStation(selected), result)
+            }
+            "selectStation" -> {
+                val station = call.argument<String>("station")
+                if (call.argument<String>("context") != contextId || station == null) {
+                    result.error("context_changed", "Open Station settings again.", null)
+                    return
                 }
+                selectServer(environment, station, result)
             }
             "openExternal" -> {
                 val uri = call.argument<String>("url")?.let(Uri::parse)
@@ -122,22 +437,1257 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("browser_unavailable", "Install a browser to open this link.", null)
                 }
             }
-            "enrollDevice" -> result.error("enrollment_not_ready",
-                "Device setup is not available in this build yet. Your account is signed in, but this phone cannot access agents until trusted-device enrollment is implemented.", null)
+            "enrollDevice" -> startManagerSetup(result)
+            "pairHost" -> startHostPairing(call.argument<String>("context"), result)
+            "inviteDevice" -> inviteDevice(call, result)
+            "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
+            "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "hostStorageStatus" -> {
+                val active = account
+                val owner = active?.subject
+                val context = call.argument<String>("context")
+                val trust = call.argument<Number>("trustGeneration")
+                fun current() = foreground && !isDestroyed && !isFinishing && managerSetupAvailable && managesList &&
+                    contextId == context && account === active && active?.subject == owner && call.argument<String>("account") == owner
+                if (active == null || owner == null || !current() || managerJob != null || (trust !is Long && trust !is Int)) {
+                    result.error("context_changed", "Reopen the paired host to check its storage key.", null); return
+                }
+                accountScope.launch {
+                    try {
+                        val status = identityLock.withLock {
+                            require(current())
+                            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                MobileHomeManager(this@MainActivity, active, owner, identity).hostStorageStatus(
+                                    requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                    requireNotNull(call.argument<String>("host")), trust.toLong(), ::current)
+                            }
+                        }
+                        require(current())
+                        result.success(status)
+                    } catch (_: Exception) {
+                        result.error("storage_status_unavailable", "Refresh the device list and check the storage key again.", null)
+                    }
+                }
+            }
+            "readIntegrationRevocation" -> accountScope.launch {
+                try {
+                    val active = requireNotNull(account)
+                    val owner = requireNotNull(active.subject)
+                    val id = requireNotNull(call.argument<String>("integration"))
+                    val key = requireNotNull(call.argument<String>("fingerprint"))
+                    fun current() = foreground && !isDestroyed && !isFinishing && account === active && active.subject == owner &&
+                        active.hasIntegrationAccess && managerSetupAvailable && managesList && managerAccess == "enrolled" &&
+                        contextId == call.argument<String>("context") && owner == call.argument<String>("account") &&
+                        deviceListGenesis != null && deviceListGenesis == call.argument<String>("genesis") &&
+                        deviceListHead != null && deviceListHead == call.argument<String>("head")
+                    val row = active.ownedIntegrations(owner, ::current).single { it["id"] == id && it["r9Svc"] == key }
+                    require(current() && row["state"] in setOf("revoking", "revoked"))
+                    result.success(mapOf("state" to row.getValue("state"), "pendingHostRevocation" to (row["pendingHostRevocation"] == true),
+                        "stationRemoved" to (row["stationRemoved"] == true)))
+                } catch (error: Exception) {
+                    val temporary = (error as? MobileLoginFailure)?.code == "unavailable"
+                    result.error(if (temporary) "portal_unavailable" else "revocation_unavailable",
+                        "Refresh integrations to check Station cleanup.", null)
+                }
+            }
+            "requestTransportPolicy" -> stationCompatibility(call, result)
+            "beginVerifierCheck", "pollVerifierCheck" -> verifierOperation(call, result)
+            "reviewIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration", "reviewStationServers", "acceptStationServers", "authorizeVerifierStation", "inspectHostVerifiers", "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject",
+            "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses" -> stationCompatibility(call, result)
+            "cancelMemberProcessCheck" -> {
+                val id = call.argument<Int>("id")
+                if (id != null && processInspectionId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
+                result.success(null)
+            }
+            "cancelHostSendingChange" -> {
+                val id = call.argument<Int>("id")
+                if (id != null && hostSendingChangeId == id && contextId == call.argument<String>("context")) managerJob?.cancel()
+                result.success(null)
+            }
+            "endVerifierCheck" -> {
+                if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
+                result.success(null)
+            }
+            "decideRecovery", "changeDeviceRole", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
+            "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
+            "openDeviceTasks" -> openDeviceTasks(result)
+            "connectHost" -> connectAgents(call, result)
+            "listWorkspaces", "browseWorkspace" -> accountScope.launch {
+                try {
+                    val workspace = requireNotNull(agentWorkspace)
+                    val trust = call.argument<Number>("trustGeneration")?.toLong()
+                    fun current() = foreground && agentWorkspace === workspace && workspace.supportsWorkspaces &&
+                        contextId == call.argument<String>("context") && account?.subject == workspace.owner &&
+                        workspace.host == call.argument<String>("host") && workspace.trust == trust &&
+                        hostDirectory[workspace.host] == trust && workspace.attachment == call.argument<String>("attachment") &&
+                        workspace.head == deviceListHead && workspace.head == call.argument<String>("deviceListHead")
+                    require(current())
+                    val folder = if (call.method == "browseWorkspace") requireNotNull(call.argument<String>("root")) to
+                        requireNotNull(call.argument<String>("path")) else null
+                    val page = workspace.readWorkspaces(folder)
+                    require(current())
+                    result.success(page)
+                } catch (error: Exception) {
+                    if ((error as? HostWorkRefused)?.reason == "busy") result.error("workspace_busy", "Atem is reading its folders.", null)
+                    else result.error("workspace_unavailable", "Could not read workspaces on this connection.", null)
+                }
+            }
+            "launchAgent", "queryLaunch" -> {
+                val workspace = agentWorkspace
+                val trust = call.argument<Any>("trustGeneration")
+                try {
+                    require(workspace != null && foreground && workspace.online && workspace.owner == account?.subject &&
+                        call.argument<String>("context") == contextId && call.argument<String>("host") == workspace.host &&
+                        (trust == workspace.trust || (trust as? Int)?.toLong() == workspace.trust) &&
+                        hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead)
+                    if (call.method == "launchAgent") {
+                        require(workspace.attachment != null && call.argument<String>("attachment") == workspace.attachment &&
+                            call.argument<String>("deviceListHead") == workspace.head)
+                        val revision = call.argument<Any>("profileRevision")
+                        require(revision is Int || revision is Long)
+                        result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
+                            requireNotNull(call.argument<Map<*, *>>("workspace"))))
+                    } else {
+                        result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
+                    }
+                } catch (_: Exception) {
+                    result.error("launch_unavailable", if (call.method == "launchAgent")
+                        "Refresh the host and choose an agent and workspace again."
+                        else "Reconnect to this host to check the saved launch.", null)
+                }
+            }
+            "markApprovalSeen" -> {
+                val workspace = agentWorkspace
+                if (workspace != null && foreground && hasWindowFocus() && call.argument<String>("context") == contextId &&
+                    managerAccess == "enrolled" && workspace.owner == account?.subject &&
+                    hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead) {
+                    try {
+                        workspace.markApprovalSeen(requireNotNull(call.argument<Map<*, *>>("target")), call.arguments as Map<*, *>)
+                    } catch (_: Exception) { /* Attendance is best effort. The approval stays pending. */ }
+                }
+                result.success(null)
+            }
+            "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
+                val workspace = agentWorkspace
+                try {
+                    check(call.argument<String>("context") == contextId && foreground && workspace != null)
+                    val target = requireNotNull(call.argument<Map<*, *>>("target"))
+                    val answer = if (call.method == "sendPrompt") {
+                        val expected = call.argument<Any>("expectedController")
+                        require(expected == null || expected is Map<*, *>)
+                        workspace.send(target, requireNotNull(call.argument<String>("text")), expected as? Map<*, *>)
+                    } else if (call.method == "interruptTurn") {
+                        workspace.interrupt(target, requireNotNull(call.argument<String>("review")))
+                    } else if (call.method == "requestControl") {
+                        check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
+                        workspace.requestControl(target, requireNotNull(call.argument<String>("attachment")))
+                    } else if (call.method == "releaseControl" || call.method == "stopAgent") {
+                        check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
+                        val lease = requireNotNull(call.argument<String>("lease"))
+                        if (call.method == "stopAgent") workspace.stopAgent(target, lease) else {
+                            workspace.releaseControl(target, lease)
+                            null
+                        }
+                    } else if (call.method == "lookupReceipt") {
+                        workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    } else {
+                        workspace.decide(target, call.arguments as Map<*, *>, call.method == "revokeRule")
+                    }
+                    check(agentWorkspace === workspace && call.argument<String>("context") == contextId && foreground)
+                    result.success(answer)
+                } catch (_: Exception) {
+                    val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
+                        else "Could not confirm this request. Check the connection and the agent's activity."
+                    result.error("request_unavailable", message, null)
+                }
+            }
+            "watchConversation", "loadEarlier", "leaveConversation" -> accountScope.launch {
+                try {
+                    require(call.argument<String>("context") == contextId && foreground)
+                    val target = requireNotNull(call.argument<Map<*, *>>("target"))
+                    if (call.method == "leaveConversation") agentWorkspace?.leave(target)
+                    else {
+                        val workspace = requireNotNull(agentWorkspace)
+                        workspace.watch(target, call.method == "loadEarlier")
+                        if (call.method == "watchConversation") workspace.openedConversation?.let { opened ->
+                            val write = updateRecentChats(opened)
+                            publish()
+                            write?.join()
+                        }
+                    }
+                    result.success(null)
+                } catch (_: Exception) { result.error("chat_unavailable", "Refresh the agent list and reopen the chat.", null) }
+            }
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
     }
 
-    private fun accountOperation(result: MethodChannel.Result, reset: Boolean = false,
+    private fun disconnectAgents() {
+        agentWorkspace = null
+        agentConfirming = false
+        agentJob?.cancel()
+    }
+
+    private fun updateRecentChats(opened: MobileRecentChat? = null): Job? {
+        val active = account ?: return null
+        val owner = active.subject ?: return null
+        val context = contextId
+        val genesis = deviceListGenesis ?: return null
+        val device = localDeviceID
+        val previous = recentChats
+        val workspace = agentWorkspace?.takeIf { it.online }
+        val next = previous.mapNotNull { chat ->
+            when {
+                hostDirectory[chat.target.host] != chat.target.trust -> null
+                workspace != null && workspace.host == chat.target.host -> workspace.recentChat(chat.target)
+                else -> chat
+            }
+        }.let { rows ->
+            if (opened == null) rows else (listOf(opened) + rows.filter { it.target != opened.target }).take(MobileRecentChat.limit)
+        }
+        if (next == previous) return null
+        val change = ++recentChatsChange
+        recentChats = next
+        return accountScope.launch {
+            try {
+                identityLock.withLock {
+                    if (contextId != context || account !== active || active.subject != owner ||
+                        deviceListGenesis != genesis || localDeviceID != device) return@withLock
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        if (identity.deviceId != device) return@use
+                        // Reconcile with entries saved by another activity under the identity lock.
+                        val disk = identity.recentChats(active.config.station, genesis)
+                        val byTarget = next.associateBy { it.target }
+                        val old = previous.associateBy { it.target }
+                        val kept = disk.mapNotNull { chat ->
+                            if (chat.target == opened?.target) null
+                            else if (old[chat.target] == chat) byTarget[chat.target] else chat
+                        }
+                        val merged = (listOfNotNull(opened) + kept).take(MobileRecentChat.limit)
+                        identity.saveRecentChats(active.config.station, genesis, merged)
+                        if (change == recentChatsChange) recentChats = merged
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (opened != null && contextId == context && change == recentChatsChange) {
+                    recentChats = recentChats.filter { it.target != opened.target }
+                    notice = "Chat opened. This phone could not save it for next time."
+                    publish()
+                }
+            }
+        }
+    }
+
+    private fun connectAgents(call: MethodCall, result: MethodChannel.Result) {
+        val context = call.argument<String>("context")
+        val host = call.argument<String>("host")
+        val generation = call.argument<Any>("trustGeneration")
+        val trust = when (generation) { is Int -> generation.toLong(); is Long -> generation; else -> null }
+        try {
+            connectAgents(requireNotNull(context), requireNotNull(host), requireNotNull(trust))
+            result.success(null)
+        } catch (_: Exception) { result.error("host_changed", "Refresh Agents and choose the host again.", null) }
+    }
+
+    private fun connectAgents(context: String, host: String, trust: Long): MobileAgentWorkspace {
+        val active = requireNotNull(account)
+        val owner = requireNotNull(active.subject)
+        require(context == contextId && hostDirectory[host] == trust && foreground && managerSetupAvailable &&
+            managerAccess == "enrolled" && managerJob == null)
+        agentWorkspace?.takeIf { it.host == host && it.trust == trust && !it.profileReconnectRequired &&
+            (it.online || it.connecting) }?.let { return it }
+        val previous = agentJob
+        disconnectAgents()
+        lateinit var workspace: MobileAgentWorkspace
+        fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
+            foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
+        workspace = MobileAgentWorkspace(owner, host, trust, ::current) { publish() }
+        agentWorkspace = workspace
+        publish()
+        agentJob = accountScope.launch {
+            var failure = "The host disconnected. Select the host to reconnect."
+            try {
+                previous?.join()
+                agentConfirming = true
+                val approved = try { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") }
+                    finally { if (agentWorkspace === workspace) agentConfirming = false }
+                if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
+                val approvedAt = android.os.SystemClock.elapsedRealtime()
+                val (device, log, journal) = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val membership = MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
+                        try {
+                            Triple(identity.deviceId, membership, identity.promptJournal(active.config.station, membership, host, trust))
+                        } catch (failure: Exception) { membership.close(); throw failure }
+                    }
+                }
+                log.use { journal.use {
+                    check(current())
+                    active.memberRelay(owner, log.genesisHash(), host).use { relay ->
+                        fun policy(previous: MobileHostPolicySession.Review?, next: MobileHostPolicySession.Progress?): MobileHostPolicySession.Review? {
+                            check(current() && managerJob == null && identityLock.tryLock())
+                            try {
+                                return MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                    require(identity.deviceId == device)
+                                    MobileHomeManager(this@MainActivity, active, owner, identity).hostPolicyCheckpoint(log, host, trust, previous, next)
+                                }
+                            } finally { identityLock.unlock() }
+                        }
+                        val policies = MobileHostPolicySession.Journal({ policy(null, null) }, { review, next ->
+                            policy(review, next)
+                            val shown = transportPolicy
+                            if (shown?.get("id") == review.id) {
+                                fun hostsWith(key: String, include: Boolean): List<String> {
+                                    val others = (shown[key] as? List<*>)?.filterIsInstance<String>().orEmpty() - host
+                                    return if (include) others + host else others
+                                }
+                                transportPolicy = shown + mapOf(
+                                    "conflicts" to hostsWith("conflicts", next == MobileHostPolicySession.Progress.Conflict),
+                                    "acknowledged" to hostsWith("acknowledged", next.acknowledges(review.value, review.fence)))
+                            }
+                        })
+                        workspace.serve(relay, log, device, journal, policies, mayResolveOutcome = {
+                            current() && managerSetupAvailable && managerAccess == "enrolled" &&
+                                workspace.head == deviceListHead && hostDirectory[host] == trust &&
+                                active.config.station == MobileOAuthConfig.builtInStation(true) && host == getString(R.string.astation_outcome_test_host)
+                        }) { request ->
+                            identityLock.withLock {
+                                check(current())
+                                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                                    require(identity.deviceId == device)
+                                    val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) {
+                                        android.os.SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+                                    }
+                                    try { signer.sign(request, ::current) } finally { signer.invalidate() }
+                                }
+                            }
+                        }
+                    }
+                } }
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                failure = "The host did not answer in time. Select the host to reconnect."
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { failure = "Could not confirm the host connection. Refresh Agents to reconnect." }
+            finally {
+                if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }
+            }
+        }
+        return workspace
+    }
+
+    private fun openDeviceTasks(result: MethodChannel.Result) {
+        val context = contextId
+        val owner = account?.subject
+        val head = deviceListHead
+        val roster = hostDirectory.toMap()
+        fun current() = foreground && contextId == context && owner != null && account?.subject == owner &&
+            managerSetupAvailable && managerAccess == "enrolled" && head != null && deviceListHead == head
+        if (!current() || tasksJob != null || managerJob != null) {
+            result.error("tasks_unavailable", "Refresh Chats and open tasks again.", null)
+            return
+        }
+        val screen = MobileHostTasksScreen(this)
+        tasksHead = head
+        tasksJob = accountScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var outcomes: MobileHostOutcomes? = null
+            try {
+                if (roster.isEmpty()) screen.message("Tasks", "Pair an Atem host to use tasks on this phone.")
+                else {
+                    val hosts = roster.keys.sorted()
+                    val index = screen.choose("Choose Atem", hosts)
+                    if (index != null) {
+                        val host = hosts[index]
+                        val trust = roster.getValue(host)
+                        check(current() && hostDirectory[host] == trust)
+                        if (agentWorkspace?.let { it.host == host && it.tasks?.outcomes?.needsReconnect == true } == true) disconnectAgents()
+                        val workspace = connectAgents(context, host, trust)
+                        kotlinx.coroutines.withTimeout(120_000) {
+                            while (agentWorkspace === workspace && workspace.connecting) kotlinx.coroutines.delay(100)
+                        }
+                        check(current() && agentWorkspace === workspace && workspace.online &&
+                            workspace.head == head && hostDirectory[host] == trust)
+                        tasksHost = workspace
+                        val tasks = requireNotNull(workspace.tasks)
+                        outcomes = tasks.outcomes
+                        screen.run(tasks, host)
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                result.error("tasks_timeout", "Atem did not answer in time. Reopen Tasks to check the saved task ID.", null)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                if (current() && outcomes?.needsReconnect == true) {
+                    result.error("outcome_unconfirmed", "Reconnect to the same host and check its unknown outcomes.", null)
+                } else result.success(null)
+            } catch (_: Exception) {
+                result.error("tasks_unavailable", "Check the host connection and reopen Tasks.", null)
+            } finally {
+                tasksHead = null
+                tasksHost = null
+                tasksJob = null
+            }
+        }
+        tasksJob?.start()
+    }
+
+    private fun changeHomeEncryption(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val from = call.argument<String>("from")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            from == null || from != encryptionMode || from != "off" ||
+            !managerSetupAvailable || managerAccess != "enrolled" || !foreground || managerJob != null) {
+            result.error("context_changed", "Open Account again to review encryption.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).changeEncryption(from, ::current) {
+                            current() && foreground && confirmOwner("Turn on encryption?", "Encrypt stored Atem data for $owner.")
+                        }
+                    }
+                }
+                encryptionMode = "enabling"
+                result.success(null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                result.error("cancelled", "Encryption change cancelled.", null)
+            } catch (_: Exception) {
+                result.error("encryption_unavailable", "Refresh Account and confirm the current encryption setting.", null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun reviewStationOwnership(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
+            !foreground || managerJob != null) {
+            result.error("context_changed", "Open Account again to review ownership.", null); return
+        }
+        fun current() = account === active && active.subject == owner && context == contextId &&
+            (foreground || credential != null) && !isDestroyed && !isFinishing
+        managerJob = accountScope.launch {
+            try {
+                val confirm: suspend (String) -> Boolean = { message ->
+                    current() && foreground && confirmOwner("Review Station ownership", message)
+                }
+                val outcome: Any? = if (call.method == "reviewStationOwnership") {
+                    active.reviewStationOwnership(owner, ::current, confirm)
+                } else {
+                    require(managerSetupAvailable && managerAccess == "enrolled")
+                    directoryJob?.cancelAndJoin()
+                    identityLock.withLock {
+                        MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                            val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                            if (call.method == "stationOwnership") manager.stationOwnership(::current)
+                            else manager.changeStationOwnership(requireNotNull(call.argument("action")), requireNotNull(call.argument("revision")),
+                                call.argument("reference"), ::current, confirm)
+                        }
+                    }
+                }
+                if (!current()) throw MobileLoginFailure("changed")
+                result.success(outcome)
+            } catch (error: Exception) {
+                val message = when {
+                    error is MobileLoginFailure -> error.message
+                    error is MobileDeviceIdentityFailure && error.reason == "confirmation_required" -> "Ownership change cancelled."
+                    else -> "Refresh the signed device list and check the ownership receipt before retrying."
+                }
+                result.error("ownership_review", message, null)
+            } finally {
+                managerJob = null
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun showRecoveryDocument(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val genesis = call.argument<String>("genesis")
+        val encryptionKey = call.method == "showEncryptionRecoveryKey"
+        val mode = call.argument<String>("mode")
+        val title = if (encryptionKey) "Encryption Recovery Key" else "Recovery Kit"
+        val available = if (encryptionKey) managesList && mode == encryptionMode && mode in setOf("on", "enabling", "disabling")
+            else recoveryKitAvailable
+        if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
+            genesis == null || genesis != deviceListGenesis || !foreground || !available ||
+            !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Refresh Account to show your $title.", null); return
+        }
+        fun current() = foreground && account === active && active.subject == owner && context == contextId &&
+            deviceListGenesis == genesis && !isFinishing && !isDestroyed
+        disconnectAgents()
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val text = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        val confirm: suspend () -> Boolean = {
+                            current() && confirmOwner("Show $title", "Show the $title for this device list.")
+                        }
+                        if (encryptionKey) manager.encryptionRecoveryKey(genesis, requireNotNull(mode), ::current, confirm)
+                        else manager.exportedRecoveryKit(genesis, ::current, confirm)
+                    }
+                }
+                recoveryKitExport.review(text, ::current, alreadySaved = true, title = title)
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (error: Exception) {
+                if ((error as? MobileDeviceIdentityFailure)?.reason == "confirmation_required") result.success(null)
+                else result.error("kit_unavailable", "Could not verify the $title. Refresh Account and try again.", null)
+            } finally {
+                managerJob = null
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun inviteDevice(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || !deviceInvitationAvailable || managerJob != null) {
+            result.error("context_changed", "Refresh Account to add a trusted device.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        disconnectAgents()
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity).invitations(::current)
+                        val screen = MobileDeviceInvitationScreen(this@MainActivity,
+                            { title, message, button -> current() && foreground && dialog(title, message, button) },
+                            { title, message -> current() && foreground && confirmOwner(title, message) })
+                        val message = screen.run(manager)
+                        if (current() && message != null) notice = message
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (failure: Exception) {
+                val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
+                    "approval_pending" -> "Finish the pending signed device-list change, then reopen the invitation."
+                    "confirmation_required" -> "Device approval cancelled."
+                    else -> "Check the Station connection and reopen Add a trusted device to resume."
+                }
+                result.error("device_invitation", message, null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun stationCompatibility(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val epoch = call.argument<String>("context")
+        val inspectingHosts = call.method == "inspectHostVerifiers"
+        val changingSender = call.method in setOf("changeHostSending", "resumeHostChange", "confirmHostMessagingKey", "changeMessagingProject", "approveIntegrationAccess", "removeRevokedIntegration")
+        val checkingMessaging = call.method == "checkHostMessaging"
+        val changeId = if (changingSender || checkingMessaging) call.argument<Int>("id") else null
+        val needsReview = call.method in setOf("acceptStationServers", "authorizeVerifierStation")
+        val reviewed = stationServerReview
+        val processes = processReview
+        val inspection = if (call.method == "checkMemberProcesses") call.argument<Int>("id") else null
+        val processOperation = call.method in setOf("processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses")
+        if (active == null || owner == null || !managerSetupAvailable || !managesList || managerAccess != "enrolled" ||
+            managerJob != null || !foreground || contextId != epoch || owner != call.argument<String>("account") ||
+            ((changingSender || checkingMessaging) && changeId == null) ||
+            (call.method == "checkMemberProcesses" && inspection == null) ||
+            (needsReview && (reviewed == null || reviewed.id != call.argument<String>("id"))) ||
+            (call.method == "acceptMemberProcesses" && (processes == null || processes.id != call.argument<String>("id")))) {
+            result.error("context_changed", "Reopen the compatibility review.", null); return
+        }
+        if (processOperation) processReview = null
+        processInspectionId = inspection
+        hostSendingChangeId = changeId
+        if (!inspectingHosts) stationServerReview = null
+        fun current() = account === active && active.subject == owner && contextId == epoch && (foreground || credential != null) &&
+            !isDestroyed && !isFinishing && managerAccess == "enrolled"
+        managerJob = accountScope.launch {
+            try {
+                if (changingSender || call.method == "requestTransportPolicy") homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val answer = identityLock.withLock {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        when (call.method) {
+                          "requestTransportPolicy" -> {
+                              val source = requireNotNull(call.argument<Map<*, *>>("hosts"))
+                              val hosts = source.entries.associate { (host, trust) ->
+                                  require(trust is Int || trust is Long)
+                                  host as String to (trust as Number).toLong()
+                              }
+                              val only = requireNotNull(call.argument<Boolean>("relayOnly"))
+                              manager.requestTransportPolicy(requireNotNull(call.argument<String>("station")),
+                                  requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                  hosts, call.argument<String>("previous"), only, ::current,
+                                  agentWorkspace?.takeIf { it.online || it.connecting }?.host) {
+                                  val mode = if (only) "relay-only" else "direct and relay"
+                                  current() && foreground && confirmOwner("Confirm host connections",
+                                      "Connect to the ${hosts.size} reviewed hosts on ${active.config.station} and request $mode connections?")
+                              }
+                              null
+                          }
+                          "reviewIntegrations" -> manager.reviewIntegrations(requireNotNull(call.argument<String>("genesis")), ::current)
+                          "removeRevokedIntegration" -> {
+                              val removal = MobileServiceRemoval(requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
+                                  requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("service")),
+                                  requireNotNull(call.argument<String>("fingerprint")))
+                              manager.removeRevokedIntegration(removal, ::current) { current() && foreground && confirmOwner("Remove revoked access", it) }
+                              null
+                          }
+                          "reviewIntegrationAccess" -> manager.reviewIntegrationAccess(MobileServiceAccess(
+                              requireNotNull(call.argument<String>("integration")), requireNotNull(call.argument<String>("genesis")),
+                              requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<List<String>>("hosts")),
+                              requireNotNull(call.argument<List<String>>("sessions")), requireNotNull(call.argument<List<String>>("projects")),
+                              requireNotNull(call.argument<Boolean>("markTasks")),
+                              MobileIntegrationChange.valueOf(call.argument<String>("change") ?: "approve"),
+                              call.argument<String>("sdkPublicKey")), ::current).let { (approval, data) ->
+                              require(current() && foreground)
+                              integrationReview = approval
+                              data
+                          }
+                          "approveIntegrationAccess" -> {
+                              manager.approveIntegration(requireNotNull(call.argument<String>("integration")),
+                                  requireNotNull(call.argument<String>("approvalId")), requireNotNull(call.argument<String>("genesis")),
+                                  integrationReview.takeUnless { call.argument<Boolean>("resume") == true }, ::current, confirmConnections = {
+                                      current() && foreground && confirmOwner("Check host compatibility", "Connect to the paired Atem hosts to review this integration.")
+                                  }, reviewParticipants = {
+                                      current() && foreground && dialog("Confirm participating verifiers", it, "Continue")
+                                  }) { current() && foreground && confirmOwner("Approve integration access", it) }
+                              integrationReview = null
+                              null
+                          }
+                          "hostSenders" -> manager.hostSenders(::current)
+                          "resumeHostChange" -> manager.resumeHostChange(requireNotNull(call.argument<String>("genesis")),
+                              requireNotNull(call.argument<String>("entryHash")), ::current)
+                          "checkHostMessaging" -> {
+                              val host = requireNotNull(call.argument<String>("host"))
+                              manager.checkHostMessaging(host, requireNotNull(call.argument<String>("genesis")),
+                                  requireNotNull(call.argument<String>("head")), ::current) {
+                                  val confirm: suspend () -> Boolean = {
+                                      current() && foreground && confirmOwner("Check messaging setting", "Connect to $host to read its setting.")
+                                  }
+                                  agentWorkspace?.confirmWhileConnected(confirm) ?: confirm()
+                              }
+                          }
+                          "messagingProjects" -> manager.messagingProjects(::current)
+                          "changeMessagingProject" -> {
+                            val review = MobileMessagingProject(requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), requireNotNull(call.argument<String>("kind")),
+                                requireNotNull(call.argument<String>("name")), requireNotNull(call.argument<List<String>>("hosts")),
+                                requireNotNull(call.argument<List<String>>("ops")))
+                            manager.changeProject(review, ::current, confirmConnections = {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }) { detail -> current() && foreground && confirmOwner("Messaging project", detail) }
+                            null
+                          }
+                          "confirmHostMessagingKey" -> {
+                            val host = requireNotNull(call.argument<String>("host"))
+                            val previous = call.argument<String>("previousKey")
+                            manager.confirmHostMessagingKey(host, requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), ::current,
+                                replacing = previous, retirePrevious = call.argument<Boolean>("retirePrevious") ?: false,
+                                confirmConnections = {
+                                    val question = if (previous == null) "Connect to your paired Atem hosts."
+                                        else "Request a replacement messaging key from $host and connect to your hosts to check compatibility?"
+                                    current() && foreground && confirmOwner("Check host compatibility", question)
+                                }, confirmKey = { question ->
+                                    current() && foreground && confirmOwner("Confirm messaging key", question)
+                                })
+                            null
+                          }
+                          "changeHostSending" -> {
+                            val host = requireNotNull(call.argument<String>("host"))
+                            val allow = requireNotNull(call.argument<Boolean>("allow"))
+                            val interrupt = requireNotNull(call.argument<Boolean>("interrupt"))
+                            require(!allow || !interrupt)
+                            val review = MobileHostSenderReview(requireNotNull(call.argument<String>("genesis")),
+                                requireNotNull(call.argument<String>("head")), host, interrupt)
+                            manager.decideMembership(review, allow, ::current, confirmConnections = {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }) { current() && foreground && confirmOwner("Host sending access", membershipQuestion(review, allow)) }
+                            null
+                          }
+                          "processMembers" -> manager.processMembers(::current)
+                          "checkMemberProcesses" -> manager.checkMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
+                          "reviewMemberProcesses" -> {
+                            val review = manager.reviewMemberProcesses(requireNotNull(call.argument<String>("member")), ::current)
+                            check(current() && foreground)
+                            processReview = review
+                            review.presentation()
+                          }
+                          "acceptMemberProcesses" -> {
+                            val review = requireNotNull(processes)
+                            manager.acceptMemberProcesses(review, requireNotNull(call.argument<List<String>>("lines")), ::current) {
+                                current() && foreground && confirmOwner("Approve device processes", review.member)
+                            }
+                            null
+                          }
+                          "inspectHostVerifiers" ->
+                            manager.inspectHostVerifiers(::current) {
+                                current() && foreground && confirmOwner("Check host compatibility", "Connect to your paired Atem hosts.")
+                            }
+                          "authorizeVerifierStation" -> {
+                            manager.authorizeVerifierStation(requireNotNull(reviewed), requireNotNull(call.argument<String>("station")), ::current) { intent ->
+                                if (!current() || !foreground || getSystemService(KeyguardManager::class.java).isDeviceLocked)
+                                    throw MobileDeviceIdentityFailure("context_changed")
+                                managerActivity.open(intent)
+                            }
+                            null
+                          }
+                          "reviewStationServers" -> {
+                            val review = manager.reviewStationServers(::current)
+                            if (!current() || !foreground) throw MobileDeviceIdentityFailure("context_changed")
+                            stationServerReview = review
+                            review.presentation()
+                          }
+                          else -> {
+                            manager.acceptStationServers(requireNotNull(reviewed), ::current) {
+                                current() && foreground && confirmOwner("Approve Station servers", reviewed.station)
+                            }
+                            null
+                          }
+                        }
+                    }
+                }
+                result.success(answer)
+            } catch (error: Exception) {
+                val reason = (error as? MobileDeviceIdentityFailure)?.reason
+                val message = when {
+                    reason == "confirmation_required" || error is kotlinx.coroutines.CancellationException -> "Confirmation cancelled."
+                    checkingMessaging -> "Could not check this host. Refresh host sending access and try again."
+                    reason == "integration_pending" -> "Finish the saved integration approval first."
+                    (error as? MobileLoginFailure)?.code == "renewal_too_soon" -> "Renewal is available 24 hours after the last grant."
+                    reason == "invalid_sdk_key" -> "Enter the SDK holder's R9 public signing key as JSON with alg and pub."
+                    reason == "service_enrollment_unavailable" -> "This build has not enabled delegated enrollment for this Station."
+                    reason == "service_host_unsupported" -> "A selected host needs a live control connection with the requested features."
+                    reason == "process_conflict" ->
+                        "A different process answered. Review this member's reported conflicts."
+                    reason == "enrollment_unavailable" -> "This Station has not enabled host messaging enrollment."
+                    reason == "unconfirmed_hosts" -> "Check that every paired host is online and supports this change."
+                    reason == "messaging_unavailable" -> "Check that the selected Atem is online and has host messaging enabled."
+                    reason == "process_unanswered" -> "Open the reviewed device processes and retry the change."
+                    reason == "station_sign_in_required" -> "Open Account, review Station servers and sign in to each listed Station."
+                    call.method == "authorizeVerifierStation" -> (error as? MobileLoginFailure)?.message ?: "Reopen the Station server review and sign in again."
+                    reason == "service_custody_expired" -> "An expired service needs its ownership confirmed by the Portal."
+                    reason == "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    call.method == "reviewIntegrations" -> (error as? MobileLoginFailure)?.message ?: "Could not read integrations for this account and Station."
+                    call.method == "reviewIntegrationAccess" -> "Could not verify this access request. Refresh the integrations and check the selected hosts and restrictions."
+                    call.method == "approveIntegrationAccess" -> (error as? MobileLoginFailure)?.message ?: "Refresh integrations and continue any saved approval."
+                    call.method == "removeRevokedIntegration" -> "Refresh integrations to check the current access on this device list."
+                    call.method == "changeMessagingProject" || call.method == "messagingProjects" -> "Refresh messaging projects and check the reviewed hosts and Station servers."
+                    changingSender || call.method == "hostSenders" -> "Refresh host sending access and check the reviewed devices and Station servers."
+                    call.method == "requestTransportPolicy" -> "Refresh the device list and review the host connections again."
+                    processOperation -> "Check the process list and reopen its review."
+                    inspectingHosts -> "The host check did not finish. Reopen it to try again."
+                    else -> "Reopen the review to check the current Station servers."
+                }
+                result.error("server_review", message, null)
+            } finally {
+                processInspectionId = null
+                hostSendingChangeId = null
+                managerJob = null
+                refreshHosts(refreshProfiles = call.method == "requestTransportPolicy")
+            }
+        }
+    }
+
+    private fun retireVerifierCheck() {
+        verifierCheck = null
+        verifierGeneration = UUID.randomUUID()
+    }
+
+    private fun verifierOperation(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val epoch = call.argument<String>("context")
+        if (!managerSetupAvailable || active == null || owner == null || call.argument<String>("account") != owner ||
+            managerAccess != "enrolled" || contextId != epoch || !foreground) {
+            result.error("context_changed", "Reopen the check from Account.", null); return
+        }
+        val starting = call.method == "beginVerifierCheck"
+        if (starting) retireVerifierCheck()
+        else if (verifierCheck?.id != call.argument<String>("id") || verifierCheck == null) {
+            result.error("context_changed", "Reopen the check from Account.", null); return
+        }
+        val generation = verifierGeneration
+        fun current() = verifierGeneration == generation && foreground && !isFinishing && !isDestroyed &&
+            !getSystemService(KeyguardManager::class.java).isDeviceLocked && contextId == epoch && account === active && active.subject == owner && managerAccess == "enrolled"
+        fun checkCurrent() {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        accountScope.launch {
+            try {
+                val (member, snapshot) = identityLock.withLock {
+                    checkCurrent()
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        identity.deviceId to MobileHomeManager(this@MainActivity, active, owner, identity).verifierMembership(::current)
+                    }
+                }
+                snapshot.use { log ->
+                    checkCurrent()
+                    if (starting) {
+                        val run = MobileVerifierCheck(member, active.config.station, log)
+                        verifierCheck = run
+                        result.success(run.presentation())
+                    } else {
+                        val run = verifierCheck
+                        if (run == null || run.member != member || run.station != active.config.station || run.id != call.argument<String>("id"))
+                            throw MobileDeviceIdentityFailure("context_changed")
+                        suspend fun checkHead() {
+                            checkCurrent()
+                            identityLock.withLock {
+                                checkCurrent()
+                                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { device ->
+                                    if (device.deviceId != member) throw MobileDeviceIdentityFailure("context_changed")
+                                    MobileHomeManager(this@MainActivity, active, owner, device).checkVerifierHead(run, ::current)
+                                }
+                            }
+                        }
+                        val total = run.answer(log, ::checkHead, { System.currentTimeMillis().toULong() },
+                            post = { path, body -> active.verifierRequest(owner, log.genesisHash(), path, body, ::current) },
+                            sign = { challenge ->
+                                identityLock.withLock {
+                                    checkCurrent()
+                                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { device ->
+                                        val manager = MobileHomeManager(this@MainActivity, active, owner, device)
+                                        manager.verifierMembership(::current).use { latest ->
+                                            run.requireHead(latest)
+                                            require(device.deviceId == member)
+                                            device.verifierReport(latest, run.anchor, challenge, run.slot, run.station,
+                                                System.currentTimeMillis().toULong(), ::current)
+                                        }
+                                    }
+                                }
+                            })
+                        checkCurrent()
+                        result.success(total)
+                    }
+                }
+            } catch (failure: Exception) {
+                val retired = !current() || (failure as? MobileDeviceIdentityFailure)?.reason == "context_changed"
+                if (retired && generation == verifierGeneration) retireVerifierCheck()
+                result.error(if (retired) "context_changed" else "verifier_unavailable",
+                    if (retired) "The device or list changed. Reopen the check from Account." else "Waiting for the selected Station.", null)
+            }
+        }
+    }
+
+    private fun membershipQuestion(row: MobileDeviceReview, allow: Boolean) = when (row) {
+        is MobileHostKeyReview -> "Confirm messaging key ${uniffi.atem_client_ffi.encKid(row.key.publicKey)} for ${row.device}?"
+        is MobileDeviceRemoval -> "Remove all Atem access for ${row.device} on this device list?"
+        is MobileHostRemoval -> "Remove ${row.device} from this device list and all its messaging projects?"
+        is MobileRecoveryRequest -> if (allow) "Approve recovery for ${row.device} with ${row.roles.joinToString(", ")} access?"
+            else "Decline recovery for ${row.device}?"
+        is MobileTrustedDevice -> when (row.changing) {
+            MobileTrustedDevice.Role.MANAGE -> if (allow) "Allow ${row.device} to manage devices and account access?"
+                else "Remove manager access from ${row.device}?"
+            MobileTrustedDevice.Role.CONTROL -> if (allow) "Allow ${row.device} to control agents and answer their approval requests?"
+                else "Remove ${row.device}'s permission to control agents and answer their approval requests?"
+        }
+        is MobileHostSenderReview -> if (allow) "Readmit ${row.device} to send messages to agents?"
+            else "Revoke agent messaging from ${row.device} and " +
+                (if (row.interrupt) "interrupt running work?" else "let running work finish?")
+    }
+
+    private fun decideMembership(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
+        val allow = if (removing) true else call.argument<Boolean>("allow")
+        val row: MobileDeviceReview? = if (call.method == "removeHost") {
+            val host = call.argument<String>("host")
+            val head = deviceListHead
+            val genesis = deviceListGenesis
+            val trust = hostDirectory[host]
+            val supplied = call.argument<Any>("trustGeneration")
+            if (managesList && host != null && trust != null && (supplied == trust || (supplied as? Int)?.toLong() == trust) &&
+                head != null && head == call.argument<String>("head") && genesis != null && genesis == call.argument<String>("genesis"))
+                MobileHostRemoval(genesis, head, host, trust) else null
+        } else if (call.method == "decideRecovery") {
+            recoveryRequests.singleOrNull { it.target == call.argument<String>("target") &&
+                it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") }
+        } else {
+            val trusted = trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
+                it.head == call.argument<String>("head") }
+            if (removing) trusted?.let(::MobileDeviceRemoval) else {
+                val roleName = if (call.method == "changeManagerAccess") "manage" else call.argument<String>("role")
+                MobileTrustedDevice.Role.entries.find { it.wire == roleName }?.let { role ->
+                    trusted?.takeIf { (role.wire in it.roles) != allow }?.copy(changing = role)
+                }
+            }
+        }
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            allow == null || row == null || !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Refresh the device list and review the change again.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).decideMembership(row, allow, ::current) {
+                            current() && foreground && confirmOwner("Review device access", membershipQuestion(row, allow))
+                        }
+                    }
+                }
+                if (current()) {
+                    if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }
+                    if (row is MobileTrustedDevice || row is MobileDeviceRemoval) trustedDevices = trustedDevices.filterNot { it.device == row.device }
+                    if (row is MobileHostRemoval) {
+                        if (agentWorkspace?.host == row.device) disconnectAgents()
+                        hostDirectory = hostDirectory - row.device
+                        homeHosts = homeHosts - row.device
+                        deviceListHead = null
+                    }
+                }
+                result.success(null)
+            } catch (failure: Exception) {
+                val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
+                    "confirmation_required" -> "Device access change cancelled."
+                    "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    else -> "Refresh the signed device list and check the request before retrying."
+                }
+                result.error("device_decision", message, null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun startHostPairing(context: String?, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        if (context != contextId || active == null || owner == null || !foreground || !managerSetupAvailable ||
+            !hostPairingAvailable || managerJob != null) {
+            result.error("pairing_unavailable", "Refresh Agents on your home manager and try again.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        disconnectAgents()
+        managerJob = accountScope.launch {
+            var waiting: AlertDialog? = null
+            var paired: MobileHomeRelay.Connection? = null
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val field = EditText(this@MainActivity).apply {
+                    isSingleLine = true
+                    hint = "ABCD-2345"
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                }
+                val instructions = """
+                    If Atem uses a different Station, set it on the host first.
+
+                    atem config set astation_relay_url '${active.config.station}'
+
+                    Run atem pair on the host and enter its pairing code here.
+                """.trimIndent()
+                if (dialog("Pair an Atem", instructions, "Continue", field)) {
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    waiting = AlertDialog.Builder(this@MainActivity).setTitle("Pair an Atem")
+                        .setMessage("Waiting for Atem on the selected Station…")
+                        .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
+                        .setOnCancelListener { managerJob?.cancel() }.show()
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                        val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
+                        paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
+                            waiting.setMessage("Waiting for the host's safety code…")
+                            dialog("Pair with $name?", "Atem host: $id", "Continue")
+                        }, { name, code, grantsKey ->
+                            val policy = if (grantsKey) "Approving shares the account data key with this host."
+                                else "This pairing uses the account's encryption-off setting."
+                            dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
+                                current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
+                        })
+                        notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                result.error("pairing_expired", "Pairing expired. Ask Atem for a fresh code and try again.", null)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                result.success(null)
+            } catch (_: Exception) {
+                result.error("pairing_incomplete", "Pairing did not finish. Check the code and the connection, then try again.", null)
+            } finally {
+                waiting?.dismiss()
+                managerJob = null
+                publish()
+                paired?.let { joined ->
+                    val host = requireNotNull(joined.paired).host
+                    startHome(active, owner, homeHosts + host, joined)
+                }
+                refreshHosts()
+            }
+        }
+    }
+
+    private fun startManagerSetup(result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        if (active == null || owner == null || !managerSetupAvailable || !foreground || managerJob != null) {
+            result.error("setup_unavailable", "Return to your signed-in account to set up this phone.", null)
+            return
+        }
+        disconnectAgents()
+        val context = contextId
+        fun current() = foreground && contextId == context && account === active && active.subject == owner && !isFinishing && !isDestroyed
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner).use { identity ->
+                    val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                    var saved = identity.homeCheckpoint(active.config.station)
+                    if (saved != null && MobileDeviceApplicant.expired(saved, System.currentTimeMillis())) {
+                        identity.discardJoinRequest(active.config.station, saved.getString("join_request"))
+                        saved = null
+                    }
+                    val setup = when {
+                        saved == null -> chooseSetup()
+                        saved.has("join_invitation") -> Setup.JOIN
+                        saved.optBoolean("joined") -> { notice = "This phone is enrolled. Open Agents to choose a host."; return@use }
+                        saved.has("restore_kit") -> Setup.RESTORE
+                        else -> Setup.CREATE
+                    }
+                    if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                    if (setup == Setup.JOIN) {
+                        val screen = MobileDeviceJoinScreen(this@MainActivity, ::current, ::requestScanPermission, ::confirmOwner)
+                        val message = screen.run(manager.applicant(::current))
+                        if (current() && message != null) notice = message
+                    } else if (setup == Setup.RESTORE) {
+                        val kit = if (saved == null) {
+                            val field = EditText(this@MainActivity).apply {
+                                hint = "Recovery Kit"
+                                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                                    importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                                filters = arrayOf(android.text.InputFilter.LengthFilter(16_384))
+                            }
+                            if (!dialog("Restore from Recovery Kit", "Enter the complete kit for your existing device list.", "Continue", field)) return@use
+                            field.text.toString().also { field.text.clear() }
+                        } else null
+                        var status: MobileReplacementRecovery.Status
+                        do {
+                            status = manager.restore(kit, ::current) { dataAccount ->
+                                confirmOwner("Add this phone to the device list", "Approve control, manage, and view access to $dataAccount.")
+                            }
+                        } while (status == MobileReplacementRecovery.Status.WAITING_FOR_HOST && current() &&
+                            dialog("Waiting for an Atem host", "Turn on a host in this device list to confirm its signed history.", "Retry"))
+                        notice = when (status) {
+                            MobileReplacementRecovery.Status.ACTIVE -> "Account restored. Open Agents to choose an Atem host."
+                            MobileReplacementRecovery.Status.AWAITING_APPROVAL -> "Recovery requested for ${identity.deviceId}. Compare this ID on a trusted manager to approve now. Otherwise each host waits 24 hours."
+                            MobileReplacementRecovery.Status.WAITING_FOR_HOST -> "Turn on one of the Atem hosts in this device list, then retry recovery."
+                            MobileReplacementRecovery.Status.RETRY_CHANGED_LIST -> "The device list changed. Continue recovery to check its latest version."
+                        }
+                        if (status == MobileReplacementRecovery.Status.AWAITING_APPROVAL && current())
+                            dialog("Waiting for device approval", requireNotNull(notice), "Done")
+                    } else if (setup == Setup.CREATE && dialog("Set up this phone as a manager?",
+                        "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
+                        val kit = manager.prepare(::current, ::confirmOwner) {
+                            confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
+                        }
+                        if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+                        if (recoveryKitExport.review(kit, ::current) && current()) {
+                            manager.markKitSaved()
+                        }
+                    }
+                }
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (failure: MobileDeviceIdentityFailure) {
+                val message = when (failure.reason) {
+                    "invalid_kit" -> "Check the complete Recovery Kit and try again."
+                    "recovery_refused" -> "The signed device list could not authorize this replacement. Check it with a trusted manager."
+                    "confirmation_required", "owner_denied" -> "Device confirmation was cancelled. You can continue setup later."
+                    "camera_permission" -> "Allow camera access in Android settings to scan a setup code."
+                    "camera_unavailable" -> "The camera could not start. Close other camera apps and try again."
+                    "invalid_invitation" -> "Scan a current Astation setup code for this Agora.Build account and Station."
+                    "invitation_expired" -> "Setup code expired. Show a new code on your trusted device and scan again."
+                    "unverified_list" -> "Station could not confirm the signed device list. Reopen setup to check again."
+                    else -> "Device setup was interrupted. Unlock this phone and retry."
+                }
+                result.error("setup_incomplete", message, null)
+            } catch (failure: MobileLoginFailure) {
+                result.error("setup_incomplete", failure.message, null)
+            } catch (failure: MobileEnrollmentTransportFailure) {
+                val message = when (failure.reason) {
+                    "security_record_not_found" -> "Sign in with the account that saved this device list and select its Station."
+                    "closed", "conflict", "not_found" -> "The setup code is no longer available. Show a new code on your trusted device."
+                    else -> "Station could not confirm the device list. Check the connection and retry."
+                }
+                result.error("setup_incomplete", message, null)
+            } catch (_: Exception) {
+                result.error("setup_incomplete", "Manager setup is incomplete. Unlock this phone and continue setup to retry.", null)
+            } finally {
+                managerJob = null
+                managerContext = null
+                publish()
+            }
+        }
+    }
+
+    private enum class Setup(val label: String) {
+        CREATE("Create a device list"), JOIN("Scan a trusted device’s setup code"), RESTORE("Restore from Recovery Kit")
+    }
+
+    private suspend fun chooseSetup(): Setup? = suspendCancellableCoroutine { waiter ->
+        val dialog = AlertDialog.Builder(this).setTitle("Set up this phone")
+            .setItems(Setup.entries.map { it.label }.toTypedArray()) { _, index ->
+                if (waiter.isActive) waiter.resume(Setup.entries[index])
+            }
+            .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(null) }
+            .setOnCancelListener { if (waiter.isActive) waiter.resume(null) }.create()
+        managerDialog = dialog
+        dialog.setOnDismissListener { if (managerDialog === dialog) managerDialog = null }
+        dialog.show()
+        waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+    }
+
+    private suspend fun requestScanPermission(): Boolean {
+        val permission = android.Manifest.permission.CAMERA
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
+        return suspendCancellableCoroutine { waiter ->
+            cameraPermission = waiter
+            waiter.invokeOnCancellation { runOnUiThread { if (cameraPermission === waiter) cameraPermission = null } }
+            requestPermissions(arrayOf(permission), 3181)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 3181) {
+            val waiter = cameraPermission
+            cameraPermission = null
+            if (waiter?.isActive == true) waiter.resume(checkSelfPermission(android.Manifest.permission.CAMERA) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+    }
+
+    private suspend fun dialog(title: String, message: String, accept: String, field: EditText? = null): Boolean = suspendCancellableCoroutine { waiter ->
+        val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .apply { if (field != null) setView(field) }
+            .setPositiveButton(accept) { _, _ -> if (waiter.isActive) waiter.resume(true) }
+            .setNegativeButton("Cancel") { _, _ -> if (waiter.isActive) waiter.resume(false) }
+            .setOnCancelListener { if (waiter.isActive) waiter.resume(false) }.create()
+        managerDialog = dialog
+        dialog.setOnDismissListener { if (managerDialog === dialog) managerDialog = null }
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        waiter.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun confirmOwner(): Boolean = confirmOwner("Confirm manager setup", "Authorize this phone's device list and Recovery Kit.")
+
+    @Suppress("DEPRECATION")
+    private suspend fun confirmOwner(title: String, description: String): Boolean {
+        if (credential != null) return false
+        val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(title, description) ?: return false
+        return suspendCancellableCoroutine { waiter ->
+            val request = nextCredentialRequest
+            nextCredentialRequest = if (request == 65534) 4382 else request + 1
+            credentialRequest = request
+            credentialApproved = false
+            credential = waiter
+            waiter.invokeOnCancellation { runOnUiThread {
+                if (credential === waiter) { credential = null; credentialRequest = null; credentialApproved = false }
+            } }
+            startActivityForResult(prompt, request)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+        refreshHosts()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        managerActivity.onPostResume()
+        if (credentialApproved) {
+            credentialApproved = false
+            val waiter = credential
+            credential = null
+            credentialRequest = null
+            if (waiter?.isActive == true) waiter.resume(!getSystemService(KeyguardManager::class.java).isDeviceLocked)
+        }
+    }
+
+    override fun onStop() {
+        if (credential == null) integrationReview = null
+        stationServerReview = null
+        processReview = null
+        retireVerifierCheck()
+        foreground = false
+        if (credential == null || (!agentConfirming && agentWorkspace?.awaitingManagerCredential != true)) {
+            tasksJob?.cancel(); disconnectAgents(); publish()
+        }
+        directoryJob?.cancel()
+        if (credential == null) {
+            homeJob?.cancel()
+            if (!managerActivity.waiting) managerJob?.cancel()
+        }
+        super.onStop()
+    }
+
+    private fun accountOperation(result: MethodChannel.Result, reset: Boolean = false, accountSelection: Boolean = false,
                                  operation: suspend (MobileAccountAuth) -> Any?) {
         val active = account ?: run { result.error("account_error", "Sign-in is unavailable.", null); return }
+        val previous = active.subject
         accountScope.launch {
             try {
                 val value = operation(active)
-                notice = null; publish(reset); result.success(value)
+                if (account !== active) throw MobileLoginFailure("changed")
+                val sameAccount = accountSelection && active.subject == previous
+                notice = null; publish(reset && !sameAccount)
+                if (sameAccount) refreshHosts()
+                result.success(value)
             } catch (error: Exception) {
-                if (account === active) { notice = safeError(error); publish() }
-                result.error("account_error", safeError(error), null)
+                if (accountSelection && account === active && (error as? MobileLoginFailure)?.code == "cancelled") {
+                    notice = null; publish(); refreshHosts(); result.success(null); return@launch
+                }
+                if (account === active) { notice = safeError(error); publish(accountSelection && active.subject == null) }
+                val code = if ((error as? MobileLoginFailure)?.code == "integration_access_unavailable") error.code else "account_error"
+                result.error(code, safeError(error), null)
             }
         }
     }
@@ -153,17 +1703,36 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun cancelPendingLogin() {
+        if (account?.authorizingVerifier == true) managerJob?.cancel()
         loginResult?.error("cancelled", "Account sign-in was cancelled.", null)
         loginResult = null
+        loginRequest = null
     }
 
     @Deprecated("AppAuth callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 4381) return
+        if (managerActivity.onResult(requestCode, resultCode, data)) return
+        if (requestCode == credentialRequest) {
+            if (resultCode == RESULT_OK) credentialApproved = true
+            else {
+                val waiter = credential
+                credential = null
+                credentialRequest = null
+                if (waiter?.isActive == true) waiter.resume(false)
+            }
+            return
+        }
+        if (requestCode != loginRequest) return
         val pending = loginResult ?: return
         loginResult = null
-        accountOperation(pending, reset = true) { it.finishSignIn(if (resultCode == RESULT_OK) data else null); null }
+        loginRequest = null
+        val upgrading = account?.upgradingAccess == true
+        accountOperation(pending, reset = !upgrading, accountSelection = account?.selectingAccount == true) { active ->
+            try { active.finishSignIn(if (resultCode == RESULT_OK) data else null) }
+            finally { if (upgrading && account === active) refreshHosts() }
+            null
+        }
     }
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { events = sink; sink.success(snapshot()) }

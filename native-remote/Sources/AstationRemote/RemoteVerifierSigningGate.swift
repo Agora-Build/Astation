@@ -281,10 +281,16 @@ public final class RemoteVerifierSigningGate: @unchecked Sendable {
     }
 
     private func hostDeadline(_ welcome: WelcomeInfo, id: String, receivedAt: UInt64, current: UInt64) -> UInt64? {
+        Self.hostDeadline(welcome, id: id, account: accountID, head: head, trust: hostGenerations[id],
+            receivedAt: receivedAt, current: current)
+    }
+
+    static func hostDeadline(_ welcome: WelcomeInfo, id: String, account: String, head: LogHead, trust: UInt64?,
+        receivedAt: UInt64, current: UInt64) -> UInt64? {
         let deadline = receivedAt.addingReportingOverflow(welcome.authorizationMsLeft)
-        guard welcome.atemDeviceId == id, welcome.accountId == accountID, welcome.head == head,
+        guard welcome.atemDeviceId == id, welcome.accountId == account, welcome.head == head,
               welcome.revision == 9, (1...86_400_000).contains(welcome.authorizationMsLeft),
-              receivedAt <= current, !deadline.overflow, hostGenerations[id] == welcome.hostTrustGen else { return nil }
+              receivedAt <= current, !deadline.overflow, trust == welcome.hostTrustGen else { return nil }
         return deadline.partialValue
     }
 

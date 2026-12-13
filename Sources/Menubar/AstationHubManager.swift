@@ -2363,6 +2363,7 @@ class AstationHubManager: ObservableObject {
             }, closeChannel: { [weak self] context in
                 MainActor.assumeIsolated { self?.closeR9Channel(context) }
             })
+        client.onDiagnostic = { Log.warn($0) }
         nativeSessionClients[id] = client
         client.onChange = { [weak self, weak client] in
             guard let self, let client else { return }
@@ -3665,7 +3666,8 @@ class AstationHubManager: ObservableObject {
 
     func setRelayEncryption(mode: String, kid: String?) {
         // Final modes are committed only by a validated, journaled device report.
-        guard mode == "enabling" || mode == "disabling" else {
+        // Off can only move toward On; an account never leaves On (Atem #130).
+        guard mode == "enabling" else {
             relayEncryptionStatusMessage = AtemMigrationError.invalidCompletion.localizedDescription
             return
         }

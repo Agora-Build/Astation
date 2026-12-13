@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-public struct PortalIntegrationRecord: Decodable, Equatable, Sendable {
+public struct PortalIntegrationRecord: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let stationOrigin: String
@@ -61,6 +61,76 @@ public struct PortalIntegrationRecord: Decodable, Equatable, Sendable {
         try validate()
         guard self.stationOrigin == stationOrigin, let expiry, expiry > now else { throw AccountLoginError.changed }
         return self
+    }
+
+    /// Match the Portal key to the current grant, including services enrolled under an older device ID.
+    public static func approvedGrants(for records: [Self], in membership: MembershipLog, now: HostClock) throws -> [String: ServiceGrantInfo] {
+        let candidates = records.filter { ["provisioning", "waiting_for_host", "ready"].contains($0.state) && $0.r9Svc != nil }
+        guard !candidates.isEmpty else { return [:] }
+        let log = membership.snapshot()
+        _ = try log.advance(now: now)
+        guard log.frozen() == nil else { return [:] }
+        var byKey: [String: [ServiceGrantInfo]] = [:]
+        for member in log.members() where member.kind == "service" && member.status == .active {
+            guard let grant = log.serviceGrant(deviceId: member.deviceId), grant.expiresAt > now.wallMs else { continue }
+            byKey[try RemoteServiceKeyFingerprint.compute(member.authKey), default: []].append(grant)
+        }
+        var granted: [String: ServiceGrantInfo] = [:]
+        for record in candidates {
+            if let key = record.r9Svc, let grants = byKey[key], grants.count == 1 { granted[record.id] = grants[0] }
+        }
+        return granted
+    }
+}
+
+/// Portal names the revoked key. Only the signed list supplies its service device ID.
+public struct RemoteServiceRemoval: Codable, Equatable, Sendable {
+    public let integration: String
+    public let device: String
+    public let fingerprint: String
+
+    func matches(_ record: PortalIntegrationRecord) -> Bool {
+        record.id == integration && ["revoking", "revoked"].contains(record.state) && record.r9Svc == fingerprint
+    }
+
+    static func activeServices(in log: MembershipLog) throws -> [String: [String]] {
+        guard log.frozen() == nil else { return [:] }
+        var byKey: [String: [String]] = [:]
+        for member in log.members() where member.kind == "service" && member.status == .active {
+            byKey[try RemoteServiceKeyFingerprint.compute(member.authKey), default: []].append(member.deviceId)
+        }
+        return byKey
+    }
+
+    public static func reviews(_ records: [PortalIntegrationRecord], in log: MembershipLog) throws -> [String: Self] {
+        let revoked = records.filter { ["revoking", "revoked"].contains($0.state) && $0.r9Svc != nil }
+        guard !revoked.isEmpty else { return [:] }
+        let services = try activeServices(in: log)
+        var reviews: [String: Self] = [:]
+        for record in revoked {
+            guard let key = record.r9Svc, let ids = services[key], ids.count == 1 else { continue }
+            reviews[record.id] = Self(integration: record.id, device: ids[0], fingerprint: key)
+        }
+        return reviews
+    }
+
+    public static func completed(_ records: [PortalIntegrationRecord], in log: MembershipLog) throws -> Set<String> {
+        let revoked = records.filter { ["revoking", "revoked"].contains($0.state) && $0.r9Svc != nil }
+        guard !revoked.isEmpty, log.frozen() == nil else { return [] }
+        // Removed members are available by ID, but are omitted from members().
+        let services = try log.entries().compactMap { entry -> String? in
+            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
+            guard body?["action"] as? String == "add", let member = body?["member"] as? [String: Any],
+                  member["kind"] as? String == "service" else { return nil }
+            return member["device_id"] as? String
+        }
+        let members = Set(services).compactMap { log.member(deviceId: $0) }.filter { $0.kind == "service" }
+        let byKey = try Dictionary(grouping: members) { try RemoteServiceKeyFingerprint.compute($0.authKey) }
+        return Set(revoked.compactMap { record in
+            guard let key = record.r9Svc, let matches = byKey[key], matches.count == 1,
+                  matches[0].status == .removed else { return nil }
+            return record.id
+        })
     }
 }
 
@@ -214,10 +284,13 @@ public struct PortalIntegrationHTTP: Sendable {
     @MainActor
     public func approve(_ approval: RemoteServiceApproval, publication: RemoteMembershipPublication,
         current: () -> Bool, now: Date = Date()) async throws -> PortalIntegrationRecord {
-        let committedLog = try publication.committedLog()
-        guard current(), publication.operationContext == (try approval.checkpoint()),
-              configuration.issuer == approval.issuer, ownerAccount == approval.ownerAccount,
-              committedLog.genesisHash() == approval.genesisHash,
+        guard publication.operationContext == (try approval.checkpoint()) else { throw AccountLoginError.changed }
+        return try await approve(approval, committedLog: publication.committedLog(), current: current, now: now)
+    }
+
+    @MainActor
+    static func checkCommitted(_ approval: RemoteServiceApproval, in committedLog: MembershipLog, now: Date) throws {
+        guard committedLog.genesisHash() == approval.genesisHash,
               PortalIntegrationRecord.validID(approval.integrationID), PortalIntegrationRecord.validOrigin(approval.stationOrigin),
               committedLog.frozen() == nil,
               try committedLog.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == approval.bodyJSON }),
@@ -230,6 +303,15 @@ public struct PortalIntegrationHTTP: Sendable {
               try canonicalJson(json: String(decoding: JSONSerialization.data(withJSONObject: memberJSON), as: UTF8.self)) == member.memberJson,
               try RemoteServiceKeyFingerprint.compute(member.authKey) == approval.fingerprint
         else { throw AccountLoginError.changed }
+    }
+
+    @MainActor
+    func approve(_ approval: RemoteServiceApproval, committedLog: MembershipLog,
+        current: () -> Bool, now: Date) async throws -> PortalIntegrationRecord {
+        guard current(), configuration.issuer == approval.issuer, ownerAccount == approval.ownerAccount else {
+            throw AccountLoginError.changed
+        }
+        try Self.checkCommitted(approval, in: committedLog, now: now)
         let result: PortalIntegrationRecord = try await request(path: "/api/v1/integrations/\(approval.integrationID)/approval",
             body: ["r9Svc": approval.fingerprint])
         guard current(), result.id == approval.integrationID, result.role == "owner",

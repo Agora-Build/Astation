@@ -5,7 +5,6 @@ import Security
 
 enum DeviceAuthentication {
     static let protocolVersion = "2"
-    static let maxAtemIdBytes = 255
     static let maxSessionIdBytes = 128
     static let maxRequestIdBytes = 128
     static let maxPairingCodeBytes = 32
@@ -78,7 +77,7 @@ enum DeviceAuthentication {
     }
 
     static func isValidAtemId(_ value: String) -> Bool {
-        isBoundedText(value, maxBytes: maxAtemIdBytes)
+        AtemSessionWire.validHostID(value)
     }
 
     static func isValidSessionId(_ value: String) -> Bool {

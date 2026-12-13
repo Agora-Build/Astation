@@ -756,19 +756,8 @@ final class IntegrationApprovalViewController: NSViewController {
     /// shared core. Portal status alone cannot supply an approved host scope.
     static func approvedScope(record: PortalIntegrationRecord, log: MembershipLog,
                               now: HostClock = AstationRecoveryCoordinator.clock()) throws -> ApprovedScope? {
-        guard ["provisioning", "waiting_for_host", "ready"].contains(record.state),
-              let fingerprint = record.r9Svc else { return nil }
-        let log = log.snapshot()
-        _ = try log.advance(now: now)
-        guard log.frozen() == nil else { return nil }
-        let matches = try log.members().filter { member in
-            guard member.kind == "service", member.status == .active, (member.expiresAt ?? 0) > now.wallMs else { return false }
-            return try RemoteServiceKeyFingerprint.compute(member.authKey) == fingerprint
-        }
-        guard matches.count == 1, let scopeJSON = matches[0].scopeJson,
-              let scope = try JSONSerialization.jsonObject(with: Data(scopeJSON.utf8)) as? [String: Any],
-              let hosts = scope["hosts"] as? [String] else { return nil }
-        return ApprovedScope(hosts: hosts, sessions: scope["sessions"] as? [String], projects: scope["projects"] as? [String])
+        guard let scope = try PortalIntegrationRecord.approvedGrants(for: [record], in: log, now: now)[record.id]?.scope else { return nil }
+        return ApprovedScope(hosts: scope.hosts, sessions: scope.sessions, projects: scope.projects)
     }
 
     private func showSelectedScope() {

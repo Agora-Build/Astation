@@ -47,6 +47,7 @@ final class AtemSessionChat {
         var initialContent = 0
         var historyTimes: [TimeInterval] = []
         var openedAt: TimeInterval = 0
+        var retryOpenAt: TimeInterval?
     }
     private var views: [String: View] = [:]
     private var requested: [String: TimeInterval] = [:]
@@ -90,9 +91,13 @@ final class AtemSessionChat {
         for binding in bindings where views[binding.target.session_id] == nil { open(binding) }
     }
 
-    func requestView(_ binding: AtemSessionBinding) {
+    func requestView(_ binding: AtemSessionBinding, retryFailed: Bool = false) {
         requested[binding.target.session_id] = now()
-        if views[binding.target.session_id]?.snapshot.binding == binding { return }
+        if let current = views[binding.target.session_id]?.snapshot, current.binding == binding {
+            guard retryFailed && (current.closed || current.error != nil) else { return }
+            close(current)
+            views.removeValue(forKey: binding.target.session_id)
+        }
         if views[binding.target.session_id] == nil, views.count >= 8,
            let oldest = views.keys.min(by: { (requested[$0] ?? -1) < (requested[$1] ?? -1) }),
            let old = views.removeValue(forKey: oldest) { close(old.snapshot) }
@@ -128,7 +133,7 @@ final class AtemSessionChat {
     }
 
     func history(_ target: AtemSessionTarget, before: String? = nil, next: String? = nil,
-                 turn: String? = nil, request: String? = nil, features: Set<String>) -> String? {
+                 turn: String? = nil, request: String? = nil, replacing: String? = nil, features: Set<String>) -> String? {
         guard features.contains("chat.history"), [before, next, turn, request].compactMap({ $0 }).count == 1,
               (turn == nil && request == nil) || features.contains("chat.lookup"),
               before.map(AtemSessionWire.opaque) != false, turn.map(AtemSessionWire.opaque) != false,
@@ -144,17 +149,11 @@ final class AtemSessionChat {
             before: before ?? predecessor?.messages.first?.messageId ?? predecessor?.before)
         view.pageTimes[pageID] = now()
         view.pageIDs.append(pageID)
-        while view.pageIDs.count > 4 {
-            guard let index = view.pageIDs.firstIndex(where: { view.replies[$0]?.pending != true }) else { break }
-            let oldest = view.pageIDs.remove(at: index)
-            view.replies.removeValue(forKey: oldest); view.pageTimes.removeValue(forKey: oldest)
-            view.pageBytes.removeValue(forKey: oldest)
-            view.pageContent.removeValue(forKey: oldest)
+        if let replacing, view.replies[replacing]?.error != nil {
+            removePage(replacing, from: &view)
         }
-        let retained = Set(view.order + view.replies.values.flatMap { $0.messages.compactMap(\.messageId) })
-        for id in view.messages.keys where !retained.contains(id) {
-            view.messages.removeValue(forKey: id); view.sizes.removeValue(forKey: id); view.versions.removeValue(forKey: id)
-            view.recoveredAfter.removeValue(forKey: id)
+        if view.pageIDs.count > 4, let oldest = view.pageIDs.first(where: { view.replies[$0]?.pending != true }) {
+            removePage(oldest, from: &view)
         }
         views[target.session_id] = view
         var event = AgentChatWire(op: "history", conversationId: view.snapshot.chat_id, agentId: target.session_id,
@@ -167,21 +166,47 @@ final class AtemSessionChat {
         return pageID
     }
 
+    private func removePage(_ id: String, from view: inout View) {
+        view.pageIDs.removeAll { $0 == id }
+        view.replies.removeValue(forKey: id); view.pageTimes.removeValue(forKey: id)
+        view.pageBytes.removeValue(forKey: id); view.pageContent.removeValue(forKey: id)
+    }
+
+    private func refusePage(_ id: String, code: String?, in view: inout View) {
+        guard let reply = view.replies[id], reply.pending || reply.error == "history_unconfirmed" else { return }
+        view.replies[id]?.pending = false
+        view.replies[id]?.error = code ?? "history_unavailable"
+        view.replies[id]?.messages = []
+    }
+
     func reply(_ target: AtemSessionTarget, pageID: String) -> HistoryReply? {
         guard views[target.session_id]?.snapshot.binding.target == target else { return nil }
         return views[target.session_id]?.replies[pageID]
     }
 
-    func tick() {
+    @discardableResult
+    func tick() -> Bool {
+        var changed = false
         for (id, var view) in views {
             if !view.snapshot.loaded, !view.snapshot.closed, now() - view.openedAt >= 10 {
                 view.snapshot.closed = true; view.snapshot.error = "history_unconfirmed"
+                changed = true
+            } else if !view.snapshot.closed, let retry = view.retryOpenAt, now() >= retry {
+                // Atem can publish a new session before its provider is ready to stream chat.
+                views.removeValue(forKey: id)
+                open(view.snapshot.binding)
+                views[id]?.openedAt = view.openedAt
+                views[id]?.snapshot.reopens = view.snapshot.reopens
+                changed = true
+                continue
             }
             for (pageID, time) in view.pageTimes where now() - time >= 10 && view.replies[pageID]?.pending == true {
                 view.replies[pageID]?.pending = false; view.replies[pageID]?.error = "history_unconfirmed"
+                changed = true
             }
             views[id] = view
         }
+        return changed
     }
 
     @discardableResult
@@ -192,7 +217,7 @@ final class AtemSessionChat {
         }
         guard event.v == 1, var view = views[event.agentId], !view.snapshot.closed,
               event.conversationId == view.snapshot.chat_id,
-              let encoded = try? JSONEncoder().encode(AstationMessage.agentChat(event)),
+              let encoded = try? JSONEncoder().encode(AgentChatPacket(data: event)),
               max(encoded.count, event.wireBytes) <= 1_048_576 else { return false }
         let wireBytes = max(encoded.count, event.wireBytes)
         if event.op == "close" {
@@ -203,8 +228,18 @@ final class AtemSessionChat {
         }
         guard event.generation == view.snapshot.binding.target.process_gen,
               let sequence = event.sequence, sequence <= AtemSessionWire.maximumCounter else {
-            if event.op == "error" { view.snapshot.closed = true; view.snapshot.error = event.code ?? "chat_unavailable"; views[event.agentId] = view }
-            return false
+            guard event.op == "error", event.sequence == nil,
+                  event.generation == nil || event.generation == view.snapshot.binding.target.process_gen else { return false }
+            if let page = event.page_id {
+                refusePage(page, code: event.code, in: &view)
+            } else if event.code == "busy", view.snapshot.sequence == nil {
+                view.retryOpenAt = view.retryOpenAt ?? now() + 1
+            } else {
+                view.snapshot.closed = true
+                view.snapshot.error = event.code ?? "chat_unavailable"
+            }
+            views[event.agentId] = view
+            return true
         }
         if event.op == "opened" {
             guard view.snapshot.sequence == nil, sequence == 0, event.status?.isValid == true,
@@ -212,6 +247,7 @@ final class AtemSessionChat {
                   event.unavailable?.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) != false else { return false }
             view.snapshot.status = event.status
             view.snapshot.unavailable = event.unavailable ?? []
+            view.retryOpenAt = nil
         } else {
             guard let previous = view.snapshot.sequence, sequence > previous else { return false }
             guard sequence == previous + 1 else { resync(view); return true }
@@ -228,14 +264,15 @@ final class AtemSessionChat {
             let contentBytes = id.utf8.count + (event.turnId?.utf8.count ?? 0) + (event.requestId?.utf8.count ?? 0)
                 + parts.reduce(0) { $0 + $1.historyBytes }
             if let pageID = event.page_id {
-                guard view.replies[pageID] != nil else { break }
-                guard view.replies[pageID]?.pending == true || view.replies[pageID]?.error == "history_unconfirmed" else { valid = false; break }
+                guard let reply = view.replies[pageID], reply.pending || reply.error == "history_unconfirmed" else { break }
+                event.wireBytes = wireBytes
                 view.replies[pageID]?.messages.append(event)
                 view.pageBytes[pageID, default: 0] += wireBytes
                 view.pageContent[pageID, default: 0] += contentBytes
                 if let reply = view.replies[pageID], reply.messages.count > 50
                     || view.pageBytes[pageID, default: 0] > 1_048_576
-                    || view.pageContent[pageID, default: 0] > 262_144 { valid = false; break }
+                    || view.pageContent[pageID, default: 0] > 262_144 { valid = false }
+                break
             } else if event.history == true, !event.recovered, !view.snapshot.loaded {
                 view.initial.append(id); view.initialBytes += wireBytes
                 view.initialContent += contentBytes
@@ -248,17 +285,21 @@ final class AtemSessionChat {
                     if event.recovered {
                         if let after = event.after_message_id, let i = view.order.firstIndex(of: after) { view.order.insert(id, at: i + 1) }
                         else { view.order.insert(id, at: 0) }
-                    } else if event.page_id == nil { view.order.append(id) }
+                    } else if let anchor = view.pageIDs.compactMap({ view.replies[$0] }).first(where: {
+                        ($0.pending || $0.error == "history_unconfirmed") && $0.messages.contains { $0.messageId == id }
+                    })?.before, let index = view.order.firstIndex(of: anchor) {
+                        view.order.insert(id, at: index)
+                    } else { view.order.append(id) }
                 }
                 view.messages[id] = event; view.sizes[id] = wireBytes; view.versions[id] = sequence
                 if event.recovered { view.recoveredAfter[id] = event.after_message_id }
-                if event.page_id == nil { reconcileRecoveredMessages(in: &view) }
+                reconcileRecoveredMessages(in: &view)
             }
         case "history_end":
             guard let page = event.page, page.valid else { valid = false; break }
             if let pageID = event.page_id {
-                guard var reply = view.replies[pageID] else { break }
-                guard (reply.pending || reply.error == "history_unconfirmed"), reply.messages.count == page.count,
+                guard var reply = view.replies[pageID], reply.pending || reply.error == "history_unconfirmed" else { break }
+                guard reply.messages.count == page.count,
                       view.pageBytes[pageID, default: 0] + wireBytes <= 1_048_576 else { valid = false; break }
                 reply.pending = false; reply.error = nil; reply.page = page; reply.sequence = sequence; view.replies[pageID] = reply
                 mergeHistory(reply, into: &view)
@@ -285,8 +326,8 @@ final class AtemSessionChat {
                 if status.isValid { view.snapshot.status = status } else { valid = false }
             } else { valid = false }
         case "error":
-            if let pageID = event.page_id, view.replies[pageID] != nil {
-                view.replies[pageID]?.pending = false; view.replies[pageID]?.error = event.code ?? "history_unavailable"
+            if let pageID = event.page_id {
+                refusePage(pageID, code: event.code, in: &view)
             } else { view.snapshot.error = event.code ?? "chat_unavailable" }
         case "rules": break
         case "complete": valid = ["done", "interrupted"].contains(event.outcome ?? "")
@@ -312,7 +353,14 @@ final class AtemSessionChat {
     }
 
     private func mergeHistory(_ reply: HistoryReply, into view: inout View) {
-        let ids = reply.messages.compactMap(\.messageId).filter { view.messages[$0] != nil }
+        // Commit a page at its boundary. An interleaved live update can already
+        // hold a newer version, including for an ID first seen in this page.
+        for event in reply.messages {
+            guard let id = event.messageId, let sequence = event.sequence, sequence > (view.versions[id] ?? 0) else { continue }
+            view.messages[id] = event; view.sizes[id] = event.wireBytes; view.versions[id] = sequence
+            if event.recovered { view.recoveredAfter[id] = event.after_message_id }
+        }
+        let ids = reply.messages.compactMap(\.messageId)
         let older = ["newest", "before"].contains(reply.page?.selector ?? "")
         var position = reply.before.flatMap { view.order.firstIndex(of: $0) } ?? (older ? 0 : view.order.count)
         for (offset, id) in ids.enumerated() {

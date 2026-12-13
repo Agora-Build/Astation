@@ -19,6 +19,7 @@ public final class RemoteRelayClient {
     private var connected = false
     private var started = false
     private let observe: (RemoteAgentChannel.Event) -> Void
+    private var operationReply: ((RemoteAgentChannel.Event) -> Void)?
     public var sessions: [SessionInfo] { channel?.sessions ?? [] }
 
     public init(relayURL: URL, genesis: String, hostID: String, accessToken: String,
@@ -61,6 +62,7 @@ public final class RemoteRelayClient {
             channel = try router.open(hostID: hostID, identity: identity, log: log, sign: sign,
                 observe: { [weak self] event in
                     guard let self else { return }
+                    self.operationReply?(event)
                     if case .closed = event,
                        let response = self.socket.response as? HTTPURLResponse, response.statusCode != 101 {
                         self.observe(.closed(RemoteRelayHandshakeError(statusCode: response.statusCode)))
@@ -92,6 +94,111 @@ public final class RemoteRelayClient {
         return try channel.perform(operation)
     }
 
+    func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
+        guard connected else { return nil }
+        return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)
+    }
+
+    func hasAuthenticatedWelcome(member: String, log: MembershipLog) -> Bool {
+        connected && channel?.authenticatedWelcome(hostID: hostID, member: member, log: log) != nil
+    }
+
+    func messagingSetting() async throws -> String {
+        guard let reports = channel?.advertises("host.senders.status"), let sends = channel?.advertises("host.senders") else {
+            throw RemoteChannelError.staleLink
+        }
+        guard reports else { return sends ? "advertised" : "unavailable" }
+        let setting: String = try await queryMessaging(send: { try perform(.hostSendersStatus) }) { id, event in
+            guard case .hostSendersStatus(let reply, let state) = event, reply == id else { return nil }
+            guard ["enabled", "paused", "disabled"].contains(state) else { throw RemotePhoneMessagingError.unavailable }
+            return state
+        }
+        guard channel?.advertises("host.senders.status") == true else { throw RemoteChannelError.staleLink }
+        return setting
+    }
+
+    func requireMessagingEnabled() async throws {
+        guard channel?.advertises("host.senders") == true, try await messagingSetting() == "enabled" else {
+            throw RemotePhoneMessagingError.unavailable
+        }
+    }
+
+    func messagingKey(rotationID: String? = nil) async throws -> RemotePairingHostKey {
+        if rotationID == nil { try await requireMessagingEnabled() }
+        let id = UUID().uuidString.lowercased()
+        return try await queryMessaging(send: {
+            if let rotationID { return try perform(.newHostMessagingKey(requestID: rotationID)) }
+            try perform(.message(#"{"type":"session","data":{"v":1,"op":"host_enc_key_get","id":"\#(id)"}}"#))
+            return id
+        }) { request, event in
+            guard case .family("session", "host_enc_key", let json) = event,
+                  let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  (root["data"] as? [String: Any])?["re"] as? String == request else { return nil }
+            return try RemotePairingHostKey(sessionReply: json, requestID: request, rotationID: rotationID)
+        }
+    }
+
+    private func queryMessaging<T: Sendable>(send: () throws -> String,
+        read: @escaping (String, ClientEvent) throws -> T?) async throws -> T {
+        try Task.checkCancellation()
+        guard connected, operationReply == nil else { throw RemoteChannelError.notReady }
+        let id = try send()
+        let (answers, reply) = AsyncThrowingStream<T, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        operationReply = { event in
+            switch event {
+            case .closed, .update(.fenced):
+                reply.finish(throwing: RemoteChannelError.staleLink)
+            case let .update(update):
+                if case .error(_, let re, _, _) = update, re == id { reply.finish(throwing: RemotePhoneMessagingError.unavailable); return }
+                do { if let value = try read(id, update) { reply.yield(value); reply.finish() } }
+                catch { reply.finish(throwing: error) }
+            default: break
+            }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            reply.finish(throwing: RemoteChannelError.deadlineExceeded)
+        }
+        defer { operationReply = nil; timeout.cancel(); reply.finish() }
+        for try await value in answers { try Task.checkCancellation(); return value }
+        try Task.checkCancellation()
+        throw RemoteChannelError.staleLink
+    }
+
+    func applyHostPolicy(head: LogHead, decision: UUID, journal: RemoteHostPolicySession.Journal,
+        current: @escaping () -> Bool) async {
+        func applicable() -> Bool {
+            guard current(), !Task.isCancelled, connected, channel?.supportsHostPolicy(at: head) == true,
+                  let review = try? journal.load() else { return false }
+            return review.id == decision && review.verifiedPin
+        }
+        guard operationReply == nil, applicable() else { return }
+        let policy = RemoteHostPolicySession(head: head, journal: journal) { operation in
+            guard applicable() else { throw RemoteChannelError.staleLink }
+            return try self.perform(operation)
+        }
+        let (completion, done) = AsyncStream<Void>.makeStream()
+        var finished = false
+        func finish() { finished = true; done.finish() }
+        operationReply = { event in
+            guard !finished, applicable() else { finish(); return }
+            switch event {
+            case .closed, .update(.fenced): finish()
+            case .update(.membershipHead(_, let next, _)) where next != head: finish()
+            case .update(let reply):
+                do { _ = try policy.receive(reply) } catch { finish() }
+                if !policy.awaitingReply { finish() }
+            default: break
+            }
+        }
+        defer { operationReply = nil; done.finish() }
+        policy.read()
+        guard policy.awaitingReply else { return }
+        let timeout = Task { try await Task.sleep(for: .seconds(30)); finish() }
+        defer { timeout.cancel() }
+        for await _ in completion {}
+    }
+
     public func disconnect() {
         guard connected else { return }
         connected = false
@@ -103,4 +210,9 @@ public final class RemoteRelayClient {
     }
 
     deinit { reader?.cancel(); socket.cancel(with: .goingAway, reason: nil) }
+}
+
+enum RemotePhoneMessagingError: LocalizedError {
+    case unavailable
+    var errorDescription: String? { "Check that the selected Atem is online and has host messaging enabled." }
 }

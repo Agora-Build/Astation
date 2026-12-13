@@ -1,12 +1,13 @@
 import 'dart:io';
 import 'dart:ui' show ImageByteFormat;
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../test/support/preview_gateway.dart';
 
 void main() {
   testWidgets('capture the actual Flutter welcome, chats and conversation', (

@@ -196,27 +196,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     static func senderRows(log: MembershipLog) throws -> [Row] {
-        var ids = Set<String>()
-        for entry in log.entries() {
-            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            if let host = body?["host"] as? [String: Any], let id = host["host_id"] as? String { ids.insert(id) }
-        }
-        let candidatePeers = Set(log.projects().flatMap(\.members)).filter { id in
-            guard case .authorized = log.hostSenderState(hostId: id) else { return false }
-            return log.hostEncKey(hostId: id) != nil
-        }
-        let required = Set(AstationRecoveryCoordinator.HostMessagingChange.projectOperations)
-        return try ids.sorted().compactMap { id in
-            guard let state = log.hostSenderState(hostId: id) else { return nil }
-            let revoked: Bool
-            switch state { case .authorized: revoked = false; case .revoked: revoked = true }
-            let removed = log.host(hostId: id) == nil
-            let hasPeer = candidatePeers.contains(id) && candidatePeers.contains { peer in
-                peer != id && required.isSubset(of: log.projectOpsBetween(a: id, b: peer))
-            }
-            return Row(hostID: id, projects: log.hostProjects(hostId: id), hasMessagingKey: !removed && log.hostEncKey(hostId: id) != nil,
-                hasMessagingPeer: hasPeer, revoked: revoked, removed: removed,
-                latestRevokeSeq: try AstationRecoveryCoordinator.latestHostSenderRevocation(log: log, hostID: id))
+        try RemoteHostSenderAccess.rows(in: log).map { row in
+            Row(hostID: row.host, projects: row.projects, hasMessagingKey: row.keyID != nil,
+                hasMessagingPeer: row.hasMessagingPeer, revoked: row.revoked, removed: row.removed,
+                latestRevokeSeq: try AstationRecoveryCoordinator.latestHostSenderRevocation(log: log, hostID: row.host))
         }
     }
 

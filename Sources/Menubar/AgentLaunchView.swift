@@ -18,7 +18,7 @@ struct AgentLaunchView: View {
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
-                Text("Choose a profile approved on this Atem. Its project, provider and credentials stay on the host.")
+                Text("Choose an approved agent profile and a workspace on this Atem.")
                     .foregroundStyle(.secondary)
                 if let work {
                     Text(work.status).font(.callout).textSelection(.enabled)
@@ -33,19 +33,19 @@ struct AgentLaunchView: View {
                                 Text("\(profile.label) - \(profile.provider)").tag(Optional(profile.id))
                             }
                         }
-                        HStack {
-                            Button("Refresh Profiles") { work.refreshProfiles() }
-                                .disabled(!work.available || work.loadingProfiles)
-                            Spacer()
-                            Button("Launch Agent") {
-                                if let profile = work.profiles.first(where: { $0.id == selectedProfile }) {
-                                    _ = work.launch(profile)
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!work.available || work.storageFailed || work.needsReconnect || selectedProfile == nil
-                                || work.currentLaunches.contains { ($0.status == nil && $0.refusal == nil) || $0.status?.state == .starting })
+                        if let attachment = work.workspaceAttachment,
+                           let profile = work.profiles.first(where: { $0.id == selectedProfile }), !work.loadingProfiles {
+                            AgentLaunchWorkspaceView(work: work, attachment: attachment, profile: profile,
+                                launchPending: work.currentLaunches.contains {
+                                    ($0.status == nil && $0.refusal == nil) || $0.status?.state == .starting
+                                })
+                                .id(profile.revision).id(profile.id).id(attachment)
+                        } else if work.available && !work.needsReconnect && !work.storageFailed && work.workspaceAttachment == nil {
+                            Text("Update Atem on this host to choose a workspace and launch an agent.")
+                                .foregroundStyle(.secondary)
                         }
+                        Button("Refresh Profiles") { work.refreshProfiles() }
+                            .disabled(!work.available || work.loadingProfiles || work.needsReconnect || work.storageFailed)
                     } else if !work.loadingProfiles {
                         Button("Refresh Profiles") { work.refreshProfiles() }.disabled(!work.available)
                     }
@@ -85,7 +85,10 @@ struct AgentLaunchView: View {
         .padding(24)
         .frame(width: 560)
         .frame(minHeight: 320, idealHeight: 540, maxHeight: 650)
-        .task { work = hub.hostWorkClient(for: clientID) }
+        .task(id: hub.sessionContext(for: clientID)) {
+            selectedProfile = nil
+            work = hub.hostWorkClient(for: clientID)
+        }
     }
 
     private func launchLabel(_ launch: RemoteLaunchStatus?) -> String {

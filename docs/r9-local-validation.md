@@ -56,9 +56,10 @@ swift test --filter AccountOIDCLoopbackTests
 ```
 
 This test performs consent, PKCE exchange and refresh using the native production
-client, authenticates a fresh relay key on a real WebSocket, registers it with
-the OIDC access token, writes a genuinely signed genesis through the production
-HTTP router and reads/verifies it from Postgres. Invalid login is refused.
+client. The iPhone first-manager code registers its room over WebSocket, publishes
+the signed device list and encrypted backup, and reopens the saved Recovery Kit.
+It verifies both list entries and opens the backup read from Postgres. The relay
+also refuses a read with an invalid login.
 No account token, identity or recovery checkpoint is loaded into the user's
 Keychain. The test uses software keys and simulated browser consent, so it does
 not establish the native owner-authentication or real app ceremony pass.

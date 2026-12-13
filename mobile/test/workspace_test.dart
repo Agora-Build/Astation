@@ -1,6 +1,5 @@
 import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/chat.dart';
 import 'package:astation_mobile/src/controller.dart';
@@ -8,6 +7,8 @@ import 'package:astation_mobile/src/theme.dart';
 import 'package:astation_mobile/src/welcome.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
 
 void main() {
   for (final viewport in [
@@ -113,6 +114,44 @@ void main() {
           .text,
       'A draft for Codex',
     );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('chat sends only typed text and a tap closes the keyboard', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true);
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Astation mobile').last);
+    await tester.tap(find.text('Astation mobile').last);
+    await tester.pumpAndSettle();
+    final composer = find.byKey(const ValueKey('message-composer'));
+    final send = find.byKey(const ValueKey('send-message'));
+    bool focused() => tester
+        .widget<EditableText>(
+          find.descendant(of: composer, matching: find.byType(EditableText)),
+        )
+        .focusNode
+        .hasFocus;
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    await tester.enterText(composer, '   ');
+    await tester.pump();
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    await tester.enterText(composer, 'Hi');
+    await tester.pump();
+    expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+    expect(focused(), isTrue);
+    final timeline = tester.getRect(find.byType(CustomScrollView));
+    await tester.tapAt(timeline.centerLeft + const Offset(-8, 0));
+    await tester.pump();
+    expect(focused(), isFalse);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
