@@ -148,4 +148,217 @@ void main() {
       expect(() => WorkspaceSnapshot.fromJson(json), throwsFormatException);
     }
   });
+
+  group('agent sign-in and models', () {
+    Map<String, Object?> profile([Map<String, Object?> extra = const {}]) => {
+      'host': 'host-a',
+      'id': 'claude-default',
+      'name': 'Claude',
+      'provider': 'claude',
+      'revision': 4,
+      ...extra,
+    };
+    Map<String, Object?> launch(Object? report) => {
+      'requestId': 'launch-a',
+      'status': 'starting',
+      'report': report,
+    };
+    Map<String, Object?> open([Map<String, Object?> extra = const {}]) => {
+      'mode': 'oauth',
+      'check': 'signing_in',
+      'model': 'sonnet',
+      'signIn': {
+        'provider': 'claude',
+        'state': 'open',
+        'url': 'https://claude.ai/oauth/authorize?code=true',
+        'domain': 'claude.ai',
+        'code': 'required',
+        'expiresAt': 1765560000000,
+        ...extra,
+      },
+    };
+
+    test('snapshots without the new fields still parse', () {
+      final json = workspace()..['profiles'] = [profile()];
+      final parsed = WorkspaceSnapshot.fromJson(json);
+      final launchProfile = parsed.profiles.single;
+      expect(launchProfile.auth, isEmpty);
+      expect(launchProfile.model, isNull);
+      expect(launchProfile.modelChoices, isEmpty);
+      final agent = parsed.agents.single;
+      expect(agent.model, isNull);
+      expect(agent.models, isEmpty);
+      expect(agent.signInNeeded, isFalse);
+      expect(LaunchReceipt.fromJson(launch(null)).report, isNull);
+    });
+
+    test('profiles and sessions carry modes and models', () {
+      final json = workspace()
+        ..['profiles'] = [
+          profile({
+            'auth': ['oauth', 'env', 'none'],
+            'model': 'opus[1m]',
+            'models': ['sonnet', 'opus[1m]'],
+          }),
+        ];
+      final agent = (json['agents'] as List).single as Map<String, Object?>;
+      agent
+        ..['model'] = 'sonnet'
+        ..['models'] = ['sonnet', 'opus']
+        ..['signIn'] = 'needed';
+      final parsed = WorkspaceSnapshot.fromJson(json);
+      expect(parsed.profiles.single.auth, ['oauth', 'env', 'none']);
+      expect(parsed.profiles.single.model, 'opus[1m]');
+      expect(parsed.profiles.single.modelChoices, ['sonnet', 'opus[1m]']);
+      expect(parsed.agents.single.model, 'sonnet');
+      expect(parsed.agents.single.models, ['sonnet', 'opus']);
+      expect(parsed.agents.single.signInNeeded, isTrue);
+      expect(
+        LaunchProfile.fromJson(profile({'model': 'sonnet'})).modelChoices,
+        ['sonnet'],
+      );
+    });
+
+    test('invalid modes and models are dropped, not shown', () {
+      for (final auth in [
+        ['native'],
+        ['default'],
+        ['credentials'],
+        ['env', 'env'],
+        <String>[],
+        'env',
+        ['env', 'oauth', 'none', 'env'],
+      ]) {
+        expect(LaunchProfile.fromJson(profile({'auth': auth})).auth, isEmpty);
+      }
+      for (final models in [
+        ['sonnet', 'bad name'],
+        ['sonnet', 'sonnet'],
+        [for (var i = 0; i < 33; i++) 'm$i'],
+        ['x' * 129],
+        'sonnet',
+      ]) {
+        expect(
+          LaunchProfile.fromJson(profile({'models': models})).models,
+          isEmpty,
+        );
+      }
+      final outside = LaunchProfile.fromJson(
+        profile({
+          'model': 'haiku',
+          'models': ['sonnet', 'opus'],
+        }),
+      );
+      expect(outside.model, isNull);
+      expect(outside.modelChoices, isEmpty);
+      final json = workspace();
+      ((json['agents'] as List).single as Map<String, Object?>)
+        ..['model'] = 'not a model'
+        ..['models'] = [1, 2]
+        ..['signIn'] = 'yes';
+      final agent = WorkspaceSnapshot.fromJson(json).agents.single;
+      expect(agent.model, isNull);
+      expect(agent.models, isEmpty);
+      expect(agent.signInNeeded, isFalse);
+    });
+
+    test('a launch report parses its sign-in link', () {
+      final report = LaunchReceipt.fromJson(launch(open())).report!;
+      expect(report.mode, 'oauth');
+      expect(report.check, 'signing_in');
+      expect(report.model, 'sonnet');
+      expect(report.signIn!.url!.host, 'claude.ai');
+      expect(report.signIn!.code, 'required');
+      expect(report.signIn!.expiresAt!.millisecondsSinceEpoch, 1765560000000);
+      final choose = LaunchReceipt.fromJson(
+        launch({
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'claude', 'state': 'choose'},
+        }),
+      ).report!;
+      expect(choose.signIn!.kinds, ['claudeai', 'console', 'sso']);
+      final device = LaunchReceipt.fromJson(
+        launch(
+          open({
+            'provider': 'codex',
+            'url': 'https://auth.openai.com/codex/device',
+            'domain': 'auth.openai.com',
+            'code': 'none',
+            'userCode': 'WXYZ-1234',
+          }),
+        ),
+      ).report!;
+      expect(device.signIn!.userCode, 'WXYZ-1234');
+      final refused = LaunchReceipt.fromJson({
+        'requestId': 'launch-a',
+        'status': 'failed',
+        'report': {'mode': 'env', 'check': 'refused', 'refusal': 'no_key'},
+      });
+      expect(refused.report!.refusal, 'no_key');
+      expect(refused.status, 'failed');
+    });
+
+    test('a report outside the contract is dropped with the receipt kept', () {
+      for (final report in <Object?>[
+        {'mode': 'native', 'check': 'signed_in'},
+        {'mode': 'default', 'check': 'not_checked'},
+        {'mode': 'oauth', 'check': 'logged_in'},
+        {'mode': 'env', 'check': 'refused'},
+        {'mode': 'env', 'check': 'refused', 'refusal': 'no_money'},
+        {'mode': 'env', 'check': 'key', 'refusal': 'no_key'},
+        {'mode': 'oauth', 'check': 'signing_in'},
+        {'mode': 'env', 'check': 'key', 'model': 'bad model'},
+        open({'state': 'waiting'}),
+        open({'provider': 'gemini'}),
+        open({'code': 'maybe'}),
+        open({'url': 'http://claude.ai/oauth'}),
+        open({'url': 'https://claude.ai.example.org/oauth'}),
+        open({'url': 'https://evil.example/', 'domain': 'evil.example'}),
+        open({'url': 'https://user@claude.ai/oauth'}),
+        open({'url': 'https://claude.ai:8443/oauth'}),
+        open({'code': 'none'}),
+        open({'expiresAt': -1}),
+        open({
+          'url': 'https://auth.openai.com/codex/device',
+          'domain': 'auth.openai.com',
+        }),
+        {
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'codex', 'state': 'choose'},
+        },
+        {
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {
+            'provider': 'claude',
+            'state': 'choose',
+            'kinds': ['claudeai', 'bedrock'],
+          },
+        },
+        'signed_in',
+      ]) {
+        final receipt = LaunchReceipt.fromJson(launch(report));
+        expect(receipt.report, isNull, reason: '$report');
+        expect(receipt.status, 'starting');
+      }
+    });
+
+    test('a launch reply without a report keeps the known report', () {
+      final known = LaunchReceipt.fromJson(launch(open()));
+      final next = known.updatedBy(
+        const LaunchReceipt(requestId: 'launch-a', status: 'starting'),
+      );
+      expect(next.report?.signIn?.state, 'open');
+      final verifying = LaunchReceipt.fromJson(
+        launch({
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'claude', 'state': 'verifying'},
+        }),
+      );
+      expect(known.updatedBy(verifying).report?.signIn?.state, 'verifying');
+    });
+  });
 }

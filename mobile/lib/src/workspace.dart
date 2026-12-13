@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import 'agent_auth.dart';
 import 'chat.dart';
 import 'controller.dart';
 import 'host_connections.dart';
@@ -932,6 +933,9 @@ Future<void> showLaunchAgent(
 ) async {
   LaunchProfile? selected;
   LaunchWorkspace? workspace;
+  String? authChoice;
+  String? modelChoice;
+  LaunchProfile? launched;
   WorkspaceBrowseScope? selectionScope;
   String? listError;
   bool loadingList = false;
@@ -1042,6 +1046,16 @@ Future<void> showLaunchAgent(
           final choice = connected
               ? controller.currentWorkspace(workspace)
               : null;
+          final modes = profile?.auth ?? const <String>[];
+          final auth = modes.contains(authChoice)
+              ? authChoice
+              : modes.firstOrNull;
+          final models = profile?.modelChoices ?? const <String>[];
+          final model = models.contains(modelChoice)
+              ? modelChoice
+              : models.contains(profile?.model)
+              ? profile?.model
+              : null;
           final trust = host.trustGeneration;
           final supportsWorkspaces =
               connected &&
@@ -1104,7 +1118,10 @@ Future<void> showLaunchAgent(
               }
             });
           }
-          Future<void> check() async {
+          Future<void> step(
+            Future<LaunchReceipt?> Function(LaunchReceipt saved, int trust)
+            action,
+          ) async {
             final saved = receipt;
             if (trust == null ||
                 saved == null ||
@@ -1113,32 +1130,47 @@ Future<void> showLaunchAgent(
                 controller.busy) {
               return;
             }
-            final next = await controller.queryLaunch(
-              reviewed.context,
-              host.id,
-              trust,
-              saved,
-            );
+            final next = await action(saved, trust);
             if (context.mounted && sameManager() && next != null) {
               setState(() => receipt = receipt?.updatedBy(next));
             }
           }
 
+          Future<void> check() => step(
+            (saved, trust) =>
+                controller.queryLaunch(reviewed.context, host.id, trust, saved),
+          );
+
+          // The host's sign-in check and a sign-in in progress end on their
+          // own (15 s and 10 min), so they do not use up automatic checks.
+          bool awaitingSignIn() =>
+              const {'pending', 'signing_in'}.contains(receipt?.report?.check);
           if (receipt?.pending == true &&
               connected &&
               sheetActive() &&
               !controller.busy &&
-              automaticChecks < 6) {
+              (awaitingSignIn() || automaticChecks < 6)) {
             poll ??= Timer(const Duration(seconds: 2), () {
               poll = null;
               if (!sheetActive()) return;
-              automaticChecks++;
+              if (!awaitingSignIn()) automaticChecks++;
               unawaited(check());
             });
           } else {
             poll?.cancel();
             poll = null;
           }
+          final report = receipt?.report;
+          final refusal = receipt?.pending == true ? null : report?.refusal;
+          final signIn = receipt?.signingIn == true ? report?.signIn : null;
+          final summary = report == null || refusal != null
+              ? null
+              : launchReportSummary(
+                  report,
+                  session?.provider ??
+                      launched?.provider ??
+                      report.signIn?.provider,
+                );
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
               22,
@@ -1241,7 +1273,20 @@ Future<void> showLaunchAgent(
                     ),
                     onTap: submitted
                         ? null
-                        : () => setState(() => selected = profile),
+                        : () => setState(() {
+                            selected = profile;
+                            authChoice = null;
+                            modelChoice = null;
+                          }),
+                  ),
+                if (profile != null)
+                  LaunchOptions(
+                    profile: profile,
+                    auth: auth,
+                    model: model,
+                    enabled: !submitted,
+                    onAuth: (value) => setState(() => authChoice = value),
+                    onModel: (value) => setState(() => modelChoice = value),
                   ),
                 const SizedBox(height: 20),
                 if (profile != null) ...[
@@ -1348,11 +1393,16 @@ Future<void> showLaunchAgent(
                           : () async {
                               if (submitted) return;
                               launchBeforeSubmit = previousLaunch?.requestId;
-                              setState(() => submitted = true);
+                              setState(() {
+                                submitted = true;
+                                launched = profile;
+                              });
                               final result = await controller.launch(
                                 profile,
                                 choice,
                                 scope,
+                                auth: auth,
+                                model: model,
                               );
                               if (context.mounted && sameManager()) {
                                 setState(() => receipt = result);
@@ -1368,6 +1418,7 @@ Future<void> showLaunchAgent(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(
                       switch (receipt?.status) {
+                        _ when refusal != null => launchRefusalMessage(refusal),
                         'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
                         'started'
                             when session != null &&
@@ -1390,6 +1441,8 @@ Future<void> showLaunchAgent(
                           _ => 'The host refused this launch.',
                         },
                         'outcome_unknown' => 'The host could not confirm the outcome. Check its agents before starting another.',
+                        _ when signIn != null =>
+                          'Sign in to finish starting the agent.',
                         _ when receipt?.pending == true =>
                           'Checking the original launch…',
                         _ when controller.busy => 'Starting agent…',
@@ -1401,6 +1454,73 @@ Future<void> showLaunchAgent(
                         color: AppColors.muted,
                       ),
                     ),
+                  ),
+                if (submitted && sameManager() && summary != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      summary,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        height: 1.6,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ),
+                if (submitted && sameManager() && connected && signIn != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: SignInCard(
+                      key: ValueKey(('sign-in', receipt?.requestId)),
+                      signIn: signIn,
+                      hostName: machine?.name ?? host.name,
+                      enabled: !controller.busy && controller.foreground,
+                      onStart: (kind) => step(
+                        (saved, trust) => controller.signInStart(
+                          reviewed.context,
+                          host.id,
+                          trust,
+                          saved,
+                          kind,
+                        ),
+                      ),
+                      onOpen: () {
+                        if (signIn.url case final url? when sheetActive()) {
+                          unawaited(controller.openExternal(url));
+                        }
+                      },
+                      onCode: (code) => step(
+                        (saved, trust) => controller.signInCode(
+                          reviewed.context,
+                          host.id,
+                          trust,
+                          saved,
+                          code,
+                        ),
+                      ),
+                      onCancel: () => step(
+                        (saved, trust) => controller.signInCancel(
+                          reviewed.context,
+                          host.id,
+                          trust,
+                          saved,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (refusal != null && scope != null)
+                  TextButton(
+                    onPressed: controller.busy
+                        ? null
+                        : () {
+                            if (!sheetActive()) return;
+                            setState(() {
+                              receipt = null;
+                              submitted = false;
+                              automaticChecks = 0;
+                            });
+                          },
+                    child: const Text('Try again'),
                   ),
                 if (receipt?.status == 'refused' &&
                     const {
@@ -1427,6 +1547,7 @@ Future<void> showLaunchAgent(
                   ),
                 if (connected &&
                     receipt?.pending == true &&
+                    signIn == null &&
                     automaticChecks >= 6)
                   TextButton(
                     onPressed: controller.busy || !controller.foreground

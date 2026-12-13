@@ -1,0 +1,453 @@
+import 'package:astation_mobile/src/agent_auth.dart';
+import 'package:astation_mobile/src/chat.dart';
+import 'package:astation_mobile/src/controller.dart';
+import 'package:astation_mobile/src/models.dart';
+import 'package:astation_mobile/src/theme.dart';
+import 'package:astation_mobile/src/workspace.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
+
+void main() {
+  late PreviewGateway gateway;
+  late WorkspaceController controller;
+
+  Future<void> setUpView(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(430, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    gateway = PreviewGateway(signedIn: true);
+    controller = WorkspaceController(gateway);
+    await controller.start();
+  }
+
+  Future<void> tearDownView(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Let a sheet poll scheduled before teardown expire.
+    await tester.pump(const Duration(seconds: 3));
+    controller.dispose();
+    await gateway.dispose();
+  }
+
+  // The snapshot stream delivers in a microtask, before the next frame.
+  Future<void> emit(WidgetTester tester) async {
+    gateway.emit();
+    await tester.pump();
+    await tester.pump();
+  }
+
+  Future<void> openSheet(WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: astationTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showLaunchAgent(
+                context,
+                controller,
+                controller.host('genie-preview')!,
+              ),
+              child: const Text('Open launch'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open launch'));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapText(WidgetTester tester, String text) async {
+    await tester.ensureVisible(find.text(text));
+    await tester.tap(find.text(text));
+    await tester.pump();
+  }
+
+  Future<void> choose(WidgetTester tester, String profile) async {
+    await tapText(tester, profile);
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Agora.Build/Astation');
+  }
+
+  Future<void> closeSheet(WidgetTester tester) async {
+    Navigator.of(tester.element(find.text('New agent'))).pop();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('sign-in and model choices appear only with two or more', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    gateway.profiles = [
+      ...gateway.profiles,
+      const LaunchProfile(
+        host: 'genie-preview',
+        id: 'claude-oauth',
+        name: 'Claude subscription',
+        provider: 'claude',
+        revision: 1,
+        auth: ['oauth'],
+        models: ['sonnet'],
+      ),
+      const LaunchProfile(
+        host: 'genie-preview',
+        id: 'claude-env',
+        name: 'Claude key',
+        provider: 'claude',
+        revision: 1,
+        auth: ['env'],
+      ),
+      const LaunchProfile(
+        host: 'genie-preview',
+        id: 'claude-own',
+        name: 'Claude on Bedrock',
+        provider: 'claude',
+        revision: 1,
+        auth: ['none'],
+      ),
+    ];
+    await emit(tester);
+    await openSheet(tester);
+    await tapText(tester, 'Codex');
+    expect(find.byType(SegmentedButton<String>), findsNothing);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.textContaining('Model:'), findsNothing);
+    expect(find.textContaining('Signs in'), findsNothing);
+
+    await tapText(tester, 'Claude subscription');
+    expect(find.byType(SegmentedButton<String>), findsNothing);
+    expect(find.text('Signs in with Claude sign-in'), findsOneWidget);
+    expect(find.text('Model: sonnet'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    await tapText(tester, 'Claude key');
+    expect(find.text("Uses the host's settings"), findsOneWidget);
+    await tapText(tester, 'Claude on Bedrock');
+    expect(find.text('Uses Claude as set up on the host'), findsOneWidget);
+
+    await tapText(tester, 'Claude');
+    expect(find.byType(SegmentedButton<String>), findsOneWidget);
+    expect(find.text('Claude sign-in'), findsOneWidget);
+    expect(find.text('Host settings'), findsOneWidget);
+    final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
+    expect(chips.map((chip) => (chip.label as Text).data), ['sonnet', 'opus']);
+    expect(chips.map((chip) => chip.selected), [true, false]);
+
+    await tapText(tester, 'Host settings');
+    await tapText(tester, 'opus');
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Agora.Build/Astation');
+    await tapText(tester, 'Create agent');
+    expect(gateway.lastAuth, 'env');
+    expect(gateway.lastModel, 'opus');
+    expect(find.text("Using the host's key · Model: opus"), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(controller.selected?.session, startsWith('preview-session-'));
+    await tearDownView(tester);
+  });
+
+  testWidgets('each sign-in refusal explains itself and allows a retry', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Host settings');
+    for (final (refusal, message) in [
+      (
+        'no_key',
+        "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
+      ),
+      (
+        'settings_key',
+        "This host's Claude settings choose a key or another platform. Use the host's own setup, or remove that setting.",
+      ),
+      ('sign_in_failed', "Sign-in didn't finish. Try again."),
+      ('sign_in_expired', 'Sign-in timed out. Launch again for a new link.'),
+      (
+        'sign_in_link_rejected',
+        "The host's sign-in link pointed to an unexpected site, so it wasn't shown.",
+      ),
+      ('sign_in_canceled', 'Sign-in canceled.'),
+    ]) {
+      gateway.launchRefusal = refusal;
+      await tapText(tester, 'Create agent');
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget, reason: refusal);
+      expect(find.textContaining('Model:'), findsNothing);
+      await tapText(tester, 'Try again');
+      expect(find.text(message), findsNothing);
+    }
+    expect(gateway.lastAuth, 'env');
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  test('report lines name how the launch signed in and its model', () {
+    String? line(String mode, String check, [String? model]) =>
+        launchReportSummary(
+          LaunchReport(mode: mode, check: check, model: model),
+          'Claude',
+        );
+    expect(
+      line('oauth', 'signed_in', 'sonnet'),
+      'Signed in with Claude · Model: sonnet',
+    );
+    expect(line('env', 'key'), "Using the host's key");
+    expect(line('oauth', 'not_checked'), 'Sign-in not checked');
+    expect(line('none', 'not_checked'), isNull);
+    expect(line('none', 'not_checked', 'opus'), 'Model: opus');
+    expect(line('oauth', 'pending'), isNull);
+    expect(
+      launchReportSummary(
+        const LaunchReport(mode: 'oauth', check: 'signed_in'),
+        'codex',
+      ),
+      'Signed in with Codex',
+    );
+  });
+
+  testWidgets('the sign-in card walks from choice to a started agent', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(gateway.lastAuth, 'oauth');
+    expect(gateway.lastModel, 'sonnet');
+    expect(find.text('Sign in to Claude on Genie'), findsOneWidget);
+    expect(find.text('Individual, Team or Enterprise'), findsOneWidget);
+    expect(find.text('API usage billing'), findsOneWidget);
+    expect(find.text('Use SSO'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+
+    await tapText(tester, 'Claude subscription');
+    await tester.pumpAndSettle();
+    expect(gateway.lastSignInKind, 'claudeai');
+    expect(find.text('Opens claude.ai'), findsOneWidget);
+    expect(find.text('Claude subscription'), findsNothing);
+    await tapText(tester, 'Open sign-in page');
+    await tester.pumpAndSettle();
+    expect(gateway.lastExternal?.host, 'claude.ai');
+
+    final continueButton = find.widgetWithText(FilledButton, 'Continue');
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    await tester.enterText(
+      find.byKey(const ValueKey('sign-in-code')),
+      'c0de#1',
+    );
+    await tester.pump();
+    await tapText(tester, 'Continue');
+    expect(gateway.lastSignInCode, 'c0de#1');
+    expect(find.text('Checking sign-in…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('sign-in-code')), findsNothing);
+
+    // The sheet keeps polling while signing in and opens the started agent.
+    for (var i = 0; i < 4 && controller.selected == null; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(controller.selected?.session, startsWith('preview-session-'));
+    expect(find.text('Sign in to Claude on Genie'), findsNothing);
+    await tearDownView(tester);
+  });
+
+  testWidgets('the sign-in card shows the link wait and can cancel', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    gateway.openingStep = true;
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    await tapText(tester, 'Use SSO');
+    expect(gateway.lastSignInKind, 'sso');
+    expect(find.text('Getting the sign-in link…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('Opens claude.ai'), findsOneWidget);
+
+    await tapText(tester, 'Cancel');
+    await tester.pumpAndSettle();
+    expect(gateway.signInCancels, 1);
+    expect(find.text('Sign-in canceled.'), findsOneWidget);
+    expect(find.text('Opens claude.ai'), findsNothing);
+    expect(find.text('Try again'), findsOneWidget);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets('a device sign-in shows the code to confirm and waits', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    gateway.profiles = const [
+      LaunchProfile(
+        host: 'genie-preview',
+        id: 'codex-oauth',
+        name: 'Codex',
+        provider: 'Codex',
+        revision: 1,
+        auth: ['oauth'],
+      ),
+    ];
+    await emit(tester);
+    await openSheet(tester);
+    await choose(tester, 'Codex');
+    expect(find.text('Signs in with Codex sign-in'), findsOneWidget);
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in to Codex on Genie'), findsOneWidget);
+    expect(find.text('Opens auth.openai.com'), findsOneWidget);
+    expect(find.text('WXYZ-1234'), findsOneWidget);
+    expect(find.text('Confirm this code on the page'), findsOneWidget);
+    expect(find.byKey(const ValueKey('sign-in-code')), findsNothing);
+    // Waiting on the person outlasts the sheet's six ordinary checks.
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+    }
+    expect(find.text('WXYZ-1234'), findsOneWidget);
+    expect(find.text('Check launch'), findsNothing);
+    gateway.deviceConfirmed = true;
+    for (var i = 0; i < 4 && controller.selected == null; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(controller.selected?.session, startsWith('preview-session-'));
+    await tearDownView(tester);
+  });
+
+  Future<void> openChat(WidgetTester tester, AgentTarget target) async {
+    await controller.selectConversation(target);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: astationTheme(),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) => ConversationPane(
+              key: ValueKey(controller.selected),
+              controller: controller,
+              target: controller.selected!,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('the model chip switches models for sessions that offer them', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openChat(tester, PreviewGateway.codex);
+    expect(find.byKey(const ValueKey('model-chip')), findsNothing);
+
+    await openChat(tester, PreviewGateway.claude);
+    final chip = find.byKey(const ValueKey('model-chip'));
+    expect(find.descendant(of: chip, matching: find.text('sonnet')), findsOne);
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'sonnet'),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(ListTile, 'opus'));
+    await tester.pumpAndSettle();
+    expect(gateway.lastSetModel, 'opus');
+    expect(find.text('Switch to opus · Completed'), findsOneWidget);
+    expect(find.descendant(of: chip, matching: find.text('opus')), findsOne);
+
+    gateway.claudeActivity = AgentActivity.working;
+    await emit(tester);
+    expect(tester.widget<ActionChip>(chip).onPressed, isNull);
+    expect(find.byTooltip('Busy'), findsOneWidget);
+    await tester.tap(chip, warnIfMissed: false);
+    await tester.pump();
+    expect(find.widgetWithText(ListTile, 'sonnet'), findsNothing);
+    expect(gateway.commandCount, 1);
+    await tearDownView(tester);
+  });
+
+  testWidgets('a signed-out session shows a banner above the composer', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    await openChat(tester, PreviewGateway.claude);
+    expect(find.text("Claude isn't signed in on this host."), findsNothing);
+    gateway.claudeSignInNeeded = true;
+    await emit(tester);
+    final banner = find.text("Claude isn't signed in on this host.");
+    expect(banner, findsOneWidget);
+    expect(
+      tester.getRect(banner).bottom,
+      lessThan(
+        tester.getRect(find.byKey(const ValueKey('message-composer'))).top,
+      ),
+    );
+    await tearDownView(tester);
+  });
+
+  testWidgets('three modes and the sign-in card fit a narrow phone', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    tester.view.physicalSize = const Size(320, 900);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    gateway.profiles = const [
+      LaunchProfile(
+        host: 'genie-preview',
+        id: 'claude-all',
+        name: 'Claude',
+        provider: 'Claude',
+        revision: 1,
+        auth: ['oauth', 'env', 'none'],
+        model: 'sonnet',
+        models: ['sonnet', 'opus', 'opus[1m]', 'haiku'],
+      ),
+    ];
+    await emit(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    expect(find.text("Host's own setup"), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    expect(find.text('Anthropic Console'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tapText(tester, 'Claude subscription');
+    await tester.pumpAndSettle();
+    expect(find.text('Opens claude.ai'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
+  testWidgets('a long model name fits the chat header on a narrow phone', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    gateway.claudeModel = 'claude-opus-4-1-20250805[1m]';
+    await emit(tester);
+    await openChat(tester, PreviewGateway.claude);
+    expect(find.byKey(const ValueKey('model-chip')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tearDownView(tester);
+  });
+}

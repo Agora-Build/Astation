@@ -824,6 +824,23 @@ class WorkspaceController extends ChangeNotifier {
     return _result(() => gateway.stopAgent(context, target, lease));
   }
 
+  bool canSetModel(AgentTarget target) {
+    final row = agent(target);
+    return row != null &&
+        row.models.length > 1 &&
+        row.activity != AgentActivity.working &&
+        canOperate(target);
+  }
+
+  Future<CommandResult?> setModel(AgentTarget target, String model) async {
+    if (selected != target ||
+        !canSetModel(target) ||
+        !agent(target)!.models.contains(model)) {
+      return null;
+    }
+    return _result(() => gateway.setModel(snapshot!.context, target, model));
+  }
+
   ApprovalRequest? _pendingReview(ApprovalRequest request) {
     final state = snapshot;
     if (_disposed || state == null || !canReview(request.target)) return null;
@@ -1086,29 +1103,42 @@ class WorkspaceController extends ChangeNotifier {
         : null;
   }
 
+  /// [auth] and [model] must be among the current profile's offered choices.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace,
-    WorkspaceBrowseScope scope,
-  ) async {
+    WorkspaceBrowseScope scope, {
+    String? auth,
+    String? model,
+  }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
+    final current = snapshot?.profiles
+        .where(
+          (item) =>
+              item.host == profile.host &&
+              item.id == profile.id &&
+              item.revision == profile.revision,
+        )
+        .firstOrNull;
     if (busy ||
         workspaceBrowseScope(profile.host) != scope ||
         machine?.lastLaunch?.pending == true ||
         workspace.host != profile.host ||
         choice == null ||
-        !(snapshot?.profiles.any(
-              (item) =>
-                  item.host == profile.host &&
-                  item.id == profile.id &&
-                  item.revision == profile.revision,
-            ) ??
-            false)) {
+        current == null ||
+        (auth != null && !current.auth.contains(auth)) ||
+        (model != null && !current.modelChoices.contains(model))) {
       return null;
     }
     return _result(() async {
-      final receipt = await gateway.launchAgent(scope, profile, choice);
+      final receipt = await gateway.launchAgent(
+        scope,
+        current,
+        choice,
+        auth: auth,
+        model: model,
+      );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
     });
@@ -1119,23 +1149,101 @@ class WorkspaceController extends ChangeNotifier {
     String hostId,
     int trust,
     LaunchReceipt original,
+  ) => _launchStep(
+    context,
+    hostId,
+    trust,
+    original,
+    () => gateway.queryLaunch(context, hostId, trust, original.requestId),
+  );
+
+  Future<LaunchReceipt?> signInStart(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    String kind,
   ) async {
+    final signIn = original.report?.signIn;
+    if (signIn?.state != 'choose' || !signIn!.kinds.contains(kind)) {
+      return null;
+    }
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () =>
+          gateway.signInStart(context, hostId, trust, original.requestId, kind),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> signInCode(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    String code,
+  ) async {
+    final signIn = original.report?.signIn;
+    if (signIn?.state != 'open' || signIn?.code != 'required') return null;
+    final text = code.trim();
+    if (text.isEmpty ||
+        utf8.encode(text).length > 4096 ||
+        text.contains(RegExp(r'[\s\x00-\x1f\x7f-\x9f]'))) {
+      error = 'Paste the code exactly as the sign-in page shows it.';
+      notifyListeners();
+      return null;
+    }
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () =>
+          gateway.signInCode(context, hostId, trust, original.requestId, text),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> signInCancel(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+  ) async {
+    if (original.report?.signIn == null) return null;
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () => gateway.signInCancel(context, hostId, trust, original.requestId),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> _launchStep(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    Future<LaunchReceipt> Function() call, {
+    bool control = false,
+  }) async {
     if (!foreground ||
         busy ||
         snapshot?.context != context ||
         snapshot?.enrolled != true ||
+        (control && snapshot?.access != DeviceAccess.control) ||
         host(hostId)?.trustGeneration != trust ||
         host(hostId)?.online != true ||
         !original.pending) {
       return null;
     }
     return _result(() async {
-      final receipt = await gateway.queryLaunch(
-        context,
-        hostId,
-        trust,
-        original.requestId,
-      );
+      final receipt = await call();
       if (receipt.requestId != original.requestId ||
           (original.target != null && original.target != receipt.target)) {
         throw const GatewayFailure(

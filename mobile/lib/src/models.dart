@@ -272,6 +272,9 @@ class AgentSummary {
     this.connected = false,
     this.chatAvailable = true,
     this.canControl = false,
+    this.model,
+    this.models = const [],
+    this.signInNeeded = false,
   });
   final AgentTarget target;
   final String name;
@@ -283,6 +286,13 @@ class AgentSummary {
   final bool connected;
   final bool chatAvailable;
   final bool canControl;
+
+  /// The model Atem last set, and the names a controller may switch to.
+  final String? model;
+  final List<String> models;
+
+  /// The provider answered a prompt with its signed-out text.
+  final bool signInNeeded;
 
   bool get canOpenChat =>
       connected && lifecycle == AgentLifecycle.running && chatAvailable;
@@ -300,6 +310,9 @@ class AgentSummary {
         ? _bool(json, 'chatAvailable')
         : true,
     canControl: _bool(json, 'canControl'),
+    model: _modelName(json['model']),
+    models: _modelNames(json['models']),
+    signInNeeded: json['signIn'] == 'needed',
   );
 }
 
@@ -493,6 +506,180 @@ class Conversation {
   );
 }
 
+/// The provider sign-in a launch is waiting on (`report.check == 'signing_in'`).
+@immutable
+class LaunchSignIn {
+  const LaunchSignIn({
+    required this.provider,
+    required this.state,
+    this.kinds = const [],
+    this.url,
+    this.domain,
+    this.code,
+    this.userCode,
+    this.expiresAt,
+  });
+
+  /// `claude` or `codex`.
+  final String provider;
+
+  /// `choose`, `opening`, `open` or `verifying`.
+  final String state;
+
+  /// With `choose`: the offered `claudeai`, `console` and `sso` kinds.
+  final List<String> kinds;
+
+  /// With `open`: an https link whose host is [domain], on the provider's list.
+  final Uri? url;
+  final String? domain;
+
+  /// With `open`: `required` (paste the page's code) or `none` (confirm
+  /// [userCode] on the page).
+  final String? code;
+  final String? userCode;
+  final DateTime? expiresAt;
+
+  static const signInDomains = {
+    'claude': {'claude.ai', 'console.anthropic.com', 'platform.claude.com'},
+    'codex': {'auth.openai.com'},
+  };
+
+  factory LaunchSignIn.fromJson(Map<String, Object?> json) {
+    final provider = _string(json, 'provider');
+    final state = _string(json, 'state');
+    final domains = signInDomains[provider];
+    if (domains == null ||
+        !const {'choose', 'opening', 'open', 'verifying'}.contains(state)) {
+      throw const FormatException('Invalid sign-in.');
+    }
+    final expiresAt = json['expiresAt'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(
+            _integer(json, 'expiresAt'),
+            isUtc: true,
+          );
+    if (state == 'choose') {
+      const all = ['claudeai', 'console', 'sso'];
+      final kinds = json['kinds'] == null
+          ? all
+          : _strings(json['kinds'], all.toSet(), maximum: all.length);
+      if (provider != 'claude' || kinds.isEmpty) {
+        throw const FormatException('Invalid sign-in choice.');
+      }
+      return LaunchSignIn(
+        provider: provider,
+        state: state,
+        kinds: kinds,
+        expiresAt: expiresAt,
+      );
+    }
+    if (state != 'open') {
+      return LaunchSignIn(
+        provider: provider,
+        state: state,
+        expiresAt: expiresAt,
+      );
+    }
+    final domain = _string(json, 'domain', maximum: 253);
+    final url = Uri.tryParse(_string(json, 'url'));
+    final code = _string(json, 'code');
+    final userCode = code == 'none' ? _string(json, 'userCode') : null;
+    if (url == null ||
+        url.scheme != 'https' ||
+        url.host != domain ||
+        url.userInfo.isNotEmpty ||
+        (url.hasPort && url.port != 443) ||
+        !domains.contains(domain) ||
+        !const {'required', 'none'}.contains(code) ||
+        (userCode != null &&
+            !RegExp(r'^[\x21-\x7e]{1,64}$').hasMatch(userCode))) {
+      throw const FormatException('Invalid sign-in link.');
+    }
+    return LaunchSignIn(
+      provider: provider,
+      state: state,
+      url: url,
+      domain: domain,
+      code: code,
+      userCode: userCode,
+      expiresAt: expiresAt,
+    );
+  }
+}
+
+/// How a launch signs in to its provider, and the model it used.
+@immutable
+class LaunchReport {
+  const LaunchReport({
+    required this.mode,
+    required this.check,
+    this.model,
+    this.refusal,
+    this.signIn,
+  });
+
+  /// `none`, `env` or `oauth`.
+  final String mode;
+
+  /// `pending`, `key`, `signed_in`, `signing_in`, `not_checked` or `refused`.
+  final String check;
+  final String? model;
+
+  /// With `refused`: `no_key`, `settings_key`, `sign_in_failed`,
+  /// `sign_in_expired`, `sign_in_link_rejected` or `sign_in_canceled`.
+  final String? refusal;
+  final LaunchSignIn? signIn;
+
+  /// Anything outside the contract hides the whole report.
+  static LaunchReport? tryParse(Object? value) {
+    if (value == null) return null;
+    try {
+      return LaunchReport._fromJson(_object(value));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory LaunchReport._fromJson(Map<String, Object?> json) {
+    final mode = _string(json, 'mode');
+    final check = _string(json, 'check');
+    final refusal = json['refusal'] == null ? null : _string(json, 'refusal');
+    final model = json['model'];
+    if (!const {'none', 'env', 'oauth'}.contains(mode) ||
+        !const {
+          'pending',
+          'key',
+          'signed_in',
+          'signing_in',
+          'not_checked',
+          'refused',
+        }.contains(check) ||
+        (model != null && _modelName(model) == null) ||
+        (check == 'refused') != (refusal != null) ||
+        (refusal != null &&
+            !const {
+              'no_key',
+              'settings_key',
+              'sign_in_failed',
+              'sign_in_expired',
+              'sign_in_link_rejected',
+              'sign_in_canceled',
+            }.contains(refusal)) ||
+        (check == 'signing_in') != (json['signIn'] != null)) {
+      throw const FormatException('Invalid launch report.');
+    }
+    return LaunchReport(
+      mode: mode,
+      check: check,
+      model: model as String?,
+      refusal: refusal,
+      signIn: check == 'signing_in'
+          ? LaunchSignIn.fromJson(_object(json['signIn']))
+          : null,
+    );
+  }
+}
+
 @immutable
 class LaunchReceipt {
   const LaunchReceipt({
@@ -500,13 +687,17 @@ class LaunchReceipt {
     required this.status,
     this.target,
     this.refusalCode,
+    this.report,
   });
   final String requestId;
   final String status;
   final AgentTarget? target;
   final String? refusalCode;
+  final LaunchReport? report;
 
   bool get pending => status == 'pending' || status == 'starting';
+
+  bool get signingIn => pending && report?.signIn != null;
 
   LaunchReceipt updatedBy(LaunchReceipt? next) {
     if (!pending ||
@@ -515,6 +706,16 @@ class LaunchReceipt {
         (target != null && next.target != target) ||
         next.status == 'pending') {
       return this;
+    }
+    // A reply without a report carries less, not contrary, information.
+    if (next.report == null && report != null) {
+      return LaunchReceipt(
+        requestId: next.requestId,
+        status: next.status,
+        target: next.target,
+        refusalCode: next.refusalCode,
+        report: report,
+      );
     }
     return next;
   }
@@ -540,6 +741,7 @@ class LaunchReceipt {
       status: status,
       target: target,
       refusalCode: status == 'refused' ? json['refusalCode'] as String? : null,
+      report: LaunchReport.tryParse(json['report']),
     );
   }
 }
@@ -552,19 +754,51 @@ class LaunchProfile {
     required this.name,
     required this.provider,
     required this.revision,
+    this.auth = const [],
+    this.model,
+    this.models = const [],
   });
   final String host;
   final String id;
   final String name;
   final String provider;
   final int revision;
-  factory LaunchProfile.fromJson(Map<String, Object?> json) => LaunchProfile(
-    host: _string(json, 'host'),
-    id: _string(json, 'id'),
-    name: _string(json, 'name'),
-    provider: _string(json, 'provider'),
-    revision: _integer(json, 'revision'),
-  );
+
+  /// Approved sign-in modes (`env`, `oauth`, `none`); the first is the
+  /// default. Empty when the host does not report modes.
+  final List<String> auth;
+  final String? model;
+  final List<String> models;
+
+  /// The models a launch may pick from.
+  List<String> get modelChoices => models.isNotEmpty ? models : [?model];
+
+  factory LaunchProfile.fromJson(Map<String, Object?> json) {
+    var model = _modelName(json['model']);
+    var models = _modelNames(json['models']);
+    if (model != null && models.isNotEmpty && !models.contains(model)) {
+      model = null;
+      models = const [];
+    }
+    List<String> auth;
+    try {
+      auth = json['auth'] == null
+          ? const []
+          : _strings(json['auth'], const {'env', 'oauth', 'none'}, maximum: 3);
+    } on FormatException {
+      auth = const [];
+    }
+    return LaunchProfile(
+      host: _string(json, 'host'),
+      id: _string(json, 'id'),
+      name: _string(json, 'name'),
+      provider: _string(json, 'provider'),
+      revision: _integer(json, 'revision'),
+      auth: auth,
+      model: model,
+      models: models,
+    );
+  }
 }
 
 @immutable
@@ -1317,6 +1551,38 @@ String _string(
     throw FormatException('Invalid native $key.');
   }
   return value;
+}
+
+/// Distinct values from [allowed], at least one.
+List<String> _strings(
+  Object? value,
+  Set<String> allowed, {
+  required int maximum,
+}) {
+  if (value is! List ||
+      value.isEmpty ||
+      value.length > maximum ||
+      value.any((item) => item is! String || !allowed.contains(item)) ||
+      value.toSet().length != value.length) {
+    throw const FormatException('Invalid native list.');
+  }
+  return List.unmodifiable(value.cast<String>());
+}
+
+final _modelPattern = RegExp(r'^[A-Za-z0-9._:/@\[\]-]{1,128}$');
+
+String? _modelName(Object? value) =>
+    value is String && _modelPattern.hasMatch(value) ? value : null;
+
+/// 1–32 distinct model names, or none when any entry is invalid.
+List<String> _modelNames(Object? value) {
+  if (value is! List ||
+      value.length > 32 ||
+      value.any((item) => _modelName(item) == null) ||
+      value.toSet().length != value.length) {
+    return const [];
+  }
+  return List.unmodifiable(value.cast<String>());
 }
 
 int _integer(Map<String, Object?> json, String key) {

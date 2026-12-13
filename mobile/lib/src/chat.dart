@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'agent_auth.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
@@ -139,6 +140,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   ),
                 ),
+                if (agent.models.length > 1)
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 132),
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ModelChip(
+                      controller: controller,
+                      agent: agent,
+                      onPressed: () => _chooseModel(controller, agent),
+                    ),
+                  ),
                 IconButton(
                   tooltip: 'Conversation details',
                   onPressed: () => showAgentDetails(context, controller, agent),
@@ -245,6 +256,8 @@ class _ConversationPaneState extends State<ConversationPane> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (agent.signInNeeded)
+                  SignInNeededBanner(provider: agent.provider),
                 // Ready needs no label and Working has its own bubble.
                 if (!agent.connected ||
                     agent.lifecycle == AgentLifecycle.stopped ||
@@ -337,6 +350,34 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _chooseModel(
+    WorkspaceController controller,
+    AgentSummary agent,
+  ) async {
+    final target = agent.target;
+    final picked = await showModelPicker(context, agent);
+    if (!mounted ||
+        picked == null ||
+        picked == controller.agent(target)?.model ||
+        controller.selected != target) {
+      return;
+    }
+    final result = await controller.setModel(target, picked);
+    if (!mounted || result == null || controller.selected != target) return;
+    final status = ChatRequestStatus(
+      result.requestId,
+      result.status,
+      result.detail,
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ['Switch to $picked', status.label, ?result.detail].join(' · '),
+        ),
       ),
     );
   }

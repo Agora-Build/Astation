@@ -244,4 +244,173 @@ void main() {
     await controller.openExternal(Uri.parse('https://vox.agora.build'));
     expect(gateway.lastExternal?.host, 'vox.agora.build');
   });
+
+  group('agent sign-in and models', () {
+    late WorkspaceBrowseScope scope;
+    late LaunchWorkspace workspace;
+    LaunchProfile profile(String id) =>
+        controller.snapshot!.profiles.firstWhere((item) => item.id == id);
+    Future<LaunchReceipt?> query(LaunchReceipt receipt) => controller
+        .queryLaunch(controller.snapshot!.context, 'genie-preview', 1, receipt);
+    setUp(() async {
+      scope = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+      workspace = (await controller.listWorkspaces(scope)).workspaces.first;
+    });
+
+    test(
+      'a launch passes only the profile\'s offered mode and model',
+      () async {
+        final claude = profile('claude');
+        for (final (chosen, auth, model) in [
+          (claude, 'none', null),
+          (claude, null, 'haiku'),
+          (profile('codex'), 'env', null),
+          (profile('codex'), null, 'sonnet'),
+        ]) {
+          expect(
+            await controller.launch(
+              chosen,
+              workspace,
+              scope,
+              auth: auth,
+              model: model,
+            ),
+            isNull,
+          );
+        }
+        expect(gateway.commandCount, 0);
+        final receipt = await controller.launch(
+          claude,
+          workspace,
+          scope,
+          auth: 'env',
+          model: 'opus',
+        );
+        expect(gateway.lastAuth, 'env');
+        expect(gateway.lastModel, 'opus');
+        expect(receipt?.status, 'started');
+        expect(receipt?.report?.check, 'key');
+        expect(receipt?.report?.model, 'opus');
+      },
+    );
+
+    test('sign-in steps follow the host\'s sign-in state', () async {
+      final context = controller.snapshot!.context;
+      var receipt = (await controller.launch(
+        profile('claude'),
+        workspace,
+        scope,
+        auth: 'oauth',
+      ))!;
+      expect(receipt.status, 'starting');
+      expect(receipt.signingIn, isTrue);
+      expect(receipt.report?.signIn?.state, 'choose');
+      expect(
+        await controller.signInCode(context, 'genie-preview', 1, receipt, 'x'),
+        isNull,
+      );
+      expect(
+        await controller.signInStart(
+          context,
+          'genie-preview',
+          1,
+          receipt,
+          'bedrock',
+        ),
+        isNull,
+      );
+      expect(gateway.lastSignInKind, isNull);
+      receipt = (await controller.signInStart(
+        context,
+        'genie-preview',
+        1,
+        receipt,
+        'console',
+      ))!;
+      expect(gateway.lastSignInKind, 'console');
+      expect(receipt.report?.signIn?.url?.host, 'claude.ai');
+      for (final code in ['   ', 'abc def', 'abc\u0007', 'x' * 4097]) {
+        expect(
+          await controller.signInCode(
+            context,
+            'genie-preview',
+            1,
+            receipt,
+            code,
+          ),
+          isNull,
+        );
+        expect(gateway.lastSignInCode, isNull);
+      }
+      expect(controller.error, contains('Paste the code'));
+      receipt = (await controller.signInCode(
+        context,
+        'genie-preview',
+        1,
+        receipt,
+        ' abc#123\n',
+      ))!;
+      expect(gateway.lastSignInCode, 'abc#123');
+      expect(receipt.report?.signIn?.state, 'verifying');
+      receipt = (await query(receipt))!;
+      expect(receipt.status, 'started');
+      expect(receipt.report?.check, 'signed_in');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.agent(receipt.target)?.model, 'sonnet');
+    });
+
+    test('canceling a sign-in ends the launch', () async {
+      final receipt = (await controller.launch(
+        profile('claude'),
+        workspace,
+        scope,
+      ))!;
+      expect(gateway.lastAuth, isNull);
+      expect(receipt.report?.mode, 'oauth');
+      final canceled = await controller.signInCancel(
+        controller.snapshot!.context,
+        'genie-preview',
+        1,
+        receipt,
+      );
+      expect(gateway.signInCancels, 1);
+      expect(canceled?.pending, isFalse);
+      expect(canceled?.report?.refusal, 'sign_in_canceled');
+      expect(
+        await controller.signInCancel(
+          controller.snapshot!.context,
+          'genie-preview',
+          1,
+          canceled!,
+        ),
+        isNull,
+      );
+      expect(gateway.signInCancels, 1);
+    });
+
+    test('a model switch needs an offered model and an idle agent', () async {
+      const claude = PreviewGateway.claude;
+      expect(await controller.setModel(claude, 'opus'), isNull);
+      await controller.selectConversation(claude);
+      expect(await controller.setModel(claude, 'haiku'), isNull);
+      gateway
+        ..claudeActivity = AgentActivity.working
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.canSetModel(claude), isFalse);
+      expect(await controller.setModel(claude, 'opus'), isNull);
+      expect(gateway.lastSetModel, isNull);
+      gateway
+        ..claudeActivity = AgentActivity.ready
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect((await controller.setModel(claude, 'opus'))?.status, 'completed');
+      expect(gateway.lastSetModel, 'opus');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.agent(claude)?.model, 'opus');
+      await controller.selectConversation(PreviewGateway.codex);
+      expect(await controller.setModel(PreviewGateway.codex, 'opus'), isNull);
+      expect(gateway.commandCount, 1);
+    });
+  });
 }
