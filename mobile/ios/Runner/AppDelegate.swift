@@ -1146,7 +1146,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
-    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch":
+    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch", "signInStart", "signInCode", "signInCancel":
       guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
             args["host"] as? String == agents.host.atem_device_id,
             PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
@@ -1191,10 +1191,31 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let profile = args["profileId"] as? String,
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
-              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace) else {
+              args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
+              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
+                auth: args["auth"] as? String, model: args["model"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
+      }
+      if call.method.hasPrefix("signIn") {
+        let action: RemoteLaunchSignInAction?
+        switch call.method {
+        case "signInStart": action = (args["kind"] as? String).map { .start(kind: $0) }
+        case "signInCode": action = (args["code"] as? String).map { .code($0) }
+        default: action = .cancel
+        }
+        guard let id = args["requestId"] as? String, let action else {
+          reply(FlutterError(code: "sign_in_unavailable", message: "Check the sign-in step and try again.", details: nil)); return
+        }
+        Task {
+          do { reply(try await agents.signIn(requestID: id, action)) }
+          catch {
+            reply(FlutterError(code: "sign_in_unavailable", message: (error as? PhoneAgentRequestError)?.errorDescription
+              ?? "Reconnect to this host to continue the sign-in.", details: nil))
+          }
+        }
+        return
       }
       guard let id = args["requestId"] as? String, let receipt = try? agents.checkLaunch(requestID: id) else {
         reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host to check the saved launch.", details: nil)); return
@@ -1228,7 +1249,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try? agents.markApprovalSeen(args)
       }
       reply(nil)
-    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule":
+    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
+         "setModel":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1253,10 +1275,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.lookup(target, requestID: id))
           } else if call.method == "answerApproval" || call.method == "revokeRule" {
             reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
+          } else if call.method == "setModel", let model = args["model"] as? String {
+            reply(try await agents.setModel(target, model: model))
           } else { throw RemoteChannelError.invalidInput }
         } catch {
           let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
-            : "Could not confirm this request. Check the connection and the agent's activity."
+            : (error as? PhoneAgentRequestError)?.errorDescription
+            ?? "Could not confirm this request. Check the connection and the agent's activity."
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }

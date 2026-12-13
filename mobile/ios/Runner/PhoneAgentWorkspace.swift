@@ -4,6 +4,11 @@ import Foundation
 import LocalAuthentication
 import UIKit
 
+enum PhoneAgentRequestError: LocalizedError {
+  case refused(String)
+  var errorDescription: String? { if case .refused(let message) = self { return message }; return nil }
+}
+
 @MainActor
 protocol PhoneAgentLink: AnyObject {
   @discardableResult func perform(_ operation: RemoteAgentOperation) throws -> String
@@ -354,7 +359,8 @@ final class PhoneAgentWorkspace {
       }
     }
     work.connected(host: host, attachment: welcome.attachmentGen,
-      features: Set(welcome.features).intersection(["host.launch", "host.workspaces"]), control: welcome.permissions.contains("control"))
+      features: Set(welcome.features).intersection(["host.launch", "host.workspaces", "host.agent_options"]),
+      control: welcome.permissions.contains("control"))
   }
 
   static func launchTracker(for host: RemoteWorkHost, store: Result<RemoteRecoveryStore, Error>,
@@ -374,10 +380,25 @@ final class PhoneAgentWorkspace {
     }, send: send)
   }
 
+  /// On a host listing `host.agent_options`, a profile is offered only with its modes and models.
+  private var optionsIncomplete: Bool {
+    guard let work = hostWork, work.supportsAgentOptions else { return false }
+    return work.agentOptionsFailed || work.profiles.contains { work.agentOptions(for: $0) == nil }
+  }
+
   var profiles: [[String: Any]] {
-    guard online, let work = hostWork, work.available, !work.needsReconnect, !work.loadingProfiles else { return [] }
-    return work.profiles.map { ["host": host.atem_device_id, "id": $0.id, "revision": $0.revision,
-                                "name": $0.label, "provider": $0.provider] }
+    guard online, let work = hostWork, work.available, !work.needsReconnect, !work.loadingProfiles,
+          !optionsIncomplete else { return [] }
+    return work.profiles.map { profile in
+      var row: [String: Any] = ["host": host.atem_device_id, "id": profile.id, "revision": profile.revision,
+                                "name": profile.label, "provider": profile.provider]
+      if let options = work.agentOptions(for: profile) {
+        row["auth"] = options.auth
+        row["models"] = options.models
+        row["model"] = options.model
+      }
+      return row
+    }
   }
 
   var profileNotice: String? {
@@ -387,6 +408,7 @@ final class PhoneAgentWorkspace {
     if work.storageFailed { return work.status }
     if work.needsReconnect { return "Atem did not return its profiles. Reconnect to try again." }
     if work.loadingProfiles { return "Loading agent profiles..." }
+    if optionsIncomplete { return "Atem did not return each profile's sign-in options. Refresh to try again." }
     if work.profiles.isEmpty { return work.status }
     return nil
   }
@@ -412,6 +434,23 @@ final class PhoneAgentWorkspace {
       guard target.valid else { return nil }
       row["target"] = presentationTarget(target)
     }
+    if let report = record.report { row["report"] = Self.presentReport(report) }
+    return row
+  }
+
+  static func presentReport(_ report: RemoteLaunchReport) -> [String: Any] {
+    var row: [String: Any] = ["mode": report.auth.mode, "check": report.auth.check]
+    row["model"] = report.model
+    row["refusal"] = report.refusal
+    if let signIn = report.sign_in {
+      var link: [String: Any] = ["provider": signIn.provider, "state": signIn.state, "expiresAt": signIn.expires_at]
+      link["kinds"] = signIn.kinds
+      link["url"] = signIn.url
+      link["domain"] = signIn.domain
+      link["code"] = signIn.code
+      link["userCode"] = signIn.user_code
+      row["signIn"] = link
+    }
     return row
   }
 
@@ -427,14 +466,28 @@ final class PhoneAgentWorkspace {
     return receipt
   }
 
-  func launch(profile id: String, revision: UInt64, workspace: [String: String]) throws -> [String: Any] {
+  func launch(profile id: String, revision: UInt64, workspace: [String: String],
+              auth: String?, model: String?) throws -> [String: Any] {
     guard online, welcome?.features.contains("host.workspaces") == true, let work = hostWork,
           !work.loadingProfiles, let profile = work.profiles.first(where: { $0.id == id && $0.revision == revision }),
           Set(workspace.keys) == ["id"] || Set(workspace.keys) == ["root", "path"],
-          let request = work.launch(profile, workspace: workspace),
+          let request = work.launch(profile, workspace: workspace, auth: auth, model: model),
           let record = work.currentLaunches.first(where: { $0.requestID == request }),
           let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
     return receipt
+  }
+
+  /// Sends one sign-in step and waits briefly for the host's report; the pasted code is never kept.
+  func signIn(requestID: String, _ action: RemoteLaunchSignInAction) async throws -> [String: Any] {
+    guard online, let work = hostWork, work.signIn(requestID: requestID, action) else {
+      throw PhoneAgentRequestError.refused(hostWork?.signInStatus ?? "The sign-in moved on. Check the latest step and try again.")
+    }
+    for _ in 0..<80 where work.isSigningIn(requestID: requestID) {
+      try await Task.sleep(for: .milliseconds(100))
+      guard isCurrent, hostWork === work else { throw RemoteChannelError.staleLink }
+    }
+    if let status = work.signInStatus { throw PhoneAgentRequestError.refused(status) }
+    return try checkLaunch(requestID: requestID)
   }
 
   private func transmit(_ packet: some Encodable, from source: RemoteTerminalConnection) -> Bool {
@@ -618,6 +671,23 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(id)
   }
 
+  /// Switching needs the lease: without it the phone asks for control first, never taking it over.
+  func setModel(_ input: [String: Any], model: String) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true,
+          client.canSubmitModel(target, model: model), matches(try membership()) else { throw RemoteChannelError.staleLink }
+    if !client.controls(target) {
+      guard let attachment = requestControlAttachment(target, client: client),
+            try await requestControl(input, attachment: attachment) else {
+        throw PhoneAgentRequestError.refused("Another device controls this agent. Release control there, then switch models.")
+      }
+    }
+    guard let current = sessionClient, current === client,
+          let id = client.submit(target, kind: "model", text: model) else { throw RemoteChannelError.notReady }
+    changed()
+    return await firstAnswer(id)
+  }
+
   private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
     guard let lease = controlLease(target, client: client), let row = client.registry[target.session_id],
           ["working", "waiting"].contains(row.activity) else { return nil }
@@ -744,12 +814,16 @@ final class PhoneAgentWorkspace {
       guard session.state == "running", let target = client.target(sessionId: session.session_id, process: session.process_gen) else { return nil }
       let date = Date(timeIntervalSince1970: Double(session.activity_since) / 1000)
       let since = dates.string(from: date)
-      return ["target": presentationTarget(target),
+      var row: [String: Any] = ["target": presentationTarget(target),
         "name": session.cwd_label.isEmpty ? session.session_id : session.cwd_label,
         "provider": session.provider, "activity": session.activity, "lifecycle": "running",
         "updatedAt": since, "preview": "", "connected": true, "canControl": client.canReviewApprovals && session.capabilities.contains("chat-v1")
           && (client.controls(target) || client.features.contains("chat.send_acquire")),
         "chatAvailable": session.capabilities.contains("chat-v1") && welcome?.features.contains("chat.history_end") == true]
+      row["model"] = session.model
+      if client.features.contains("session.model") { row["models"] = session.models }
+      row["signIn"] = session.sign_in
+      return row
     }
   }
 
