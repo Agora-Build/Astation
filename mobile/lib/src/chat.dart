@@ -28,6 +28,30 @@ class ConversationPane extends StatefulWidget {
 class _ConversationPaneState extends State<ConversationPane> {
   // Notes drop in under this row.
   final _title = GlobalKey();
+  double _swipe = 0;
+
+  /// Right goes back: Tasks to Chat, Chat to Chats. Left opens Tasks.
+  void _swiped(
+    DragEndDetails details, {
+    required bool tasksOffered,
+    required bool tasks,
+  }) {
+    final controller = widget.controller;
+    final speed = details.primaryVelocity ?? 0;
+    final travel = _swipe;
+    _swipe = 0;
+    final fling = speed.abs() > 300;
+    final right = fling ? speed > 0 : travel > 80;
+    final left = fling ? speed < 0 : travel < -80;
+    if (right) {
+      tasks
+          ? controller.setComposingTask(widget.target, false)
+          : controller.closeConversation();
+    } else if (left && !tasks && tasksOffered) {
+      controller.setComposingTask(widget.target, true);
+    }
+  }
+
   late final _draft = TextEditingController(
     text: widget.controller.draft(widget.target),
   );
@@ -192,99 +216,126 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
           Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              layoutBuilder: (current, previous) => Stack(
-                fit: StackFit.expand,
-                children: [...previous, ?current],
-              ),
-              child: taskMode
-                  ? _TaskThread(
-                      key: const ValueKey('task-thread'),
-                      controller: controller,
-                      target: agent.target,
-                      tasks: conversation.tasks,
-                    )
-                  : _ChatTimeline(
-                      key: const ValueKey('chat-thread'),
-                      children: [
-                        if (conversation?.canLoadEarlier ?? false)
-                          TextButton(
-                            onPressed: controller.busy
-                                ? null
-                                : () => controller.loadEarlier(agent.target),
-                            child: const Text('Load earlier messages'),
-                          ),
-                        if (conversation?.notice case final String notice)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            child: Text(
-                              notice,
-                              style: const TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 12,
-                                height: 1.7,
+            child: GestureDetector(
+              key: const ValueKey('conversation-swipe'),
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (_) => _swipe = 0,
+              onHorizontalDragUpdate: (details) =>
+                  _swipe += details.primaryDelta ?? 0,
+              onHorizontalDragEnd: (details) =>
+                  _swiped(details, tasksOffered: tasksOffered, tasks: taskMode),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [...previous, ?current],
+                ),
+                // Tasks sits to the right of Chat: each slides in from its side.
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween(
+                      begin: Offset(
+                        child.key == const ValueKey('task-thread') ? .25 : -.25,
+                        0,
+                      ),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: taskMode
+                    ? _TaskThread(
+                        key: const ValueKey('task-thread'),
+                        controller: controller,
+                        target: agent.target,
+                        tasks: conversation.tasks,
+                      )
+                    : _ChatTimeline(
+                        key: const ValueKey('chat-thread'),
+                        children: [
+                          if (conversation?.canLoadEarlier ?? false)
+                            TextButton(
+                              onPressed: controller.busy
+                                  ? null
+                                  : () => controller.loadEarlier(agent.target),
+                              child: const Text('Load earlier messages'),
+                            ),
+                          if (conversation?.notice case final String notice)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Text(
+                                notice,
+                                style: const TextStyle(
+                                  color: AppColors.muted,
+                                  fontSize: 12,
+                                  height: 1.7,
+                                ),
                               ),
                             ),
-                          ),
-                        if (conversation?.canRetryChat == true)
-                          TextButton(
-                            onPressed:
-                                agent.connected &&
-                                    controller.foreground &&
-                                    !controller.busy
-                                ? () => controller.retryChat(agent.target)
-                                : null,
-                            child: const Text('Retry chat'),
-                          ),
-                        if (conversation?.loading ?? true)
-                          const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(30),
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                          if (conversation?.canRetryChat == true)
+                            TextButton(
+                              onPressed:
+                                  agent.connected &&
+                                      controller.foreground &&
+                                      !controller.busy
+                                  ? () => controller.retryChat(agent.target)
+                                  : null,
+                              child: const Text('Retry chat'),
                             ),
-                          ),
-                        if (conversation != null &&
-                            !conversation.loading &&
-                            conversation.notice == null &&
-                            conversation.messages.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 40),
-                            child: Text(
-                              'Start a conversation with this agent.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: AppColors.muted),
+                          if (conversation?.loading ?? true)
+                            const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(30),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
                             ),
-                          ),
-                        for (final message
-                            in conversation?.messages ?? <ChatMessage>[])
-                          MessageView(
-                            key: ValueKey(('message', message.id)),
-                            message: message,
-                            provider: agent.provider,
-                            controller: controller,
-                          ),
-                        for (final request
-                            in controller.snapshot?.approvals.where(
-                                  (item) => item.target == agent.target,
-                                ) ??
-                                <ApprovalRequest>[])
-                          Padding(
-                            key: ValueKey(('approval', request.id)),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: ApprovalCard(
+                          if (conversation != null &&
+                              !conversation.loading &&
+                              conversation.notice == null &&
+                              conversation.messages.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 40),
+                              child: Text(
+                                'Start a conversation with this agent.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: AppColors.muted),
+                              ),
+                            ),
+                          for (final message
+                              in conversation?.messages ?? <ChatMessage>[])
+                            MessageView(
+                              key: ValueKey(('message', message.id)),
+                              message: message,
+                              provider: agent.provider,
                               controller: controller,
-                              request: request,
                             ),
-                          ),
-                        if (agent.connected &&
-                            agent.activity == AgentActivity.working)
-                          _AgentTyping(
-                            key: const ValueKey('agent-working'),
-                            provider: agent.provider,
-                          ),
-                      ],
-                    ),
+                          for (final request
+                              in controller.snapshot?.approvals.where(
+                                    (item) => item.target == agent.target,
+                                  ) ??
+                                  <ApprovalRequest>[])
+                            Padding(
+                              key: ValueKey(('approval', request.id)),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: ApprovalCard(
+                                controller: controller,
+                                request: request,
+                              ),
+                            ),
+                          if (agent.connected &&
+                              agent.activity == AgentActivity.working)
+                            _AgentTyping(
+                              key: const ValueKey('agent-working'),
+                              provider: agent.provider,
+                            ),
+                        ],
+                      ),
+              ),
             ),
           ),
           Padding(

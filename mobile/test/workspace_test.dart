@@ -246,6 +246,62 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('swipes move between Chats, Chat and Tasks', (tester) async {
+    const route = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
+    final gateway = await openCodex(tester, (g) => g.taskRoutes = [route]);
+    final body = find.byKey(const ValueKey('conversation-swipe'));
+    Future<void> swipe(double dx) async {
+      await tester.fling(body, Offset(dx, 0), 1000);
+      await tester.pumpAndSettle();
+    }
+
+    // Right in Tasks has nowhere further right to go than Chat.
+    await swipe(-300);
+    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    expect(find.text('Describe a task…'), findsOneWidget);
+    await swipe(-300);
+    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    await swipe(300);
+    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.text('Message your agent…'), findsOneWidget);
+    // A slow drag counts once it travels far enough.
+    await tester.drag(body, const Offset(-120, 0));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    await tester.drag(body, const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('task-thread')), findsOneWidget);
+    await swipe(300);
+    await swipe(300);
+    expect(find.byType(ConversationPane), findsNothing);
+    expect(find.text('Pick up where you left off.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a chat without tasks stays put on a left swipe', (tester) async {
+    final gateway = await openCodex(tester, (_) {});
+    await tester.fling(
+      find.byKey(const ValueKey('conversation-swipe')),
+      const Offset(-300, 0),
+      1000,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    expect(find.byKey(const ValueKey('composer-mode')), findsNothing);
+    // Nor is Tasks remembered for when the host starts offering them.
+    gateway.taskRoutes = const [
+      TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks'),
+    ];
+    gateway.emit();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('composer-mode')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets('Tasks says why an agent takes no tasks', (tester) async {
     final gateway = await openCodex(
       tester,
