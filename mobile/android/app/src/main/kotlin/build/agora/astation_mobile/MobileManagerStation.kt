@@ -1,0 +1,70 @@
+package build.agora.astation_mobile
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import uniffi.atem_client_ffi.canonicalJson
+
+internal object MobileManagerStation {
+    // Host notifications can arrive while Station is registering this phone.
+    // Discard them before the bounded queue so an occupied room can reconnect.
+    internal fun controlFrame(text: String): JSONObject? {
+        require(text.length <= 262_144 && text.toByteArray(Charsets.UTF_8).size <= 262_144)
+        val fields = JSONObject(text)
+        if (fields.opt("atem_id") is String && fields.opt("connection_id") is String && fields.length() == 3) {
+            if (fields.has("payload") || fields.opt("relay_event") in setOf("connected", "disconnected")) return null
+        }
+        require(!fields.has("atem_id") && !fields.has("connection_id"))
+        return JSONObject(canonicalJson(text))
+    }
+
+    suspend fun register(station: String, identity: MobileDeviceIdentity, label: String, current: () -> Boolean,
+        token: suspend () -> String, requireInitialEncryptionOff: Boolean): String = MobileStationRoom(station, identity.deviceId).use { room ->
+        authenticate(room, identity, label, current, token, requireInitialEncryptionOff)
+    }
+
+    suspend fun authenticate(room: MobileStationRoom, identity: MobileDeviceIdentity, label: String,
+        current: () -> Boolean, token: suspend () -> String, requireInitialEncryptionOff: Boolean = false): String = withTimeout(30_000) {
+        suspend fun check() {
+            currentCoroutineContext().ensureActive()
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        suspend fun frame(type: String): JSONObject {
+            while (true) {
+                val body = requireNotNull(controlFrame(room.receive()))
+                check()
+                val received = body.getString("type")
+                // Room authentication announces encryption before the account registration acknowledgment.
+                if (type == "relayAck" && received == "relayEncryptionState") continue
+                require(received == type)
+                return body
+            }
+        }
+        val challenge = frame("relayAuthChallenge")
+        require(challenge.getString("protocol") == "relay-auth-1")
+        val signature = identity.stationRoomProof(challenge.getString("challenge"))
+        room.send(JSONObject().put("type", "relayAuth").put("astation_id", identity.deviceId)
+            .put("public_key", identity.authPublicKey.joinToString("") { "%02x".format(it) }).put("signature", signature))
+        require(frame("relayAuthResult").getString("status") in setOf("verified", "registered"))
+        val access = token()
+        check()
+        require(access.length in 1..16_384 && access.all { it.code in 0x21..0x7e })
+        require(label.isNotBlank() && label.toByteArray(Charsets.UTF_8).size <= 128)
+        room.send(JSONObject().put("type", "relayRegisterAccount").put("sso_access_token", access)
+            .put("label", label))
+        val ack = frame("relayAck")
+        require(ack.getString("for") == "relayRegisterAccount" && ack.get("ok") == true)
+        val devices = frame("relayAccountState").getJSONArray("devices")
+        val own = (0 until devices.length()).map(devices::getJSONObject).single { it.getString("astation_id") == identity.deviceId }
+        val account = own.getString("data_account")
+        require(MobileDeviceEnrollment.id(account))
+        if (requireInitialEncryptionOff) {
+            room.send(JSONObject().put("type", "relayEncryptionGet"))
+            val encryption = frame("relayEncryptionState")
+            require(encryption.get("data_account") == account && encryption.get("mode") == "off" &&
+                encryption.get("kid") == JSONObject.NULL)
+        }
+        account
+    }
+}

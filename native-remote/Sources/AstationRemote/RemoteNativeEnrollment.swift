@@ -92,7 +92,7 @@ public struct RemoteNativeEnrollment: Codable, Equatable, Sendable {
     }
 
     @MainActor
-    private func validate(log: MembershipLog, managerID: String, now: HostClock) throws {
+    func validate(log: MembershipLog, managerID: String, now: HostClock) throws {
         try validateContext()
         let log = log.snapshot()
         _ = try log.advance(now: now)

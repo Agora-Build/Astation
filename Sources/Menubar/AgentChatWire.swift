@@ -143,6 +143,22 @@ struct AgentChatWire: Codable, Equatable {
     }
 }
 
+/// The complete chat-v1 frame, also used to measure the reducer's wire budget.
+struct AgentChatPacket: Encodable {
+    let type = "agentChat"
+    let data: AgentChatWire
+
+    static func read(_ bytes: Data) throws -> AgentChatWire {
+        let root = try AtemSessionJSON.validatePacket(bytes)
+        guard root["type"]?.string == "agentChat" else { throw AtemSessionJSON.Invalid.json }
+        struct Packet: Decodable { let data: AgentChatWire }
+        var event = try JSONDecoder().decode(Packet.self, from: bytes).data
+        event.wireBytes = bytes.count
+        event.recovered = root["data"]?["after_message_id"] != nil
+        return event
+    }
+}
+
 struct AtemChatHole: Codable, Equatable {
     let after_message_id: String?
     let before_message_id: String?

@@ -13,7 +13,7 @@ public struct RemoteDeviceEnrollmentHandoff: Codable, Equatable, Sendable {
         let head: String
         let entry: String
     }
-    struct Key: Codable { let kid: String; let k: String }
+    struct Key: Codable, Equatable, Sendable { let kid: String; let k: String }
     struct Payload: Codable { let keys: [Key] }
     let context: Context
     let enc: String

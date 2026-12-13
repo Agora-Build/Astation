@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 
 import 'models.dart';
@@ -11,13 +13,20 @@ class GatewayFailure implements Exception {
 }
 
 class ControllerReference {
-  const ControllerReference(this.session, this.epoch, this.label);
+  const ControllerReference(
+    this.session,
+    this.epoch,
+    this.label, [
+    this.requestId,
+  ]);
   final String session;
   final int epoch;
   final String label;
+  final String? requestId;
   Map<String, Object?> toJson() => {
     'controllerSession': session,
     'leaseEpoch': epoch,
+    if (requestId != null) 'requestId': requestId,
   };
 }
 
@@ -44,24 +53,325 @@ class CommandResult {
               holder['controllerSession'] as String,
               holder['leaseEpoch'] as int,
               holder['label'] as String,
+              json['requestId'] as String,
             )
           : null,
     );
   }
 }
 
+class DeviceVerifierCheck {
+  const DeviceVerifierCheck(
+    this.id,
+    this.member,
+    this.slot,
+    this.process,
+    this.version,
+  );
+  final String id, member, slot, process;
+  final int version;
+}
+
+class StationServerReview {
+  const StationServerReview(
+    this.id,
+    this.station,
+    this.revision,
+    this.servers,
+    this.previous,
+    this.accepted, {
+    this.otherStations = const [],
+  });
+  final String id, station;
+  final int revision;
+  final List<String> servers;
+  final List<String>? previous;
+  final bool accepted;
+  final List<String> otherStations;
+}
+
+class ProcessMember {
+  const ProcessMember(this.id, this.status);
+  final String id, status;
+}
+
+class MemberProcessReview {
+  const MemberProcessReview(
+    this.id,
+    this.member,
+    this.station,
+    this.revision,
+    this.previous,
+    this.localProcess,
+    this.incidents,
+  );
+  final String id, member, station;
+  final int revision;
+  final List<String> previous, incidents;
+  final String? localProcess;
+}
+
+typedef MemberProcessReport = ({String slot, String process, bool answered});
+typedef HostSender = ({
+  String host,
+  bool revoked,
+  bool removed,
+  String? keyId,
+  List<String> projects,
+  bool hasMessagingPeer,
+  String genesis,
+  String head,
+});
+
+enum HostMessagingSetting { enabled, paused, disabled, advertised, unavailable }
+
+enum SavedHostAction {
+  revoke,
+  revokeAndInterrupt,
+  readmit,
+  confirmKey,
+  rotateKey,
+  rotateAndRetire,
+}
+
+typedef SavedHostChange = ({
+  String entryHash,
+  String host,
+  SavedHostAction action,
+  String? keyId,
+});
+typedef HostSendingAccess = ({
+  String genesis,
+  String head,
+  List<HostSender> rows,
+  SavedHostChange? pending,
+});
+
+enum ProjectChangeKind { create, restrict, remove }
+
+typedef MessagingProject = ({
+  String name,
+  List<String> hosts,
+  List<String> ops,
+});
+typedef ProjectChange = ({
+  ProjectChangeKind kind,
+  MessagingProject project,
+  String head,
+});
+typedef MessagingProjects = ({
+  String genesis,
+  String head,
+  String station,
+  List<String> hosts,
+  List<MessagingProject> projects,
+  ProjectChange? pending,
+});
+
+int _hostSendingOperation = 0;
+int nextHostSendingOperation() => ++_hostSendingOperation;
+
+class HostVerifierReport {
+  const HostVerifierReport(this.host, this.version, this.actions);
+  final String host;
+  final int? version;
+  final List<String> actions;
+}
+
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
-  Future<void> signIn();
+  Future<void> signIn({bool chooseAccount = false});
   Future<void> signOut();
   Future<void> selectEnvironment(ServerEnvironment environment);
+  Future<void> selectStation(String context, String station);
   Future<void> refresh();
   Future<void> setForeground(bool foreground);
+  Future<String> reviewStationOwnership(String context, String account);
+  Future<StationOwnership?> stationOwnership(String context, String account);
+  Future<StationOwnership> changeStationOwnership(
+    String context,
+    String account,
+    StationOwnershipAction action,
+    String revision,
+    String? reference,
+  );
   Future<void> enrollDevice();
   Future<void> openDeviceTasks();
+  Future<void> pairHost(String context);
+  Future<HostStorageStatus> hostStorageStatus(
+    WorkspaceSnapshot reviewed,
+    HostSummary host,
+  );
+  Future<HostSendingAccess> hostSenders(String context, String account);
+  Future<bool> resumeHostChange(
+    String context,
+    String account,
+    String genesis,
+    String entryHash,
+    int id,
+  );
+  Future<HostMessagingSetting> checkHostMessaging(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  );
+  Future<IntegrationCleanup> readIntegrationRevocation(
+    WorkspaceSnapshot state,
+    PhoneIntegration removed,
+  );
+  Future<IntegrationOverview?> reviewIntegrations(
+    String context,
+    String account,
+    String genesis, {
+    required bool authorize,
+  });
+  Future<IntegrationAccessReview> reviewIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration, {
+    required IntegrationChange change,
+    String? sdkPublicKey,
+    required List<String> hosts,
+    required List<String> sessions,
+    required List<String> projects,
+    required bool markTasks,
+  });
+  Future<MessagingProjects> messagingProjects(String context, String account);
+  Future<void> removeRevokedIntegration(
+    WorkspaceSnapshot state,
+    String integration,
+    IntegrationRemoval removal,
+    int id,
+  );
+  Future<void> approveIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration,
+    String approval,
+    int id, {
+    required bool resume,
+  });
+  Future<void> changeMessagingProject(
+    String context,
+    String account,
+    String genesis,
+    ProjectChange change,
+    int id,
+  );
+  Future<void> confirmHostMessagingKey(
+    String context,
+    String account,
+    HostSender row,
+    int id, {
+    bool retirePrevious = false,
+  });
+  Future<void> changeHostSending(
+    String context,
+    String account,
+    HostSender row,
+    bool interrupt,
+    int id,
+  );
+  Future<void> cancelHostSendingChange(String context, int id);
+  Future<DeviceVerifierCheck> beginVerifierCheck(
+    String context,
+    String account,
+  );
+  Future<int> pollVerifierCheck(String context, String account, String id);
+  Future<void> endVerifierCheck(String id);
+  Future<List<ProcessMember>> processMembers(String context, String account);
+  Future<List<MemberProcessReport>> checkMemberProcesses(
+    String context,
+    String account,
+    String member,
+    int id,
+  );
+  Future<void> cancelMemberProcessCheck(String context, int id);
+  Future<MemberProcessReview> reviewMemberProcesses(
+    String context,
+    String account,
+    String member,
+  );
+  Future<void> acceptMemberProcesses(
+    String context,
+    String account,
+    String id,
+    List<String> lines,
+  );
+  Future<List<HostVerifierReport>> inspectHostVerifiers(
+    String context,
+    String account,
+  );
+  Future<StationServerReview> reviewStationServers(
+    String context,
+    String account,
+  );
+  Future<void> acceptStationServers(String context, String account, String id);
+  Future<void> authorizeVerifierStation(
+    String context,
+    String account,
+    String id,
+    String station,
+  );
+  Future<void> requestManagerAccess(String context, String account);
+  Future<void> inviteDevice(String context, String account);
+  Future<void> showRecoveryKit(String context, String account, String genesis);
+  Future<void> showEncryptionRecoveryKey(
+    String context,
+    String account,
+    String genesis,
+    AccountEncryptionMode mode,
+  );
+  Future<void> changeDeviceRole(
+    String context,
+    String account,
+    TrustedDevice device,
+    TrustedDeviceRole role,
+    bool allow,
+  );
+  Future<void> removeTrustedDevice(
+    String context,
+    String account,
+    TrustedDevice device,
+  );
+  Future<void> requestTransportPolicy(
+    WorkspaceSnapshot reviewed,
+    bool relayOnly,
+  );
+  Future<void> removeHost(
+    String context,
+    String account,
+    String genesis,
+    String head,
+    String host,
+    int trust,
+  );
+  Future<void> decideRecovery(
+    String context,
+    String account,
+    DeviceRecoveryRequest request,
+    bool allow,
+  );
+  Future<void> changeHomeEncryption(
+    String context,
+    String account,
+    AccountEncryptionMode from,
+  );
+  Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
+  Future<void> leaveConversation(String context, AgentTarget target);
+  Future<bool> requestControl(
+    String context,
+    AgentTarget target,
+    String attachment,
+  );
+  Future<void> releaseControl(String context, AgentTarget target, String lease);
+  Future<CommandResult> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  );
   Future<void> loadEarlier(String context, AgentTarget target);
   Future<CommandResult> sendPrompt(
     String context,
@@ -69,6 +379,12 @@ abstract class AstationGateway {
     String text, {
     ControllerReference? takeover,
   });
+  Future<CommandResult> interruptTurn(
+    String context,
+    AgentTarget target,
+    String review,
+  );
+  Future<void> markApprovalSeen(String context, ApprovalRequest request);
   Future<CommandResult> answerApproval(
     String context,
     ApprovalRequest request,
@@ -76,12 +392,24 @@ abstract class AstationGateway {
     String? ruleId,
     String? message,
   });
-  Future<CommandResult> revokeRule(
-    String context,
-    AgentTarget target,
-    String ruleId,
+  Future<CommandResult> revokeRule(String context, SessionRule rule);
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope);
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
   );
-  Future<CommandResult> launchAgent(String context, LaunchProfile profile);
+  Future<LaunchReceipt> launchAgent(
+    WorkspaceBrowseScope scope,
+    LaunchProfile profile,
+    LaunchWorkspace workspace,
+  );
+  Future<LaunchReceipt> queryLaunch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  );
   Future<CommandResult> lookupReceipt(
     String context,
     AgentTarget target,
@@ -92,6 +420,299 @@ abstract class AstationGateway {
 /// Only presentation data and typed intents cross this boundary. Native code
 /// retains tokens, private keys, signed checkpoints and durable request IDs.
 class NativeGateway implements AstationGateway {
+  @override
+  Future<void> removeRevokedIntegration(
+    WorkspaceSnapshot state,
+    String integration,
+    IntegrationRemoval removal,
+    int id,
+  ) => _invoke<void>('removeRevokedIntegration', {
+    'context': state.context,
+    'account': state.account!.id,
+    'genesis': state.deviceListGenesis!,
+    'integration': integration,
+    'head': removal.head,
+    'service': removal.service,
+    'fingerprint': removal.fingerprint,
+    'id': id,
+  });
+
+  @override
+  Future<void> approveIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration,
+    String approval,
+    int id, {
+    required bool resume,
+  }) => _invoke<void>('approveIntegrationAccess', {
+    'context': state.context,
+    'account': state.account!.id,
+    'genesis': state.deviceListGenesis!,
+    'integration': integration,
+    'approvalId': approval,
+    'id': id,
+    'resume': resume,
+  });
+  @override
+  Future<IntegrationAccessReview> reviewIntegrationAccess(
+    WorkspaceSnapshot state,
+    String integration, {
+    required IntegrationChange change,
+    String? sdkPublicKey,
+    required List<String> hosts,
+    required List<String> sessions,
+    required List<String> projects,
+    required bool markTasks,
+  }) async {
+    final value = await _invoke<Map>('reviewIntegrationAccess', {
+      'context': state.context,
+      'account': state.account!.id,
+      'genesis': state.deviceListGenesis!,
+      'head': state.deviceListHead!,
+      'integration': integration,
+      'change': change.name,
+      'sdkPublicKey': ?sdkPublicKey,
+      'hosts': hosts,
+      'sessions': sessions,
+      'projects': projects,
+      'markTasks': markTasks,
+    });
+    if (value == null || value['needsConsent'] == true) {
+      throw const GatewayFailure(
+        'changed',
+        'Reopen Integrations and allow access to the Portal.',
+      );
+    }
+    return IntegrationAccessReview.fromJson(Map<String, Object?>.from(value));
+  }
+
+  @override
+  Future<IntegrationCleanup> readIntegrationRevocation(
+    WorkspaceSnapshot state,
+    PhoneIntegration removed,
+  ) async {
+    final row = await _invoke<Map>('readIntegrationRevocation', {
+      'context': state.context,
+      'account': state.account!.id,
+      'genesis': state.deviceListGenesis!,
+      'head': removed.changeHead!,
+      'integration': removed.id,
+      'fingerprint': removed.removedServiceKey!,
+    });
+    return IntegrationCleanup.fromJson(row);
+  }
+
+  @override
+  Future<IntegrationOverview?> reviewIntegrations(
+    String context,
+    String account,
+    String genesis, {
+    required bool authorize,
+  }) async {
+    final args = {'context': context, 'account': account, 'genesis': genesis};
+    if (authorize) await _invoke<void>('authorizeIntegrations', args);
+    final result = await _invoke<Map>('reviewIntegrations', args);
+    if (result?['needsConsent'] == true) return null;
+    return IntegrationOverview.fromJson(Map<String, Object?>.from(result!));
+  }
+
+  @override
+  Future<MessagingProjects> messagingProjects(
+    String context,
+    String account,
+  ) async {
+    final data = await _invoke<Map>('messagingProjects', {
+      'context': context,
+      'account': account,
+    });
+    if (data == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh messaging projects.',
+      );
+    }
+    MessagingProject project(Map row) => (
+      name: row['name'] as String,
+      hosts: (row['hosts'] as List).cast<String>(),
+      ops: (row['ops'] as List).cast<String>(),
+    );
+    final pending = data['pending'] as Map?;
+    return (
+      genesis: data['genesis'] as String,
+      head: data['head'] as String,
+      station: data['station'] as String,
+      hosts: (data['hosts'] as List).cast<String>(),
+      projects: (data['projects'] as List).cast<Map>().map(project).toList(),
+      pending: pending == null
+          ? null
+          : (
+              kind: ProjectChangeKind.values.byName(pending['kind'] as String),
+              project: project(pending),
+              head: pending['head'] as String,
+            ),
+    );
+  }
+
+  @override
+  Future<void> changeMessagingProject(
+    String context,
+    String account,
+    String genesis,
+    ProjectChange change,
+    int id,
+  ) => _invoke<void>('changeMessagingProject', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+    'head': change.head,
+    'id': id,
+    'kind': change.kind.name,
+    'name': change.project.name,
+    'hosts': change.project.hosts,
+    'ops': change.project.ops,
+  });
+
+  @override
+  Future<HostSendingAccess> hostSenders(String context, String account) async {
+    final list = await _invoke<Map>('hostSenders', {
+      'context': context,
+      'account': account,
+    });
+    final rows = list?['rows'];
+    if (list == null || rows is! List || rows.length > 8192) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh host sending access.',
+      );
+    }
+    final genesis = list['genesis'] as String;
+    final head = list['head'] as String;
+    final saved = list['pending'] as Map?;
+    return (
+      genesis: genesis,
+      head: head,
+      pending: saved == null
+          ? null
+          : (
+              entryHash: saved['entryHash'] as String,
+              host: saved['host'] as String,
+              action: SavedHostAction.values.byName(saved['action'] as String),
+              keyId: saved['keyId'] as String?,
+            ),
+      rows: rows
+          .cast<Map>()
+          .map(
+            (row) => (
+              host: row['host'] as String,
+              revoked: row['revoked'] as bool,
+              removed: row['removed'] as bool,
+              keyId: row['keyId'] as String?,
+              projects: List<String>.from(row['projects'] as List),
+              hasMessagingPeer: row['hasMessagingPeer'] as bool,
+              genesis: genesis,
+              head: head,
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  @override
+  Future<bool> resumeHostChange(
+    String context,
+    String account,
+    String genesis,
+    String entryHash,
+    int id,
+  ) async {
+    final result = await _invoke<bool>('resumeHostChange', {
+      'context': context,
+      'account': account,
+      'genesis': genesis,
+      'entryHash': entryHash,
+      'id': id,
+    });
+    if (result == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Refresh to check the saved change.',
+      );
+    }
+    return result;
+  }
+
+  @override
+  Future<HostStorageStatus> hostStorageStatus(
+    WorkspaceSnapshot reviewed,
+    HostSummary host,
+  ) async {
+    final status = await _invoke<String>('hostStorageStatus', {
+      'context': reviewed.context,
+      'account': reviewed.account!.id,
+      'genesis': reviewed.deviceListGenesis,
+      'head': reviewed.deviceListHead,
+      'host': host.id,
+      'trustGeneration': host.trustGeneration,
+    });
+    return HostStorageStatus.values.byName(status!);
+  }
+
+  @override
+  Future<HostMessagingSetting> checkHostMessaging(
+    String context,
+    String account,
+    HostSender row,
+    int id,
+  ) async {
+    final setting = await _invoke<String>('checkHostMessaging', {
+      'context': context,
+      'account': account,
+      'host': row.host,
+      'genesis': row.genesis,
+      'head': row.head,
+      'id': id,
+    });
+    return HostMessagingSetting.values.byName(setting!);
+  }
+
+  @override
+  Future<void> confirmHostMessagingKey(
+    String context,
+    String account,
+    HostSender row,
+    int id, {
+    bool retirePrevious = false,
+  }) => _invoke<void>('confirmHostMessagingKey', {
+    'context': context,
+    'account': account,
+    'host': row.host,
+    'genesis': row.genesis,
+    'head': row.head,
+    if (row.keyId != null) 'previousKey': row.keyId,
+    if (retirePrevious) 'retirePrevious': true,
+    'id': id,
+  });
+
+  @override
+  Future<void> changeHostSending(
+    String context,
+    String account,
+    HostSender row,
+    bool interrupt,
+    int id,
+  ) => _invoke<void>('changeHostSending', {
+    'context': context,
+    'account': account,
+    'host': row.host,
+    'genesis': row.genesis,
+    'head': row.head,
+    'allow': row.revoked,
+    'interrupt': interrupt,
+    'id': id,
+  });
+  @override
+  Future<void> cancelHostSendingChange(String context, int id) =>
+      _invoke<void>('cancelHostSendingChange', {'context': context, 'id': id});
   const NativeGateway();
   static const _methods = MethodChannel('build.agora.astation/mobile.v1');
   static const _events = EventChannel('build.agora.astation/workspace.v1');
@@ -122,14 +743,56 @@ class NativeGateway implements AstationGateway {
     Map<String, Object?>.from((await _invoke<Map>('readState'))!),
   );
   @override
-  Future<void> signIn() => _invoke<void>('signIn');
+  Future<void> signIn({bool chooseAccount = false}) =>
+      _invoke<void>(chooseAccount ? 'switchAccount' : 'signIn');
   @override
   Future<void> signOut() => _invoke<void>('signOut');
   @override
   Future<void> selectEnvironment(ServerEnvironment environment) =>
       _invoke<void>('selectEnvironment', {'environment': environment.name});
   @override
+  Future<void> selectStation(String context, String station) =>
+      _invoke<void>('selectStation', {'context': context, 'station': station});
+  @override
   Future<void> refresh() => _invoke<void>('refresh');
+  @override
+  Future<String> reviewStationOwnership(String context, String account) async =>
+      (await _invoke<String>('reviewStationOwnership', {
+        'context': context,
+        'account': account,
+      }))!;
+  @override
+  Future<StationOwnership?> stationOwnership(
+    String context,
+    String account,
+  ) async {
+    final reply = await _invoke<Map>('stationOwnership', {
+      'context': context,
+      'account': account,
+    });
+    return reply == null
+        ? null
+        : StationOwnership.fromJson(Map<String, Object?>.from(reply));
+  }
+
+  @override
+  Future<StationOwnership> changeStationOwnership(
+    String context,
+    String account,
+    StationOwnershipAction action,
+    String revision,
+    String? reference,
+  ) async {
+    final reply = await _invoke<Map>('changeStationOwnership', {
+      'context': context,
+      'account': account,
+      'action': action.name,
+      'revision': revision,
+      'reference': ?reference,
+    });
+    return StationOwnership.fromJson(Map<String, Object?>.from(reply!));
+  }
+
   @override
   Future<void> setForeground(bool foreground) =>
       _invoke<void>('setForeground', {'foreground': foreground});
@@ -137,6 +800,343 @@ class NativeGateway implements AstationGateway {
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
   @override
   Future<void> openDeviceTasks() => _invoke<void>('openDeviceTasks');
+  @override
+  Future<void> pairHost(String context) =>
+      _invoke<void>('pairHost', {'context': context});
+  @override
+  Future<DeviceVerifierCheck> beginVerifierCheck(
+    String context,
+    String account,
+  ) async {
+    final row = await _invoke<Map>('beginVerifierCheck', {
+      'context': context,
+      'account': account,
+    });
+    if (row == null) {
+      throw const GatewayFailure(
+        'verifier_unavailable',
+        'Could not open the compatibility check.',
+      );
+    }
+    return DeviceVerifierCheck(
+      row['id'] as String,
+      row['member'] as String,
+      row['slot'] as String,
+      row['process'] as String,
+      row['version'] as int,
+    );
+  }
+
+  @override
+  Future<int> pollVerifierCheck(
+    String context,
+    String account,
+    String id,
+  ) async => (await _invoke<int>('pollVerifierCheck', {
+    'context': context,
+    'account': account,
+    'id': id,
+  }))!;
+  @override
+  Future<void> endVerifierCheck(String id) =>
+      _invoke<void>('endVerifierCheck', {'id': id});
+  @override
+  Future<List<ProcessMember>> processMembers(
+    String context,
+    String account,
+  ) async {
+    final rows = await _invoke<List>('processMembers', {
+      'context': context,
+      'account': account,
+    });
+    if (rows == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the device process review.',
+      );
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) =>
+              ProcessMember(row['member'] as String, row['status'] as String),
+        )
+        .toList();
+  }
+
+  @override
+  Future<List<MemberProcessReport>> checkMemberProcesses(
+    String context,
+    String account,
+    String member,
+    int id,
+  ) async {
+    final rows = await _invoke<List>('checkMemberProcesses', {
+      'context': context,
+      'account': account,
+      'member': member,
+      'id': id,
+    });
+    if (rows == null || rows.isEmpty) {
+      throw const GatewayFailure(
+        'check_unavailable',
+        'Reopen the device process review.',
+      );
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) => (
+            slot: row['slot'] as String,
+            process: row['process'] as String,
+            answered: row['answered'] as bool,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<void> cancelMemberProcessCheck(String context, int id) =>
+      _invoke<void>('cancelMemberProcessCheck', {'context': context, 'id': id});
+
+  @override
+  Future<MemberProcessReview> reviewMemberProcesses(
+    String context,
+    String account,
+    String member,
+  ) async {
+    final row = await _invoke<Map>('reviewMemberProcesses', {
+      'context': context,
+      'account': account,
+      'member': member,
+    });
+    if (row == null || row['member'] != member) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the device process review.',
+      );
+    }
+    return MemberProcessReview(
+      row['id'] as String,
+      member,
+      row['station'] as String,
+      row['revision'] as int,
+      List<String>.from(row['previous'] as List),
+      row['localProcess'] as String?,
+      List<String>.from(row['incidents'] as List),
+    );
+  }
+
+  @override
+  Future<void> acceptMemberProcesses(
+    String context,
+    String account,
+    String id,
+    List<String> lines,
+  ) => _invoke<void>('acceptMemberProcesses', {
+    'context': context,
+    'account': account,
+    'id': id,
+    'lines': lines,
+  });
+
+  @override
+  Future<List<HostVerifierReport>> inspectHostVerifiers(
+    String context,
+    String account,
+  ) async {
+    final rows = await _invoke<List>('inspectHostVerifiers', {
+      'context': context,
+      'account': account,
+    });
+    if (rows == null) {
+      throw const GatewayFailure('host_check', 'Reopen the paired host check.');
+    }
+    return rows
+        .cast<Map>()
+        .map(
+          (row) => HostVerifierReport(
+            row['host'] as String,
+            row['version'] as int?,
+            List<String>.from(row['actions'] as List),
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<StationServerReview> reviewStationServers(
+    String context,
+    String account,
+  ) async {
+    final row = await _invoke<Map>('reviewStationServers', {
+      'context': context,
+      'account': account,
+    });
+    if (row == null) {
+      throw const GatewayFailure(
+        'context_changed',
+        'Reopen the Station server review.',
+      );
+    }
+    return StationServerReview(
+      row['id'] as String,
+      row['station'] as String,
+      row['revision'] as int,
+      List<String>.from(row['servers'] as List),
+      (row['previous'] as List?)?.cast<String>(),
+      row['accepted'] as bool,
+      otherStations: List<String>.from(
+        row['otherStations'] as List? ?? const [],
+      ),
+    );
+  }
+
+  @override
+  Future<void> acceptStationServers(
+    String context,
+    String account,
+    String id,
+  ) => _invoke<void>('acceptStationServers', {
+    'context': context,
+    'account': account,
+    'id': id,
+  });
+  @override
+  Future<void> authorizeVerifierStation(
+    String context,
+    String account,
+    String id,
+    String station,
+  ) => _invoke<void>('authorizeVerifierStation', {
+    'context': context,
+    'account': account,
+    'id': id,
+    'station': station,
+  });
+  @override
+  Future<void> requestManagerAccess(String context, String account) =>
+      _invoke<void>('requestManagerAccess', {
+        'context': context,
+        'account': account,
+      });
+
+  @override
+  Future<void> inviteDevice(String context, String account) =>
+      _invoke<void>('inviteDevice', {'context': context, 'account': account});
+  @override
+  Future<void> showRecoveryKit(
+    String context,
+    String account,
+    String genesis,
+  ) => _invoke<void>('showRecoveryKit', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+  });
+  @override
+  Future<void> showEncryptionRecoveryKey(
+    String context,
+    String account,
+    String genesis,
+    AccountEncryptionMode mode,
+  ) => _invoke<void>('showEncryptionRecoveryKey', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+    'mode': mode.name,
+  });
+  @override
+  Future<void> changeDeviceRole(
+    String context,
+    String account,
+    TrustedDevice device,
+    TrustedDeviceRole role,
+    bool allow,
+  ) => _invoke<void>('changeDeviceRole', {
+    'context': context,
+    'account': account,
+    'genesis': device.genesis,
+    'head': device.head,
+    'device': device.device,
+    'role': role.name,
+    'allow': allow,
+  });
+  @override
+  Future<void> removeTrustedDevice(
+    String context,
+    String account,
+    TrustedDevice device,
+  ) => _invoke<void>('removeTrustedDevice', {
+    'context': context,
+    'account': account,
+    'genesis': device.genesis,
+    'head': device.head,
+    'device': device.device,
+  });
+  @override
+  Future<void> requestTransportPolicy(
+    WorkspaceSnapshot reviewed,
+    bool relayOnly,
+  ) => _invoke<void>('requestTransportPolicy', {
+    'context': reviewed.context,
+    'account': reviewed.account!.id,
+    'station': reviewed.station,
+    'genesis': reviewed.deviceListGenesis,
+    'head': reviewed.deviceListHead,
+    'previous': reviewed.transportPolicy?.id,
+    'relayOnly': relayOnly,
+    'hosts': {
+      for (final host in reviewed.hosts) host.id: host.trustGeneration!,
+    },
+  });
+  @override
+  Future<void> removeHost(
+    String context,
+    String account,
+    String genesis,
+    String head,
+    String host,
+    int trust,
+  ) => _invoke<void>('removeHost', {
+    'context': context,
+    'account': account,
+    'genesis': genesis,
+    'head': head,
+    'host': host,
+    'trustGeneration': trust,
+  });
+  @override
+  Future<void> decideRecovery(
+    String context,
+    String account,
+    DeviceRecoveryRequest request,
+    bool allow,
+  ) => _invoke<void>('decideRecovery', {
+    'context': context,
+    'account': account,
+    'genesis': request.genesis,
+    'head': request.head,
+    'target': request.target,
+    'allow': allow,
+  });
+  @override
+  Future<void> changeHomeEncryption(
+    String context,
+    String account,
+    AccountEncryptionMode from,
+  ) => _invoke<void>('changeHomeEncryption', {
+    'context': context,
+    'account': account,
+    'from': from.name,
+  });
+  @override
+  Future<void> connectHost(String context, String host, int trustGeneration) =>
+      _invoke<void>('connectHost', {
+        'context': context,
+        'host': host,
+        'trustGeneration': trustGeneration,
+      });
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});
@@ -147,6 +1147,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> watchConversation(String context, AgentTarget target) =>
       _invoke<void>('watchConversation', _target(context, target));
+  @override
+  Future<void> leaveConversation(String context, AgentTarget target) =>
+      _invoke<void>('leaveConversation', _target(context, target));
   @override
   Future<void> loadEarlier(String context, AgentTarget target) =>
       _invoke<void>('loadEarlier', _target(context, target));
@@ -168,6 +1171,48 @@ class NativeGateway implements AstationGateway {
     if (takeover != null) 'expectedController': takeover.toJson(),
   });
   @override
+  Future<bool> requestControl(
+    String context,
+    AgentTarget target,
+    String attachment,
+  ) async =>
+      await _invoke<bool>('requestControl', {
+        ..._target(context, target),
+        'attachment': attachment,
+      }) ==
+      true;
+  @override
+  Future<void> releaseControl(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) => _invoke<void>('releaseControl', {
+    ..._target(context, target),
+    'lease': lease,
+  });
+  @override
+  Future<CommandResult> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) => _command('stopAgent', {..._target(context, target), 'lease': lease});
+  @override
+  Future<CommandResult> interruptTurn(
+    String context,
+    AgentTarget target,
+    String review,
+  ) => _command('interruptTurn', {
+    ..._target(context, target),
+    'review': review,
+  });
+  @override
+  Future<void> markApprovalSeen(String context, ApprovalRequest request) =>
+      _invoke<void>('markApprovalSeen', {
+        ..._target(context, request.target),
+        'approvalId': request.id,
+        'reviewId': request.reviewId,
+      });
+  @override
   Future<CommandResult> answerApproval(
     String context,
     ApprovalRequest request,
@@ -177,23 +1222,91 @@ class NativeGateway implements AstationGateway {
   }) => _command('answerApproval', {
     ..._target(context, request.target),
     'approvalId': request.id,
+    'reviewId': request.reviewId,
     'decision': decision,
     'ruleId': ?ruleId,
     'message': ?message,
   });
   @override
-  Future<CommandResult> revokeRule(
-    String context,
-    AgentTarget target,
-    String ruleId,
-  ) => _command('revokeRule', {..._target(context, target), 'ruleId': ruleId});
-  @override
-  Future<CommandResult> launchAgent(String context, LaunchProfile profile) =>
-      _command('launchAgent', {
-        'context': context,
-        'host': profile.host,
-        'profileId': profile.id,
+  Future<CommandResult> revokeRule(String context, SessionRule rule) =>
+      _command('revokeRule', {
+        ..._target(context, rule.target),
+        'ruleId': rule.rule.id,
+        'reviewId': rule.reviewId,
       });
+  Future<Map<String, Object?>> _workspaceRead(
+    WorkspaceBrowseScope scope, {
+    String? root,
+    String? path,
+  }) async {
+    final page = await _invoke<String>(
+      root == null ? 'listWorkspaces' : 'browseWorkspace',
+      {
+        'context': scope.context,
+        'host': scope.host,
+        'trustGeneration': scope.trust,
+        'attachment': scope.attachment,
+        'deviceListHead': scope.head,
+        'root': ?root,
+        'path': ?path,
+      },
+    );
+    if (page == null) {
+      throw const GatewayFailure(
+        'browse_failed',
+        'The host did not return this folder.',
+      );
+    }
+    return jsonDecode(page) as Map<String, Object?>;
+  }
+
+  @override
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) async =>
+      WorkspaceCatalog.fromJson(scope, await _workspaceRead(scope));
+  @override
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+  ) async => WorkspaceDirectory.fromJson(
+    scope,
+    await _workspaceRead(scope, root: root, path: path),
+  );
+
+  @override
+  Future<LaunchReceipt> launchAgent(
+    WorkspaceBrowseScope scope,
+    LaunchProfile profile,
+    LaunchWorkspace workspace,
+  ) => _launchReceipt('launchAgent', {
+    'context': scope.context,
+    'host': scope.host,
+    'trustGeneration': scope.trust,
+    'profileId': profile.id,
+    'profileRevision': profile.revision,
+    'attachment': scope.attachment,
+    'deviceListHead': scope.head,
+    'workspace': workspace.selection,
+  });
+  @override
+  Future<LaunchReceipt> queryLaunch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) => _launchReceipt('queryLaunch', {
+    'context': context,
+    'host': host,
+    'trustGeneration': trust,
+    'requestId': requestId,
+  });
+
+  Future<LaunchReceipt> _launchReceipt(
+    String method,
+    Map<String, Object?> args,
+  ) async => LaunchReceipt.fromJson(
+    Map<String, Object?>.from((await _invoke<Map>(method, args))!),
+  );
   @override
   Future<CommandResult> lookupReceipt(
     String context,

@@ -60,8 +60,9 @@ final class NativePairingLiveTransportTests: XCTestCase {
             let received: URLSessionWebSocketTask.Message
             do { received = try await host.receive() }
             catch { XCTFail("No introduction; native progress: \(states)"); throw error }
-            guard case .string(let text) = received else { throw PairingIntroductionFrame.Invalid.message }
-            let expected = try PairingIntroductionFrame.introduction(id: id, astationID: context.astationID)
+            guard case .string(let text) = received else { throw URLError(.cannotDecodeContentData) }
+            let expected = AtemSessionJSON.object(["type": .string("pairing"), "data": .object([
+                "v": .integer(1), "op": .string("introduction"), "id": .string(id), "astation_id": .string(context.astationID)])])
             XCTAssertEqual(try AtemSessionJSON.parse(Data(text.utf8)), expected)
             XCTAssertEqual(native.state, .waitingForVerification, "Synthetic transport cannot establish real device trust")
             host.cancel(with: .normalClosure, reason: nil)

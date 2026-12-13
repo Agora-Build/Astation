@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:astation_mobile/preview/preview_gateway.dart';
 import 'package:astation_mobile/src/app.dart';
 import 'package:astation_mobile/src/controller.dart';
 import 'package:astation_mobile/src/device_access.dart';
@@ -8,6 +7,8 @@ import 'package:astation_mobile/src/gateway.dart';
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/preview_gateway.dart';
 
 class EnrollmentGateway extends PreviewGateway {
   EnrollmentGateway({this.available = false}) : super(signedIn: true);
@@ -27,6 +28,7 @@ class EnrollmentGateway extends PreviewGateway {
     context: 'test-$generation',
     revision: revision,
     environment: environment,
+    station: environment.station,
     account: signedIn
         ? const AccountSummary(id: 'account', name: 'Owner')
         : null,

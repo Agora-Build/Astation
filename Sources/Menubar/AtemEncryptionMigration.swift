@@ -1,55 +1,11 @@
-import CryptoKit
+import AstationRemote
 import Foundation
 
-enum AtemMigrationError: LocalizedError {
-    case invalidCompletion, staleMigration, revokedDevice, keyUnavailable
+typealias AtemMigrationError = AstationRemote.AtemMigrationError
+typealias AtemMigrationCompletion = AstationRemote.AtemMigrationCompletion
 
-    var errorDescription: String? {
-        switch self {
-        case .invalidCompletion: return "The encryption migration completion is unsigned, invalid, or incomplete. Update Atem and retry migration."
-        case .staleMigration: return "This completion belongs to a different encryption migration. Retry with Astation's current signed state."
-        case .revokedDevice: return "The reporting device was revoked or verified again. A verified Atem must retry migration."
-        case .keyUnavailable: return "The approved encryption key is unavailable. Unlock this Mac and retry."
-        }
-    }
-}
-
-struct AtemMigrationCompletion {
-    let account: String
-    let deviceId: String
-    let target: String
-    let kid: String
-    let stateEpoch: UInt64
-    let proofInput: Data
-    let keyProof: Data
-
-    init(_ signed: AtemSignedWire) throws {
-        let fields = try AtemStatementReader.fields(signed.statement, label: "atem-migration-complete-v1", count: 10)
-        account = try AtemStatementReader.text(fields[1])
-        deviceId = try AtemStatementReader.text(fields[3])
-        target = try AtemStatementReader.text(fields[4])
-        kid = try AtemStatementReader.text(fields[5])
-        stateEpoch = try AtemStatementReader.number(fields[6])
-        guard try AtemStatementReader.number(fields[2]) == 1,
-              ["on", "off"].contains(target), AtemStatementReader.validKid(kid),
-              try AtemStatementReader.number(fields[7]) == 7,
-              try AtemStatementReader.number(fields[8]) == 0, fields[9].count == 32 else {
-            throw AtemMigrationError.invalidCompletion
-        }
-        proofInput = try AtemE2ECrypto.encode(Array(fields.prefix(9)))
-        keyProof = fields[9]
-    }
-
-    func verifyKey(_ key: AccountDataKey?) throws {
-        guard let key, key.kid == kid, key.key.count == 32 else {
-            throw AtemMigrationError.keyUnavailable
-        }
-        let proofKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: key.key),
-            salt: Data(), info: Data("atem-migration-proof-v1".utf8), outputByteCount: 32)
-        guard HMAC<SHA256>.isValidAuthenticationCode(keyProof, authenticating: proofInput, using: proofKey) else {
-            throw AtemMigrationError.invalidCompletion
-        }
-    }
+extension AtemMigrationCompletion {
+    func verifyKey(_ key: AccountDataKey?) throws { try verifyKey(id: key?.kid, bytes: key?.key) }
 }
 
 struct AtemAcceptedMigration: Codable, Equatable {

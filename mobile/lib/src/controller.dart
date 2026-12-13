@@ -14,6 +14,8 @@ class WorkspaceController extends ChangeNotifier {
   final AstationGateway gateway;
   final DateTime Function() now;
   WorkspaceSnapshot? snapshot;
+  WorkspaceCatalog? _catalog;
+  int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
   AgentTarget? selected;
   String? selectedHost;
@@ -25,6 +27,8 @@ class WorkspaceController extends ChangeNotifier {
   int _generation = 0;
   int _revision = -1;
   int _operation = 0;
+  int _watchGeneration = 0;
+  bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
   StreamSubscription<WorkspaceSnapshot>? _subscription;
@@ -52,6 +56,29 @@ class WorkspaceController extends ChangeNotifier {
       if (item.id == id) return item;
     }
     return null;
+  }
+
+  List<RecentChat> get recentChats {
+    final state = snapshot;
+    if (state == null) return [];
+    final attached = {
+      for (final host in state.hosts)
+        if (host.online == true) host.id,
+    };
+    final listed = {for (final agent in state.agents) agent.target};
+    return [
+      for (final chat in state.savedChats)
+        if (!attached.contains(chat.target.host) &&
+            !listed.contains(chat.target))
+          chat,
+      for (final agent in state.agents)
+        if (agent.canOpenChat) RecentChat.fromAgent(agent),
+    ]..sort((a, b) {
+      final byActivity = b.activitySince.compareTo(a.activitySince);
+      return byActivity == 0
+          ? a.target.key.compareTo(b.target.key)
+          : byActivity;
+    });
   }
 
   Conversation? conversation(AgentTarget target) {
@@ -93,7 +120,9 @@ class WorkspaceController extends ChangeNotifier {
     loading = false;
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       if (snapshot?.approvals.any(
-            (request) => request.state == ApprovalState.pending,
+            (request) =>
+                request.state == ApprovalState.pending &&
+                request.expiresAt != null,
           ) ??
           false) {
         notifyListeners();
@@ -108,19 +137,65 @@ class WorkspaceController extends ChangeNotifier {
         _retiredContexts.contains(next.context)) {
       return;
     }
-    if (snapshot?.context != next.context) {
-      if (snapshot != null) _retiredContexts.add(snapshot!.context);
+    final previous = snapshot;
+    final changedContext = previous?.context != next.context;
+    final changedAccount =
+        changedContext || previous?.account?.id != next.account?.id;
+    if (changedAccount ||
+        previous?.deviceId != next.deviceId ||
+        previous?.deviceListGenesis != next.deviceListGenesis) {
+      if (changedContext && previous != null) {
+        _retiredContexts.add(previous.context);
+      }
       _generation++;
       _drafts.clear();
+      _reopenChat = false;
+      _watchGeneration++;
       selected = null;
       selectedHost = null;
-      tab = WorkspaceTab.chats;
+      if (changedAccount) tab = WorkspaceTab.chats;
     }
     _revision = next.revision;
     snapshot = next;
+    if (host(selectedHost) == null) selectedHost = null;
     final targets = next.agents.map((item) => item.target).toSet();
-    _drafts.removeWhere((target, _) => !targets.contains(target));
-    if (!targets.contains(selected)) selected = null;
+    // Only a connected host supplies an authoritative session list.
+    final offlineHosts = {
+      for (final machine in next.hosts)
+        if (machine.online != true) (machine.id, machine.trustGeneration),
+    };
+    bool awaitingRegistry(AgentTarget target) =>
+        next.enrolled &&
+        next.account?.id == target.account &&
+        next.deviceListGenesis != null &&
+        offlineHosts.contains((target.host, target.trustGeneration));
+
+    final target = selected;
+    if (target != null) {
+      final machine = host(target.host);
+      final row = agent(target);
+      if (awaitingRegistry(target)) {
+        if (!_reopenChat) _watchGeneration++;
+        _reopenChat = true;
+      } else if (!next.enrolled ||
+          row?.canOpenChat != true ||
+          machine?.trustGeneration != target.trustGeneration) {
+        if (_reopenChat && machine?.online == true) {
+          error = 'The original agent session is no longer available.';
+        }
+        _reopenChat = false;
+        selected = null;
+        _watchGeneration++;
+      } else if (_reopenChat && foreground) {
+        _reopenChat = false;
+        unawaited(_watchSelected(target));
+      }
+    }
+    _drafts.removeWhere(
+      (target, _) =>
+          !next.enrolled ||
+          (!targets.contains(target) && !awaitingRegistry(target)),
+    );
     notifyListeners();
   }
 
@@ -128,17 +203,32 @@ class WorkspaceController extends ChangeNotifier {
     await gateway.refresh();
     _accept(await gateway.readState());
   });
-  Future<void> signIn() => _perform(() async {
-    await gateway.signIn();
+  Future<void> signIn({bool chooseAccount = false}) => _perform(() async {
+    await gateway.signIn(chooseAccount: chooseAccount);
     _accept(await gateway.readState());
   });
   Future<void> signOut() => _reset(gateway.signOut);
   Future<void> selectEnvironment(ServerEnvironment environment) =>
-      _reset(() => gateway.selectEnvironment(environment));
+      _perform(() async {
+        if (snapshot?.environment == environment) return;
+        await gateway.selectEnvironment(environment);
+        _accept(await gateway.readState());
+      }, supersede: true);
+  Future<void> selectStation(WorkspaceSnapshot reviewed, String station) =>
+      _perform(() async {
+        if (snapshot?.context != reviewed.context ||
+            station == reviewed.station) {
+          return;
+        }
+        await gateway.selectStation(reviewed.context, station);
+        _accept(await gateway.readState());
+      });
   Future<void> _reset(Future<void> Function() operation) => _perform(() async {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _reopenChat = false;
+    _watchGeneration++;
     selected = null;
     selectedHost = null;
     snapshot = null;
@@ -164,47 +254,486 @@ class WorkspaceController extends ChangeNotifier {
         busy ||
         snapshot?.account == null ||
         snapshot?.enrollmentAvailable != true ||
-        snapshot?.access != DeviceAccess.enrolled) {
+        snapshot?.deviceTasksAvailable != true ||
+        snapshot?.enrolled != true) {
       return;
     }
     await _perform(gateway.openDeviceTasks);
   }
 
+  Future<void> pairHost() async {
+    final state = snapshot;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        state.account == null ||
+        !state.enrolled ||
+        !state.hostPairingAvailable) {
+      return;
+    }
+    await _perform(() => gateway.pairHost(state.context));
+  }
+
+  Future<void> showRecoveryKit(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    final genesis = reviewed.deviceListGenesis;
+    if (!foreground ||
+        busy ||
+        owner == null ||
+        genesis == null ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        !state.recoveryKitAvailable ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceListGenesis != genesis) {
+      return;
+    }
+    await _perform(
+      () => gateway.showRecoveryKit(state.context, owner, genesis),
+    );
+  }
+
+  Future<void> requestManagerAccess(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        owner == null ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceId != reviewed.deviceId ||
+        state.deviceListGenesis != reviewed.deviceListGenesis ||
+        !state.enrolled ||
+        !(state.managerRequestAvailable || state.managerSetupPending)) {
+      return;
+    }
+    await _perform(() => gateway.requestManagerAccess(state.context, owner));
+  }
+
+  Future<void> inviteDevice(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        owner == null ||
+        state == null ||
+        !state.enrolled ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        !state.deviceInvitationAvailable) {
+      return;
+    }
+    await _perform(() => gateway.inviteDevice(state.context, owner));
+  }
+
+  Future<void> changeDeviceRole(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+    TrustedDeviceRole role,
+    bool allow,
+  ) async {
+    if (device.roles.contains(role.name) == allow) return;
+    await _changeTrustedDevice(
+      reviewed,
+      device,
+      (context, account) =>
+          gateway.changeDeviceRole(context, account, device, role, allow),
+    );
+  }
+
+  Future<void> removeTrustedDevice(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+  ) => _changeTrustedDevice(
+    reviewed,
+    device,
+    (context, account) => gateway.removeTrustedDevice(context, account, device),
+  );
+
+  bool canReviewPairedHost(WorkspaceSnapshot reviewed, HostSummary machine) {
+    final state = snapshot;
+    return foreground &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        reviewed.account != null &&
+        state.account?.id == reviewed.account!.id &&
+        state.context == reviewed.context &&
+        state.station == reviewed.station &&
+        state.deviceId == reviewed.deviceId &&
+        reviewed.deviceListGenesis != null &&
+        state.deviceListGenesis == reviewed.deviceListGenesis &&
+        reviewed.deviceListHead != null &&
+        state.deviceListHead == reviewed.deviceListHead &&
+        machine.trustGeneration != null &&
+        host(machine.id)?.trustGeneration == machine.trustGeneration;
+  }
+
+  Future<HostStorageStatus?> hostStorageStatus(
+    WorkspaceSnapshot reviewed,
+    HostSummary machine,
+  ) async {
+    if (busy || !canReviewPairedHost(reviewed, machine)) return null;
+    final result = await _result(
+      () => gateway.hostStorageStatus(reviewed, machine),
+    );
+    return canReviewPairedHost(reviewed, machine) ? result : null;
+  }
+
+  Future<void> removeHost(
+    WorkspaceSnapshot reviewed,
+    HostSummary machine,
+  ) async {
+    if (busy || !canReviewPairedHost(reviewed, machine)) return;
+    await _perform(() async {
+      await gateway.removeHost(
+        reviewed.context,
+        reviewed.account!.id,
+        reviewed.deviceListGenesis!,
+        reviewed.deviceListHead!,
+        machine.id,
+        machine.trustGeneration!,
+      );
+      _accept(await gateway.readState());
+    });
+  }
+
+  Future<void> _changeTrustedDevice(
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+    Future<void> Function(String, String) change,
+  ) async {
+    final state = snapshot;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        account == null ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        state.context != reviewed.context ||
+        state.account?.id != account ||
+        device.device == state.deviceId ||
+        state.deviceId != reviewed.deviceId ||
+        state.station != reviewed.station ||
+        state.deviceListGenesis != device.genesis ||
+        state.deviceListHead != device.head ||
+        !state.trustedDevices.any(
+          (row) =>
+              row.device == device.device &&
+              row.genesis == device.genesis &&
+              row.head == device.head &&
+              listEquals(row.roles, device.roles),
+        )) {
+      return;
+    }
+    await _perform(() async {
+      await change(state.context, account);
+      _accept(await gateway.readState());
+    });
+  }
+
   void selectTab(WorkspaceTab value) {
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;
-    selected = null;
+    _leaveSelected();
     notifyListeners();
   }
 
-  void selectHost(String id) {
+  Future<void> changeHomeEncryption(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final mode = reviewed.encryptionMode;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        state.context != reviewed.context ||
+        account == null ||
+        state.account?.id != account ||
+        mode == null ||
+        state.encryptionMode != mode ||
+        mode != AccountEncryptionMode.off) {
+      return;
+    }
+    await _perform(
+      () => gateway.changeHomeEncryption(state.context, account, mode),
+    );
+  }
+
+  Future<void> showEncryptionRecoveryKey(WorkspaceSnapshot reviewed) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    final genesis = reviewed.deviceListGenesis;
+    final mode = reviewed.encryptionMode;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        owner == null ||
+        genesis == null ||
+        mode == null ||
+        mode == AccountEncryptionMode.off ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceListGenesis != genesis ||
+        state.encryptionMode != mode) {
+      return;
+    }
+    await _perform(
+      () => gateway.showEncryptionRecoveryKey(
+        state.context,
+        owner,
+        genesis,
+        mode,
+      ),
+    );
+  }
+
+  Future<String?> reviewStationOwnership(WorkspaceSnapshot reviewed) async {
+    final account = reviewed.account?.id;
+    bool isCurrent() =>
+        !_disposed &&
+        snapshot?.context == reviewed.context &&
+        snapshot?.account?.id == account;
+    if (account == null || !isCurrent() || !foreground || busy) return null;
+    String? outcome;
+    await _perform(() async {
+      final reply = await gateway.reviewStationOwnership(
+        reviewed.context,
+        account,
+      );
+      outcome = switch (reply) {
+        'none' => 'No ownership requests are waiting for this account.',
+        'recorded' => 'Station recorded your consent.',
+        'cancelled' => 'Ownership review cancelled.',
+        _ => throw const GatewayFailure(
+          'invalid_response',
+          'Station returned an unexpected response.',
+        ),
+      };
+    });
+    return isCurrent() ? outcome ?? error : null;
+  }
+
+  Future<StationOwnership?> stationOwnership(
+    WorkspaceSnapshot reviewed, {
+    StationOwnership? change,
+    StationOwnershipReceipt? reference,
+  }) async {
+    final owner = reviewed.account?.id;
+    bool current() =>
+        !_disposed &&
+        snapshot?.context == reviewed.context &&
+        snapshot?.account?.id == owner &&
+        snapshot?.enrolled == true &&
+        snapshot?.managesDeviceList == true &&
+        snapshot?.enrollmentAvailable == true;
+    if (owner == null || !current() || !foreground || busy) return null;
+    StationOwnership? result;
+    await _perform(() async {
+      if (change == null) {
+        result = await gateway.stationOwnership(reviewed.context, owner);
+      } else {
+        if (reference != null &&
+            (change.pending || !reference.matches(change))) {
+          throw const GatewayFailure(
+            'invalid_receipt',
+            'Use a receipt for this device list.',
+          );
+        }
+        result = await gateway.changeStationOwnership(
+          reviewed.context,
+          owner,
+          change.action(owner, reference),
+          change.revision,
+          reference?.json,
+        );
+      }
+    });
+    return current() ? result : null;
+  }
+
+  Future<void> decideRecovery(
+    WorkspaceSnapshot reviewed,
+    DeviceRecoveryRequest request,
+    bool allow,
+  ) async {
+    final current = snapshot;
+    final account = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        account == null ||
+        current == null ||
+        !current.enrolled ||
+        current.context != reviewed.context ||
+        current.account?.id != account ||
+        !current.recoveryRequests.any(
+          (row) =>
+              row.genesis == request.genesis &&
+              row.head == request.head &&
+              row.target == request.target &&
+              row.device == request.device &&
+              listEquals(row.roles, request.roles),
+        )) {
+      return;
+    }
+    await _perform(() async {
+      await gateway.decideRecovery(current.context, account, request, allow);
+      _accept(await gateway.readState());
+    });
+  }
+
+  Future<void> selectHost(
+    HostSummary machine, {
+    String? reviewedContext,
+  }) async {
+    final id = machine.id;
+    final state = snapshot;
+    final current = host(id);
+    if (!foreground ||
+        current == null ||
+        state == null ||
+        (reviewedContext != null && reviewedContext != state.context) ||
+        state.account == null ||
+        current.trustGeneration != machine.trustGeneration) {
+      return;
+    }
     selectedHost = id;
-    selected = null;
+    _leaveSelected();
     notifyListeners();
-  }
-
-  Future<void> selectConversation(AgentTarget target) async {
-    if (agent(target) == null) return;
-    selected = target;
-    notifyListeners();
-    final context = snapshot!.context;
+    final trust = machine.trustGeneration;
+    if (trust == null || !state.enrolled) return;
     try {
-      await gateway.watchConversation(context, target);
+      await gateway.connectHost(state.context, id, trust);
     } catch (failure) {
-      if (!_disposed && snapshot?.context == context && selected == target) {
+      if (!_disposed &&
+          snapshot?.context == state.context &&
+          selectedHost == id) {
         error = _message(failure);
         notifyListeners();
       }
     }
   }
 
-  void closeConversation() {
-    selected = null;
+  Future<void> selectConversation(AgentTarget target) async {
+    if (!foreground || agent(target)?.canOpenChat != true) return;
+    _reopenChat = false;
+    selected = target;
     notifyListeners();
+    await _watchSelected(target);
+  }
+
+  Future<void> _watchSelected(AgentTarget target) async {
+    final watch = ++_watchGeneration;
+    final context = snapshot!.context;
+    try {
+      await gateway.watchConversation(context, target);
+    } catch (failure) {
+      if (!_disposed &&
+          watch == _watchGeneration &&
+          snapshot?.context == context &&
+          selected == target) {
+        selected = null;
+        error = _message(failure);
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> reconnectConversation(AgentTarget target) async {
+    final machine = host(target.host);
+    final state = snapshot;
+    if (state == null ||
+        !state.enrolled ||
+        !foreground ||
+        busy ||
+        selected != target ||
+        !_reopenChat ||
+        machine == null ||
+        machine.connecting ||
+        machine.trustGeneration != target.trustGeneration ||
+        machine.online == true) {
+      return;
+    }
+    await _perform(
+      () => gateway.connectHost(
+        state.context,
+        target.host,
+        target.trustGeneration,
+      ),
+    );
+  }
+
+  Future<void> reopenChat(AgentTarget target) async {
+    final state = snapshot;
+    final machine = host(target.host);
+    if (!foreground ||
+        busy ||
+        state == null ||
+        !state.enrolled ||
+        !state.savedChats.any((chat) => chat.target == target) ||
+        state.account?.id != target.account ||
+        state.deviceListGenesis == null ||
+        machine?.trustGeneration != target.trustGeneration) {
+      return;
+    }
+    if (machine!.online == true) {
+      await selectConversation(target);
+      return;
+    }
+    _leaveSelected();
+    selected = target;
+    selectedHost = target.host;
+    _reopenChat = true;
+    notifyListeners();
+    await reconnectConversation(target);
+  }
+
+  void closeConversation() {
+    _leaveSelected();
+    notifyListeners();
+  }
+
+  void _leaveSelected() {
+    final target = selected;
+    final state = snapshot;
+    _watchGeneration++;
+    _reopenChat = false;
+    selected = null;
+    if (target != null && state != null) {
+      unawaited(
+        gateway.leaveConversation(state.context, target).catchError((
+          Object failure,
+        ) {
+          if (!_disposed &&
+              snapshot?.context == state.context &&
+              selected == null) {
+            error = _message(failure);
+            notifyListeners();
+          }
+        }),
+      );
+    }
   }
 
   Future<void> loadEarlier(AgentTarget target) =>
       _perform(() => gateway.loadEarlier(snapshot!.context, target));
+
+  Future<void> retryChat(AgentTarget target) async {
+    if (!foreground ||
+        selected != target ||
+        agent(target)?.connected != true ||
+        conversation(target)?.canRetryChat != true) {
+      return;
+    }
+    await _perform(() => gateway.watchConversation(snapshot!.context, target));
+  }
 
   Future<CommandResult?> send(
     AgentTarget target, {
@@ -212,7 +741,7 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (!canOperate(target)) return null;
     final text = draft(target).trim();
-    if (text.isEmpty || utf8.encode(text).length > 65536) {
+    if (text.isEmpty || utf8.encode(text).length > 32768) {
       error = text.isEmpty
           ? 'Write a message first.'
           : 'This message is too large. Shorten it and try again.';
@@ -230,13 +759,97 @@ class WorkspaceController extends ChangeNotifier {
     );
     if (_generation != generation) return null;
     if (result != null &&
-        result.status != 'takeoverRequired' &&
-        ['accepted', 'executing', 'completed'].contains(result.status) &&
+        [
+          'pending',
+          'accepted',
+          'executing',
+          'completed',
+          'outcome_unknown',
+        ].contains(result.status) &&
         draft(target).trim() == text) {
       _drafts.remove(target);
       notifyListeners();
     }
     return result;
+  }
+
+  Future<bool?> requestControl(AgentTarget target, String attachment) async {
+    if (selected != target ||
+        !canReview(target) ||
+        host(target.host)?.attachment != attachment ||
+        conversation(target)?.requestControlAttachment != attachment) {
+      return null;
+    }
+    return _result(
+      () => gateway.requestControl(snapshot!.context, target, attachment),
+    );
+  }
+
+  Future<void> releaseControl(AgentTarget target, String lease) async {
+    if (selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.controlLease != lease) {
+      return;
+    }
+    await _perform(
+      () => gateway.releaseControl(snapshot!.context, target, lease),
+    );
+  }
+
+  Future<CommandResult?> interruptTurn(
+    AgentTarget target,
+    String review,
+  ) async {
+    if (selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.interruptReview != review) {
+      return null;
+    }
+    return _result(
+      () => gateway.interruptTurn(snapshot!.context, target, review),
+    );
+  }
+
+  Future<CommandResult?> stopAgent(
+    String context,
+    AgentTarget target,
+    String lease,
+  ) async {
+    if (snapshot?.context != context ||
+        selected != target ||
+        !canOperate(target) ||
+        conversation(target)?.controlLease != lease) {
+      return null;
+    }
+    return _result(() => gateway.stopAgent(context, target, lease));
+  }
+
+  ApprovalRequest? _pendingReview(ApprovalRequest request) {
+    final state = snapshot;
+    if (_disposed || state == null || !canReview(request.target)) return null;
+    final time = now();
+    if (!request.isPending(time)) return null;
+    for (final item in state.approvals) {
+      if (item.target == request.target &&
+          item.id == request.id &&
+          item.reviewId == request.reviewId &&
+          item.summary == request.summary &&
+          item.command == request.command &&
+          item.isPending(time)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  Future<void> markApprovalSeen(ApprovalRequest request) async {
+    final current = _pendingReview(request);
+    if (current == null) return;
+    try {
+      await gateway.markApprovalSeen(snapshot!.context, current);
+    } on GatewayFailure {
+      // A lost attendance report must leave the review and its actions usable.
+    }
   }
 
   Future<CommandResult?> answer(
@@ -245,21 +858,21 @@ class WorkspaceController extends ChangeNotifier {
     ApprovalRule? rule,
     String? message,
   }) async {
-    if (!canOperate(request.target) ||
-        !request.isPending(now()) ||
-        !(snapshot?.approvals.any(
-              (current) =>
-                  current.key == request.key && current.isPending(now()),
-            ) ??
-            false)) {
+    final current = _pendingReview(request);
+    if (current == null || !current.canAnswer || !request.canAnswer) {
       return null;
     }
-    final current = snapshot!.approvals.firstWhere(
-      (item) => item.key == request.key,
-    );
-    if (current.command != request.command ||
-        current.summary != request.summary ||
-        !['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
+    if (message != null &&
+        (decision != 'deny' ||
+            utf8.encode(message).length > 512 ||
+            message.runes.any(
+              (c) => (c < 32 && c != 10) || (c >= 127 && c <= 159),
+            ))) {
+      error = 'Use a denial message of up to 512 UTF-8 bytes with no control characters except line breaks.';
+      notifyListeners();
+      return null;
+    }
+    if (!['allowOnce', 'allowAlways', 'deny'].contains(decision) ||
         (decision != 'allowAlways' && rule != null) ||
         (decision == 'allowAlways' &&
             (rule == null ||
@@ -282,29 +895,270 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
-  Future<CommandResult?> revokeRule(AgentTarget target, String id) async {
-    if (!canOperate(target) ||
+  bool canReview(AgentTarget target) =>
+      foreground &&
+      !busy &&
+      snapshot?.access == DeviceAccess.control &&
+      agent(target)?.connected == true &&
+      agent(target)?.lifecycle == AgentLifecycle.running;
+
+  Future<CommandResult?> revokeRule(SessionRule rule) async {
+    if (!rule.canRevoke ||
+        !canReview(rule.target) ||
         !(snapshot?.rules.any(
-              (item) => item.target == target && item.rule.id == id,
+              (item) =>
+                  item.target == rule.target &&
+                  item.rule.id == rule.rule.id &&
+                  item.reviewId == rule.reviewId &&
+                  item.canRevoke,
             ) ??
             false)) {
       return null;
     }
-    return _result(() => gateway.revokeRule(snapshot!.context, target, id));
+    return _result(() => gateway.revokeRule(snapshot!.context, rule));
   }
 
-  Future<CommandResult?> launch(LaunchProfile profile) async {
-    if (!foreground ||
-        busy ||
-        snapshot?.access != DeviceAccess.control ||
-        host(profile.host)?.online != true ||
+  WorkspaceBrowseScope? workspaceBrowseScope(String hostId) {
+    final state = snapshot;
+    final machine = host(hostId);
+    final attachment = machine?.attachment;
+    final trust = machine?.trustGeneration;
+    final head = state?.deviceListHead;
+    if (_disposed ||
+        !foreground ||
+        state == null ||
+        state.account == null ||
+        state.access != DeviceAccess.control ||
+        machine?.online != true ||
+        machine?.workspaceLaunchAvailable != true ||
+        attachment == null ||
+        trust == null ||
+        head == null ||
+        !state.profiles.any((p) => p.host == hostId)) {
+      return null;
+    }
+    return (
+      context: state.context,
+      generation: _generation,
+      host: hostId,
+      trust: trust,
+      attachment: attachment,
+      head: head,
+    );
+  }
+
+  WorkspaceCatalog? catalogFor(WorkspaceBrowseScope? scope) =>
+      scope != null &&
+          _catalog?.scope == scope &&
+          workspaceBrowseScope(scope.host) == scope
+      ? _catalog
+      : null;
+
+  Future<T> _readWorkspace<T>(
+    bool Function() current,
+    Future<T> Function() read,
+  ) async {
+    final elapsed = Stopwatch()..start();
+    var delay = const Duration(milliseconds: 300);
+    while (current()) {
+      try {
+        final value = await read();
+        if (current()) return value;
+        break;
+      } on GatewayFailure catch (failure) {
+        if (failure.code != 'workspace_busy' ||
+            elapsed.elapsed >= const Duration(seconds: 45)) {
+          rethrow;
+        }
+        await Future<void>.delayed(delay);
+        delay = const Duration(seconds: 1);
+      }
+    }
+    throw const GatewayFailure(
+      'workspace_changed',
+      'Reconnect to the host and choose a workspace again.',
+    );
+  }
+
+  void closeWorkspaceList() {
+    _catalog = null;
+    _catalogGeneration++;
+  }
+
+  Future<WorkspaceCatalog> listWorkspaces(WorkspaceBrowseScope scope) async {
+    closeWorkspaceList();
+    final generation = _catalogGeneration;
+    final page = await _readWorkspace(
+      () =>
+          generation == _catalogGeneration &&
+          workspaceBrowseScope(scope.host) == scope,
+      () => gateway.listWorkspaces(scope),
+    );
+    if (generation != _catalogGeneration ||
+        workspaceBrowseScope(scope.host) != scope ||
+        page.scope != scope) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'Refresh the workspace list.',
+      );
+    }
+    _catalog = page;
+    return page;
+  }
+
+  Future<WorkspaceDirectory> browseWorkspace(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path, {
+    bool Function()? active,
+  }) async {
+    final generation = _catalogGeneration;
+    bool current() =>
+        generation == _catalogGeneration &&
+        (active?.call() ?? true) &&
+        catalogFor(scope)?.roots.contains(root) == true;
+    if (!current() || !_folderPath(path)) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'Reconnect to the host and choose a folder again.',
+      );
+    }
+    final page = await _readWorkspace(
+      current,
+      () => gateway.browseWorkspace(scope, root, path),
+    );
+    if (!current() ||
+        page.workspace.browseScope != scope ||
+        page.workspace.root != root ||
+        page.workspace.path != path) {
+      throw const GatewayFailure(
+        'workspace_changed',
+        'The host or folder changed. Open the folder picker again.',
+      );
+    }
+    return page;
+  }
+
+  bool _folderPath(String path) =>
+      path.isEmpty ||
+      path
+          .split('/')
+          .every(
+            (name) =>
+                name.isNotEmpty &&
+                !name.startsWith('.') &&
+                !name.contains('\u0000'),
+          );
+
+  LaunchWorkspace? currentWorkspace(LaunchWorkspace? choice) {
+    if (choice == null || choice.path.isEmpty) return null;
+    final catalog = catalogFor(workspaceBrowseScope(choice.host));
+    if (catalog == null) return null;
+    final atPath = catalog.workspaces.where(
+      (item) => item.root == choice.root && item.path == choice.path,
+    );
+    final scope = choice.browseScope;
+    if (scope == null) {
+      return atPath.where((item) => item.id == choice.id).firstOrNull;
+    }
+    if (workspaceBrowseScope(choice.host) != scope ||
+        !catalog.roots.contains(choice.root) ||
+        !_folderPath(choice.path)) {
+      return null;
+    }
+    final id = choice.id;
+    if (id != null) {
+      if (catalog.unavailableIds.contains(id) ||
+          atPath.any((item) => item.id != id) ||
+          catalog.workspaces.any(
+            (item) =>
+                item.id == id &&
+                (item.root != choice.root || item.path != choice.path),
+          )) {
+        return null;
+      }
+      // A directory can identify a saved workspace outside the recent list.
+      return choice;
+    }
+    return atPath.isEmpty &&
+            !catalog.unavailablePaths.contains((choice.root, choice.path))
+        ? choice
+        : null;
+  }
+
+  Future<LaunchReceipt?> launch(
+    LaunchProfile profile,
+    LaunchWorkspace workspace,
+    WorkspaceBrowseScope scope,
+  ) async {
+    final machine = host(profile.host);
+    final choice = currentWorkspace(workspace);
+    if (busy ||
+        workspaceBrowseScope(profile.host) != scope ||
+        machine?.lastLaunch?.pending == true ||
+        workspace.host != profile.host ||
+        choice == null ||
         !(snapshot?.profiles.any(
-              (item) => item.host == profile.host && item.id == profile.id,
+              (item) =>
+                  item.host == profile.host &&
+                  item.id == profile.id &&
+                  item.revision == profile.revision,
             ) ??
             false)) {
       return null;
     }
-    return _result(() => gateway.launchAgent(snapshot!.context, profile));
+    return _result(() async {
+      final receipt = await gateway.launchAgent(scope, profile, choice);
+      _checkLaunchTarget(receipt, profile.host, scope.trust);
+      return receipt;
+    });
+  }
+
+  Future<LaunchReceipt?> queryLaunch(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+  ) async {
+    if (!foreground ||
+        busy ||
+        snapshot?.context != context ||
+        snapshot?.enrolled != true ||
+        host(hostId)?.trustGeneration != trust ||
+        host(hostId)?.online != true ||
+        !original.pending) {
+      return null;
+    }
+    return _result(() async {
+      final receipt = await gateway.queryLaunch(
+        context,
+        hostId,
+        trust,
+        original.requestId,
+      );
+      if (receipt.requestId != original.requestId ||
+          (original.target != null && original.target != receipt.target)) {
+        throw const GatewayFailure(
+          'launch_changed',
+          'The host answered for a different launch.',
+        );
+      }
+      _checkLaunchTarget(receipt, hostId, trust);
+      return receipt;
+    });
+  }
+
+  void _checkLaunchTarget(LaunchReceipt receipt, String hostId, int trust) {
+    final target = receipt.target;
+    if (target != null &&
+        (target.account != snapshot?.account?.id ||
+            target.host != hostId ||
+            target.trustGeneration != trust)) {
+      throw const GatewayFailure(
+        'launch_changed',
+        'The launch belongs to a different host or account.',
+      );
+    }
   }
 
   Future<CommandResult?> lookup(AgentTarget target, String requestId) =>
@@ -338,11 +1192,9 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<CommandResult?> _result(
-    Future<CommandResult> Function() operation,
-  ) async {
+  Future<T?> _result<T>(Future<T> Function() operation) async {
     final generation = _generation;
-    CommandResult? result;
+    T? result;
     await _perform(() async {
       result = await operation();
     });

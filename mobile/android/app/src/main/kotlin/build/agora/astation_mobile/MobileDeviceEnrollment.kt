@@ -1,9 +1,9 @@
 package build.agora.astation_mobile
 
 import android.util.Base64
+import com.google.crypto.tink.hybrid.internal.sealEnrollment
 import com.google.crypto.tink.subtle.X25519
 import java.math.BigInteger
-import java.net.URI
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.MessageDigest
@@ -33,6 +33,17 @@ internal class MobileEnrollmentInvitation private constructor(private val wire: 
     val commitment get() = MobileDeviceEnrollment.digest("astation-device-invitation-v1", wire)
 
     companion object {
+        fun create(issuer: String, owner: String, station: String, manager: String, roles: List<String>,
+            list: MembershipLog, now: Long): MobileEnrollmentInvitation {
+            val random = SecureRandom()
+            fun nonce() = MobileDeviceEnrollment.text(ByteArray(32).also(random::nextBytes))
+            val value = JSONObject().put("version", 1).put("issuer", issuer).put("owner", owner).put("station", station)
+                .put("account", list.accountId()).put("genesis", list.genesisHash()).put("manager", manager)
+                .put("seq", list.head().seq.toLong()).put("head", list.head().hash).put("id", nonce()).put("secret", nonce())
+                .put("created", now).put("expires", now + 300_000).put("roles", JSONArray(roles))
+            return scanned(value.toString(), issuer, owner, station, now).also { it.requireManager(list) }
+        }
+
         fun scanned(text: String, issuer: String, owner: String, station: String, now: Long): MobileEnrollmentInvitation {
             val value = MobileDeviceEnrollment.read(text, setOf("version", "issuer", "owner", "station", "account", "genesis",
                 "manager", "seq", "head", "id", "created", "expires", "roles", "secret"))
@@ -44,16 +55,7 @@ internal class MobileEnrollmentInvitation private constructor(private val wire: 
 
     fun validate(issuer: String, owner: String, station: String, now: Long) {
         val v = value()
-        fun origin(name: String) {
-            val raw = v.getString(name)
-            val uri = URI(raw)
-            val host = uri.host ?: ""
-            require(uri.scheme == "https" && host.contains('.') && host == host.lowercase(java.util.Locale.ROOT) &&
-                !host.endsWith('.') && !host.contains(':') && !host.all { it.isDigit() || it == '.' } &&
-                (uri.port == -1 || (uri.port in 1..65535 && uri.port != 443)) && uri.rawPath == "" && uri.rawQuery == null &&
-                uri.rawFragment == null && uri.rawUserInfo == null && uri.toASCIIString() == raw)
-        }
-        origin("issuer"); origin("station")
+        require(MobileOAuthConfig.validOrigin(v.getString("issuer")) && MobileOAuthConfig.validOrigin(v.getString("station")))
         require(v.getString("issuer") == issuer && v.getString("owner") == owner && v.getString("station") == station)
         for (name in listOf("owner", "account", "manager")) require(MobileDeviceEnrollment.id(v.getString(name)))
         require(v.getString("manager") != "recovery")
@@ -66,6 +68,16 @@ internal class MobileEnrollmentInvitation private constructor(private val wire: 
         require(roles == listOf("view") || roles == listOf("control", "view"))
         MobileDeviceEnrollment.bytes(v.getString("id"), 32)
         MobileDeviceEnrollment.bytes(v.getString("secret"), 32)
+    }
+
+    fun requireManager(list: MembershipLog) {
+        val inv = value()
+        val manager = requireNotNull(list.member(inv.getString("manager")))
+        val seq = inv.getInt("seq")
+        require(list.accountId() == inv.getString("account") && list.genesisHash() == inv.getString("genesis") &&
+            list.frozen() == null && manager.kind == "native" && manager.status == MemberStatusKind.ACTIVE &&
+            "manage" in manager.roles && list.head().seq >= seq.toULong() &&
+            signedObjectInfo(list.entries()[seq - 1]).entryHash == inv.getString("head"))
     }
 }
 
@@ -144,6 +156,61 @@ internal object MobileDeviceEnrollment {
     fun safetyCode(request: String): String = digest("astation-device-request-v1", canonicalJson(request))
         .take(12).uppercase(java.util.Locale.ROOT).chunked(4).joinToString("-")
 
+    fun addBody(invitation: MobileEnrollmentInvitation, request: String, list: MembershipLog, stamp: Long): String {
+        invitation.requireManager(list)
+        val body = validateRequest(request, invitation, stamp)
+        require(list.member(body.getString("device")) == null)
+        fun key(alg: String, field: String) = JSONObject().put("alg", alg).put("pub", body.getString(field))
+        val member = JSONObject().put("device_id", body.getString("device")).put("kind", "native")
+            .put("roles", body.getJSONArray("roles")).put("auth_key", key("p256", "auth")).put("enc_key", key("x25519", "encryption"))
+        val action = JSONObject().put("action", "add").put("member", member).toString()
+        require(list.checkChange(action, stamp.toULong()) == null)
+        return list.draftEntry(invitation.value().getString("manager"), stamp.toULong(), action)
+    }
+
+    fun handoff(invitation: MobileEnrollmentInvitation, request: String, entry: String, log: MembershipLog,
+        keys: List<AccountKey>, now: Long): String {
+        val body = validateRequest(request, invitation, now)
+        val seq = log.head().seq.toLong()
+        requireAccepted(invitation, body, log, seq, entry)
+        require(keys.size in 1..32 && keys.map { it.kid }.distinct().size == keys.size &&
+            keys.map { it.kid }.sorted() == log.kBackup()?.kids?.sorted())
+        val rows = JSONArray()
+        for (key in keys) {
+            require(id(key.kid) && key.k.size == 32)
+            rows.put(JSONObject().put("kid", key.kid).put("k", text(key.k)))
+        }
+        val context = JSONObject().put("version", 1).put("invitation", invitation.commitment)
+            .put("request", digest("astation-device-request-v1", canonicalJson(request)))
+            .put("seq", seq).put("head", log.head().hash).put("entry", entry)
+        val aad = utf8(canonicalJson(context.toString()))
+        val plaintext = utf8(canonicalJson(JSONObject().put("keys", rows).toString()))
+        val (enc, ciphertext) = try { sealEnrollment(bytes(body.getString("encryption"), 32), plaintext,
+            fields("astation-device-handoff-hpke-v1", invitation.commitment, context.getString("request")), aad) }
+            finally { plaintext.fill(0) }
+        val macInput = encodeFields(listOf(utf8("astation-device-handoff-auth-v1"), aad, utf8(text(enc)), utf8(text(ciphertext))))
+        return canonicalJson(JSONObject().put("context", context).put("enc", text(enc)).put("ciphertext", text(ciphertext))
+            .put("mac", text(mac(macInput, invitation))).toString())
+    }
+
+    fun requireAccepted(invitation: MobileEnrollmentInvitation, body: JSONObject, list: MembershipLog, seq: Long, hash: String) {
+        invitation.requireManager(list)
+        val inv = invitation.value()
+        val member = requireNotNull(list.member(body.getString("device")))
+        require(member.kind == "native" && member.status == MemberStatusKind.ACTIVE && member.roles == strings(body.getJSONArray("roles")) &&
+            member.authKey.alg == uniffi.atem_client_ffi.KeyAlg.P256 && text(member.authKey.raw) == body.getString("auth") &&
+            member.encKey?.alg == uniffi.atem_client_ffi.KeyAlg.X25519 && member.encKey?.raw?.let(::text) == body.getString("encryption"))
+        val entries = list.entries()
+        require(seq in (inv.getLong("seq") + 1)..entries.size.toLong())
+        require(entries.subList(inv.getInt("seq"), seq.toInt()).any { entry ->
+            val info = signedObjectInfo(entry)
+            val signed = JSONObject(info.bodyJcs)
+            info.entryHash == hash && signed.optString("action") == "add" && signed.optString("signer") == inv.getString("manager") &&
+                number(signed, "signed_at") in number(inv, "created") until number(inv, "expires") &&
+                canonicalJson(signed.getJSONObject("member").toString()) == canonicalJson(member.memberJson)
+        })
+    }
+
     fun validateHandoff(handoff: String, invitation: MobileEnrollmentInvitation, request: String, now: Long): JSONObject {
         validateRequest(request, invitation, now)
         val inv = invitation.value()
@@ -176,23 +243,8 @@ internal object MobileDeviceEnrollment {
         log.snapshot().use { current ->
             current.advance(now)
             val entries = current.entries()
-            require(current.accountId() == inv.getString("account") && current.genesisHash() == inv.getString("genesis") && current.frozen() == null &&
-                entries.size >= sequence && signedObjectInfo(entries[number(inv, "seq").toInt() - 1]).entryHash == inv.getString("head") &&
-                signedObjectInfo(entries[sequence.toInt() - 1]).entryHash == context.getString("head"))
-            val manager = current.member(inv.getString("manager"))
-            require(manager?.kind == "native" && manager.status == MemberStatusKind.ACTIVE && "manage" in manager.roles)
-            val member = current.member(device)
-            require(member?.kind == "native" && member.status == MemberStatusKind.ACTIVE && member.roles == strings(body.getJSONArray("roles")) &&
-                member.authKey.alg == uniffi.atem_client_ffi.KeyAlg.P256 && member.authKey.raw.contentEquals(auth) &&
-                member.encKey?.alg == uniffi.atem_client_ffi.KeyAlg.X25519 && member.encKey?.raw?.contentEquals(encryption) == true)
-            require(entries.drop(number(inv, "seq").toInt()).any { entry ->
-                val info = signedObjectInfo(entry)
-                val signed = JSONObject(info.bodyJcs)
-                info.entryHash == context.getString("entry") && signed.optString("action") == "add" &&
-                    signed.optString("signer") == inv.getString("manager") &&
-                    number(signed, "signed_at") in number(inv, "created") until number(inv, "expires") &&
-                    canonicalJson(signed.getJSONObject("member").toString()) == canonicalJson(member.memberJson)
-            })
+            requireAccepted(invitation, body, current, sequence, context.getString("entry"))
+            require(signedObjectInfo(entries[sequence.toInt() - 1]).entryHash == context.getString("head"))
             val ciphertextText = envelope.getString("ciphertext")
             require(ciphertextText.length <= 12_000)
             val ciphertext = Base64.decode(ciphertextText, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -219,7 +271,7 @@ internal object MobileDeviceEnrollment {
         }
     }
 
-    private fun verifyP256(publicKey: ByteArray, raw: ByteArray, input: ByteArray) {
+    fun verifyP256(publicKey: ByteArray, raw: ByteArray, input: ByteArray) {
         fun integer(value: ByteArray): ByteArray {
             val positive = BigInteger(1, value).toByteArray()
             return byteArrayOf(2, positive.size.toByte()) + positive

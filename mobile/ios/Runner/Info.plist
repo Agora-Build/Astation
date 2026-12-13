@@ -34,7 +34,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the invitation on your trusted Mac to enroll this device.</string>
+	<string>Scan the invitation on your trusted device to enroll this device.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Confirm your request to enroll this device in your Agora.Build account.</string>
 	<key>UIApplicationSceneManifest</key>

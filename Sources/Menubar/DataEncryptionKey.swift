@@ -159,19 +159,8 @@ final class DataEncryptionKeyManager {
     }
 
     func recoveryKey(for value: AccountDataKey) throws -> String {
-        guard value.key.count == 32, let kid = Self.hexData(value.kid), kid.count == 4 else {
-            throw DataEncryptionKeyError.invalidKey
-        }
-        var payload = Data([1])
-        payload.append(kid)
-        payload.append(value.key)
-        payload.append(contentsOf: SHA256.hash(data: payload).prefix(4))
-        let encoded = Self.base32Encode(payload)
-        return Self.recoveryPrefix + stride(from: 0, to: encoded.count, by: 4).map { offset in
-            let start = encoded.index(encoded.startIndex, offsetBy: offset)
-            let end = encoded.index(start, offsetBy: min(4, encoded.count - offset))
-            return String(encoded[start..<end])
-        }.joined(separator: "-")
+        do { return try AtemE2ECrypto.encryptionRecoveryKey(value.key, kid: value.kid) }
+        catch { throw DataEncryptionKeyError.invalidKey }
     }
 
     static func decodeRecoveryKey(_ text: String) throws -> AccountDataKey {
@@ -278,37 +267,7 @@ final class DataEncryptionKeyManager {
         }
     }
 
-    private static func hexData(_ value: String) -> Data? {
-        guard value.count.isMultiple(of: 2) else { return nil }
-        var result = Data()
-        var index = value.startIndex
-        while index < value.endIndex {
-            let end = value.index(index, offsetBy: 2)
-            guard let byte = UInt8(value[index..<end], radix: 16) else { return nil }
-            result.append(byte)
-            index = end
-        }
-        return result
-    }
-
     private static let base32Alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
-
-    private static func base32Encode(_ data: Data) -> String {
-        var buffer = 0
-        var bits = 0
-        var output = ""
-        for byte in data {
-            buffer = (buffer << 8) | Int(byte)
-            bits += 8
-            while bits >= 5 {
-                bits -= 5
-                output.append(base32Alphabet[(buffer >> bits) & 31])
-            }
-            buffer &= (1 << bits) - 1
-        }
-        if bits > 0 { output.append(base32Alphabet[(buffer << (5 - bits)) & 31]) }
-        return output
-    }
 
     private static func base32Decode(_ text: String) -> Data? {
         var buffer = 0

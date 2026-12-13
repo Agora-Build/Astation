@@ -1,4 +1,5 @@
 import Flutter
+import LocalAuthentication
 import UIKit
 import AstationRemote
 import AtemClient
@@ -27,16 +28,37 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var environment: String
   private let developmentBuild: Bool
   private var accountLogin: MobileAccountLogin?
+  private var changingServer = false
   private var notice: String?
   private weak var enrollment: PhoneEnrollmentViewController?
+  private var homeApplicant: RemotePhoneEnrollment?
+  private var verifierCheck: RemotePhoneVerifierCheck?
+  private var verifierGeneration = UUID()
+  private var integrationReview: (PortalIntegrationRecord, RemoteServiceApproval)?
+  private var stationServerReview: RemotePhoneStationServers?
+  private var stationReviewGeneration = UUID()
+  private var processReview: RemotePhoneProcessReview?
+  private var processReviewGeneration = UUID()
+  private var processInspection: (id: Int, task: Task<Void, Never>)?
+  private var hostInspection: Task<Void, Never>?
+  private var hostSendingAction: (id: Int, task: Task<Void, Never>)?
+  private var homeOwner: String?
+  private var pairingVisible = false
+  private var homeTask: Task<Void, Never>?
+  private var homeGeneration = UUID()
+  private var managerPrompt: LAContext?
+  private var agents: PhoneAgentWorkspace?
+  private var recentChatStore: PhoneRecentChats?
+  private var agentApplicant: RemotePhoneEnrollment?
+  private var agentGeneration = UUID()
+  private var agentUpdate: Task<Void, Never>?
 
   private var enrollmentAvailable: Bool {
     developmentBuild && environment == "development" && accountLogin?.subject != nil
-      && ProcessInfo.processInfo.arguments.contains("--astation-dev-phone-enrollment")
   }
 
   init(messenger: FlutterBinaryMessenger) {
-    #if DEBUG
+    #if DEBUG || ASTATION_DEV_PHONE_MANAGER
     developmentBuild = true
     environment = UserDefaults.standard.string(forKey: "mobile.environment") ?? "development"
     #else
@@ -44,7 +66,13 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     environment = "production"
     #endif
     super.init()
-    accountLogin = try? MobileAccountLogin(development: environment == "development")
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(suspendHome), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+    center.addObserver(self, selector: #selector(resumeHome), name: UIApplication.didBecomeActiveNotification, object: nil)
+    let station = savedStation(for: environment)
+    do { accountLogin = try MobileAccountLogin(development: environment == "development", station: station) }
+    catch { notice = "Choose a valid registered Station to sign in." }
     uniffiEnsureAtemClientFfiInitialized()
     let methods = FlutterMethodChannel(name: "build.agora.astation/mobile.v1", binaryMessenger: messenger)
     methods.setMethodCallHandler { [weak self] call, reply in self?.handle(call, reply: reply) }
@@ -57,49 +85,515 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
+  private func savedStation(for environment: String) -> String {
+    UserDefaults.standard.string(forKey: "mobile.station." + environment)
+      ?? MobileAccountLogin.builtInStation(development: environment == "development")
+  }
+
+  private func selectServer(environment selected: String, station: String, reply: @escaping FlutterResult) {
+    let development = selected == "development"
+    let next: MobileAccountLogin
+    do { next = try MobileAccountLogin(development: development, station: station) }
+    catch {
+      reply(FlutterError(code: "invalid_station", message: "Enter the registered HTTPS Station origin.", details: nil))
+      return
+    }
+    if selected == environment && station == accountLogin?.configuration.resource { reply(nil); return }
+    changingServer = true
+    suspendHome()
+    enrollment?.accountChanged()
+    Task {
+      defer { changingServer = false }
+      do {
+        try await accountLogin?.signOut()
+        // A previously selected destination may still have a saved grant. Require fresh consent.
+        try await next.signOut()
+        let defaults = UserDefaults.standard
+        if station == MobileAccountLogin.builtInStation(development: development) {
+          defaults.removeObject(forKey: "mobile.station." + selected)
+        } else { defaults.set(station, forKey: "mobile.station." + selected) }
+        defaults.set(selected, forKey: "mobile.environment")
+        environment = selected
+        accountLogin = next
+        notice = nil
+        publish(reset: true)
+        reply(nil)
+      } catch {
+        notice = error.localizedDescription
+        publish(reset: true)
+        reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
+      }
+    }
+  }
+
+  private func chatStore(login: MobileAccountLogin, owner: String, log: MembershipLog, device: String) throws -> PhoneRecentChats {
+    let scope = PhoneRecentChats.scope(issuer: login.configuration.issuer, owner: owner,
+      station: login.configuration.resource, log: log, device: device)
+    if let recentChatStore, recentChatStore.scope == scope { return recentChatStore }
+    recentChatStore = nil
+    let store = try PhoneRecentChats(scope: scope)
+    recentChatStore = store
+    return store
+  }
+
   private func snapshot() -> [String: Any] {
     var access = "notEnrolled"
+    var canPair = false
+    var canInvite = false
+    var canRequestManager = false
+    var managerRequestApproved = false
+    var managerSetup: String?
+    var canExportKit = false
+    var localDeviceID = ""
+    var deviceListGenesis: String?
+    var deviceListHead: String?
+    var transportPolicy: [String: Any]?
+    var trustedDevices: [[String: Any]]?
+    var encryptionMode: RemoteAccountEncryptionMode?
+    var hosts: [[String: Any]] = []
+    var savedChats: [[String: Any]] = []
+    var recoveries: [[String: Any]] = []
+    var live: PhoneAgentWorkspace?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
       do {
         // The presented applicant already holds the protected store lock.
-        let applicant = enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+        let applicant = activeApplicant(owner)
         let state = try applicant?.setupState() ?? RemotePhoneEnrollment.setupState(
           issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
         access = state.rawValue
+        if state == .enrolled {
+          let device = try applicant ?? login.phoneEnrollment()
+          localDeviceID = device.deviceID
+          canPair = try device.canPairHost()
+          canInvite = try device.canInviteDevice()
+          trustedDevices = try device.trustedDevices()?.map {
+            ["genesis": $0.genesis, "head": $0.head, "device": $0.device, "roles": $0.roles]
+          }
+          recoveries = try device.recoveryRequests().map {
+            ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
+          }
+          encryptionMode = try? device.homeEncryptionMode()
+          let membership = try device.localMembership()
+          canExportKit = try device.canExportRecoveryKit(in: membership)
+          switch try? device.managerActivation(in: membership) {
+          case .waitingForHandoff?: managerSetup = "waitingForHandoff"
+          case .waitingForEncryption?: managerSetup = "waitingForEncryption"
+          case .staleHandoff?: managerSetup = "staleHandoff"
+          case .ready?: managerSetup = "ready"
+          case .notManager?, nil: managerSetup = nil
+          }
+          if let member = membership.member(deviceId: localDeviceID) {
+            canRequestManager = membership.frozen() == nil && member.kind == "native" && member.status == .active && !member.roles.contains("manage")
+            if canRequestManager {
+              managerRequestApproved = (try? device.managerRequestApproved(in: membership)) == true
+            }
+          }
+          deviceListGenesis = membership.genesisHash()
+          deviceListHead = membership.head().hash
+          if let agents, agents.owner == owner {
+            if agents.matches(membership) {
+              live = agents
+              if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
+            } else { disconnectAgents() }
+          }
+          let roster = try RemotePhoneEnrollment.hosts(in: membership)
+          if trustedDevices != nil, let policy = try device.transportPolicy(in: membership) {
+            transportPolicy = ["id": policy.id.uuidString, "relayOnly": policy.relayOnly, "conflicts": policy.conflicts,
+              "acknowledged": policy.acknowledged,
+              "matches": policy.applies(station: login.configuration.resource, hosts: roster)]
+          }
+          hosts = roster.map { host in
+            var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
+              "platform": "Atem host", "trustGeneration": host.host_trust_gen]
+            if let live, live.host == host {
+              row["connecting"] = live.connecting
+              if live.online {
+                row["online"] = true
+                row["attachment"] = live.welcome?.attachmentGen
+                row["workspaceLaunchAvailable"] = live.supportsWorkspaces
+                row["relayOnlyPolicy"] = live.relayOnlyPolicy
+                row["hostPolicyNotice"] = live.hostPolicyNotice
+                row["confirmedPolicyID"] = live.confirmedPolicyID
+                row["lastLaunch"] = live.lastLaunch
+              }
+              row["connectionNotice"] = live.notice
+              row["profileNotice"] = live.profileNotice
+              row["profileReconnectRequired"] = live.profileReconnectRequired
+            }
+            return row
+          }
+          if UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable,
+             let store = try? chatStore(login: login, owner: owner, log: membership, device: localDeviceID) {
+            let current = store.entries.compactMap { chat -> PhoneRecentChat? in
+              let target = chat.target
+              guard target.account_id == membership.accountId(),
+                    membership.host(hostId: target.atem_device_id)?.hostTrustGen == target.host_trust_gen else { return nil }
+              if let live, live.online, live.host.atem_device_id == target.atem_device_id { return live.recentChat(target) }
+              return chat
+            }
+            savedChats = current.map { $0.presentation(owner: owner) }
+            do { try store.save(current) } catch { recentChatStore = nil }
+          }
+        } else if agents != nil { disconnectAgents() }
       } catch {
+        disconnectAgents()
+        live = nil
         access = "unavailable"
+        canRequestManager = false
+        canExportKit = false
+        recoveries = []
+        localDeviceID = ""
+        deviceListGenesis = nil
+        deviceListHead = nil
+        trustedDevices = nil
+        transportPolicy = nil
         status = error.localizedDescription
       }
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     return ["bridgeVersion": 1, "context": contextID, "revision": revision,
-     "environment": environment,
+     "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
+     "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
      "access": access,
-     "deviceName": UIDevice.current.model, "deviceId": "", "loginAvailable": accountLogin != nil,
-     "enrollmentAvailable": enrollmentAvailable,
-     "hosts": [], "agents": [], "approvals": [], "profiles": [], "conversations": [], "rules": [],
+     "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
+     "deviceListHead": deviceListHead as Any? ?? NSNull(),
+     "loginAvailable": accountLogin != nil,
+     "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
+     "managerSetup": managerSetup as Any? ?? NSNull(),
+     "hostSendingManagementAvailable": trustedDevices != nil,
+     "integrationReviewAvailable": trustedDevices != nil,
+     "recoveryKitAvailable": canExportKit,
+     "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
+     "transportPolicy": transportPolicy as Any? ?? NSNull(),
+     "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
+     "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
+     "savedChats": savedChats,
+     "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
      "notice": status as Any? ?? NSNull()]
   }
 
   private func publish(reset: Bool = false) {
-    if reset { contextID = UUID().uuidString }
+    if reset || (homeOwner != nil && homeOwner != accountLogin?.subject) {
+      suspendHome()
+      homeApplicant = nil
+      homeOwner = nil
+      contextID = UUID().uuidString
+    }
+    resumeHome()
     revision += 1
     sink?(snapshot())
   }
 
+  @objc private func suspendHome() {
+    recentChatStore = nil
+    integrationReview = nil
+    hostSendingAction?.task.cancel()
+    hostSendingAction = nil
+    processInspection?.task.cancel()
+    processInspection = nil
+    hostInspection?.cancel()
+    hostInspection = nil
+    stationServerReview = nil
+    stationReviewGeneration = UUID()
+    processReview = nil
+    processReviewGeneration = UUID()
+    verifierGeneration = UUID()
+    verifierCheck = nil
+    if agents != nil {
+      disconnectAgents()
+      revision += 1
+      sink?(snapshot())
+    }
+    homeGeneration = UUID()
+    homeTask?.cancel()
+    homeTask = nil
+    managerPrompt?.invalidate()
+    managerPrompt = nil
+  }
+
+  @objc private func resumeHome() {
+    guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
+          UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+          let login = accountLogin, !login.authorizing, let owner = login.subject else { return }
+    do {
+      let applicant: RemotePhoneEnrollment
+      if homeOwner == owner, let homeApplicant { applicant = homeApplicant }
+      else {
+        if let existing = activeApplicant(owner) { applicant = existing }
+        else {
+          guard try RemotePhoneEnrollment.setupState(issuer: login.configuration.issuer, owner: owner,
+            station: login.configuration.resource) == .enrolled else { return }
+          applicant = try login.phoneEnrollment()
+        }
+        guard try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        homeApplicant = applicant
+        homeOwner = owner
+      }
+      let generation = homeGeneration
+      let current = { [weak self, weak login] in
+        guard let self, let login else { return false }
+        return self.homeGeneration == generation && self.accountLogin === login && login.subject == owner
+          && UIApplication.shared.isProtectedDataAvailable
+      }
+      homeTask = Task { [weak self] in
+        defer { if self?.homeGeneration == generation { self?.homeTask = nil } }
+        var delay = 1
+        while current() && !Task.isCancelled {
+          let start = ProcessInfo.processInfo.systemUptime
+          do {
+            try await applicant.serveHome(label: UIDevice.current.model, current: current, policyChanged: { [weak self] host in
+              if current(), let agents = self?.agents, agents.host.atem_device_id == host { agents.refreshPolicy() }
+            }, encryptionChanged: { [weak self] in
+              if current() { self?.publish() }
+            }, confirm: { [weak self] request in
+              guard let self, current(), !Task.isCancelled else { return false }
+              return await self.confirmManagerAction("Allow " + request.host + " to unlock its Atem credentials?", current: current)
+            })
+          } catch {
+            guard current(), !Task.isCancelled else { return }
+            if let reason = error as? RemoteDeviceEnrollmentError, reason == .wrongContext { return }
+          }
+          guard current(), !Task.isCancelled else { return }
+          if ProcessInfo.processInfo.systemUptime - start > 30 { delay = 1 }
+          do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+          delay = min(delay * 2, 30)
+        }
+      }
+    } catch { notice = error.localizedDescription }
+  }
+
+  private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
+    guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return false }
+    let context = LAContext()
+    managerPrompt = context
+    defer { if managerPrompt === context { managerPrompt = nil } }
+    return await withTaskCancellationHandler {
+      let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+      return allowed && current() && !Task.isCancelled
+    } onCancel: { context.invalidate() }
+  }
+
+  private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
+    guard current(), let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      .first(where: { $0.activationState == .foregroundActive }),
+      let presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+      presenter.presentedViewController == nil else { return false }
+    let alert = UIAlertController(title: "Review participating verifiers", message: rows.joined(separator: "\n\n"), preferredStyle: .alert)
+    let (answers, response) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in response.yield(false); response.finish() })
+    alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in response.yield(true); response.finish() })
+    presenter.present(alert, animated: true)
+    defer { response.finish(); if alert.presentingViewController != nil { alert.dismiss(animated: false) } }
+    for await accepted in answers { return accepted && current() && !Task.isCancelled }
+    return false
+  }
+
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    if changingServer && call.method != "readState" {
+      reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return
+    }
+    if accountLogin?.authorizing == true {
+      if call.method == "setForeground" || call.method == "refresh" { reply(nil); return }
+      if !["readState", "signOut", "selectEnvironment", "selectStation"].contains(call.method) {
+        reply(FlutterError(code: "busy", message: "Finish the current sign-in first.", details: nil)); return
+      }
+    }
     switch call.method {
     case "readState": reply(snapshot())
     case "refresh", "setForeground":
       guard call.method != "setForeground" || args["foreground"] as? Bool == true,
             accountLogin?.subject != nil else { reply(nil); return }
-      accountOperation(reply: reply) { try await $0.refresh(); return nil }
-    case "signIn":
-      accountOperation(reply: reply, reset: true) { try await $0.signIn(); return nil }
+      accountOperation(reply: reply) { login in
+        try await login.refresh()
+        guard self.enrollmentAvailable, let owner = login.subject else { return nil }
+        let epoch = self.contextID
+        let existing = self.activeApplicant(owner)
+        let state = try existing?.setupState() ?? RemotePhoneEnrollment.setupState(
+          issuer: login.configuration.issuer, owner: owner, station: login.configuration.resource)
+        if state != .notEnrolled && self.agents?.connecting != true {
+          let applicant = try existing ?? login.phoneEnrollment()
+          do {
+            let current = {
+              self.contextID == epoch && self.accountLogin === login && login.subject == owner
+            }
+            if state == .pending {
+              try await applicant.refreshPublishedReplacement(current: current)
+              return nil
+            }
+            _ = try await applicant.enrolledHosts(current: current)
+            if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
+               let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
+          } catch RemoteRecoveryError.busy {
+            // An active manager operation is already refreshing this same protected list.
+          }
+        }
+        return nil
+      }
+    case "readIntegrationRevocation":
+      guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
+            let epoch = args["context"] as? String, let genesis = args["genesis"] as? String,
+            let head = args["head"] as? String, let id = args["integration"] as? String,
+            let key = args["fingerprint"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Reopen integrations on the current account.", details: nil)); return
+      }
+      func current() throws -> Bool {
+        guard enrollmentAvailable, enrollment == nil, contextID == epoch, accountLogin === login, login.subject == owner,
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else { return false }
+        let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        let log = try device.localMembership()
+        return try log.genesisHash() == genesis && log.head().hash == head && device.trustedDevices() != nil
+      }
+      Task {
+        do {
+          guard try current(), try await login.hasIntegrationAccess(for: owner),
+                let portal = try login.integrationPortal(for: owner) else { throw AccountLoginError.changed }
+          let rows = try await portal.owned(stationOrigin: login.configuration.resource)
+          guard try current(), let row = rows.first(where: { $0.id == id && $0.r9Svc == key }),
+                ["revoking", "revoked"].contains(row.state) else { throw AccountLoginError.changed }
+          reply(["state": row.state, "pendingHostRevocation": row.pendingHostRevocation == true,
+                 "stationRemoved": row.stationRemoved == true])
+        } catch AccountLoginError.unavailable {
+          reply(FlutterError(code: "portal_unavailable", message: "Portal is temporarily unavailable.", details: nil))
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                                              .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code) {
+          reply(FlutterError(code: "portal_unavailable", message: "Portal is temporarily unavailable.", details: nil))
+        } catch {
+          reply(FlutterError(code: "revocation_unavailable", message: "Refresh integrations to check Station cleanup.", details: nil))
+        }
+      }
+    case "reviewIntegrations", "authorizeIntegrations", "reviewIntegrationAccess", "approveIntegrationAccess", "removeRevokedIntegration":
+      let removing = call.method == "removeRevokedIntegration"
+      let signing = removing || call.method == "approveIntegrationAccess"
+      let reviewingAccess = call.method == "reviewIntegrationAccess"
+      let actionID = args["id"] as? Int
+      guard enrollmentAvailable, enrollment == nil, !signing || (actionID != nil && hostSendingAction == nil),
+            let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let genesis = args["genesis"] as? String, UIApplication.shared.applicationState != .background else {
+        reply(FlutterError(code: "context_changed", message: "Reopen integrations on the current account.", details: nil)); return
+      }
+      let generation = homeGeneration
+      let task = accountOperation(reply: reply) { selected in
+        defer { if signing, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        let current = {
+          !Task.isCancelled && (!(signing || reviewingAccess) || self.homeGeneration == generation) &&
+            self.accountLogin === login && selected === login && login.subject == owner &&
+            self.contextID == epoch && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        guard try device.localMembership().genesisHash() == genesis, try device.trustedDevices() != nil else {
+          throw AccountLoginError.changed
+        }
+        if try await !login.hasIntegrationAccess(for: owner) {
+          guard current() else { throw AccountLoginError.changed }
+          if call.method == "reviewIntegrations" { return ["needsConsent": true] }
+          guard call.method == "authorizeIntegrations" else { throw AccountLoginError.signInRequired }
+          guard UIApplication.shared.applicationState == .active else { throw AccountLoginError.changed }
+          try await login.signIn(integrationOwner: owner)
+        }
+        guard current() else { throw AccountLoginError.changed }
+        if call.method == "authorizeIntegrations" { return nil }
+        #if DEBUG || ASTATION_DEV_PHONE_MANAGER
+        let enrollmentStation = ProcessInfo.processInfo.environment["ASTATION_ENROLLMENT_TEST_STATION"]
+        #else
+        let enrollmentStation: String? = nil
+        #endif
+        if removing {
+          guard let id = args["integration"] as? String, let head = args["head"] as? String,
+                let member = args["service"] as? String, let key = args["fingerprint"] as? String else { throw AccountLoginError.changed }
+          try await device.removeRevokedIntegration(id, genesis: genesis, head: head, device: member, fingerprint: key,
+            current: current) { await self.confirmManagerAction($0, current: current) }
+          return nil
+        }
+        if signing {
+          guard let id = args["integration"] as? String, let operation = args["approvalId"] as? String,
+                let resume = args["resume"] as? Bool else { throw AccountLoginError.changed }
+          try await device.approveIntegration(id, operation: operation, genesis: genesis,
+            reviewed: resume ? nil : self.integrationReview, enrollmentStation: enrollmentStation, current: current,
+            confirmConnections: { await self.confirmManagerAction("Connect to your paired Atem hosts to check this integration.", current: current) },
+            reviewParticipants: { await self.reviewServiceParticipants($0, current: current) },
+            confirm: { await self.confirmManagerAction($0, current: current) })
+          self.integrationReview = nil
+          return nil
+        }
+        if reviewingAccess {
+          guard let id = args["integration"] as? String, let head = args["head"] as? String,
+                let hosts = args["hosts"] as? [String], let marks = args["markTasks"] as? Bool,
+                let sessions = args["sessions"] as? [String], let projects = args["projects"] as? [String],
+                let change = RemoteIntegrationChange(rawValue: args["change"] as? String ?? "approve")
+          else { throw AccountLoginError.changed }
+          let (record, approval) = try await device.reviewIntegration(id, genesis: genesis, head: head, hosts: hosts,
+            sessions: sessions.isEmpty ? nil : sessions, projects: projects.isEmpty ? nil : projects, markTasks: marks,
+            change: change, sdkPublicKey: args["sdkPublicKey"] as? String, enrollmentStation: enrollmentStation,
+            on: login.integrationStation(for: owner), current: current)
+          let review = try RemoteServiceReview(approval: approval)
+          guard current() else { throw AccountLoginError.changed }
+          self.integrationReview = (record, approval)
+          var fields: [String: Any] = ["approvalId": approval.operationID, "change": approval.change.rawValue,
+                  "integration": record.id, "name": record.name, "head": review.predecessor, "service": review.serviceID,
+                  "hosts": review.hosts, "sessions": review.sessions ?? [], "projects": review.projects ?? [],
+                  "operations": review.operations, "expiresAtMs": Int64((review.expiresAt.timeIntervalSince1970 * 1000).rounded()),
+                  "fingerprint": approval.fingerprint]
+          if let previous = approval.previousExpiry { fields["previousExpiryMs"] = Int64(previous) }
+          return fields
+        }
+        let overview = try await device.integrationOverview(current: current)
+        let records = overview.selected
+        let log = try device.localMembership()
+        guard current(), log.genesisHash() == genesis else { throw AccountLoginError.changed }
+        let pending = try device.pendingIntegration(in: records)
+        let now = RemoteSystemClock.now()
+        let grants = try PortalIntegrationRecord.approvedGrants(for: records, in: log, now: now)
+        let removals = try RemoteServiceRemoval.reviews(records, in: log)
+        let completed = try RemoteServiceRemoval.completed(records, in: log)
+        return ["pendingElsewhere": overview.pendingElsewhere.map { ["name": $0.name, "station": $0.stationOrigin] },
+          "records": try records.map { record in
+          var row: [String: Any] = ["id": record.id, "name": record.name, "state": record.state, "scopes": record.scopes,
+            "expiresAt": record.expiresAt, "canReview": record.canReviewAccess, "changeHead": log.head().hash,
+            "stationRemoved": record.stationRemoved == true, "pendingHostRevocation": record.pendingHostRevocation == true,
+            "canEnrollSDK": enrollmentStation == record.stationOrigin && record.acceptsSDKViewKey,
+            "canRenew": try record.extendsSignedService(in: log, at: now.wallMs)]
+          if let pending, pending.id == record.id {
+            row["pendingApproval"] = pending.operation
+            row["pendingChange"] = pending.change.rawValue
+          }
+          if let grant = grants[record.id] {
+            row["canRestrictSessions"] = try record.canRestrictSessions(in: log, at: now.wallMs)
+            row["approvedAccess"] = ["hosts": grant.scope.hosts, "operations": grant.scope.ops,
+              "sessions": grant.scope.sessions ?? [], "projects": grant.scope.projects ?? [],
+              "expiresAtMs": Int64(grant.expiresAt), "head": log.head().hash] as [String: Any]
+          }
+          if let removal = removals[record.id] {
+            row["removal"] = ["service": removal.device, "fingerprint": removal.fingerprint, "head": log.head().hash]
+          }
+          if completed.contains(record.id) {
+            row["removalComplete"] = true
+            row["r9Svc"] = record.r9Svc
+          }
+          return row
+        }]
+      }
+      if signing, let actionID, let task { hostSendingAction = (actionID, task) }
+    case "signIn", "switchAccount":
+      let choosing = call.method == "switchAccount"
+      if choosing {
+        suspendHome()
+        enrollment?.accountChanged()
+        homeApplicant = nil
+        homeOwner = nil
+      }
+      accountOperation(reply: reply, reset: true, accountSelection: choosing) { login in
+        try await login.signIn(selectAccount: choosing)
+        return nil
+      }
     case "signOut":
+      suspendHome()
       enrollment?.accountChanged()
       accountOperation(reply: reply, reset: true) { try await $0.signOut(); return nil }
     case "verifyLogin":
@@ -111,17 +605,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "invalid_environment", message: "Server selection is available in development builds.", details: nil))
         return
       }
-      enrollment?.accountChanged()
-      Task {
-        do {
-          try await accountLogin?.signOut()
-          environment = selected
-          UserDefaults.standard.set(selected, forKey: "mobile.environment")
-          accountLogin = try MobileAccountLogin(development: selected == "development")
-          notice = nil
-          publish(reset: true); reply(nil)
-        } catch { reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil)) }
+      selectServer(environment: selected, station: savedStation(for: selected), reply: reply)
+    case "selectStation":
+      guard args["context"] as? String == contextID, let station = args["station"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Open Station settings again.", details: nil)); return
       }
+      selectServer(environment: environment, station: station, reply: reply)
     case "openExternal":
       guard let text = args["url"] as? String, let url = URL(string: text),
             url.scheme == "https", let host = url.host, !host.isEmpty,
@@ -132,14 +621,679 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       UIApplication.shared.open(url, options: [:]) { opened in
         reply(opened ? nil : FlutterError(code: "browser_unavailable", message: "The browser could not open this link.", details: nil))
       }
-    case "enrollDevice", "openDeviceTasks":
-      presentEnrollment(reply, openTasks: call.method == "openDeviceTasks")
+    case "enrollDevice": presentEnrollment(reply, destination: .setup)
+    case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
+    case "reviewStationOwnership", "stationOwnership", "changeStationOwnership":
+      guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
+            let epoch = args["context"] as? String, epoch == contextID, enrollment == nil,
+            UIApplication.shared.applicationState == .active else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to review ownership.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.contextID == epoch && self.accountLogin === login && selected === login && login.subject == owner
+            && self.homeGeneration == generation && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        if call.method == "reviewStationOwnership" {
+          return try await login.reviewStationOwnership(owner: owner, current: current) { message in
+            await self.confirmManagerAction(message, current: current)
+          }
+        }
+        guard self.enrollmentAvailable, current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let result: RemotePhoneOwnershipView
+        if call.method == "stationOwnership" {
+          guard let view = try await device.stationOwnership(current: current) else { return nil }
+          result = view
+        } else {
+          guard let action = args["action"] as? String, let revision = args["revision"] as? String else { throw AccountLoginError.invalidResponse }
+          result = try await login.changeStationOwnership(on: device, owner: owner, action: action, revision: revision,
+            reference: args["reference"] as? String, current: current) { message in
+              await self.confirmManagerAction(message, current: current)
+            }
+        }
+        return ["accountId": result.accountID, "genesis": result.genesis, "revision": result.revision,
+                "pending": result.pending, "receipt": result.receipt as Any? ?? NSNull()] as [String: Any]
+      }
+    case "inspectHostVerifiers":
+      guard enrollmentAvailable, enrollment == nil, hostInspection == nil, let login = accountLogin,
+            let owner = login.subject, owner == args["account"] as? String, let epoch = args["context"] as? String,
+            contextID == epoch, UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the paired host check.", details: nil)); return
+      }
+      let generation = homeGeneration
+      hostInspection = Task { @MainActor in
+        defer { if homeGeneration == generation { hostInspection = nil } }
+        let current = {
+          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.enrollment == nil &&
+            self.accountLogin === login && login.subject == owner && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        do {
+          guard current() else { throw AccountLoginError.changed }
+          let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+          let rows = try await device.inspectHostVerifiers(current: current) {
+            await self.confirmManagerAction("Connect to your paired Atem hosts to check compatibility.", current: current)
+          }
+          guard current() else { throw AccountLoginError.changed }
+          reply(rows.map { row in
+            ["host": row.host, "version": row.inventory.map { Int($0.version) } as Any? ?? NSNull(),
+             "actions": row.inventory?.actions ?? []] as [String: Any]
+          })
+        } catch {
+          reply(FlutterError(code: "host_check", message: "The host check did not finish. Reopen it to try again.", details: nil))
+        }
+      }
+    case "cancelHostSendingChange":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, hostSendingAction?.id == id {
+        hostSendingAction?.task.cancel()
+      }
+      reply(nil)
+    case "hostSenders", "checkHostMessaging", "resumeHostChange", "changeHostSending", "confirmHostMessagingKey", "messagingProjects", "changeMessagingProject":
+      let cancellable = call.method != "hostSenders" && call.method != "messagingProjects"
+      let actionID = args["id"] as? Int
+      guard enrollmentAvailable, enrollment == nil, hostSendingAction == nil,
+            !cancellable || actionID != nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen host sending access.", details: nil)); return
+      }
+      let generation = homeGeneration
+      let task = accountOperation(reply: reply) { selected in
+        defer { if cancellable, self.hostSendingAction?.id == actionID { self.hostSendingAction = nil } }
+        let current = {
+          !Task.isCancelled && self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login &&
+            selected === login && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable &&
+            UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        if call.method == "messagingProjects" {
+          let snapshot = try await device.messagingProjects(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          let pending = snapshot.pending.map { row in
+            ["kind": row.change.kind.rawValue, "name": row.change.name, "hosts": row.change.hosts,
+             "ops": row.change.operations, "head": row.head] as [String: Any]
+          }
+          return ["genesis": snapshot.genesis, "head": snapshot.head, "station": snapshot.station, "hosts": snapshot.hosts,
+                  "projects": snapshot.projects.map { ["name": $0.name, "hosts": $0.members, "ops": $0.ops] as [String: Any] },
+                  "pending": pending as Any? ?? NSNull()] as [String: Any]
+        }
+        if call.method == "hostSenders" {
+          let list = try await device.hostSenders(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          let rows = list.rows.map { ["host": $0.host, "revoked": $0.revoked, "removed": $0.removed, "projects": $0.projects,
+            "hasMessagingPeer": $0.hasMessagingPeer, "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
+          let pending = list.pending.map { ["entryHash": $0.entryHash, "action": $0.action, "host": $0.host,
+            "keyId": $0.keyID as Any? ?? NSNull()] as [String: Any] }
+          return ["rows": rows, "genesis": list.genesis, "head": list.head, "pending": pending as Any? ?? NSNull()] as [String: Any]
+        }
+        if call.method == "resumeHostChange" {
+          guard let genesis = args["genesis"] as? String, let hash = args["entryHash"] as? String else { throw RemoteRecoveryError.requiresReview }
+          return try await device.resumeHostChange(genesis: genesis, entryHash: hash, current: current)
+        }
+        guard let genesis = args["genesis"] as? String, let head = args["head"] as? String else {
+          throw RemoteRecoveryError.requiresReview
+        }
+        let confirmConnections = { await self.confirmManagerAction("Connect to the paired Atem hosts to check messaging compatibility.", current: current) }
+        if call.method == "changeMessagingProject" {
+          guard let kind = (args["kind"] as? String).flatMap(RemoteMessagingProjectChange.Kind.init(rawValue:)),
+                let name = args["name"] as? String, let hosts = args["hosts"] as? [String], let ops = args["ops"] as? [String]
+          else { throw RemoteRecoveryError.requiresReview }
+          let change = try RemoteMessagingProjectChange(kind: kind, name: name, hosts: hosts, operations: ops)
+          try await device.changeMessagingProject(change, genesis: genesis, head: head, current: current,
+            confirmConnections: confirmConnections, confirmChange: { await self.confirmManagerAction($0, current: current) })
+          return nil
+        }
+        guard let host = args["host"] as? String else { throw RemoteRecoveryError.requiresReview }
+        if call.method == "checkHostMessaging" {
+          return try await device.checkHostMessaging(host: host, genesis: genesis, head: head, current: current) {
+            await self.confirmManagerAction("Connect to " + host + " to check its messaging setting.", current: current)
+          }
+        }
+        if call.method == "confirmHostMessagingKey" {
+          let previous = args["previousKey"] as? String
+          try await device.changeHostMessagingKey(host: host, genesis: genesis, head: head, replacing: previous,
+            retirePrevious: args["retirePrevious"] as? Bool ?? false, current: current,
+            confirmConnections: {
+              guard previous != nil else { return await confirmConnections() }
+              return await self.confirmManagerAction("Request a replacement messaging key from " + host + " and connect to your hosts to check compatibility?", current: current)
+            }, confirmKey: { _, question in
+              await self.confirmManagerAction(question, current: current)
+            })
+          return nil
+        }
+        guard let allow = args["allow"] as? Bool, let interrupt = args["interrupt"] as? Bool,
+              !allow || !interrupt else { throw RemoteRecoveryError.requiresReview }
+        let change: RemoteHostSenderReview.Operation = allow ? .readmit : .revoke(interruptRunning: interrupt)
+        try await device.changeHostSending(host, operation: change, genesis: genesis, head: head, current: current,
+          confirmConnections: confirmConnections,
+          confirmChange: {
+            let reason = allow ? "Readmit " + host + " to send messages to agents?" :
+              "Revoke agent messaging from " + host + (interrupt ? " and interrupt running work?" : " and let running work finish?")
+            return await self.confirmManagerAction(reason, current: current)
+          })
+        return nil
+      }
+      if cancellable, let actionID, let task { hostSendingAction = (actionID, task) }
+    case "cancelMemberProcessCheck":
+      if args["context"] as? String == contextID, let id = args["id"] as? Int, processInspection?.id == id {
+        processInspection?.task.cancel()
+      }
+      reply(nil)
+    case "processMembers", "checkMemberProcesses", "reviewMemberProcesses", "acceptMemberProcesses":
+      let checkID = args["id"] as? Int
+      let checking = call.method == "checkMemberProcesses"
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            !checking || (checkID != nil && processInspection == nil),
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the device process review.", details: nil)); return
+      }
+      let reviewed = processReview
+      processReview = nil
+      let generation = UUID()
+      processReviewGeneration = generation
+      let task = accountOperation(reply: reply) { selected in
+        defer { if checking, self.processInspection?.id == checkID { self.processInspection = nil } }
+        let current = {
+          !Task.isCancelled && self.processReviewGeneration == generation && self.accountLogin === login && selected === login &&
+            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        switch call.method {
+        case "processMembers":
+          let rows = try await device.processMembers(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          return rows.map { ["member": $0.member, "status": $0.status] }
+        case "checkMemberProcesses":
+          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
+          let rows = try await device.checkMemberProcesses(member, current: current)
+          guard current() else { throw AccountLoginError.changed }
+          return rows.map { ["slot": $0.slot, "process": $0.process, "answered": $0.answered] as [String: Any] }
+        case "reviewMemberProcesses":
+          guard let member = args["member"] as? String else { throw RemoteRecoveryError.requiresReview }
+          let review = try await device.reviewMemberProcesses(member, current: current)
+          guard current() else { throw AccountLoginError.changed }
+          self.processReview = review
+          let incidents = review.incidents.sorted { $0.key < $1.key }.map { slot, incident in
+            var details = [slot]
+            if incident.legacy { details.append("An earlier report recorded a conflict without process IDs.") }
+            for challenge in incident.challenges {
+              details.append("Challenge " + challenge.nonce + "\nExpected " + challenge.expectedProcess +
+                "\nReported " + challenge.observedProcesses.joined(separator: ", "))
+            }
+            return details.joined(separator: "\n")
+          }
+          return ["id": review.id, "member": review.member, "station": review.station, "revision": Int(review.head.seq),
+                  "previous": review.previous?.lines ?? [], "localProcess": review.localProcess as Any? ?? NSNull(),
+                  "incidents": incidents] as [String: Any]
+        default:
+          guard let reviewed, args["id"] as? String == reviewed.id, let lines = args["lines"] as? [String]
+          else { throw RemoteRecoveryError.requiresReview }
+          try await device.acceptMemberProcesses(reviewed, lines: lines, current: current) {
+            await self.confirmManagerAction("Approve the reviewed processes for " + reviewed.member + "?", current: current)
+          }
+          return nil
+        }
+      }
+      if checking, let checkID, let task { processInspection = (checkID, task) }
+    case "reviewStationServers", "acceptStationServers", "authorizeVerifierStation":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the Station server review.", details: nil)); return
+      }
+      let starting = call.method == "reviewStationServers"
+      let authorizing = call.method == "authorizeVerifierStation"
+      let reviewed = stationServerReview
+      guard starting || (reviewed != nil && args["id"] as? String == reviewed?.id) else {
+        reply(FlutterError(code: "context_changed", message: "Review the current Station servers again.", details: nil)); return
+      }
+      stationServerReview = nil
+      let generation = UUID()
+      stationReviewGeneration = generation
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.stationReviewGeneration == generation && self.accountLogin === login && selected === login &&
+            login.subject == owner && self.contextID == epoch && self.enrollment == nil &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        if starting {
+          let review = try await device.reviewStationServers(current: current)
+          guard current() else { throw AccountLoginError.changed }
+          let others = try device.otherVerifierStations(in: device.localMembership())
+          self.stationServerReview = review
+          return ["id": review.id, "station": review.candidate.origin, "revision": Int(review.candidate.generation),
+                  "servers": review.candidate.replicas, "previous": review.previous?.replicas as Any? ?? NSNull(),
+                  "otherStations": others, "accepted": review.previous == review.candidate] as [String: Any]
+        }
+        guard let reviewed else { throw RemoteRecoveryError.requiresReview }
+        if authorizing {
+          guard let origin = args["station"] as? String, try device.otherVerifierStations(in: device.localMembership()).contains(origin)
+          else { throw RemoteRecoveryError.requiresReview }
+          // The system browser may background Astation and retire the original UI review.
+          // Recheck the account, signed head, manager and retained origin on return.
+          let sameAccount = {
+            !Task.isCancelled && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
+              self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+          }
+          try await login.authorizeVerifierStation(origin, owner: owner) {
+            guard sameAccount() else { throw AccountLoginError.changed }
+            try await device.checkVerifierStation(origin, review: reviewed, current: sameAccount)
+          }
+          return nil
+        }
+        try await device.acceptStationServers(reviewed, current: current) {
+          await self.confirmManagerAction("Approve the reviewed servers for " + reviewed.candidate.origin + "?", current: current)
+        }
+        return nil
+      }
+    case "endVerifierCheck":
+      if let run = verifierCheck, args["id"] as? String == run.id {
+        verifierCheck = nil
+        verifierGeneration = UUID()
+      }
+      reply(nil)
+    case "beginVerifierCheck", "pollVerifierCheck":
+      guard enrollmentAvailable, let login = accountLogin, let owner = login.subject, owner == args["account"] as? String,
+            let epoch = args["context"] as? String, contextID == epoch else {
+        reply(FlutterError(code: "context_changed", message: "Reopen the check from Account.", details: nil)); return
+      }
+      let starting = call.method == "beginVerifierCheck"
+      if starting { verifierGeneration = UUID(); verifierCheck = nil }
+      else if verifierCheck == nil || verifierCheck?.id != args["id"] as? String {
+        reply(FlutterError(code: "context_changed", message: "Reopen the check from Account.", details: nil)); return
+      }
+      let generation = verifierGeneration
+      Task { @MainActor in
+        let current = {
+          self.verifierGeneration == generation && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
+            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
+        }
+        do {
+          guard current() else { throw AccountLoginError.changed }
+          let existing = activeApplicant(owner)
+          if existing == nil {
+            guard try RemotePhoneEnrollment.setupState(issuer: login.configuration.issuer, owner: owner,
+              station: login.configuration.resource) == .enrolled else { throw AccountLoginError.changed }
+          }
+          let device = try existing ?? login.phoneEnrollment(existingOnly: true)
+          if starting {
+            let run = try await device.beginVerifierCheck(current: current)
+            guard current() else { throw AccountLoginError.changed }
+            verifierCheck = run
+            reply(["id": run.id, "member": run.member, "slot": RemotePhoneVerifierCheck.slot, "process": run.process, "version": Int(run.version)])
+          } else {
+            guard let run = verifierCheck, run.id == args["id"] as? String else { throw AccountLoginError.changed }
+            let answered = try await device.answerVerifierCheck(run, current: current)
+            guard current() else { throw AccountLoginError.changed }
+            reply(answered)
+          }
+        } catch {
+          let retired = !current() || error as? AccountLoginError == .changed || error as? RemoteVerifierGateError == .staleMembership ||
+            error as? RemoteDeviceEnrollmentError == .wrongContext
+          if retired && verifierGeneration == generation { verifierGeneration = UUID(); verifierCheck = nil }
+          reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
+            message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
+        }
+      }
+    case "hostStorageStatus":
+      do {
+        guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+              args["account"] as? String == owner, args["context"] as? String == contextID,
+              let genesis = args["genesis"] as? String, let head = args["head"] as? String, let host = args["host"] as? String,
+              let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]),
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+          throw RemoteRecoveryError.requiresReview
+        }
+        let device = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        reply(try device.hostStorageStatus(genesis: genesis, head: head, host: host, trust: trust).rawValue)
+      } catch {
+        reply(FlutterError(code: "storage_status_unavailable", message: "Refresh the device list and check the storage key again.", details: nil))
+      }
+    case "requestTransportPolicy":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let station = args["station"] as? String, let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+            let hosts = args["hosts"] as? [String: Any], let only = args["relayOnly"] as? Bool,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the device list and review the host connections again.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = { self.homeGeneration == generation && self.contextID == epoch && selected === login &&
+          self.accountLogin === login && login.subject == owner && self.enrollment == nil &&
+          UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background }
+        guard current() else { throw AccountLoginError.changed }
+        let roster = try hosts.mapValues { value -> UInt64 in
+          guard let trust = PhoneAgentWorkspace.counter(value) else { throw RemoteRecoveryError.requiresReview }
+          return trust
+        }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: true)
+        try await device.requestTransportPolicy(station: station, genesis: genesis, head: head, hosts: roster,
+          previous: args["previous"] as? String, relayOnly: only, current: current, chatHost: {
+            guard let agents = self.agents, agents.online || agents.connecting else { return nil }
+            return agents.host.atem_device_id
+          }) {
+            let mode = only ? "relay-only" : "direct and relay"
+            return await self.confirmManagerAction("Connect to the " + String(roster.count) +
+              " reviewed hosts on " + station + " and request " + mode + " connections?", current: current)
+        }
+        if current() { self.agents?.refreshPolicy() }
+        return nil
+      }
+    case "decideRecovery", "changeManagerAccess", "changeDeviceRole", "removeTrustedDevice", "removeHost":
+      let removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+            let allow = removing ? true : args["allow"] as? Bool,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the device list and review the change again.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { selected in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login && selected === login
+            && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        if call.method == "removeHost" {
+          guard let id = args["host"] as? String, let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
+            throw RemoteRecoveryError.requiresReview
+          }
+          try await device.removeHost(genesis: genesis, head: head, host: id, generation: trust, current: current) {
+            await self.confirmManagerAction("Remove " + id + " from this device list and all its messaging projects?", current: current)
+          }
+        } else if removing {
+          guard let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
+            $0.device == id && $0.genesis == genesis && $0.head == head
+          }) == true else { throw RemoteRecoveryError.requiresReview }
+          try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
+            await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
+          }
+        } else if call.method == "changeDeviceRole" || call.method == "changeManagerAccess" {
+          let roleName = call.method == "changeManagerAccess" ? "manage" : args["role"] as? String
+          guard let roleName, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
+                let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
+            $0.device == id && $0.genesis == genesis && $0.head == head
+          }) else { throw RemoteRecoveryError.requiresReview }
+          try await device.changeDeviceRole(role, on: row, allow: allow, current: current) {
+            let reason: String
+            switch role {
+            case .manage: reason = allow ? "Allow \(id) to manage devices and account access?" : "Remove manager access from \(id)?"
+            case .control: reason = allow ? "Allow \(id) to control agents and answer their approval requests?"
+              : "Remove \(id)'s permission to control agents and answer their approval requests?"
+            }
+            return await self.confirmManagerAction(reason, current: current)
+          }
+        } else {
+          guard let target = args["target"] as? String else { throw RemoteRecoveryError.requiresReview }
+          try await device.decideRecovery(genesis: genesis, head: head, target: target, allow: allow, current: current) { row in
+            let reason = allow ? "Approve recovery for \(row.device) with \(row.roles.joined(separator: ", ")) access?"
+              : "Decline recovery for \(row.device)?"
+            return await self.confirmManagerAction(reason, current: current)
+          }
+        }
+        return nil
+      }
+    case "changeHomeEncryption":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            let text = args["from"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: text),
+            mode == .off, UIApplication.shared.applicationState == .active,
+            UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to review encryption.", details: nil)); return
+      }
+      let generation = homeGeneration
+      accountOperation(reply: reply) { currentLogin in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
+            && currentLogin === login && login.subject == owner && self.enrollment == nil
+            && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
+        }
+        guard current() else { throw AccountLoginError.changed }
+        let applicant = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+        let reason = "Turn on encryption for account \(owner)'s stored Atem data?"
+        try await applicant.changeHomeEncryption(from: mode, current: current) {
+          await self.confirmManagerAction(reason, current: current)
+        }
+        return nil
+      }
+    case "pairHost":
+      guard args["context"] as? String == contextID else {
+        reply(FlutterError(code: "context_changed", message: "Refresh the account before pairing.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .pairHost)
+    case "requestManagerAccess":
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID else {
+        reply(FlutterError(code: "context_changed", message: "Reopen manager access for this account.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .managerAccess)
+    case "inviteDevice":
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to add a trusted device.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .inviteDevice)
+    case "showRecoveryKit", "showEncryptionRecoveryKey":
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID, let genesis = args["genesis"] as? String else {
+        reply(FlutterError(code: "context_changed", message: "Refresh Account to review recovery options.", details: nil))
+        return
+      }
+      if call.method == "showEncryptionRecoveryKey" {
+        guard let raw = args["mode"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: raw), mode != .off else {
+          reply(FlutterError(code: "context_changed", message: "Refresh Account to review encryption.", details: nil)); return
+        }
+        presentEnrollment(reply, destination: .recoveryKit(genesis, mode))
+      } else {
+        presentEnrollment(reply, destination: .recoveryKit(genesis, nil))
+      }
+    case "connectHost":
+      guard args["context"] as? String == contextID, enrollmentAvailable, enrollment == nil,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+            let login = accountLogin, let owner = login.subject, let id = args["host"] as? String,
+            let trust = PhoneAgentWorkspace.counter(args["trustGeneration"]) else {
+        reply(FlutterError(code: "context_changed", message: "Return to Agents and choose the host again.", details: nil))
+        return
+      }
+      do {
+        let applicant = try activeApplicant(owner) ?? login.phoneEnrollment()
+        if let previous = agents, previous.owner != owner || previous.host.atem_device_id != id
+            || previous.host.host_trust_gen != trust { disconnectAgents() }
+        let host = try applicant.savedHosts().first { $0.atem_device_id == id && $0.host_trust_gen == trust }
+        guard let host else { throw RemoteDeviceEnrollmentError.wrongContext }
+        if let agents, agents.host == host && agents.owner == owner && !agents.profileReconnectRequired && (agents.online || agents.connecting) {
+          reply(nil); return
+        }
+        disconnectAgents()
+        let generation = agentGeneration
+        let epoch = contextID
+        let membership = try applicant.localMembership()
+        let launchScope = hashFields(fields: ["astation-phone-launches-v1", login.configuration.issuer, owner,
+          login.configuration.resource, membership.accountId(), membership.genesisHash(), applicant.deviceID,
+          host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
+        let workspace = PhoneAgentWorkspace(owner: owner, host: host, deviceID: applicant.deviceID,
+          membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
+          openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
+          policyJournal: { applicant.hostPolicyJournal(host: host, head: $0) },
+          openLink: { current, confirm, observe in
+            try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
+          }, current: { [weak self, weak login] in
+          guard let self, let login else { return false }
+          return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
+        }, changed: { [weak self] in self?.scheduleAgentUpdate(generation) })
+        agents = workspace
+        agentApplicant = applicant
+        publish()
+        workspace.connect()
+        reply(nil)
+      } catch {
+        publish()
+        reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
+      }
+    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch":
+      guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
+            args["host"] as? String == agents.host.atem_device_id,
+            PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
+            let applicant = agentApplicant,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+            let log = try? applicant.localMembership(), agents.matches(log) else {
+        reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host.", details: nil)); return
+      }
+      if call.method == "listWorkspaces" || call.method == "browseWorkspace" {
+        let head = log.head().hash
+        guard let welcome = agents.welcome, args["attachment"] as? String == welcome.attachmentGen,
+              args["deviceListHead"] as? String == head else {
+          reply(FlutterError(code: "workspace_changed", message: "Reconnect to the host.", details: nil)); return
+        }
+        var folder: (root: String, path: String)?
+        if call.method == "browseWorkspace" {
+          guard let root = args["root"] as? String, let path = args["path"] as? String else {
+            reply(FlutterError(code: "invalid_folder", message: "Choose a host folder.", details: nil)); return
+          }
+          folder = (root, path)
+        }
+        agents.readWorkspaces(folder: folder) { [weak self, weak agents] answer in
+          guard let self, let agents, self.agents === agents, agents.online, self.contextID == args["context"] as? String,
+                agents.owner == self.accountLogin?.subject, agents.welcome?.attachmentGen == welcome.attachmentGen,
+                let current = try? applicant.localMembership(), agents.matches(current), current.head().hash == head else {
+            reply(FlutterError(code: "workspace_changed", message: "Reconnect to the host.", details: nil)); return
+          }
+          switch answer {
+          case .success(let result):
+            if let bytes = try? JSONSerialization.data(withJSONObject: result) { reply(String(decoding: bytes, as: UTF8.self)) }
+            else { reply(FlutterError(code: "workspace_unavailable", message: "Could not read the host reply.", details: nil)) }
+          case .failure(.refused("busy")): reply(FlutterError(code: "workspace_busy", message: "Atem is reading its folders.", details: nil))
+          case .failure: reply(FlutterError(code: "workspace_unavailable", message: "Could not read workspaces on this connection.", details: nil))
+          }
+        }
+        return
+      }
+      if call.method == "launchAgent" {
+        guard let welcome = agents.welcome,
+              args["attachment"] as? String == welcome.attachmentGen,
+              args["deviceListHead"] as? String == log.head().hash,
+              let profile = args["profileId"] as? String,
+              let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
+              let workspace = args["workspace"] as? [String: String],
+              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace) else {
+          reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
+        }
+        reply(receipt); return
+      }
+      guard let id = args["requestId"] as? String, let receipt = try? agents.checkLaunch(requestID: id) else {
+        reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host to check the saved launch.", details: nil)); return
+      }
+      reply(receipt)
+    case "leaveConversation":
+      if args["context"] as? String == contextID, let target = args["target"] as? [String: Any] {
+        agents?.leave(target)
+      }
+      reply(nil)
+    case "watchConversation", "loadEarlier":
+      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reconnect to the host to open this chat.", details: nil)); return
+      }
+      do {
+        try agents.watch(target, earlier: call.method == "loadEarlier")
+        if call.method == "watchConversation", let opened = agents.openedConversation, let login = accountLogin,
+           let applicant = agentApplicant, let log = try? applicant.localMembership(), agents.matches(log) {
+          do { try chatStore(login: login, owner: agents.owner, log: log, device: applicant.deviceID).remember(opened) }
+          catch { recentChatStore = nil; notice = "Chat opened. This phone could not save it for next time." }
+        }
+        reply(nil)
+      } catch { reply(FlutterError(code: "chat_unavailable", message: "This session's chat is unavailable. Refresh the agent list.", details: nil)) }
+    case "markApprovalSeen":
+      if args["context"] as? String == contextID, let agents, UIApplication.shared.isProtectedDataAvailable,
+         UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).contains(where: {
+           $0.activationState == .foregroundActive && $0.keyWindow?.rootViewController is FlutterViewController &&
+             $0.keyWindow?.rootViewController?.presentedViewController == nil
+         }) {
+        try? agents.markApprovalSeen(args)
+      }
+      reply(nil)
+    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule":
+      guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
+      }
+      Task {
+        do {
+          if call.method == "sendPrompt", let text = args["text"] as? String {
+            guard args["expectedController"] == nil || args["expectedController"] is [String: Any] else {
+              throw RemoteChannelError.invalidInput
+            }
+            reply(try await agents.send(target, text: text, expected: args["expectedController"] as? [String: Any]))
+          } else if call.method == "interruptTurn", let review = args["review"] as? String {
+            reply(try await agents.interrupt(target, review: review))
+          } else if call.method == "requestControl", let attachment = args["attachment"] as? String {
+            reply(try await agents.requestControl(target, attachment: attachment))
+          } else if call.method == "releaseControl", let lease = args["lease"] as? String {
+            try agents.releaseControl(target, lease: lease)
+            reply(nil)
+          } else if call.method == "stopAgent", let lease = args["lease"] as? String {
+            reply(try await agents.stopAgent(target, lease: lease))
+          } else if call.method == "lookupReceipt", let id = args["requestId"] as? String {
+            reply(try await agents.lookup(target, requestID: id))
+          } else if call.method == "answerApproval" || call.method == "revokeRule" {
+            reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
+          } else { throw RemoteChannelError.invalidInput }
+        } catch {
+          let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
+            : "Could not confirm this request. Check the connection and the agent's activity."
+          reply(FlutterError(code: "request_unavailable", message: message, details: nil))
+        }
+      }
     default:
       reply(FlutterError(code: "not_authenticated", message: "Sign in and verify this device before connecting to an Atem.", details: nil))
     }
   }
 
-  private func presentEnrollment(_ reply: @escaping FlutterResult, openTasks: Bool) {
+  private enum Destination: Equatable { case setup, tasks, pairHost, inviteDevice, managerAccess, recoveryKit(String, RemoteAccountEncryptionMode?) }
+
+  private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
+    enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
+      ?? (homeOwner == owner ? homeApplicant : nil)
+      ?? (agents?.owner == owner ? agentApplicant : nil)
+  }
+
+  private func disconnectAgents() {
+    agentGeneration = UUID()
+    agentUpdate?.cancel()
+    agentUpdate = nil
+    agents?.close()
+    agents = nil
+    agentApplicant = nil
+  }
+
+  private func scheduleAgentUpdate(_ generation: UUID) {
+    guard agentGeneration == generation, agentUpdate == nil else { return }
+    agentUpdate = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+      guard let self, agentGeneration == generation else { return }
+      agentUpdate = nil
+      revision += 1
+      sink?(snapshot())
+    }
+  }
+
+  private func presentEnrollment(_ reply: @escaping FlutterResult, destination: Destination) {
     guard enrollmentAvailable, let login = accountLogin, let owner = login.subject else {
       reply(FlutterError(code: "enrollment_not_ready", message: "Device setup is unavailable in this build.", details: nil))
       return
@@ -153,41 +1307,92 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
     do {
       let context = contextID
-      let applicant = try login.phoneEnrollment()
+      let applicant = try activeApplicant(owner) ?? login.phoneEnrollment(existingOnly: destination != .setup)
+      disconnectAgents()
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
         return self.contextID == context && self.accountLogin === login && login.subject == owner
       }
       let screen = PhoneEnrollmentViewController(applicant: applicant, owner: owner, current: current)
       screen.enrollmentChanged = { [weak self] in if current() { self?.publish() } }
-      let navigation = UINavigationController(rootViewController: screen)
-      if openTasks {
+      let navigation = PhoneSetupNavigationController(rootViewController: screen)
+      if destination != .setup {
         guard try applicant.hasEnrollmentCheckpoint() else {
           publish()
           throw RemoteRecoveryError.notCommitted
         }
-        navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
+        if destination == .pairHost {
+          guard try applicant.canPairHost() else { throw RemoteRecoveryError.requiresReview }
+          suspendHome()
+          pairingVisible = true
+          navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
+        } else if case .recoveryKit(let genesis, let encryptionMode) = destination {
+          let log = try applicant.localMembership()
+          guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }
+          if let encryptionMode {
+            guard try applicant.homeEncryptionMode() == encryptionMode else { throw RemoteRecoveryError.requiresReview }
+          } else {
+            guard try applicant.canExportRecoveryKit(in: log) else { throw RemoteRecoveryError.kitNotCurrent }
+          }
+          screen.recoveryKitGenesis = genesis
+          screen.encryptionKeyMode = encryptionMode
+        } else if destination == .managerAccess {
+          let access = PhoneManagerAccessViewController(applicant: applicant, current: current)
+          access.onActivation = { [weak self] in if current() { self?.publish() } }
+          navigation.setViewControllers([screen, access], animated: false)
+        } else if destination == .inviteDevice {
+          guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
+          let manager = try applicant.deviceInvitations()
+          navigation.setViewControllers([screen, PhoneDeviceInvitationViewController(manager: manager, current: current)], animated: false)
+        } else {
+          navigation.setViewControllers([screen, PhoneTaskReplyViewController(applicant: applicant, current: current)], animated: false)
+        }
       }
       enrollment = screen
-      root.present(navigation, animated: true) { reply(nil) }
+      navigation.onPairing = { [weak self] visible in
+        guard let self, current() else { return }
+        self.pairingVisible = visible
+        if visible { self.suspendHome() } else { self.resumeHome() }
+      }
+      navigation.delegate = navigation
+      navigation.onClose = { [weak self, weak screen] in
+        guard let self, self.enrollment === screen else { return }
+        self.enrollment = nil
+        self.pairingVisible = false
+        if current(), (try? applicant.hasManagerSetup()) == true {
+          self.homeApplicant = applicant
+          self.homeOwner = owner
+        }
+        self.publish()
+      }
+      root.present(navigation, animated: true) {
+        if case .recoveryKit = destination { screen.showSavedKit() }
+        reply(nil)
+      }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
     }
   }
 
-  private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false,
-                                operation: @escaping (MobileAccountLogin) async throws -> Any?) {
+  @discardableResult
+  private func accountOperation(reply: @escaping FlutterResult, reset: Bool = false, accountSelection: Bool = false,
+                                operation: @escaping (MobileAccountLogin) async throws -> Any?) -> Task<Void, Never>? {
     guard let login = accountLogin else {
-      reply(FlutterError(code: "account_unavailable", message: "Account sign-in is unavailable.", details: nil)); return
+      reply(FlutterError(code: "account_unavailable", message: "Account sign-in is unavailable.", details: nil)); return nil
     }
-    Task {
+    return Task {
+      let previous = login.subject
       do {
         let result = try await operation(login)
         guard accountLogin === login else { throw AccountLoginError.changed }
-        notice = nil; publish(reset: reset); reply(result)
+        notice = nil; publish(reset: reset && (!accountSelection || login.subject != previous)); reply(result)
       } catch {
-        if accountLogin === login { notice = error.localizedDescription; publish() }
-        reply(FlutterError(code: "account_error", message: error.localizedDescription, details: nil))
+        if accountSelection, accountLogin === login, error as? AccountLoginError == .cancelled {
+          notice = nil; publish(); reply(nil); return
+        }
+        if accountLogin === login { notice = error.localizedDescription; publish(reset: accountSelection && login.subject == nil) }
+        let code = error as? AccountLoginError == .integrationAccessUnavailable ? "integration_access_unavailable" : "account_error"
+        reply(FlutterError(code: code, message: error.localizedDescription, details: nil))
       }
     }
   }
@@ -196,4 +1401,28 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     sink = events; events(snapshot()); return nil
   }
   func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; return nil }
+}
+
+private final class PhoneSetupNavigationController: UINavigationController, UINavigationControllerDelegate {
+  var onClose: (() -> Void)?
+  var onPairing: ((Bool) -> Void)?
+
+  func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController,
+                            animated: Bool) {
+    if viewController is PhoneHostPairingViewController { onPairing?(true) }
+  }
+
+  func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController,
+                            animated: Bool) {
+    onPairing?(viewController is PhoneHostPairingViewController)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isBeingDismissed || presentingViewController == nil {
+      let finished = onClose
+      onClose = nil
+      finished?()
+    }
+  }
 }

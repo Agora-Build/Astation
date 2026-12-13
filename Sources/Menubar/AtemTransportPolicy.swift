@@ -1,20 +1,6 @@
 import Foundation
 import AstationRemote
 
-struct AtemTransportPolicyRecord: Codable, Equatable {
-    let account: String
-    let issuer: String
-    let station: String
-    let relayOnly: Bool
-    let hosts: [String]
-
-    var valid: Bool {
-        AtemSessionWire.opaque(account) && PortalIntegrationRecord.validOrigin(issuer)
-            && PortalIntegrationRecord.validOrigin(station) && !hosts.isEmpty && hosts.count <= 64
-            && hosts == Array(Set(hosts)).sorted() && hosts.allSatisfy(DeviceAuthentication.isValidAtemId)
-    }
-}
-
 struct AtemHostPolicyBinding: Equatable {
     let genesis: String
     let manager: String
@@ -42,29 +28,7 @@ struct AtemTransportPolicyContext: Equatable {
     }
 }
 
-/// Mutation identity survives a reconnect; channel confirmation never does.
-struct AtemHostPolicyCheckpoint: Codable, Equatable {
-    let account: String
-    let issuer: String
-    let station: String
-    let host: String
-    let genesis: String
-    let manager: String
-    let trust: UInt64
-    let relayOnly: Bool
-    let requestID: String?
-    let expectedRevision: UInt64
-    var completed: Bool
-
-    var valid: Bool {
-        AtemSessionWire.opaque(account) && PortalIntegrationRecord.validOrigin(issuer)
-            && PortalIntegrationRecord.validOrigin(station) && DeviceAuthentication.isValidAtemId(host)
-            && genesis.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-            && AtemSessionWire.opaque(manager) && trust <= AtemSessionWire.maximumCounter
-            && expectedRevision <= AtemSessionWire.maximumCounter
-            && requestID.map(AtemSessionWire.uuid) != false && (completed || requestID != nil)
-    }
-
+extension AtemHostPolicyCheckpoint {
     func matches(_ context: AtemTransportPolicyContext, value: Bool) -> Bool {
         account == context.account && issuer == context.issuer && station == context.station
             && host == context.route.deviceId && genesis == context.binding?.genesis

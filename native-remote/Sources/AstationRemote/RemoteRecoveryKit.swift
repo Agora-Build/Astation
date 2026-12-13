@@ -37,6 +37,17 @@ public struct RemoteRecoveryKit: Equatable, Sendable {
         try openKBackup(envelopeJson: envelopeJSON, kit: handle)
     }
 
+    func currentBackupKeys(_ envelope: String, in log: MembershipLog, retaining retained: [AccountKey]) throws -> [AccountKey] {
+        guard accountID == log.accountId(), genesisHash == log.genesisHash(), recoveryKey == log.recoveryKey(),
+              let backup = log.kBackup(), backup.recoveryKey == recoveryKey, try parseKBackup(envelopeJson: envelope) == backup,
+              !retained.isEmpty, Set(retained.map(\.kid)).count == retained.count else { throw RemoteRecoveryError.kitNotCurrent }
+        let keys = try openBackup(envelope)
+        guard keys.map(\.kid).sorted() == backup.kids.sorted(), retained.allSatisfy(keys.contains) else {
+            throw RemoteRecoveryError.kitNotCurrent
+        }
+        return keys
+    }
+
     public static let title = "Astation Recovery Kit v2"
     public static let integrityCheckLabel = "Recovery Kit Integrity Check"
     public static let integrityCheckHelp = "Confirms that your recovery secret, account, and original trust record belong together."

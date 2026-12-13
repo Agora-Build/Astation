@@ -119,6 +119,48 @@ public final class RemoteRecoveryBackup {
         return try transaction { log, writer in try writer.fetched(log: log, entries: entries, more: more, now: now, signedAt: signedAt) }
     }
 
+    /// Drive the durable writer through the selected Station. Each conflict that needs
+    /// another signature goes back through the caller's current manager and owner checks.
+    public func publish(keys: [AccountKey], managerID: String, transport: RemoteRecoveryTransport,
+        now: () -> HostClock, check: () throws -> Void,
+        authorize: (MembershipLog, SignRequest) async throws -> AppKeyProvider) async throws -> MembershipLog {
+        let genesis = log.genesisHash()
+        for _ in 0..<128 {
+            try check()
+            guard !storageUncertain else { throw RemoteRecoveryError.storageUncertain }
+            switch step {
+            case .seal:
+                _ = try seal(keys: keys, signedAt: now().wallMs)
+            case .sign(let body):
+                let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: managerID)
+                let signer = try await authorize(committedLog(), request)
+                try check()
+                _ = try sign(provider: signer, keyID: managerID)
+            case .put(_, let bytes):
+                let occupied = try await transport.uploadBackup(genesisHash: genesis, envelopeJSON: bytes,
+                    signedEntryJSON: uploadEntryJSON())
+                try check()
+                _ = try uploadReply(maxOccupied: occupied)
+            case .append(let request):
+                let reply = try await transport.append(genesisHash: genesis, request: request)
+                try check()
+                switch reply {
+                case .stored: _ = try relayStored(now: now(), signedAt: now().wallMs)
+                case .conflict(let page):
+                    _ = try relayConflict(head: page.head, entries: page.entries, more: page.more,
+                        now: now(), signedAt: now().wallMs)
+                }
+            case .fetch(let after):
+                let page = try await transport.entries(genesisHash: genesis, after: after)
+                try check()
+                _ = try fetched(entries: page.entries, more: page.more, now: now(), signedAt: now().wallMs)
+            case .done: return try committedLog()
+            case .failed: throw RemoteRecoveryError.requiresReview
+            }
+        }
+        throw RemoteRecoveryTransportError.unavailable
+    }
+
     private func transaction(_ operation: (MembershipLog, KBackupWriter) throws -> BackupStep) throws -> BackupStep {
         guard !storageUncertain else { throw RemoteRecoveryError.storageUncertain }
         guard !operating, let writer else { throw RemoteRecoveryError.busy }

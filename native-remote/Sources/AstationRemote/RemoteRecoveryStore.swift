@@ -71,13 +71,22 @@ public final class RemoteRecoveryStore {
     public private(set) var storageUncertain = false
 
     public convenience init(accountID: String, operation: String = "account") throws {
+        try self.init(accountID: accountID, operation: operation, lockScope: accountID)
+    }
+
+    // A decision holds the account lock while moving its receipt or archiving a superseded entry.
+    convenience init(journalScope: String, relatedOperation: String) throws {
+        try self.init(accountID: journalScope, operation: relatedOperation, lockScope: relatedOperation + ":" + journalScope)
+    }
+
+    private convenience init(accountID: String, operation: String, lockScope: String) throws {
         guard RemoteRecoveryKit.validID(accountID), RemoteRecoveryKit.validID(operation) else {
             throw RemoteRecoveryError.invalidCheckpoint
         }
         let name = operation + ":" + accountID
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
-        try self.init(name: name, directory: directory, backend: KeychainCheckpointBackend(account: name), lockName: accountID)
+        try self.init(name: name, directory: directory, backend: KeychainCheckpointBackend(account: name), lockName: lockScope)
     }
 
     convenience init(controlJournalScope scope: String, keyScope: String) throws {
@@ -102,9 +111,16 @@ public final class RemoteRecoveryStore {
         try self.init(notificationAccountID: controlReminderAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "control-reminders")
     }
 
+    public convenience init(chatReceiptsAccount account: String, genesisHash: String, deviceID: String) throws {
+        try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-chat-receipts")
+    }
+
     public convenience init(taskHistoryFor device: RemoteEnrolledDevice) throws {
-        try self.init(notificationAccountID: device.accountID, genesisHash: device.genesisHash,
-            deviceID: device.deviceID, purpose: "phone-task-history")
+        try self.init(taskHistoryAccount: device.accountID, genesisHash: device.genesisHash, deviceID: device.deviceID)
+    }
+
+    public convenience init(taskHistoryAccount account: String, genesisHash: String, deviceID: String) throws {
+        try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-task-history")
     }
 
     private convenience init(notificationAccountID pushAccountID: String, genesisHash: String, deviceID: String, purpose: String) throws {

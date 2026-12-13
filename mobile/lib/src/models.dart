@@ -38,6 +38,63 @@ enum DeviceAccess {
 
 enum AgentActivity { ready, working, waiting, unknown }
 
+enum AccountEncryptionMode { off, enabling, on, disabling }
+
+enum TrustedDeviceRole { control, manage }
+
+enum StationOwnershipAction { bind, transfer, unbind, retry }
+
+class StationOwnershipReceipt {
+  StationOwnershipReceipt(String text)
+    : json = text,
+      _fields = _object(jsonDecode(text)) {
+    for (final key in ['bindingId', 'account', 'accountId', 'genesisHash']) {
+      _string(_fields, key);
+    }
+    if (!['bound', 'unbound'].contains(_fields['bindingState']) ||
+        _integer(_fields, 'version') < 1) {
+      throw const FormatException('Invalid Station receipt.');
+    }
+  }
+  final String json;
+  final Map<String, Object?> _fields;
+  String get owner => _fields['account'] as String;
+  int get version => _fields['version'] as int;
+  bool get bound => _fields['bindingState'] == 'bound';
+  bool matches(StationOwnership ownership) =>
+      _fields['accountId'] == ownership.accountId &&
+      _fields['genesisHash'] == ownership.genesis;
+}
+
+class StationOwnership {
+  StationOwnership.fromJson(Map<String, Object?> json)
+    : accountId = _string(json, 'accountId'),
+      genesis = _string(json, 'genesis'),
+      revision = _string(json, 'revision'),
+      pending = _bool(json, 'pending'),
+      receipt = json['receipt'] == null
+          ? null
+          : StationOwnershipReceipt(_string(json, 'receipt'));
+
+  final String accountId;
+  final String genesis;
+  final String revision;
+  final bool pending;
+  final StationOwnershipReceipt? receipt;
+
+  StationOwnershipAction action(
+    String owner,
+    StationOwnershipReceipt? reference,
+  ) {
+    if (pending) return StationOwnershipAction.retry;
+    final previous = reference ?? receipt;
+    if (previous == null || !previous.bound) return StationOwnershipAction.bind;
+    return previous.owner == owner
+        ? StationOwnershipAction.unbind
+        : StationOwnershipAction.transfer;
+  }
+}
+
 enum AgentLifecycle { running, stopped }
 
 enum ApprovalState { pending, answered, expired, autoAllowed }
@@ -91,6 +148,23 @@ class AccountSummary {
       AccountSummary(id: _string(json, 'id'), name: _string(json, 'name'));
 }
 
+enum HostStorageStatus {
+  unpairedHere('This phone has no verified pairing for this host.'),
+  awaitingKey(
+    'This phone is paired. It has no saved storage key for this host.',
+  ),
+  awaitingConfirmation(
+    'This phone saved the storage key and is waiting for Atem to confirm it.',
+  ),
+  confirmed('Atem confirmed the storage key saved on this phone.'),
+  replacementPending(
+    'Atem confirmed the current key. This phone has saved a replacement and is waiting for Atem to confirm it.',
+  );
+
+  const HostStorageStatus(this.description);
+  final String description;
+}
+
 @immutable
 class HostSummary {
   const HostSummary({
@@ -99,12 +173,34 @@ class HostSummary {
     required this.platform,
     required this.online,
     this.lastSeen,
+    this.trustGeneration,
+    this.connecting = false,
+    this.connectionNotice,
+    this.profileNotice,
+    this.profileReconnectRequired = false,
+    this.workspaceLaunchAvailable = false,
+    this.relayOnlyPolicy,
+    this.hostPolicyNotice,
+    this.confirmedPolicyID,
+    this.lastLaunch,
+    this.attachment,
   });
   final String id;
   final String name;
   final String platform;
-  final bool online;
+  final bool? online;
   final DateTime? lastSeen;
+  final int? trustGeneration;
+  final bool connecting;
+  final String? connectionNotice;
+  final String? profileNotice;
+  final bool profileReconnectRequired;
+  final bool workspaceLaunchAvailable;
+  final bool? relayOnlyPolicy;
+  final String? hostPolicyNotice;
+  final String? confirmedPolicyID;
+  final LaunchReceipt? lastLaunch;
+  final String? attachment;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
@@ -112,8 +208,54 @@ class HostSummary {
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     platform: _string(json, 'platform'),
-    online: _bool(json, 'online'),
+    online: json['online'] == null ? null : _bool(json, 'online'),
     lastSeen: _optionalDate(json['lastSeen']),
+    trustGeneration: json['trustGeneration'] == null
+        ? null
+        : _integer(json, 'trustGeneration'),
+    connectionNotice: json['connectionNotice'] as String?,
+    profileNotice: json['profileNotice'] as String?,
+    profileReconnectRequired: json['profileReconnectRequired'] == true,
+    workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
+    relayOnlyPolicy: json['relayOnlyPolicy'] as bool?,
+    hostPolicyNotice: json['hostPolicyNotice'] as String?,
+    confirmedPolicyID: json['confirmedPolicyID'] as String?,
+    lastLaunch: json['lastLaunch'] == null
+        ? null
+        : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
+    attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
+    connecting: json['connecting'] == true,
+  );
+}
+
+@immutable
+class RecentChat {
+  const RecentChat(
+    this.target,
+    this.name,
+    this.provider,
+    this.activitySince, {
+    this.agent,
+  });
+  final AgentTarget target;
+  final String name;
+  final String provider;
+  final int activitySince;
+  final AgentSummary? agent;
+
+  factory RecentChat.fromJson(Map<String, Object?> json) => RecentChat(
+    AgentTarget.fromJson(_object(json['target'])),
+    _string(json, 'name'),
+    _string(json, 'provider', empty: true),
+    _integer(json, 'activitySince'),
+  );
+
+  factory RecentChat.fromAgent(AgentSummary agent) => RecentChat(
+    agent.target,
+    agent.name,
+    agent.provider,
+    agent.updatedAt.millisecondsSinceEpoch,
+    agent: agent,
   );
 }
 
@@ -128,6 +270,7 @@ class AgentSummary {
     required this.updatedAt,
     this.preview = '',
     this.connected = false,
+    this.chatAvailable = true,
     this.canControl = false,
   });
   final AgentTarget target;
@@ -138,7 +281,12 @@ class AgentSummary {
   final DateTime updatedAt;
   final String preview;
   final bool connected;
+  final bool chatAvailable;
   final bool canControl;
+
+  bool get canOpenChat =>
+      connected && lifecycle == AgentLifecycle.running && chatAvailable;
+
   factory AgentSummary.fromJson(Map<String, Object?> json) => AgentSummary(
     target: AgentTarget.fromJson(_object(json['target'])),
     name: _string(json, 'name'),
@@ -148,6 +296,9 @@ class AgentSummary {
     updatedAt: _date(json['updatedAt']),
     preview: _string(json, 'preview', empty: true),
     connected: _bool(json, 'connected'),
+    chatAvailable: json.containsKey('chatAvailable')
+        ? _bool(json, 'chatAvailable')
+        : true,
     canControl: _bool(json, 'canControl'),
   );
 }
@@ -171,12 +322,21 @@ class ApprovalRule {
 
 @immutable
 class SessionRule {
-  const SessionRule({required this.target, required this.rule});
+  const SessionRule({
+    required this.target,
+    required this.rule,
+    required this.reviewId,
+    required this.canRevoke,
+  });
   final AgentTarget target;
   final ApprovalRule rule;
+  final String reviewId;
+  final bool canRevoke;
   factory SessionRule.fromJson(Map<String, Object?> json) => SessionRule(
     target: AgentTarget.fromJson(_object(json['target'])),
     rule: ApprovalRule.fromJson(_object(json['rule'])),
+    reviewId: _string(json, 'reviewId'),
+    canRevoke: _bool(json, 'canRevoke'),
   );
 }
 
@@ -187,7 +347,10 @@ class ApprovalRequest {
     required this.target,
     required this.summary,
     required this.command,
-    required this.expiresAt,
+    this.expiresAt,
+    required this.reviewId,
+    required this.canAnswer,
+    this.receipt,
     required this.state,
     this.rules = const [],
     this.closeReason,
@@ -196,12 +359,16 @@ class ApprovalRequest {
   final AgentTarget target;
   final String summary;
   final String command;
-  final DateTime expiresAt;
+  final DateTime? expiresAt;
+  final String reviewId;
+  final bool canAnswer;
+  final ChatRequestStatus? receipt;
   final ApprovalState state;
   final List<ApprovalRule> rules;
   final String? closeReason;
   bool isPending(DateTime now) =>
-      state == ApprovalState.pending && now.isBefore(expiresAt);
+      state == ApprovalState.pending &&
+      (expiresAt == null || now.isBefore(expiresAt!));
   String get key => '${target.key}:$id';
   factory ApprovalRequest.fromJson(Map<String, Object?> json) =>
       ApprovalRequest(
@@ -209,7 +376,12 @@ class ApprovalRequest {
         target: AgentTarget.fromJson(_object(json['target'])),
         summary: _string(json, 'summary'),
         command: _string(json, 'command', empty: true),
-        expiresAt: _date(json['expiresAt']),
+        expiresAt: _optionalDate(json['expiresAt']),
+        reviewId: _string(json, 'reviewId'),
+        canAnswer: _bool(json, 'canAnswer'),
+        receipt: json['receipt'] == null
+            ? null
+            : ChatRequestStatus.fromJson(_object(json['receipt'])),
         state: _enum(json, 'state', ApprovalState.values),
         rules: _list(json['rules'], ApprovalRule.fromJson, maximum: 32),
         closeReason: json['closeReason'] as String?,
@@ -251,26 +423,125 @@ class ChatMessage {
 }
 
 @immutable
+class ChatRequestStatus {
+  const ChatRequestStatus(this.id, this.status, this.detail, {this.kind});
+  final String id;
+  final String status;
+  final String? detail;
+  final String? kind;
+
+  String get label => switch (status) {
+    'pending' => 'Waiting for receipt',
+    'takeoverRequired' => 'Another controller holds the session',
+    'outcome_unknown' => 'Outcome unknown',
+    'accepted' => 'Accepted',
+    'executing' => 'Running',
+    'completed' => 'Completed',
+    'rejected' => 'Declined',
+    _ => status,
+  };
+
+  factory ChatRequestStatus.fromJson(Map<String, Object?> json) =>
+      ChatRequestStatus(
+        _string(json, 'requestId'),
+        _string(json, 'status'),
+        json['detail'] as String?,
+        kind: json['kind'] as String?,
+      );
+}
+
+@immutable
 class Conversation {
   const Conversation({
     required this.target,
     this.messages = const [],
+    this.requests = const [],
     this.loading = false,
     this.canLoadEarlier = false,
+    this.canRetryChat = false,
+    this.controlLease,
+    this.requestControlAttachment,
+    this.interruptReview,
     this.notice,
   });
   final AgentTarget target;
   final List<ChatMessage> messages;
+  final List<ChatRequestStatus> requests;
   final bool loading;
   final bool canLoadEarlier;
+  final bool canRetryChat;
+  final String? controlLease;
+  final String? requestControlAttachment;
+  final String? interruptReview;
   final String? notice;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
+    requests: _list(
+      json['requests'] ?? [],
+      ChatRequestStatus.fromJson,
+      maximum: 16,
+    ),
     loading: _bool(json, 'loading'),
     canLoadEarlier: _bool(json, 'canLoadEarlier'),
+    canRetryChat:
+        json.containsKey('canRetryChat') && _bool(json, 'canRetryChat'),
+    controlLease: json['controlLease'] as String?,
+    requestControlAttachment: json['requestControlAttachment'] as String?,
+    interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
   );
+}
+
+@immutable
+class LaunchReceipt {
+  const LaunchReceipt({
+    required this.requestId,
+    required this.status,
+    this.target,
+    this.refusalCode,
+  });
+  final String requestId;
+  final String status;
+  final AgentTarget? target;
+  final String? refusalCode;
+
+  bool get pending => status == 'pending' || status == 'starting';
+
+  LaunchReceipt updatedBy(LaunchReceipt? next) {
+    if (!pending ||
+        next == null ||
+        next.requestId != requestId ||
+        (target != null && next.target != target) ||
+        next.status == 'pending') {
+      return this;
+    }
+    return next;
+  }
+
+  factory LaunchReceipt.fromJson(Map<String, Object?> json) {
+    final status = _string(json, 'status');
+    final target = json['target'] == null
+        ? null
+        : AgentTarget.fromJson(_object(json['target']));
+    if (!const {
+          'pending',
+          'starting',
+          'started',
+          'failed',
+          'outcome_unknown',
+          'refused',
+        }.contains(status) ||
+        (status == 'started' && target == null)) {
+      throw const FormatException('Invalid host launch receipt.');
+    }
+    return LaunchReceipt(
+      requestId: _string(json, 'requestId'),
+      status: status,
+      target: target,
+      refusalCode: status == 'refused' ? json['refusalCode'] as String? : null,
+    );
+  }
 }
 
 @immutable
@@ -280,20 +551,496 @@ class LaunchProfile {
     required this.id,
     required this.name,
     required this.provider,
-    required this.project,
+    required this.revision,
   });
   final String host;
   final String id;
   final String name;
   final String provider;
-  final String project;
+  final int revision;
   factory LaunchProfile.fromJson(Map<String, Object?> json) => LaunchProfile(
     host: _string(json, 'host'),
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     provider: _string(json, 'provider'),
-    project: _string(json, 'project', empty: true),
+    revision: _integer(json, 'revision'),
   );
+}
+
+@immutable
+class LaunchWorkspace {
+  const LaunchWorkspace({
+    required this.host,
+    required String this.id,
+    required this.root,
+    required this.path,
+  }) : browseScope = null;
+  LaunchWorkspace._folder(
+    WorkspaceBrowseScope scope,
+    this.root,
+    this.path, [
+    this.id,
+  ]) : host = scope.host,
+       browseScope = scope;
+  final String host;
+  final String? id;
+  final String root;
+  final String path;
+  final WorkspaceBrowseScope? browseScope;
+  Map<String, String> get selection =>
+      id == null ? {'root': root, 'path': path} : {'id': id!};
+}
+
+typedef WorkspaceBrowseScope = ({
+  String context,
+  int generation,
+  String host,
+  int trust,
+  String attachment,
+  String head,
+});
+
+class WorkspaceCatalog {
+  const WorkspaceCatalog(
+    this.scope,
+    this.roots,
+    this.workspaces, {
+    this.more = false,
+    this.unavailableIds = const {},
+    this.unavailablePaths = const {},
+  });
+  final WorkspaceBrowseScope scope;
+  final List<String> roots;
+  final List<LaunchWorkspace> workspaces;
+  final Set<String> unavailableIds;
+  final Set<(String, String)> unavailablePaths;
+  final bool more;
+
+  factory WorkspaceCatalog.fromJson(
+    WorkspaceBrowseScope scope,
+    Map<String, Object?> json,
+  ) {
+    final roots = json['roots'];
+    if (json['kind'] != 'workspaces' ||
+        roots is! List ||
+        roots.length > 64 ||
+        roots.any((item) => item is! String || item.isEmpty) ||
+        roots.toSet().length != roots.length) {
+      throw const FormatException('Invalid workspace list.');
+    }
+    final rows = _list(json['workspaces'], (row) => row, maximum: 256);
+    if (rows.any((row) => _string(row, 'path', empty: true).isEmpty)) {
+      throw const FormatException('A workspace must be below its root.');
+    }
+    // The wire list is sorted by ID. Present recently used workspaces first.
+    final ready = rows.where((row) => row['state'] == 'ready').toList()
+      ..sort((a, b) {
+        final lastUsed = _integer(a, 'last_used');
+        final byRecency = _integer(b, 'last_used').compareTo(lastUsed);
+        return byRecency != 0
+            ? byRecency
+            : _string(a, 'id').compareTo(_string(b, 'id'));
+      });
+    final choices = [
+      for (final row in ready)
+        LaunchWorkspace(
+          host: scope.host,
+          id: _string(row, 'id'),
+          root: _string(row, 'root'),
+          path: _string(row, 'path'),
+        ),
+    ];
+    final unavailable = rows.where((row) => row['state'] != 'ready');
+    return WorkspaceCatalog(
+      scope,
+      List.unmodifiable(roots.cast<String>()),
+      List.unmodifiable(choices),
+      unavailableIds: Set.unmodifiable({
+        for (final row in unavailable) _string(row, 'id'),
+      }),
+      unavailablePaths: Set.unmodifiable({
+        for (final row in unavailable)
+          (_string(row, 'root'), _string(row, 'path')),
+      }),
+      more: _bool(json, 'more'),
+    );
+  }
+}
+
+class WorkspaceFolder {
+  const WorkspaceFolder(
+    this.name, {
+    this.project,
+    this.workspaceId,
+    this.inUse = false,
+  });
+  final String name;
+  final String? project;
+  final String? workspaceId;
+  final bool inUse;
+
+  static bool validName(String name) =>
+      name.isNotEmpty &&
+      !name.startsWith('.') &&
+      !name.contains('/') &&
+      !name.contains(RegExp(r'[\x00-\x1f\x7f-\x9f]')) &&
+      utf8.encode(name).length <= 255;
+
+  factory WorkspaceFolder.fromJson(Map<String, Object?> json) {
+    final name = _string(json, 'name');
+    if (!validName(name)) {
+      throw const FormatException('Invalid workspace folder.');
+    }
+    return WorkspaceFolder(
+      name,
+      project: json['project'] == null ? null : _string(json, 'project'),
+      workspaceId: json['workspace_id'] as String?,
+      inUse: _bool(json, 'in_use'),
+    );
+  }
+}
+
+class WorkspaceDirectory {
+  WorkspaceDirectory(
+    WorkspaceBrowseScope scope,
+    String root,
+    String path,
+    this.folders, {
+    this.more = false,
+  }) : workspace = LaunchWorkspace._folder(scope, root, path);
+  final LaunchWorkspace workspace;
+  final List<WorkspaceFolder> folders;
+  final bool more;
+
+  LaunchWorkspace child(WorkspaceFolder folder) => LaunchWorkspace._folder(
+    workspace.browseScope!,
+    workspace.root,
+    workspace.path.isEmpty ? folder.name : '${workspace.path}/${folder.name}',
+    folder.workspaceId,
+  );
+
+  LaunchWorkspace? childNamed(String name, WorkspaceCatalog catalog) {
+    if (!more ||
+        catalog.scope != workspace.browseScope ||
+        !WorkspaceFolder.validName(name)) {
+      return null;
+    }
+    final listed = folders.where((folder) => folder.name == name).firstOrNull;
+    final childWorkspace = child(listed ?? WorkspaceFolder(name));
+    if (utf8.encode(childWorkspace.path).length > 1024) return null;
+    if (listed != null) return childWorkspace;
+    return catalog.workspaces
+            .where(
+              (saved) =>
+                  saved.root == childWorkspace.root &&
+                  saved.path == childWorkspace.path,
+            )
+            .firstOrNull ??
+        childWorkspace;
+  }
+
+  factory WorkspaceDirectory.fromJson(
+    WorkspaceBrowseScope scope,
+    Map<String, Object?> json,
+  ) {
+    final folders = _list(
+      json['entries'],
+      WorkspaceFolder.fromJson,
+      maximum: 256,
+    );
+    if (json['kind'] != 'browse' ||
+        folders.map((folder) => folder.name).toSet().length != folders.length) {
+      throw const FormatException('The host returned duplicate folders.');
+    }
+    return WorkspaceDirectory(
+      scope,
+      _string(json, 'root'),
+      _string(json, 'path', empty: true),
+      folders,
+      more: _bool(json, 'more'),
+    );
+  }
+}
+
+@immutable
+class TrustedDevice {
+  const TrustedDevice(this.genesis, this.head, this.device, this.roles);
+  final String genesis, head, device;
+  final List<String> roles;
+
+  factory TrustedDevice.fromJson(Map<String, Object?> json) {
+    final genesis = _string(json, 'genesis');
+    final head = _string(json, 'head');
+    final roles = json['roles'];
+    final hash = RegExp(r'^[0-9a-f]{64}$');
+    if (!hash.hasMatch(genesis) ||
+        !hash.hasMatch(head) ||
+        roles is! List ||
+        !roles.contains('view') ||
+        roles.toSet().length != roles.length ||
+        roles.any(
+          (role) => !const {'view', 'control', 'manage'}.contains(role),
+        )) {
+      throw const FormatException('Invalid trusted device.');
+    }
+    return TrustedDevice(
+      genesis,
+      head,
+      _string(json, 'device'),
+      List.unmodifiable(roles.cast<String>()),
+    );
+  }
+}
+
+@immutable
+class DeviceRecoveryRequest {
+  const DeviceRecoveryRequest(
+    this.genesis,
+    this.head,
+    this.target,
+    this.device,
+    this.roles,
+  );
+  final String genesis, head, target, device;
+  final List<String> roles;
+
+  factory DeviceRecoveryRequest.fromJson(Map<String, Object?> json) {
+    final hashes = [
+      'genesis',
+      'head',
+      'target',
+    ].map((key) => _string(json, key)).toList();
+    final roles = json['roles'];
+    if (hashes.any((hash) => !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) ||
+        roles is! List ||
+        roles.isEmpty ||
+        roles.length > 3 ||
+        roles.any(
+          (role) => !const {'control', 'manage', 'view'}.contains(role),
+        )) {
+      throw const FormatException('Invalid device recovery request.');
+    }
+    return DeviceRecoveryRequest(
+      hashes[0],
+      hashes[1],
+      hashes[2],
+      _string(json, 'device'),
+      List<String>.from(roles),
+    );
+  }
+}
+
+enum IntegrationChange {
+  approve('Review access'),
+  enrollSDK('Review SDK key'),
+  renew('Renew access'),
+  restrictSessions('Restrict sessions');
+
+  const IntegrationChange(this.label);
+  final String label;
+  bool get enrolls => this == approve || this == enrollSDK;
+}
+
+enum IntegrationCleanup {
+  revoking('revoking'),
+  revoked('revoked'),
+  awaitingHost('Revoked · waiting for host confirmation'),
+  stationRemoved('Station removed');
+
+  const IntegrationCleanup(this.label);
+  final String label;
+
+  factory IntegrationCleanup.fromJson(Map? data) {
+    if (data == null ||
+        data['pendingHostRevocation'] is! bool ||
+        data['stationRemoved'] is! bool) {
+      throw const FormatException('Invalid revocation status.');
+    }
+    if (data['state'] == 'revoking') return revoking;
+    if (data['state'] != 'revoked') {
+      throw const FormatException('Invalid revocation status.');
+    }
+    if (data['pendingHostRevocation'] == true) return awaitingHost;
+    if (data['stationRemoved'] == true) return stationRemoved;
+    return revoked;
+  }
+}
+
+@immutable
+class IntegrationOverview {
+  IntegrationOverview.fromJson(Map<String, Object?> json)
+    : records = _list(json['records'], PhoneIntegration.fromJson, maximum: 500),
+      pendingElsewhere = _list(
+        json['pendingElsewhere'],
+        (row) => (
+          name: _string(row, 'name', maximum: 320),
+          station: _string(row, 'station', maximum: 2048),
+        ),
+        maximum: 500,
+      ) {
+    if (records.length + pendingElsewhere.length > 500) {
+      throw const FormatException('Invalid integration count.');
+    }
+  }
+  final List<PhoneIntegration> records;
+  final List<({String name, String station})> pendingElsewhere;
+}
+
+@immutable
+class PhoneIntegration {
+  const PhoneIntegration(
+    this.id,
+    this.name,
+    this.state,
+    this.scopes,
+    this.expiresAt, {
+    this.canReview = false,
+    this.canRenew = false,
+    this.canRestrictSessions = false,
+    this.canEnrollSDK = false,
+    this.changeHead,
+    this.pendingChange = IntegrationChange.approve,
+    this.pendingApproval,
+    this.approvedAccess,
+    this.removal,
+    this.removalComplete = false,
+    this.removedServiceKey,
+    this.pendingHostRevocation = false,
+    this.stationRemoved = false,
+  });
+  final String id;
+  final String name;
+  final String state;
+  final List<String> scopes;
+  final DateTime expiresAt;
+  final bool canReview;
+  final bool canRenew, canRestrictSessions, canEnrollSDK;
+  final String? changeHead;
+  final IntegrationChange pendingChange;
+  final String? pendingApproval;
+  final ApprovedIntegrationAccess? approvedAccess;
+  final IntegrationRemoval? removal;
+  final bool removalComplete;
+  final String? removedServiceKey;
+  final bool pendingHostRevocation, stationRemoved;
+
+  factory PhoneIntegration.fromJson(Map<String, Object?> json) =>
+      PhoneIntegration(
+        _string(json, 'id'),
+        _string(json, 'name'),
+        _string(json, 'state'),
+        List<String>.unmodifiable(json['scopes'] as List),
+        DateTime.parse(_string(json, 'expiresAt')),
+        canReview: json['canReview'] == true,
+        canEnrollSDK: json['canEnrollSDK'] == true,
+        canRenew: json['canRenew'] == true,
+        canRestrictSessions: json['canRestrictSessions'] == true,
+        changeHead: json['changeHead'] as String?,
+        pendingChange: IntegrationChange.values.byName(
+          json['pendingChange'] as String? ?? 'approve',
+        ),
+        pendingApproval: json['pendingApproval'] as String?,
+        approvedAccess: json['approvedAccess'] == null
+            ? null
+            : ApprovedIntegrationAccess.fromJson(
+                _object(json['approvedAccess']),
+              ),
+        removalComplete: json['removalComplete'] == true,
+        removedServiceKey: json['removalComplete'] == true
+            ? json['r9Svc'] as String?
+            : null,
+        pendingHostRevocation: json['pendingHostRevocation'] == true,
+        stationRemoved: json['stationRemoved'] == true,
+        removal: json['removal'] == null
+            ? null
+            : IntegrationRemoval.fromJson(_object(json['removal'])),
+      );
+}
+
+class ApprovedIntegrationAccess {
+  ApprovedIntegrationAccess.fromJson(Map<String, Object?> json)
+    : head = _string(json, 'head'),
+      hosts = List<String>.unmodifiable(json['hosts'] as List),
+      operations = List<String>.unmodifiable(json['operations'] as List),
+      sessions = List<String>.unmodifiable(json['sessions'] as List),
+      projects = List<String>.unmodifiable(json['projects'] as List),
+      expires = DateTime.fromMillisecondsSinceEpoch(
+        _integer(json, 'expiresAtMs'),
+        isUtc: true,
+      );
+  final String head;
+  final List<String> hosts, operations, sessions, projects;
+  final DateTime expires;
+}
+
+class IntegrationRemoval {
+  IntegrationRemoval.fromJson(Map<String, Object?> json)
+    : service = _string(json, 'service'),
+      fingerprint = _string(json, 'fingerprint'),
+      head = _string(json, 'head');
+  final String service;
+  final String fingerprint;
+  final String head;
+}
+
+class IntegrationAccessReview {
+  IntegrationAccessReview.fromJson(Map<String, Object?> json)
+    : change = IntegrationChange.values.byName(
+        json['change'] as String? ?? 'approve',
+      ),
+      previousExpiry = json['previousExpiryMs'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              _integer(json, 'previousExpiryMs'),
+              isUtc: true,
+            ),
+      integration = _string(json, 'integration'),
+      name = _string(json, 'name'),
+      head = _string(json, 'head'),
+      service = _string(json, 'service'),
+      hosts = List<String>.unmodifiable(json['hosts'] as List),
+      sessions = List<String>.unmodifiable(json['sessions'] as List),
+      projects = List<String>.unmodifiable(json['projects'] as List),
+      operations = List<String>.unmodifiable(json['operations'] as List),
+      expires = DateTime.fromMillisecondsSinceEpoch(
+        _integer(json, 'expiresAtMs'),
+        isUtc: true,
+      ),
+      fingerprint = _string(json, 'fingerprint'),
+      approvalId = json['approvalId'] as String?;
+
+  final String? approvalId;
+  final IntegrationChange change;
+  final DateTime? previousExpiry;
+
+  final String integration, name, head, service, fingerprint;
+  final List<String> hosts, sessions, projects, operations;
+  final DateTime expires;
+}
+
+@immutable
+class TransportPolicyRequest {
+  const TransportPolicyRequest(
+    this.id,
+    this.relayOnly,
+    this.matches, [
+    this.conflicts = const [],
+    this.acknowledged = const [],
+  ]);
+  final String id;
+  final bool relayOnly;
+  final bool matches;
+  final List<String> conflicts;
+  final List<String> acknowledged;
+
+  factory TransportPolicyRequest.fromJson(Map<String, Object?> row) =>
+      TransportPolicyRequest(
+        _string(row, 'id'),
+        _bool(row, 'relayOnly'),
+        _bool(row, 'matches'),
+        List<String>.from(row['conflicts'] as List? ?? []),
+        List<String>.from(row['acknowledged'] as List? ?? []),
+      );
 }
 
 @immutable
@@ -302,15 +1049,34 @@ class WorkspaceSnapshot {
     required this.context,
     required this.revision,
     required this.environment,
+    required this.station,
+    this.canChangeEnvironment = false,
     this.account,
     this.access = DeviceAccess.notEnrolled,
     this.deviceName = 'This device',
     this.deviceId = '',
+    this.deviceListGenesis,
+    this.deviceListHead,
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
+    this.deviceTasksAvailable = true,
+    this.hostPairingAvailable = false,
+    this.hostSendingManagementAvailable = false,
+    this.integrationReviewAvailable = false,
+    this.deviceInvitationAvailable = false,
+    this.managerRequestAvailable = false,
+    this.managerRequestApproved = false,
+    this.managerSetup,
+    this.recoveryKitAvailable = false,
+    this.managesDeviceList = false,
+    this.trustedDevices = const [],
+    this.encryptionMode,
+    this.transportPolicy,
     this.hosts = const [],
     this.agents = const [],
+    this.savedChats = const [],
     this.approvals = const [],
+    this.recoveryRequests = const [],
     this.profiles = const [],
     this.conversations = const [],
     this.rules = const [],
@@ -320,41 +1086,122 @@ class WorkspaceSnapshot {
   final String context;
   final int revision;
   final ServerEnvironment environment;
+  final String station;
+  final bool canChangeEnvironment;
   final AccountSummary? account;
   final DeviceAccess access;
   final String deviceName;
   final String deviceId;
+  final String? deviceListGenesis;
+  final String? deviceListHead;
   final bool loginAvailable;
   final bool enrollmentAvailable;
+  final bool deviceTasksAvailable;
+  final bool hostPairingAvailable;
+  final bool hostSendingManagementAvailable;
+  final bool integrationReviewAvailable;
+  final bool deviceInvitationAvailable;
+  final bool managerRequestAvailable;
+  final bool managerRequestApproved;
+
+  /// Set once this device holds `manage` but did not create the list:
+  /// `waitingForHandoff`, `waitingForEncryption`, `staleHandoff` or `ready`.
+  final String? managerSetup;
+  bool get managerSetupPending =>
+      managerSetup != null && managerSetup != 'ready';
+  final bool recoveryKitAvailable;
+  final bool managesDeviceList;
+  final List<TrustedDevice> trustedDevices;
+  final AccountEncryptionMode? encryptionMode;
+  final TransportPolicyRequest? transportPolicy;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
+  final List<RecentChat> savedChats;
   final List<ApprovalRequest> approvals;
+  final List<DeviceRecoveryRequest> recoveryRequests;
   final List<LaunchProfile> profiles;
   final List<Conversation> conversations;
   final List<SessionRule> rules;
   final String? notice;
   final bool preview;
 
+  bool get enrolled =>
+      access == DeviceAccess.enrolled ||
+      access == DeviceAccess.view ||
+      access == DeviceAccess.control;
+
+  bool get canPairFirstHost =>
+      enrolled && hostPairingAvailable && hosts.isEmpty;
+
   factory WorkspaceSnapshot.fromJson(Map<String, Object?> json) {
     if (json['bridgeVersion'] != 1) {
       throw const FormatException('Update Astation to use this native bridge.');
     }
+    final environment = _enum(json, 'environment', ServerEnvironment.values);
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
+      hostPairingAvailable: json['hostPairingAvailable'] == true,
+      hostSendingManagementAvailable:
+          json['hostSendingManagementAvailable'] == true,
+      integrationReviewAvailable: json['integrationReviewAvailable'] == true,
+      deviceInvitationAvailable: json['deviceInvitationAvailable'] == true,
+      managerRequestAvailable: json['managerRequestAvailable'] == true,
+      managerRequestApproved: json['managerRequestApproved'] == true,
+      managerSetup: switch (json['managerSetup']) {
+        final String value
+            when const {
+              'waitingForHandoff',
+              'waitingForEncryption',
+              'staleHandoff',
+              'ready',
+            }.contains(value) =>
+          value,
+        _ => null,
+      },
+      recoveryKitAvailable: json['recoveryKitAvailable'] == true,
+      managesDeviceList: json['managesDeviceList'] == true,
+      trustedDevices: _list(
+        json['trustedDevices'] ?? [],
+        TrustedDevice.fromJson,
+        maximum: 256,
+      ),
+      transportPolicy: json['transportPolicy'] == null
+          ? null
+          : TransportPolicyRequest.fromJson(_object(json['transportPolicy'])),
+      encryptionMode: json['encryptionMode'] == null
+          ? null
+          : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
       revision: _integer(json, 'revision'),
-      environment: _enum(json, 'environment', ServerEnvironment.values),
+      environment: environment,
+      station: json['station'] as String? ?? environment.station,
+      canChangeEnvironment: json['canChangeEnvironment'] == true,
       account: json['account'] == null
           ? null
           : AccountSummary.fromJson(_object(json['account'])),
       access: _enum(json, 'access', DeviceAccess.values),
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
+      deviceListGenesis: json['deviceListGenesis'] as String?,
+      deviceListHead: json['deviceListHead'] as String?,
       loginAvailable: _bool(json, 'loginAvailable'),
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
           : false,
+      deviceTasksAvailable: json.containsKey('deviceTasksAvailable')
+          ? _bool(json, 'deviceTasksAvailable')
+          : true,
       hosts: _list(json['hosts'], HostSummary.fromJson, maximum: 256),
+      recoveryRequests: _list(
+        json['recoveryRequests'] ?? [],
+        DeviceRecoveryRequest.fromJson,
+        maximum: 256,
+      ),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
+      savedChats: _list(
+        json['savedChats'] ?? const [],
+        RecentChat.fromJson,
+        maximum: 32,
+      ),
       approvals: _list(
         json['approvals'],
         ApprovalRequest.fromJson,
@@ -366,31 +1213,78 @@ class WorkspaceSnapshot {
         Conversation.fromJson,
         maximum: 8,
       ),
-      rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024),
+      rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
       notice: json['notice'] as String?,
     );
     final account = result.account?.id;
-    final hosts = result.hosts.map((host) => host.id).toSet();
+    final hosts = {for (final host in result.hosts) host.id: host};
     final targets = result.agents.map((agent) => agent.target).toSet();
-    if (hosts.length != result.hosts.length ||
+    final savedTargets = result.savedChats.map((chat) => chat.target).toSet();
+    for (final host in result.hosts.where((host) => host.lastLaunch != null)) {
+      final target = host.lastLaunch!.target;
+      if (result.access != DeviceAccess.control ||
+          result.account == null ||
+          host.online != true ||
+          host.trustGeneration == null ||
+          (target != null &&
+              (target.account != account ||
+                  target.host != host.id ||
+                  target.trustGeneration != host.trustGeneration))) {
+        throw const FormatException(
+          'The saved launch belongs to a different account or host.',
+        );
+      }
+    }
+    if (savedTargets.length != result.savedChats.length ||
+        savedTargets.any(
+          (target) =>
+              !result.enrolled ||
+              result.deviceListGenesis == null ||
+              result.deviceId.isEmpty ||
+              target.account != account ||
+              hosts[target.host]?.trustGeneration != target.trustGeneration,
+        )) {
+      throw const FormatException(
+        'The saved conversation belongs to a different device list or host.',
+      );
+    }
+    if ((result.deviceListGenesis != null &&
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListGenesis!)) ||
+        (result.deviceListHead != null &&
+            (result.deviceListGenesis == null ||
+                !RegExp(r'^[0-9a-f]{64}$').hasMatch(result.deviceListHead!))) ||
+        (!result.enrolled && result.recoveryRequests.isNotEmpty) ||
+        result.recoveryRequests.map((row) => row.target).toSet().length !=
+            result.recoveryRequests.length ||
+        hosts.length != result.hosts.length ||
         targets.length != result.agents.length ||
         result.agents.any(
           (agent) =>
               agent.target.account != account ||
-              !hosts.contains(agent.target.host),
+              !hosts.containsKey(agent.target.host) ||
+              (hosts[agent.target.host]?.trustGeneration != null &&
+                  hosts[agent.target.host]!.trustGeneration !=
+                      agent.target.trustGeneration),
         ) ||
         result.conversations.any((chat) => !targets.contains(chat.target)) ||
         result.approvals.any(
           (approval) => !targets.contains(approval.target),
         ) ||
         result.rules.any((rule) => !targets.contains(rule.target)) ||
-        result.profiles.any((profile) => !hosts.contains(profile.host)) ||
+        result.profiles.any((profile) => !hosts.containsKey(profile.host)) ||
+        result.profiles.map((p) => (p.host, p.id)).toSet().length !=
+            result.profiles.length ||
         (account == null &&
             (result.hosts.isNotEmpty ||
                 result.access != DeviceAccess.notEnrolled))) {
       throw const FormatException(
         'The workspace security context changed. Reconnect.',
       );
+    }
+    if (result.trustedDevices.map((row) => row.device).toSet().length !=
+            result.trustedDevices.length ||
+        (!result.managesDeviceList && result.trustedDevices.isNotEmpty)) {
+      throw const FormatException('Invalid trusted device list.');
     }
     return result;
   }

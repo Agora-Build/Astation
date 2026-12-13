@@ -1,7 +1,7 @@
+import 'package:astation_mobile/src/app.dart';
 import 'package:flutter/material.dart';
 
-import 'preview/preview_gateway.dart';
-import 'src/app.dart';
+import '../../test/support/preview_gateway.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

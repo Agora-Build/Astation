@@ -1,10 +1,5 @@
 import Foundation
 
-struct RemoteTerminalConnection: Hashable {
-    let clientId: String
-    let connectionId: String
-}
-
 struct RemoteTerminalSession: Codable, Equatable, Identifiable {
     let terminalId: String
     let generation: String

@@ -85,20 +85,25 @@ public final class RemoteRecoveryBootstrap {
 
     /// No request escapes before its exact signature is committed locally.
     public func sign(provider: AppKeyProvider, now: HostClock) throws -> AppendRequest {
+        try sign(now: now, publicKey: provider.publicKey, signature: provider.sign)
+    }
+
+    func sign(now: HostClock, publicKey: (String) throws -> PublicKeyData,
+        signature: (SignRequest) throws -> Data) throws -> AppendRequest {
         try available()
         guard !saved.committed else { throw RemoteRecoveryError.notCommitted }
         if let request = try outstanding() { return request }
         operating = true
         defer { operating = false }
         let info = try info()
-        let key = try provider.publicKey(keyId: saved.keyID)
+        let key = try publicKey(saved.keyID)
         let body = try JSONSerialization.jsonObject(with: Data(saved.body.utf8)) as? [String: Any]
         let member = body?["member"] as? [String: Any]
         guard try canonicalJson(json: Self.json(member?["auth_key"] as Any)) ==
             canonicalJson(json: Self.json(Self.keyObject(key))) else { throw RemoteRecoveryError.invalidCheckpoint }
         let request = SignRequest(keyId: saved.keyID, purpose: .genesis, freshConfirmation: true,
             label: "atem-membership-entry-v1", input: info.signingInput, bodyJson: saved.body)
-        let signature = try provider.sign(request: request)
+        let signature = try signature(request)
         let entry = try canonicalJson(json: Self.json(["body": body as Any,
             "sig": RemoteRecoveryKit.base64URL(signature)]))
         _ = try MembershipLog.verify(accountId: saved.accountID, genesisHash: genesisHash, entries: [entry], now: now)

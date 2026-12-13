@@ -339,7 +339,7 @@ async fn controlled_host_scenario(
             features: KNOWN_FEATURES
                 .iter()
                 .chain(R9_FEATURES)
-                .chain(if scenario.host_work { &["host.launch", "host.work", "host.messages", "host.reply"][..] } else { &[] })
+                .chain(if scenario.host_work { &["host.launch", "host.work", "host.workspaces", "host.messages", "host.reply"][..] } else { &[] })
                 .chain(if scenario.unresolved_tasks.is_empty() { &[][..] } else { &["host.delegated"] })
                 .chain(if scenario.mark_png.is_some() {
                     ["host.work", "host.messages", "host.attachments"].as_slice()
@@ -1113,7 +1113,8 @@ async fn postgres_host_work_http_scopes_correlation_reconnect_and_revocation() {
     assert_eq!(profiles["result"]["profiles"][0]["id"], "backend");
     let target = json!({"account_id":"account-test","atem_device_id":"host-a","host_trust_gen":1});
     let request_id = new_id();
-    let launch = json!({"host":target,"request_id":request_id,"profile_id":"backend","profile_revision":2,"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
+    let launch = json!({"host":target,"request_id":request_id,"profile_id":"backend","profile_revision":2,
+        "workspace":{"root":"/projects","path":"backend"},"expires_at":chrono::Utc::now().timestamp_millis() + 60_000});
     let result = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;
     let recovered = http_json(http.post(format!("{prefix}/launches/{request_id}")).bearer_auth(&token).json(&json!({"host":target})).send().await.unwrap(), StatusCode::OK).await;
     let retried = http_json(http.post(format!("{prefix}/launches")).bearer_auth(&token).json(&launch).send().await.unwrap(), StatusCode::OK).await;

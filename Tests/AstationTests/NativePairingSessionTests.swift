@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import enum AstationRemote.PairingIntroductionFrame
 @testable import Menubar
 
 private final class PairingTestSocket: IdentityRelaySocket, @unchecked Sendable {
