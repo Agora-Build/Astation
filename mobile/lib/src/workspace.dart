@@ -864,11 +864,15 @@ class _AgentsHomeState extends State<AgentsHome> {
                   label: const Text('All machines'),
                 ),
               ),
-              Text(
-                selectedHost.name,
-                style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-              ),
-              const SizedBox(height: 8),
+              // Atem names a host by its machine, so the name usually
+              // repeats the start of the ID shown below.
+              if (selectedHost.displayName != selectedHost.id) ...[
+                Text(
+                  selectedHost.name,
+                  style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
+                ),
+                const SizedBox(height: 8),
+              ],
               SelectableText(
                 selectedHost.id,
                 style: const TextStyle(

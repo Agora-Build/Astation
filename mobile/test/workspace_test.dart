@@ -464,6 +464,8 @@ void main() {
     );
     expect(tester.getRect(chevron).left, heading.left);
     expect(tester.getRect(back).width, lessThan(300));
+    // The ID shows once, not again as a heading.
+    expect(find.text('Genie-0fed436-b744b8c3'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('all-machines')));
     await tester.pumpAndSettle();
 
@@ -480,6 +482,39 @@ void main() {
     );
     expect(find.byKey(const ValueKey('machine-Brents-Stati')), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a host page keeps a name the ID does not already say', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true)
+      ..extraHosts = const [
+        HostSummary(
+          id: 'build-1a2b3c4d',
+          name: 'Build box',
+          platform: 'Atem host',
+          online: null,
+        ),
+      ];
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').last);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('host-build-1a2b3c4d')),
+        matching: find.text('View agents'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Build box'), findsOneWidget);
+    expect(find.text('build-1a2b3c4d'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
