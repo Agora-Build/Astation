@@ -784,8 +784,11 @@ class ChatCard extends StatelessWidget {
                   if (agent != null)
                     AgentStatus(agent: agent)
                   else
-                    const StatusDot(
-                      label: 'Not connected',
+                    StatusDot(
+                      label:
+                          controller.host(chat.target.host)?.connecting == true
+                          ? 'Connecting…'
+                          : 'Not connected',
                       color: AppColors.muted,
                     ),
                   const SizedBox(width: 12),

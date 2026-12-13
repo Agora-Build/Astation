@@ -465,4 +465,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();
   });
+
+  testWidgets('a saved chat says Connecting while its host connects', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const old = AgentTarget(
+      account: 'preview-account',
+      host: 'genie-preview',
+      trustGeneration: 1,
+      session: 'old-session',
+      processGeneration: 'old-process',
+    );
+    final gateway = PreviewGateway(signedIn: true)
+      ..genieOnline = false
+      ..genieConnecting = true
+      ..savedChats = [
+        RecentChat(
+          old,
+          'Earlier chat',
+          'Claude',
+          DateTime.now().millisecondsSinceEpoch,
+        ),
+      ];
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    final card = find.byKey(ValueKey('chat-${old.key}'));
+    await tester.ensureVisible(card);
+    expect(
+      find.descendant(of: card, matching: find.text('Connecting…')),
+      findsOneWidget,
+    );
+    gateway
+      ..genieConnecting = false
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: card, matching: find.text('Not connected')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
 }

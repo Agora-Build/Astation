@@ -226,6 +226,13 @@ class PreviewGateway implements AstationGateway {
   /// More paired hosts, after Genie and Studio.
   List<HostSummary> extraHosts = const [];
 
+  /// Chats this phone saved, as the native store lists them.
+  List<RecentChat> savedChats = const [];
+  bool genieConnecting = false;
+
+  /// connectHost records the host, then throws this.
+  Object? connectFailure;
+
   static const codex = AgentTarget(
     account: 'preview-account',
     host: 'genie-preview',
@@ -253,6 +260,7 @@ class PreviewGateway implements AstationGateway {
     access: signedIn ? access : DeviceAccess.notEnrolled,
     deviceName: 'Preview phone',
     deviceId: 'preview-device',
+    savedChats: signedIn ? savedChats : const [],
     deviceListGenesis: signedIn ? '1' * 64 : null,
     deviceListHead: signedIn ? '2' * 64 : null,
     loginAvailable: true,
@@ -265,6 +273,7 @@ class PreviewGateway implements AstationGateway {
               name: 'Genie',
               platform: 'Linux',
               online: genieOnline,
+              connecting: genieConnecting,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
@@ -691,6 +700,7 @@ class PreviewGateway implements AstationGateway {
     int trustGeneration,
   ) async {
     connects.add(host);
+    if (connectFailure case final failure?) throw failure;
   }
 
   final connects = <String>[];

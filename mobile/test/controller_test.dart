@@ -548,4 +548,111 @@ void main() {
       expect(latestLine(const []), isEmpty);
     });
   });
+
+  group('reconnecting without a tap', () {
+    Future<(PreviewGateway, WorkspaceController)> launch(
+      void Function(PreviewGateway) setup,
+    ) async {
+      final launched = PreviewGateway(signedIn: true, clock: clock);
+      setup(launched);
+      final app = WorkspaceController(launched, now: () => clock);
+      await app.start();
+      await Future<void>.delayed(Duration.zero);
+      addTearDown(() async {
+        app.dispose();
+        await launched.dispose();
+      });
+      return (launched, app);
+    }
+
+    test('a launch connects the newest chat\'s host', () async {
+      final (launched, _) = await launch((g) => g.genieOnline = false);
+      expect(launched.connects, ['genie-preview']);
+      // Nothing to do when it is already up.
+      expect(gateway.connects, isEmpty);
+    });
+
+    test('a launch connects once the saved sign-in is back, once', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..signedIn = false
+          ..genieOnline = false,
+      );
+      expect(launched.connects, isEmpty);
+      launched
+        ..signedIn = true
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      launched.emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+    });
+
+    test('a return brings back the host that was connected', () async {
+      gateway
+        ..extraHosts = const [
+          HostSummary(
+            id: 'Truck-1234567-89abcdef',
+            name: 'Truck-1234567-89abcdef',
+            platform: 'Atem host',
+            trustGeneration: 1,
+            online: true,
+          ),
+        ]
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await controller.setForeground(false);
+      gateway
+        ..genieOnline = false
+        ..extraHosts = const [
+          HostSummary(
+            id: 'Truck-1234567-89abcdef',
+            name: 'Truck-1234567-89abcdef',
+            platform: 'Atem host',
+            trustGeneration: 1,
+            online: false,
+          ),
+        ]
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await controller.setForeground(true);
+      expect(gateway.connects, ['Truck-1234567-89abcdef']);
+    });
+
+    test('it never displaces a host that is connecting', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..genieOnline = false
+          ..extraHosts = const [
+            HostSummary(
+              id: 'Truck-1234567-89abcdef',
+              name: 'Truck-1234567-89abcdef',
+              platform: 'Atem host',
+              trustGeneration: 1,
+              online: null,
+              connecting: true,
+            ),
+          ],
+      );
+      expect(launched.connects, isEmpty);
+    });
+
+    test(
+      'a failed automatic connect stays on the cards, not a banner',
+      () async {
+        final (launched, app) = await launch(
+          (g) => g
+            ..genieOnline = false
+            ..connectFailure = const GatewayFailure(
+              'unreachable',
+              'Host is away.',
+            ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(launched.connects, ['genie-preview']);
+        expect(app.error, isNull);
+      },
+    );
+  });
 }

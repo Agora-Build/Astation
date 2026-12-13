@@ -33,6 +33,10 @@ class WorkspaceController extends ChangeNotifier {
   final Map<AgentTarget, String> _drafts = {};
   // The phone follows one chat at a time, so a card shows the last line seen.
   final Map<AgentTarget, String> _previews = {};
+  String? _lastOnline;
+  // A launch or return owes one reconnect, retried as state arrives until
+  // the sign-in and saved chats are there to choose a host.
+  bool _owesReconnect = true;
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   Timer? _expiry;
 
@@ -129,6 +133,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (_disposed) return;
     loading = false;
+    unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       if (snapshot?.approvals.any(
             (request) =>
@@ -161,6 +166,7 @@ class WorkspaceController extends ChangeNotifier {
       _generation++;
       _drafts.clear();
       _previews.clear();
+      _lastOnline = null;
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -170,6 +176,9 @@ class WorkspaceController extends ChangeNotifier {
     _revision = next.revision;
     snapshot = next;
     if (host(selectedHost) == null) selectedHost = null;
+    for (final machine in next.hosts) {
+      if (machine.online == true) _lastOnline = machine.id;
+    }
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -208,6 +217,7 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !awaitingRegistry(target)),
     );
+    if (_owesReconnect && !loading) unawaited(_reconnect());
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
       if (line.isNotEmpty) _previews[chat.target] = line;
@@ -250,6 +260,7 @@ class WorkspaceController extends ChangeNotifier {
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
     _previews.clear();
+    _lastOnline = null;
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
@@ -1332,6 +1343,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setForeground(bool value) async {
     foreground = value;
+    _owesReconnect = value;
     if (!value) _generation++;
     notifyListeners();
     try {
@@ -1341,32 +1353,44 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (value && !_disposed) {
       await refresh();
-      await _reconnectSelectedHost();
+      await _reconnect();
     }
   }
 
-  /// Leaving the app closes the host connection; the host page, chat or
-  /// launch sheet that was open shouldn't need Reconnect on return.
-  Future<void> _reconnectSelectedHost() async {
-    final id = selectedHost;
+  /// Leaving the app closes the host connection, and a launch starts
+  /// without one. Bring back the host chosen in Agents, else the last one
+  /// connected, else the newest chat's, so nothing needs Reconnect.
+  Future<void> _reconnect() async {
+    final chosen = selectedHost;
     final state = snapshot;
+    final id = chosen ?? _lastOnline ?? recentChats.firstOrNull?.target.host;
     final machine = id == null ? null : host(id);
     final trust = machine?.trustGeneration;
     if (_disposed ||
+        !_owesReconnect ||
         !foreground ||
         id == null ||
         state == null ||
         !state.enrolled ||
         state.account == null ||
         machine == null ||
-        trust == null ||
-        machine.online == true ||
-        machine.connecting) {
+        trust == null) {
+      return;
+    }
+    _owesReconnect = false;
+    // One host connects at a time: never displace one that is up.
+    if (machine.online == true ||
+        machine.connecting ||
+        (chosen == null &&
+            state.hosts.any(
+              (item) => item.online == true || item.connecting,
+            ))) {
       return;
     }
     try {
       await gateway.connectHost(state.context, id, trust);
     } catch (failure) {
+      // Only a host the user chose reports here; a chat card shows the rest.
       if (!_disposed &&
           snapshot?.context == state.context &&
           selectedHost == id) {
