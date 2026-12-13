@@ -359,6 +359,14 @@ void main() {
             state: 'failed',
             stopResult: 'not running',
           ),
+          AgentTask(
+            id: 'answered-task',
+            state: 'awaiting_result',
+            detail:
+                'agent submission receipt reconciled; task completion '
+                'requires an explicit result',
+            prompt: 'Tell me time',
+          ),
         ],
     );
     expect(
@@ -419,10 +427,27 @@ void main() {
       route,
     ));
     expect(tile('task-1'), findsOneWidget);
+    expect(
+      inTile(
+        'answered-task',
+        find.text(
+          'The agent answered in Chat. Atem keeps the task open until it '
+          'gets a result.',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      inTile('answered-task', find.textContaining('reconciled')),
+      findsNothing,
+    );
+    expect(action('stopped-task', 'task-chat'), findsNothing);
     await tap(action('stopped-task', 'task-delete'));
     await tap(action('done-task', 'task-delete'));
     expect(gateway.removedTasks, ['stopped-task', 'done-task']);
     expect(tile('done-task'), findsNothing);
+    await tap(action('answered-task', 'task-chat'));
+    expect(find.byKey(const ValueKey('chat-thread')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();

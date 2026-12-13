@@ -939,7 +939,12 @@ class TaskTile extends StatelessWidget {
       if (task.sentAt case final sent?) relativeTime(sent, now),
       if (task.deadline case final deadline?) '${_hours(deadline)} deadline',
     ].join(' · ');
-    final detail = task.detail;
+    // Atem waits for a result no ordinary agent sends; its answer is in Chat.
+    final answeredInChat = task.state == 'awaiting_result' && !task.wasStopped;
+    final detail = answeredInChat
+        ? 'The agent answered in Chat. Atem keeps the task open until it '
+              'gets a result.'
+        : task.detail;
     final note = switch ((task.cancelRefusal, task.stopResult)) {
       ('busy', _) => 'It had already started, so it wasn’t deleted.',
       (final code?, _) => 'Atem wouldn’t delete it ($code).',
@@ -1077,6 +1082,13 @@ class TaskTile extends StatelessWidget {
                     onPressed: reply?.state == 'reading'
                         ? null
                         : () => controller.readTaskResult(target, task),
+                  ),
+                if (answeredInChat)
+                  _TaskAction(
+                    key: const ValueKey('task-chat'),
+                    icon: Icons.chat_bubble_outline_rounded,
+                    label: 'See in Chat',
+                    onPressed: () => controller.setComposingTask(target, false),
                   ),
                 if (task.prompt != null && task.isRemovable)
                   _TaskAction(
