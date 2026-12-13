@@ -399,7 +399,7 @@ another host advertising `host.alerts` can still read its outcomes.
 - iOS **17+**, Xcode with an iOS SDK. Simulator execution needs an installed
   runtime; compiling a simulator app does not imply device/runtime testing.
 - Android API **24+**, JDK **21**, the Android SDK and NDK requested by Flutter.
-- Atem SDK **`caa75156e9adf47ee0b58e22e3556a36bcdc65d2`** on both platforms.
+- Atem SDK **`600b421abbbbdd872fa0f4e9667fe4edd00b90c2`** on both platforms.
 - Android native X25519/HPKE: Google Tink **1.24.0**, isolated behind the native
   key adapter and checked against the same published vector used on Apple.
 - Commit `pubspec.lock`. Local IBM Plex font assets use OFL 1.1; their license
