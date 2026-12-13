@@ -8,6 +8,7 @@ import 'agent_auth.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'note.dart';
 import 'theme.dart';
 import 'workspace.dart';
 import 'reveal.dart';
@@ -25,6 +26,8 @@ class ConversationPane extends StatefulWidget {
 }
 
 class _ConversationPaneState extends State<ConversationPane> {
+  // Notes drop in under this row.
+  final _title = GlobalKey();
   late final _draft = TextEditingController(
     text: widget.controller.draft(widget.target),
   );
@@ -96,6 +99,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       child: Column(
         children: [
           Padding(
+            key: _title,
             padding: const EdgeInsets.fromLTRB(4, 6, 8, 6),
             child: Row(
               children: [
@@ -369,17 +373,16 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final result = await controller.setModel(target, picked);
     if (!mounted || result == null || controller.selected != target) return;
-    final status = ChatRequestStatus(
-      result.requestId,
-      result.status,
-      result.detail,
-    );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ['Switch to $picked', status.label, ?result.detail].join(' · '),
-        ),
-      ),
+    final name = modelLabel(picked);
+    showNote(
+      context,
+      switch (result.status) {
+        'completed' => 'Switched to $name',
+        _ when wentThrough(result.status) => 'Switching to $name…',
+        _ => 'Couldn’t switch to $name: ${_reason(result)}',
+      },
+      problem: !wentThrough(result.status),
+      below: _title,
     );
   }
 
@@ -390,15 +393,15 @@ class _ConversationPaneState extends State<ConversationPane> {
   ) async {
     final result = await controller.interruptTurn(target, review);
     if (!mounted || result == null || controller.selected != target) return;
-    final status = ChatRequestStatus(
-      result.requestId,
-      result.status,
-      result.detail,
-    );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(['Interrupt', status.label, ?result.detail].join(' · ')),
-      ),
+    showNote(
+      context,
+      switch (result.status) {
+        'completed' => 'Interrupted',
+        _ when wentThrough(result.status) => 'Interrupting…',
+        _ => 'Couldn’t interrupt: ${_reason(result)}',
+      },
+      problem: !wentThrough(result.status),
+      below: _title,
     );
   }
 
@@ -1301,7 +1304,6 @@ Future<void> _confirmStop(
 ) async {
   final scope = controller.snapshot?.context;
   if (scope == null) return;
-  final messenger = ScaffoldMessenger.of(sheet);
   final host =
       controller.host(agent.target.host)?.displayName ?? agent.target.host;
   final confirmed = await showDialog<bool>(
@@ -1331,25 +1333,27 @@ Future<void> _confirmStop(
   }
   final answer = await controller.stopAgent(scope, agent.target, lease);
   if (!sheet.mounted ||
-      !messenger.mounted ||
       controller.snapshot?.context != scope ||
       ModalRoute.of(sheet)?.isCurrent != true) {
     return;
   }
+  // Shown from the root overlay, so it stays as the sheet closes.
+  showNote(sheet, switch (answer?.status) {
+    null => controller.error ?? 'Control changed. Review the agent again.',
+    'completed' => 'Agent stopped',
+    final status when wentThrough(status) => 'Stopping the agent…',
+    _ => 'Couldn’t stop the agent: ${_reason(answer!)}',
+  }, problem: answer == null || !wentThrough(answer.status));
   Navigator.pop(sheet);
-  final message = answer == null
-      ? controller.error ?? 'Control changed. Review the agent again.'
-      : [
-          'Stop agent',
-          ChatRequestStatus(
-            answer.requestId,
-            answer.status,
-            answer.detail,
-          ).label,
-          ?answer.detail,
-        ].join(' · ');
-  messenger.showSnackBar(SnackBar(content: Text(message)));
 }
+
+/// A request the host took, or is still taking.
+bool wentThrough(String status) =>
+    const {'pending', 'accepted', 'executing', 'completed'}.contains(status);
+
+String _reason(CommandResult result) =>
+    result.detail ??
+    ChatRequestStatus(result.requestId, result.status, null).label;
 
 Future<void> _activity(
   BuildContext context,

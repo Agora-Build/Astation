@@ -475,9 +475,38 @@ void main() {
       findsOneWidget,
     );
     await tester.tap(find.widgetWithText(ListTile, 'Opus (latest)'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(gateway.lastSetModel, 'opus');
-    expect(find.text('Switch to opus · Completed'), findsOneWidget);
+    // A short note under the page title, not a toast at the bottom.
+    final note = find.text('Switched to Opus (latest)');
+    expect(note, findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.getRect(note).top, greaterThan(tester.getRect(chip).bottom));
+    expect(
+      tester.getRect(note).top,
+      lessThan(tester.getRect(chip).bottom + 60),
+    );
+
+    // Switching again while it shows replaces it instead of queueing.
+    await tester.tap(chip);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(note, findsOneWidget);
+    await tester.tap(find.widgetWithText(ListTile, 'Sonnet (latest)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Switched to Sonnet (latest)'), findsOneWidget);
+    expect(note, findsNothing);
+    // Brief: gone within about 2 s.
+    await tester.pump(const Duration(milliseconds: 2100));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('note')), findsNothing);
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Opus (latest)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(
       find.descendant(of: chip, matching: find.text('Opus (latest)')),
       findsOne,
@@ -490,7 +519,7 @@ void main() {
     await tester.tap(chip, warnIfMissed: false);
     await tester.pump();
     expect(find.widgetWithText(ListTile, 'Sonnet (latest)'), findsNothing);
-    expect(gateway.commandCount, 1);
+    expect(gateway.commandCount, 3);
     await tearDownView(tester);
   });
 
