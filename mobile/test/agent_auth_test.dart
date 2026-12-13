@@ -573,6 +573,42 @@ void main() {
     await tearDownView(tester);
   });
 
+  testWidgets('Create agent scrolls the sheet down to the launch progress', (
+    tester,
+  ) async {
+    await setUpView(tester);
+    tester.view.physicalSize = const Size(402, 700);
+    gateway.profiles = const [
+      LaunchProfile(
+        host: 'genie-preview',
+        id: 'auth-test',
+        name: 'Claude',
+        provider: 'Claude',
+        revision: 2,
+        auth: ['oauth', 'env', 'none'],
+        model: 'claude-sonnet-5-5',
+        models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
+      ),
+    ];
+    await emit(tester);
+    await openSheet(tester);
+    await choose(tester, 'Claude');
+    await tapText(tester, 'Create agent');
+    await tester.pumpAndSettle();
+    final sheet = tester
+        .widgetList<SingleChildScrollView>(find.byType(SingleChildScrollView))
+        .singleWhere((view) => view.controller != null);
+    final position = sheet.controller!.position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+    expect(
+      tester.getRect(find.text('Anthropic Console')).bottom,
+      lessThanOrEqualTo(700),
+    );
+    await closeSheet(tester);
+    await tearDownView(tester);
+  });
+
   testWidgets('a long model name fits the chat header on a narrow phone', (
     tester,
   ) async {

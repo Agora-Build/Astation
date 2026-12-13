@@ -973,6 +973,8 @@ Future<void> showLaunchAgent(
   bool opening = false;
   Timer? poll;
   int automaticChecks = 0;
+  final scroll = ScrollController();
+  String? shownProgress;
   final opened = await showModalBottomSheet<AgentTarget>(
     context: context,
     isScrollControlled: true,
@@ -1171,7 +1173,28 @@ Future<void> showLaunchAgent(
                       launched?.provider ??
                       report.signIn?.provider,
                 );
+          // After Create agent the launch's progress is at the bottom: follow
+          // each new step there, leaving any scrolling in between alone.
+          final progress = submitted
+              ? '${receipt?.status}|${report?.check}|${signIn?.state}'
+              : null;
+          if (progress != shownProgress) {
+            shownProgress = progress;
+            if (progress != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!scroll.hasClients) return;
+                unawaited(
+                  scroll.animateTo(
+                    scroll.position.maxScrollExtent,
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                  ),
+                );
+              });
+            }
+          }
           return SingleChildScrollView(
+            controller: scroll,
             padding: EdgeInsets.fromLTRB(
               22,
               6,
@@ -1574,6 +1597,7 @@ Future<void> showLaunchAgent(
     ),
   );
   poll?.cancel();
+  scroll.dispose();
   listGeneration++;
   selectionScope = null;
   controller.closeWorkspaceList();
