@@ -995,7 +995,7 @@ class _AgentsHomeState extends State<AgentsHome> {
               ],
               const SizedBox(height: 8),
               const Text(
-                'Each device connects independently.\nYour Mac can stay offline.',
+                'Each device connects independently.',
                 style: TextStyle(
                   color: AppColors.muted,
                   fontSize: 11,
