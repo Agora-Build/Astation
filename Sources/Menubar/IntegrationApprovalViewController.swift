@@ -796,11 +796,17 @@ final class IntegrationApprovalViewController: NSViewController {
         render()
     }
 
+    /// The Agora.Build record behind a service on the device list, matched by its key.
+    static func listedServiceRecord(_ id: String, records: [PortalIntegrationRecord], log: MembershipLog?) -> PortalIntegrationRecord? {
+        guard let member = log?.member(deviceId: id),
+              let fingerprint = try? RemoteServiceKeyFingerprint.compute(member.authKey) else { return nil }
+        return records.first { "svc-" + $0.id == id && $0.r9Svc == fingerprint }
+    }
+
     static func approvalFailureMessage(_ error: Error, records: [PortalIntegrationRecord], log: MembershipLog?,
                                       renewing integrationID: String? = nil) -> String {
         guard let gateError = error as? RemoteVerifierGateError, case .expiredEnrolledService(let id) = gateError,
-              let member = log?.member(deviceId: id), let fingerprint = try? RemoteServiceKeyFingerprint.compute(member.authKey),
-              let record = records.first(where: { "svc-" + $0.id == id && $0.r9Svc == fingerprint }) else {
+              let record = listedServiceRecord(id, records: records, log: log) else {
             return error.localizedDescription
         }
         if integrationID == record.id {
