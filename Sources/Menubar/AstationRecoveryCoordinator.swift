@@ -2137,6 +2137,11 @@ extension AstationRecoveryCoordinator {
     /// fixed platform slot, and a manager's review of `mac <process ID>` decides whether the answer counts.
     static let platformVerifierSlot = "mac"
 
+    /// Process reports are read after each wait until every slot answers. A phone polls every four
+    /// seconds plus network time, so one five-second read often missed it; three reads stay well
+    /// inside the thirty-second challenge lifetime.
+    static let processReportReads = 3
+
     private func answersUnderPlatformSlot(at origin: String, log: MembershipLog) -> Bool {
         guard origin == relayURL, let member = log.member(deviceId: managerID) else { return false }
         return member.status == .active && member.kind == "native" && !member.roles.contains("manage")
@@ -2501,9 +2506,17 @@ extension AstationRecoveryCoordinator {
                         try await source.poller.pollSlots(source.slots, issue: true)
                         try await self.answerLocalVerifierChallenges(at: source.origin, current: active) { try transport(source.origin, $0) }
                     }
-                    try await waitForReport()
+                    var waiting = sources.map(\.slots)
+                    for _ in 0..<Self.processReportReads where waiting.contains(where: { !$0.isEmpty }) {
+                        try await waitForReport()
+                        for (index, source) in sources.enumerated() where !waiting[index].isEmpty {
+                            let answered = try await source.poller.pollSlots(waiting[index], issue: false)
+                            waiting[index].removeAll { answered.contains($0) }
+                        }
+                    }
+                } else {
+                    for source in sources { try await source.poller.pollSlots(source.slots, issue: false) }
                 }
-                for source in sources { try await source.poller.pollSlots(source.slots, issue: false) }
                 let check: (MembershipLog) throws -> Void = { latest in
                     let currentLog = try membership()
                     guard !sources.isEmpty, latest.head() == currentLog.head() else { throw RemoteVerifierGateError.staleMembership }
@@ -2590,15 +2603,19 @@ extension AstationRecoveryCoordinator {
         waitForReport: @escaping @Sendable () async throws -> Void, progress: (Int) throws -> Void
     ) async throws -> [RemoteMemberVerifierSlot] {
         var missing: [RemoteMemberVerifierSlot] = []
-        // Bound issuance and give the four-second Mac responder time to answer.
+        let reads = Self.processReportReads
+        // Bound issuance and give Mac and phone responders time to answer.
         for start in stride(from: 0, to: slots.count, by: 8) {
             let end = min(start + 8, slots.count)
             try await withThrowingTaskGroup(of: (RemoteMemberVerifierSlot, Bool).self) { group in
                 for slot in slots[start..<end] {
                     group.addTask {
                         _ = try await poller.poll(slot)
-                        try await waitForReport()
-                        return (slot, try await poller.readIssuedChallenge(slot))
+                        for _ in 0..<reads {
+                            try await waitForReport()
+                            if try await poller.readIssuedChallenge(slot) { return (slot, true) }
+                        }
+                        return (slot, false)
                     }
                 }
                 for try await (slot, answered) in group {

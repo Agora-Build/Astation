@@ -970,7 +970,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
         let result = try await check()
         XCTAssertEqual(issued.count, 3)
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 1 + 2 * AstationRecoveryCoordinator.processReportReads, "only silent slots are read again")
         XCTAssertEqual(result.stations.map(\.origin), [origin, peerOrigin])
         let first = try XCTUnwrap(result.stations.first { $0.origin == origin })
         let second = try XCTUnwrap(result.stations.first { $0.origin == peerOrigin })
@@ -994,7 +994,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             _ = try await check { await MainActor.run { activeAccount = false } }
             XCTFail("signed-out check returned a result")
         } catch {}
-        XCTAssertEqual(reads, 3, "a retired inspection cannot read the mailbox")
+        XCTAssertEqual(reads, 1 + 2 * AstationRecoveryCoordinator.processReportReads, "a retired inspection cannot read the mailbox")
         activeAccount = true
         let requestsBeforeStorageLoss = issued.count
         h.verifierHistoryBytes.removeValue(forKey: origin)
@@ -2938,7 +2938,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     }
 
     func testServiceApprovalRequiresEveryReviewedServiceProcess() async throws {
-        enum Scenario: CaseIterable { case healthy, offline, staleReview }
+        enum Scenario: CaseIterable { case healthy, late, offline, staleReview }
         for scenario in Scenario.allCases {
             let h = RecoveryCoordinatorHarness(), mailbox = ApprovalReportMailbox(), server = ServiceApprovalPortal()
             let coordinator = try h.coordinator(authorizeNewMembership: { _, _ in }, confirmVerifierRoster: { _ in true },
@@ -2963,8 +2963,11 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             let log = try await coordinator.serviceMembership()
             try await coordinator.prepareService(approval)
             await server.setScopes(["agent.launch", "agent.view"])
+            var waits = 0
             let reports = coordinator.serviceMemberProcessVerifier(for: approval, current: { true }, transport: { _, _ in mailbox }) {
-                for slot in scenario == .offline ? ["worker"] : ["observer", "worker"] {
+                waits += 1
+                let silent = scenario == .offline || (scenario == .late && waits == 1)
+                for slot in silent ? ["worker"] : ["observer", "worker"] {
                     let requests = try await mailbox.verifierChallenges(genesisHash: log.genesisHash(), signer: "service:" + id,
                         slot: slot, expected: log.head())
                     let challenge = try XCTUnwrap(requests.first)
@@ -2979,20 +2982,23 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             do {
                 _ = try await coordinator.approveService(approval, portal: portal(server), authorizeNewOperations: { _ in },
                     refreshServiceReports: reports, current: { true })
-                XCTAssertEqual(scenario, .healthy)
+                XCTAssertTrue([.healthy, .late].contains(scenario))
             } catch {
                 switch scenario {
-                case .healthy: XCTFail("Every reviewed process answered: \(error)")
+                case .healthy, .late: XCTFail("Every reviewed process answered: \(error)")
                 case .offline: XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers)
                 case .staleReview: XCTAssertEqual((error as? AstationRecoveryCoordinator.ProcessReviewsRequired)?.members, [id])
                 }
             }
-            let healthy = scenario == .healthy
-            XCTAssertEqual(h.identityCryptography.signingCalls - before, healthy ? 1 : 0)
-            XCTAssertEqual(h.ownerRequests.count - confirmations, healthy ? 1 : 0)
+            let signed = [.healthy, .late].contains(scenario)
+            XCTAssertEqual(h.identityCryptography.signingCalls - before, signed ? 1 : 0)
+            XCTAssertEqual(h.ownerRequests.count - confirmations, signed ? 1 : 0)
             let reads = await mailbox.reads
             XCTAssertEqual(Set(reads).count, scenario == .staleReview ? 0 : 3)
-            XCTAssertEqual(reads.count, healthy ? 6 : Set(reads).count)
+            // Three slots read once, then only the silent one again; a signed change rereads all three.
+            let expected: [Scenario: Int] = [.healthy: 3 + 3, .late: 3 + 1 + 3,
+                .offline: 3 + AstationRecoveryCoordinator.processReportReads - 1, .staleReview: 0]
+            XCTAssertEqual(reads.count, expected[scenario])
         }
     }
 
