@@ -13,11 +13,13 @@ final class HostMessagingFeedbackTests: XCTestCase {
     }
 
     func testMissingProcessReviewsNameEachDeviceAndTheRevision() throws {
-        let alert = try XCTUnwrap(HostSenderAccessWindowController.blockedChangeAlert(
-            AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 44, members: ["astation-phone", "astation-mac"])))
+        let required = AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 44, members: ["astation-mac", "astation-phone"])
+        let alert = try XCTUnwrap(HostSenderAccessWindowController.blockedChangeAlert(required))
         XCTAssertEqual(alert.title, "Review member processes first")
         XCTAssertTrue(alert.text.contains("revision 44"))
-        XCTAssertTrue(alert.text.contains("• astation-phone\n• astation-mac"))
+        XCTAssertTrue(alert.text.contains("• astation-mac\n• astation-phone"))
+        XCTAssertEqual(required.localizedDescription,
+            "Review the processes of astation-mac, astation-phone for device list revision 44 before signing this change.")
         XCTAssertTrue(alert.text.contains("Review Member Processes"))
     }
 
