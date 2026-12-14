@@ -217,6 +217,12 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     /// A device-list change stops before its review when a verifier hasn't confirmed support. The status line
     /// alone reads as a dead button, so these refusals also get an alert saying what to do.
     static func blockedChangeAlert(_ error: Error) -> (title: String, text: String)? {
+        if let required = error as? AstationRecoveryCoordinator.ProcessReviewsRequired {
+            return ("Review member processes first",
+                "Astation signs this change only after the processes of every Astation on the account are reviewed for the current device list (revision \(required.revision)) and report. These need a current review:\n\n" +
+                required.members.map { "• " + $0 }.joined(separator: "\n") +
+                "\n\nChoose Review Member Processes… for each one, and keep each device's Astation open while you confirm so its processes can report. Every device-list change, including this one, needs a fresh review.")
+        }
         guard let gate = error as? RemoteVerifierGateError else { return nil }
         switch gate {
         case .unconfirmedHosts(let ids):

@@ -1995,6 +1995,15 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
             try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
         }
+        let unreviewed = try coordinator.channelMembership(hostID: "truck")
+        do {
+            try await coordinator.approveHostMessaging(.enrollKey(host: "truck", key: XCTUnwrap(keys["truck"])),
+                expected: unreviewed.head(), collect: collect,
+                review: { _ in XCTFail("review shown without a process review"); return false }, current: { true })
+            XCTFail("signed without a current process review")
+        } catch let error as AstationRecoveryCoordinator.ProcessReviewsRequired {
+            XCTAssertEqual(error, .init(revision: unreviewed.head().seq, members: [coordinator.managerID]))
+        }
         for id in ["truck", "genie"] {
             try await reviewProcesses()
             let log = try coordinator.channelMembership(hostID: id)
@@ -2845,7 +2854,8 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             } catch {
                 switch scenario {
                 case .healthy: XCTFail("A current signed manager report should pass: \(error)")
-                case .missingMember: XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview)
+                case .missingMember:
+                    XCTAssertEqual((error as? AstationRecoveryCoordinator.ProcessReviewsRequired)?.members, ["manager-b"])
                 case .missingReply: XCTAssertEqual(error as? RemoteRecoveryTransportError, .invalidResponse)
                 case .expiredAtKey: XCTAssertTrue(error is AtemError)
                 }
@@ -2905,7 +2915,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
                 switch scenario {
                 case .healthy: XCTFail("Every reviewed process answered: \(error)")
                 case .offline: XCTAssertEqual(error as? RemoteVerifierGateError, .unconfirmedVerifiers)
-                case .staleReview: XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview)
+                case .staleReview: XCTAssertEqual((error as? AstationRecoveryCoordinator.ProcessReviewsRequired)?.members, [id])
                 }
             }
             let healthy = scenario == .healthy
