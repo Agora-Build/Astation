@@ -2014,6 +2014,30 @@ extension AstationRecoveryCoordinator {
         return try verifierHistory(log, relayURL, false).reviewIncidents(member: member, log: log, origin: relayURL)
     }
 
+    /// Delegated signing needs each listed member's processes reviewed at the current device list.
+    struct ProcessReviewsRequired: LocalizedError, Equatable {
+        let revision: UInt64
+        let members: [String]
+
+        var errorDescription: String? {
+            "Review the processes of " + members.joined(separator: ", ") +
+                " for device list revision \(revision) before signing this change."
+        }
+    }
+
+    /// Reviewed slots by member; names every member without a current review, rather than failing on the first.
+    private func reviewedProcessSlots(members: [String], log: MembershipLog,
+                                      origin: String) throws -> [String: [RemoteMemberVerifierSlot]] {
+        var slots: [String: [RemoteMemberVerifierSlot]] = [:]
+        var missing: [String] = []
+        for member in members {
+            do { slots[member] = try reviewedProcessSlots(member: member, log: log, stationOrigin: origin) }
+            catch RemoteRecoveryError.requiresReview { missing.append(member) }
+        }
+        guard missing.isEmpty else { throw ProcessReviewsRequired(revision: log.head().seq, members: missing.sorted()) }
+        return slots
+    }
+
     enum ProcessReviewError: LocalizedError, Equatable {
         case replaced, contextChanged, membershipChanged, incidentsChanged, expired, confirmationExpired
 
@@ -2182,14 +2206,13 @@ extension AstationRecoveryCoordinator {
                 let gate = try RemoteVerifierSigningGate(log: log, station: accepted.roster)
                 rows.append("Enrolled hosts: " + gate.enrolledHostIDs.joined(separator: ", "))
             }
+            let reviewed = try reviewedProcessSlots(members: members.filter {
+                (origin == relayURL && $0.kind == "native") || saved.processRosters?[origin]?[$0.deviceId] != nil
+            }.map(\.deviceId), log: log, origin: origin)
             for member in members {
                 let id = member.deviceId
                 if origin == relayURL && member.kind == "service" { rows.append("Station service: " + id) }
-                if (origin == relayURL && member.kind == "native") || saved.processRosters?[origin]?[id] != nil {
-                    for slot in try reviewedProcessSlots(member: id, log: log, stationOrigin: origin) {
-                        rows.append(id + " / " + slot.slot + " / " + slot.process)
-                    }
-                }
+                for slot in reviewed[id] ?? [] { rows.append(id + " / " + slot.slot + " / " + slot.process) }
             }
         }
         return EnrollmentParticipants(approval: approval, head: log.head(), rows: rows)
@@ -2441,7 +2464,8 @@ extension AstationRecoveryCoordinator {
                                 reviews[origin]?[member.deviceId] != nil
                         }
                         if required.isEmpty && origin != self.relayURL { continue }
-                        let slots = try required.flatMap { try self.reviewedProcessSlots(member: $0.deviceId, log: log, stationOrigin: origin) }
+                        let reviewed = try self.reviewedProcessSlots(members: required.map(\.deviceId), log: log, origin: origin)
+                        let slots = required.flatMap { reviewed[$0.deviceId] ?? [] }
                         guard !slots.isEmpty, let accepted = self.saved.verifierRosters?[origin],
                               accepted.genesis == genesis, accepted.roster.origin == origin,
                               self.saved.verifierHistoryRoots?[origin] == genesis else {

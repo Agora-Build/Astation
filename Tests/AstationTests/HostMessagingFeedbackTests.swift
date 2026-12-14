@@ -12,6 +12,17 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertTrue(alert.text.contains("Remove host"))
     }
 
+    func testMissingProcessReviewsNameEachDeviceAndTheRevision() throws {
+        let required = AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 44, members: ["astation-mac", "astation-phone"])
+        let alert = try XCTUnwrap(HostSenderAccessWindowController.blockedChangeAlert(required))
+        XCTAssertEqual(alert.title, "Review member processes first")
+        XCTAssertTrue(alert.text.contains("revision 44"))
+        XCTAssertTrue(alert.text.contains("• astation-mac\n• astation-phone"))
+        XCTAssertEqual(required.localizedDescription,
+            "Review the processes of astation-mac, astation-phone for device list revision 44 before signing this change.")
+        XCTAssertTrue(alert.text.contains("Review Member Processes"))
+    }
+
     func testOtherVerifierRefusalsKeepTheirReason() throws {
         let errors: [RemoteVerifierGateError] = [.unconfirmedVerifiers, .invalidRoster, .expiredEnrolledService("svc-1"),
             .processConflict(member: "m", slot: "s"), .processMismatch(member: "m", slot: "s")]
