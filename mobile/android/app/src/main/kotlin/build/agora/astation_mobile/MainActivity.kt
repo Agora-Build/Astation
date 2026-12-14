@@ -148,7 +148,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
         "canChangeEnvironment" to developmentBuild,
         "station" to (account?.config?.station ?: savedStation(environment)),
-        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it, "name" to "Agora.Build account") },
+        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
         "access" to (agentWorkspace?.access ?: managerAccess),
         "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
         "deviceListHead" to deviceListHead,
@@ -426,7 +426,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 selectServer(environment, station, result)
             }
-            "openExternal" -> {
+            // A backgrounded Android app keeps its host connection, so a sign-in
+            // page may open in the browser like any other link.
+            "openExternal", "openSignIn" -> {
                 val uri = call.argument<String>("url")?.let(Uri::parse)
                 if (uri == null || uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
                     result.error("invalid_url", "This link cannot be opened safely.", null)
@@ -544,9 +546,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         require(workspace.attachment != null && call.argument<String>("attachment") == workspace.attachment &&
                             call.argument<String>("deviceListHead") == workspace.head)
                         val revision = call.argument<Any>("profileRevision")
-                        require(revision is Int || revision is Long)
+                        val auth = call.argument<Any>("auth")
+                        val model = call.argument<Any>("model")
+                        require((revision is Int || revision is Long) && (auth == null || auth is String) && (model == null || model is String))
                         result.success(workspace.launch(requireNotNull(call.argument<String>("profileId")), (revision as Number).toLong(),
-                            requireNotNull(call.argument<Map<*, *>>("workspace"))))
+                            requireNotNull(call.argument<Map<*, *>>("workspace")), auth, model))
                     } else {
                         result.success(workspace.checkLaunch(requireNotNull(call.argument<String>("requestId"))))
                     }
@@ -554,6 +558,29 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     result.error("launch_unavailable", if (call.method == "launchAgent")
                         "Refresh the host and choose an agent and workspace again."
                         else "Reconnect to this host to check the saved launch.", null)
+                }
+            }
+            "signInStart", "signInCode", "signInCancel" -> accountScope.launch {
+                val workspace = agentWorkspace
+                val trust = call.argument<Any>("trustGeneration")
+                fun current() = workspace != null && agentWorkspace === workspace && foreground && workspace.online &&
+                    workspace.owner == account?.subject && call.argument<String>("context") == contextId &&
+                    call.argument<String>("host") == workspace.host &&
+                    (trust == workspace.trust || (trust as? Int)?.toLong() == workspace.trust) &&
+                    hostDirectory[workspace.host] == workspace.trust && workspace.head == deviceListHead
+                try {
+                    require(current())
+                    val (action, value) = when (call.method) {
+                        "signInStart" -> "start" to requireNotNull(call.argument<String>("kind"))
+                        "signInCode" -> "code" to requireNotNull(call.argument<String>("code"))
+                        else -> "cancel" to null
+                    }
+                    val receipt = requireNotNull(workspace).signIn(requireNotNull(call.argument<String>("requestId")), action, value)
+                    require(current())
+                    result.success(receipt)
+                } catch (error: Exception) {
+                    result.error("sign_in_unavailable", (error as? AgentRequestRefused)?.message
+                        ?: "Reconnect to this host to continue the sign-in.", null)
                 }
             }
             "markApprovalSeen" -> {
@@ -567,7 +594,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
                 result.success(null)
             }
-            "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule" -> accountScope.launch {
+            "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
+            "setModel" -> accountScope.launch {
                 val workspace = agentWorkspace
                 try {
                     check(call.argument<String>("context") == contextId && foreground && workspace != null)
@@ -590,14 +618,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     } else if (call.method == "lookupReceipt") {
                         workspace.lookup(target, requireNotNull(call.argument<String>("requestId")))
+                    } else if (call.method == "setModel") {
+                        check(workspace.owner == account?.subject && workspace.head == deviceListHead && hostDirectory[workspace.host] == workspace.trust)
+                        workspace.setModel(target, requireNotNull(call.argument<String>("model")))
                     } else {
                         workspace.decide(target, call.arguments as Map<*, *>, call.method == "revokeRule")
                     }
                     check(agentWorkspace === workspace && call.argument<String>("context") == contextId && foreground)
                     result.success(answer)
-                } catch (_: Exception) {
+                } catch (error: Exception) {
                     val message = if (call.method == "lookupReceipt") "Could not look up this request for the selected agent."
-                        else "Could not confirm this request. Check the connection and the agent's activity."
+                        else (error as? AgentRequestRefused)?.message
+                            ?: "Could not confirm this request. Check the connection and the agent's activity."
                     result.error("request_unavailable", message, null)
                 }
             }

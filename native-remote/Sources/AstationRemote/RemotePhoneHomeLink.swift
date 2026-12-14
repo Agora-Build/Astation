@@ -27,6 +27,7 @@ final class RemotePhoneHomeLink {
     private let encryptionChanged: () -> Void
     private let confirm: (RemotePhoneUnlockRequest) async -> Bool
     private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
+    private let authenticated: (String) -> Void
     private var links: [String: Link] = [:]
     private var replicaRetry: Task<Void, Never>?
     private var approval: (id: UUID, host: String, task: Task<Void, Never>)?
@@ -34,7 +35,8 @@ final class RemotePhoneHomeLink {
     init(authority: RemotePhoneHostAuthority, context: NativePairingContext, current: @escaping () -> Bool,
         room: @escaping () -> URLSessionWebSocketTask?,
         policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
-        changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void) {
+        changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void,
+        authenticated: @escaping (String) -> Void = { _ in }) {
         self.authority = authority
         self.context = context
         self.current = current
@@ -43,6 +45,7 @@ final class RemotePhoneHomeLink {
         self.encryptionChanged = encryptionChanged
         self.confirm = confirm
         self.changed = changed
+        self.authenticated = authenticated
     }
 
     func close() {
@@ -106,6 +109,7 @@ final class RemotePhoneHomeLink {
         let response = try JSONSerialization.data(withJSONObject: ["type": "statusUpdate", "data": [
             "status": "authenticated", "data": ["method": "session_proof", "session_id": id, "protocol": "2"]]])
         try await send(response, route)
+        authenticated(host)
         try await sendEncryptionState(route, link: link.id)
     }
 

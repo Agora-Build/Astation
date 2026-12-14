@@ -31,6 +31,16 @@ class WorkspaceController extends ChangeNotifier {
   bool _reopenChat = false;
   final Set<String> _retiredContexts = {};
   final Map<AgentTarget, String> _drafts = {};
+  // The composer sends a task instead of a chat message, with these choices.
+  final Set<AgentTarget> _taskMode = {};
+  final Map<AgentTarget, Duration> _taskDeadline = {};
+  final Map<AgentTarget, TaskRoute> _taskRoute = {};
+  // The phone follows one chat at a time, so a card shows the last line seen.
+  final Map<AgentTarget, String> _previews = {};
+  String? _lastOnline;
+  // A launch or return owes one reconnect, retried as state arrives until
+  // the sign-in and saved chats are there to choose a host.
+  bool _owesReconnect = true;
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   Timer? _expiry;
 
@@ -88,6 +98,15 @@ class WorkspaceController extends ChangeNotifier {
     return null;
   }
 
+  /// The open chat's newest line, else the host's preview, else the last
+  /// line this phone saw before the chat was closed.
+  String chatPreview(AgentTarget target) {
+    final seen = _previews[target] ?? '';
+    if (seen.isNotEmpty && conversation(target) != null) return seen;
+    final hosted = agent(target)?.preview ?? '';
+    return hosted.isNotEmpty ? hosted : seen;
+  }
+
   String draft(AgentTarget target) => _drafts[target] ?? '';
   void saveDraft(AgentTarget target, String text) {
     _drafts[target] = text;
@@ -118,6 +137,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (_disposed) return;
     loading = false;
+    unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       if (snapshot?.approvals.any(
             (request) =>
@@ -149,6 +169,9 @@ class WorkspaceController extends ChangeNotifier {
       }
       _generation++;
       _drafts.clear();
+      _clearTaskChoices();
+      _previews.clear();
+      _lastOnline = null;
       _reopenChat = false;
       _watchGeneration++;
       selected = null;
@@ -158,6 +181,9 @@ class WorkspaceController extends ChangeNotifier {
     _revision = next.revision;
     snapshot = next;
     if (host(selectedHost) == null) selectedHost = null;
+    for (final machine in next.hosts) {
+      if (machine.online == true) _lastOnline = machine.id;
+    }
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
@@ -196,6 +222,19 @@ class WorkspaceController extends ChangeNotifier {
           !next.enrolled ||
           (!targets.contains(target) && !awaitingRegistry(target)),
     );
+    // The host comes back once the native screen that closed it goes.
+    if (next.nativeScreen) _owesReconnect = true;
+    if (_owesReconnect && !loading) unawaited(_reconnect());
+    for (final chat in next.conversations) {
+      final line = latestLine(chat.messages);
+      if (line.isNotEmpty) _previews[chat.target] = line;
+    }
+    final saved = next.savedChats.map((chat) => chat.target).toSet();
+    _previews.removeWhere(
+      (target, _) =>
+          !next.enrolled ||
+          (!targets.contains(target) && !saved.contains(target)),
+    );
     notifyListeners();
   }
 
@@ -227,6 +266,9 @@ class WorkspaceController extends ChangeNotifier {
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
+    _clearTaskChoices();
+    _previews.clear();
+    _lastOnline = null;
     _reopenChat = false;
     _watchGeneration++;
     selected = null;
@@ -247,18 +289,6 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> enrollDevice() async {
     if (!canEnroll) return;
     await _perform(gateway.enrollDevice);
-  }
-
-  Future<void> openDeviceTasks() async {
-    if (!foreground ||
-        busy ||
-        snapshot?.account == null ||
-        snapshot?.enrollmentAvailable != true ||
-        snapshot?.deviceTasksAvailable != true ||
-        snapshot?.enrolled != true) {
-      return;
-    }
-    await _perform(gateway.openDeviceTasks);
   }
 
   Future<void> pairHost() async {
@@ -773,6 +803,161 @@ class WorkspaceController extends ChangeNotifier {
     return result;
   }
 
+  static const taskDeadlines = [
+    Duration(hours: 1),
+    Duration(hours: 4),
+    Duration(hours: 24),
+  ];
+
+  bool composingTask(AgentTarget target) => _taskMode.contains(target);
+  void setComposingTask(AgentTarget target, bool task) {
+    if (task ? !_taskMode.add(target) : !_taskMode.remove(target)) return;
+    notifyListeners();
+  }
+
+  Duration taskDeadline(AgentTarget target) =>
+      _taskDeadline[target] ?? taskDeadlines.first;
+  void setTaskDeadline(AgentTarget target, Duration deadline) {
+    if (!taskDeadlines.contains(deadline)) return;
+    _taskDeadline[target] = deadline;
+    notifyListeners();
+  }
+
+  /// The route chosen for [target]'s tasks, else the first the host offers.
+  TaskRoute? taskRoute(AgentTarget target) {
+    final routes = conversation(target)?.taskRoutes ?? const <TaskRoute>[];
+    final chosen = _taskRoute[target];
+    return chosen != null && routes.contains(chosen)
+        ? chosen
+        : routes.firstOrNull;
+  }
+
+  void setTaskRoute(AgentTarget target, TaskRoute route) {
+    if (!(conversation(target)?.taskRoutes.contains(route) ?? false)) return;
+    _taskRoute[target] = route;
+    notifyListeners();
+  }
+
+  void _clearTaskChoices() {
+    _taskMode.clear();
+    _taskDeadline.clear();
+    _taskRoute.clear();
+  }
+
+  // A task goes through the host's route, not the chat's control lease.
+  bool canSendTask(AgentTarget target) =>
+      selected == target && canReview(target) && taskRoute(target) != null;
+
+  /// Sends the draft as a task; answers its ID once the host has it.
+  Future<String?> sendTask(AgentTarget target) async {
+    if (!canSendTask(target)) return null;
+    final text = draft(target).trim();
+    if (text.isEmpty || utf8.encode(text).length > 32768) {
+      error = text.isEmpty
+          ? 'Describe the task first.'
+          : 'This task is too large. Shorten it and try again.';
+      notifyListeners();
+      return null;
+    }
+    final id = await _sendTask(target, text, taskDeadline(target));
+    if (id != null && draft(target).trim() == text) {
+      _drafts.remove(target);
+      notifyListeners();
+    }
+    return id;
+  }
+
+  /// Sends a task's words again as a new task, with its deadline.
+  Future<String?> sendTaskAgain(AgentTarget target, AgentTask task) async {
+    final prompt = _task(target, task)?.prompt;
+    if (prompt == null || !canSendTask(target)) return null;
+    final deadline = taskDeadlines.contains(task.deadline)
+        ? task.deadline!
+        : taskDeadline(target);
+    return _sendTask(target, prompt, deadline);
+  }
+
+  Future<String?> _sendTask(
+    AgentTarget target,
+    String text,
+    Duration deadline,
+  ) async {
+    final route = taskRoute(target)!;
+    final generation = _generation;
+    final id = await _result(
+      () => gateway.sendTask(
+        snapshot!.context,
+        target,
+        text,
+        deadline: deadline,
+        route: route,
+      ),
+    );
+    return _generation == generation ? id : null;
+  }
+
+  AgentTask? _task(AgentTarget target, AgentTask task) =>
+      conversation(target)?.tasks
+          .where((item) => item.id == task.id)
+          .firstOrNull;
+
+  /// Withdraws a task its agent hasn't started.
+  Future<void> cancelTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.notStarted ||
+        current.cancelling) {
+      return;
+    }
+    await _perform(
+      () => gateway.cancelTask(snapshot!.context, target, task.id),
+    );
+  }
+
+  /// Stops a task's running turn once.
+  Future<void> stopTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.isRunning ||
+        current.stopping) {
+      return;
+    }
+    await _perform(() => gateway.stopTask(snapshot!.context, target, task.id));
+  }
+
+  /// Forgets a task whose turn ended.
+  Future<void> removeTask(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !foreground ||
+        busy ||
+        current == null ||
+        !current.isRemovable) {
+      return;
+    }
+    await _perform(
+      () => gateway.removeTask(snapshot!.context, target, task.id),
+    );
+  }
+
+  Future<void> readTaskResult(AgentTarget target, AgentTask task) async {
+    final current = _task(target, task);
+    if (selected != target ||
+        !canReview(target) ||
+        current == null ||
+        !current.hasResult ||
+        current.reply?.state == 'reading') {
+      return;
+    }
+    await _perform(
+      () => gateway.readTaskResult(snapshot!.context, target, task.id),
+    );
+  }
+
   Future<bool?> requestControl(AgentTarget target, String attachment) async {
     if (selected != target ||
         !canReview(target) ||
@@ -822,6 +1007,23 @@ class WorkspaceController extends ChangeNotifier {
       return null;
     }
     return _result(() => gateway.stopAgent(context, target, lease));
+  }
+
+  bool canSetModel(AgentTarget target) {
+    final row = agent(target);
+    return row != null &&
+        row.models.length > 1 &&
+        row.activity != AgentActivity.working &&
+        canOperate(target);
+  }
+
+  Future<CommandResult?> setModel(AgentTarget target, String model) async {
+    if (selected != target ||
+        !canSetModel(target) ||
+        !agent(target)!.models.contains(model)) {
+      return null;
+    }
+    return _result(() => gateway.setModel(snapshot!.context, target, model));
   }
 
   ApprovalRequest? _pendingReview(ApprovalRequest request) {
@@ -1086,29 +1288,42 @@ class WorkspaceController extends ChangeNotifier {
         : null;
   }
 
+  /// [auth] and [model] must be among the current profile's offered choices.
   Future<LaunchReceipt?> launch(
     LaunchProfile profile,
     LaunchWorkspace workspace,
-    WorkspaceBrowseScope scope,
-  ) async {
+    WorkspaceBrowseScope scope, {
+    String? auth,
+    String? model,
+  }) async {
     final machine = host(profile.host);
     final choice = currentWorkspace(workspace);
+    final current = snapshot?.profiles
+        .where(
+          (item) =>
+              item.host == profile.host &&
+              item.id == profile.id &&
+              item.revision == profile.revision,
+        )
+        .firstOrNull;
     if (busy ||
         workspaceBrowseScope(profile.host) != scope ||
         machine?.lastLaunch?.pending == true ||
         workspace.host != profile.host ||
         choice == null ||
-        !(snapshot?.profiles.any(
-              (item) =>
-                  item.host == profile.host &&
-                  item.id == profile.id &&
-                  item.revision == profile.revision,
-            ) ??
-            false)) {
+        current == null ||
+        (auth != null && !current.auth.contains(auth)) ||
+        (model != null && !current.modelChoices.contains(model))) {
       return null;
     }
     return _result(() async {
-      final receipt = await gateway.launchAgent(scope, profile, choice);
+      final receipt = await gateway.launchAgent(
+        scope,
+        current,
+        choice,
+        auth: auth,
+        model: model,
+      );
       _checkLaunchTarget(receipt, profile.host, scope.trust);
       return receipt;
     });
@@ -1118,24 +1333,105 @@ class WorkspaceController extends ChangeNotifier {
     String context,
     String hostId,
     int trust,
+    LaunchReceipt original, {
+    bool quiet = false,
+  }) => _launchStep(
+    context,
+    hostId,
+    trust,
+    original,
+    () => gateway.queryLaunch(context, hostId, trust, original.requestId),
+    quiet: quiet,
+  );
+
+  Future<LaunchReceipt?> signInStart(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    String kind,
+  ) async {
+    final signIn = original.report?.signIn;
+    if (signIn?.state != 'choose' || !signIn!.kinds.contains(kind)) {
+      return null;
+    }
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () =>
+          gateway.signInStart(context, hostId, trust, original.requestId, kind),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> signInCode(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    String code,
+  ) async {
+    final signIn = original.report?.signIn;
+    if (signIn?.state != 'open' || signIn?.code != 'required') return null;
+    final text = code.trim();
+    if (text.isEmpty ||
+        utf8.encode(text).length > 4096 ||
+        text.contains(RegExp(r'[\s\x00-\x1f\x7f-\x9f]'))) {
+      error = 'Paste the code exactly as the sign-in page shows it.';
+      notifyListeners();
+      return null;
+    }
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () =>
+          gateway.signInCode(context, hostId, trust, original.requestId, text),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> signInCancel(
+    String context,
+    String hostId,
+    int trust,
     LaunchReceipt original,
   ) async {
+    if (original.report?.signIn == null) return null;
+    return _launchStep(
+      context,
+      hostId,
+      trust,
+      original,
+      () => gateway.signInCancel(context, hostId, trust, original.requestId),
+      control: true,
+    );
+  }
+
+  Future<LaunchReceipt?> _launchStep(
+    String context,
+    String hostId,
+    int trust,
+    LaunchReceipt original,
+    Future<LaunchReceipt> Function() call, {
+    bool control = false,
+    bool quiet = false,
+  }) async {
     if (!foreground ||
         busy ||
         snapshot?.context != context ||
         snapshot?.enrolled != true ||
+        (control && snapshot?.access != DeviceAccess.control) ||
         host(hostId)?.trustGeneration != trust ||
         host(hostId)?.online != true ||
         !original.pending) {
       return null;
     }
-    return _result(() async {
-      final receipt = await gateway.queryLaunch(
-        context,
-        hostId,
-        trust,
-        original.requestId,
-      );
+    Future<LaunchReceipt> checked() async {
+      final receipt = await call();
       if (receipt.requestId != original.requestId ||
           (original.target != null && original.target != receipt.target)) {
         throw const GatewayFailure(
@@ -1145,7 +1441,22 @@ class WorkspaceController extends ChangeNotifier {
       }
       _checkLaunchTarget(receipt, hostId, trust);
       return receipt;
-    });
+    }
+
+    if (!quiet) return _result(checked);
+    // An automatic check isn't busy: the page would flash disabled, and
+    // drop a tap, at every poll.
+    final generation = _generation;
+    try {
+      final receipt = await checked();
+      return generation == _generation && !_disposed ? receipt : null;
+    } catch (failure) {
+      if (generation == _generation && !_disposed) {
+        error = _message(failure);
+        notifyListeners();
+      }
+      return null;
+    }
   }
 
   void _checkLaunchTarget(LaunchReceipt receipt, String hostId, int trust) {
@@ -1166,17 +1477,24 @@ class WorkspaceController extends ChangeNotifier {
         () =>
             gateway.lookupReceipt(snapshot!.context, target, requestId.trim()),
       );
-  Future<void> openExternal(Uri uri) async {
+  Future<void> openExternal(Uri uri) => _open(uri, gateway.openExternal);
+
+  /// Opens over the app where the platform allows: a phone that leaves the
+  /// app closes the connection the host's sign-in waits on.
+  Future<void> openSignIn(Uri uri) => _open(uri, gateway.openSignIn);
+
+  Future<void> _open(Uri uri, Future<void> Function(Uri) open) async {
     if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
       error = 'This link cannot be opened safely.';
       notifyListeners();
       return;
     }
-    await _perform(() => gateway.openExternal(uri));
+    await _perform(() => open(uri));
   }
 
   Future<void> setForeground(bool value) async {
     foreground = value;
+    _owesReconnect = value;
     if (!value) _generation++;
     notifyListeners();
     try {
@@ -1184,7 +1502,54 @@ class WorkspaceController extends ChangeNotifier {
     } catch (_) {
       /* Resume refresh exposes connection state without a background alert. */
     }
-    if (value && !_disposed) await refresh();
+    if (value && !_disposed) {
+      await refresh();
+      await _reconnect();
+    }
+  }
+
+  /// Leaving the app closes the host connection, and a launch starts
+  /// without one. Bring back the host chosen in Agents, else the last one
+  /// connected, else the newest chat's, so nothing needs Reconnect.
+  Future<void> _reconnect() async {
+    final chosen = selectedHost;
+    final state = snapshot;
+    final id = chosen ?? _lastOnline ?? recentChats.firstOrNull?.target.host;
+    final machine = id == null ? null : host(id);
+    final trust = machine?.trustGeneration;
+    if (_disposed ||
+        !_owesReconnect ||
+        !foreground ||
+        id == null ||
+        state == null ||
+        state.nativeScreen ||
+        !state.enrolled ||
+        state.account == null ||
+        machine == null ||
+        trust == null) {
+      return;
+    }
+    _owesReconnect = false;
+    // One host connects at a time: never displace one that is up.
+    if (machine.online == true ||
+        machine.connecting ||
+        (chosen == null &&
+            state.hosts.any(
+              (item) => item.online == true || item.connecting,
+            ))) {
+      return;
+    }
+    try {
+      await gateway.connectHost(state.context, id, trust);
+    } catch (failure) {
+      // Only a host the user chose reports here; a chat card shows the rest.
+      if (!_disposed &&
+          snapshot?.context == state.context &&
+          selectedHost == id) {
+        error = _message(failure);
+        notifyListeners();
+      }
+    }
   }
 
   void clearError() {
@@ -1234,3 +1599,43 @@ class WorkspaceController extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// One plain line for a chat card: the newest message with words, or the
+/// tool it used, with "You: " before the user's own messages and "Task: "
+/// before a task's words.
+String latestLine(List<ChatMessage> messages) {
+  for (final message in messages.reversed) {
+    final user = message.role == MessageRole.user;
+    final task = user ? FramedTask.parse(message.markdown) : null;
+    var text = _plain(task?.prompt ?? message.markdown);
+    if (text.isEmpty && message.tools.isNotEmpty) {
+      final tool = message.tools.last;
+      text = _plain(
+        tool.detail.isEmpty ? tool.title : '${tool.title}: ${tool.detail}',
+      );
+    }
+    if (text.isEmpty) continue;
+    if (user) text = task != null ? 'Task: $text' : 'You: $text';
+    return text.length > 240 ? text.substring(0, 240) : text;
+  }
+  return '';
+}
+
+String _plain(String markdown) => markdown
+    .split('\n')
+    .where((line) => !line.trimLeft().startsWith('```'))
+    .map(
+      (line) => line.replaceFirst(
+        RegExp(r'^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)'),
+        '',
+      ),
+    )
+    .join(' ')
+    .replaceAllMapped(RegExp(r'!?\[([^\]]*)\]\([^)]*\)'), (match) => match[1]!)
+    .replaceAll(RegExp(r'\*\*|__|~~|`'), '')
+    .replaceAllMapped(
+      RegExp(r'(^|[\s(])\*(\S[^*]*?)\*(?=$|[\s).,!?:;])'),
+      (match) => '${match[1]}${match[2]}',
+    )
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();

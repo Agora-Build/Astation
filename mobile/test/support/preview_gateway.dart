@@ -144,6 +144,7 @@ class PreviewGateway implements AstationGateway {
   final _changes = StreamController<WorkspaceSnapshot>.broadcast();
   bool signedIn;
   bool foreground = true;
+  bool genieOnline = true;
   DeviceAccess access = DeviceAccess.control;
   int revision = 0;
   int generation = 0;
@@ -154,12 +155,100 @@ class PreviewGateway implements AstationGateway {
   final List<SessionRule> rules = [];
   final Map<AgentTarget, List<ChatMessage>> sent = {};
   final Map<String, AgentSummary> _launches = {};
+  final Map<String, LaunchReceipt> _receipts = {};
+  final Map<String, _SignInLaunch> _signIns = {};
   ControllerReference? holder;
   ControllerReference? lastTakeover;
   String? lastDecision;
   String? lastRule;
   Uri? lastExternal;
+  Uri? lastSignIn;
   Completer<CommandResult>? commandBarrier;
+
+  List<LaunchProfile> profiles = const [
+    LaunchProfile(
+      host: 'genie-preview',
+      id: 'codex',
+      name: 'Codex',
+      provider: 'Codex',
+      revision: 1,
+    ),
+    LaunchProfile(
+      host: 'genie-preview',
+      id: 'claude',
+      name: 'Claude',
+      provider: 'Claude',
+      revision: 1,
+      auth: ['oauth', 'env'],
+      model: 'sonnet',
+      models: ['sonnet', 'opus'],
+    ),
+  ];
+  String claudeModel = 'sonnet';
+  AgentActivity claudeActivity = AgentActivity.waiting;
+
+  /// What the Codex chat offers for tasks, and the tasks it lists.
+  List<TaskRoute> taskRoutes = const [];
+  String? taskNotice;
+  List<AgentTask> tasks = [];
+  final sentTasks = <(String, Duration, TaskRoute)>[];
+  final cancelledTasks = <String>[];
+  final stoppedTasks = <String>[];
+  final removedTasks = <String>[];
+  final readTasks = <String>[];
+  bool claudeSignInNeeded = false;
+
+  /// Start goes through `opening` until the next query.
+  bool openingStep = false;
+
+  /// A Codex device sign-in completes on the next query.
+  bool deviceConfirmed = false;
+
+  /// Every launch fails its sign-in check with this refusal.
+  String? launchRefusal;
+
+  /// A failed launch's host detail (workspaces Stage 2), for the next launch.
+  String? launchFailureDetail;
+  String? lastAuth;
+  String? lastModel;
+  String? lastSignInKind;
+  String? lastSignInCode;
+  String? lastSetModel;
+  int signInCancels = 0;
+
+  /// Holds each launch check until completed, then answers with the launch
+  /// as it was when asked: an old reply arriving late.
+  Completer<void>? queryGate;
+
+  /// Whether the host summary carries the latest launch, as the native
+  /// journal does once it has caught up.
+  bool journalLaunch = true;
+
+  /// Like the native apps, carry only these chats' messages (null: all).
+  Set<AgentTarget>? openChats;
+
+  /// Whether agent rows carry the host's own preview line.
+  bool hostPreviews = true;
+
+  /// The Codex session has ended and left the host's list.
+  bool codexEnded = false;
+
+  /// More paired hosts, after Genie and Studio.
+  List<HostSummary> extraHosts = const [];
+
+  /// Chats this phone saved, as the native store lists them.
+  List<RecentChat> savedChats = const [];
+  bool genieConnecting = false;
+
+  /// Offers Pair an Atem, and counts the requests.
+  bool hostPairing = false;
+
+  /// Pair an Atem is open over the app.
+  bool nativeScreen = false;
+  int pairRequests = 0;
+
+  /// connectHost records the host, then throws this.
+  Object? connectFailure;
 
   static const codex = AgentTarget(
     account: 'preview-account',
@@ -187,7 +276,10 @@ class PreviewGateway implements AstationGateway {
         : null,
     access: signedIn ? access : DeviceAccess.notEnrolled,
     deviceName: 'Preview phone',
+    hostPairingAvailable: signedIn && hostPairing,
+    nativeScreen: nativeScreen,
     deviceId: 'preview-device',
+    savedChats: signedIn ? savedChats : const [],
     deviceListGenesis: signedIn ? '1' * 64 : null,
     deviceListHead: signedIn ? '2' * 64 : null,
     loginAvailable: true,
@@ -199,16 +291,13 @@ class PreviewGateway implements AstationGateway {
               id: 'genie-preview',
               name: 'Genie',
               platform: 'Linux',
-              online: true,
+              online: genieOnline,
+              connecting: genieConnecting,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
-              lastLaunch: access == DeviceAccess.control && _launches.isNotEmpty
-                  ? LaunchReceipt(
-                      requestId: _launches.keys.last,
-                      status: 'started',
-                      target: _launches.values.last.target,
-                    )
+              lastLaunch: access == DeviceAccess.control && journalLaunch
+                  ? _receipts.values.lastOrNull
                   : null,
             ),
             const HostSummary(
@@ -217,45 +306,44 @@ class PreviewGateway implements AstationGateway {
               platform: 'macOS',
               online: false,
             ),
+            ...extraHosts,
           ],
     agents: !signedIn
         ? const []
         : [
-            AgentSummary(
-              target: codex,
-              name: 'Astation mobile',
-              provider: 'Codex',
-              activity: AgentActivity.ready,
-              lifecycle: AgentLifecycle.running,
-              updatedAt: clock.subtract(const Duration(minutes: 2)),
-              preview: 'The layout is in place. Ready to run the mobile tests.',
-              connected: true,
-              canControl: true,
-            ),
+            if (!codexEnded)
+              AgentSummary(
+                target: codex,
+                name: 'Astation mobile',
+                provider: 'Codex',
+                activity: AgentActivity.ready,
+                lifecycle: AgentLifecycle.running,
+                updatedAt: clock.subtract(const Duration(minutes: 2)),
+                preview: hostPreviews
+                    ? 'The layout is in place. Ready to run the mobile tests.'
+                    : '',
+                connected: true,
+                canControl: true,
+              ),
             AgentSummary(
               target: claude,
               name: 'Relay reliability',
               provider: 'Claude',
-              activity: AgentActivity.waiting,
+              activity: claudeActivity,
               lifecycle: AgentLifecycle.running,
               updatedAt: clock.subtract(const Duration(minutes: 9)),
-              preview: 'I need your approval to run the test suite.',
+              preview: hostPreviews
+                  ? 'I need your approval to run the test suite.'
+                  : '',
               connected: true,
               canControl: true,
+              model: claudeModel,
+              models: const ['sonnet', 'opus'],
+              signInNeeded: claudeSignInNeeded,
             ),
             ..._launches.values,
           ],
-    profiles: !signedIn
-        ? const []
-        : const [
-            LaunchProfile(
-              host: 'genie-preview',
-              id: 'codex',
-              name: 'Codex',
-              provider: 'Codex',
-              revision: 1,
-            ),
-          ],
+    profiles: !signedIn ? const [] : profiles,
     approvals: !signedIn
         ? const []
         : [
@@ -297,52 +385,58 @@ class PreviewGateway implements AstationGateway {
     conversations: !signedIn
         ? const []
         : [
-            Conversation(
-              target: codex,
-              messages: [
-                ChatMessage(
-                  id: 'codex-1',
-                  role: MessageRole.user,
-                  markdown: 'How does the mobile foundation look?',
-                  createdAt: clock.subtract(const Duration(minutes: 3)),
-                ),
-                ChatMessage(
-                  id: 'codex-2',
-                  role: MessageRole.assistant,
-                  markdown:
-                      'The layout is in place. **Here is what I would build next.**\n\n'
-                      '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
-                      '3. Preserve drafts when you switch agents.\n\n'
-                      '```dart\nawait client.refresh();\n```\n\n'
-                      'See the [Astation project](https://github.com/Agora-Build/Astation).',
-                  createdAt: clock.subtract(const Duration(minutes: 2)),
-                  tools: const [
-                    ToolActivity(
-                      title: 'Reviewed the mobile layout',
-                      detail: 'Phone, tablet and separating hinges.',
-                    ),
-                  ],
-                ),
-                ...?sent[codex],
-              ],
-            ),
-            Conversation(
-              target: claude,
-              messages: [
-                ChatMessage(
-                  id: 'claude-1',
-                  role: MessageRole.assistant,
-                  markdown: 'The relay changes are ready. I need your approval to run the test suite.',
-                  createdAt: clock.subtract(const Duration(minutes: 9)),
-                ),
-                ...?sent[claude],
-              ],
-            ),
-            for (final agent in _launches.values)
+            if (!codexEnded && (openChats?.contains(codex) ?? true))
               Conversation(
-                target: agent.target,
-                messages: sent[agent.target] ?? const [],
+                target: codex,
+                taskRoutes: taskRoutes,
+                taskNotice: taskNotice,
+                tasks: tasks,
+                messages: [
+                  ChatMessage(
+                    id: 'codex-1',
+                    role: MessageRole.user,
+                    markdown: 'How does the mobile foundation look?',
+                    createdAt: clock.subtract(const Duration(minutes: 3)),
+                  ),
+                  ChatMessage(
+                    id: 'codex-2',
+                    role: MessageRole.assistant,
+                    markdown:
+                        'The layout is in place. **Here is what I would build next.**\n\n'
+                        '1. Keep the phone composer within reach.\n2. Put approvals beside their exact conversation.\n'
+                        '3. Preserve drafts when you switch agents.\n\n'
+                        '```dart\nawait client.refresh();\n```\n\n'
+                        'See the [Astation project](https://github.com/Agora-Build/Astation).',
+                    createdAt: clock.subtract(const Duration(minutes: 2)),
+                    tools: const [
+                      ToolActivity(
+                        title: 'Reviewed the mobile layout',
+                        detail: 'Phone, tablet and separating hinges.',
+                      ),
+                    ],
+                  ),
+                  ...?sent[codex],
+                ],
               ),
+            if (openChats?.contains(claude) ?? true)
+              Conversation(
+                target: claude,
+                messages: [
+                  ChatMessage(
+                    id: 'claude-1',
+                    role: MessageRole.assistant,
+                    markdown: 'The relay changes are ready. I need your approval to run the test suite.',
+                    createdAt: clock.subtract(const Duration(minutes: 9)),
+                  ),
+                  ...?sent[claude],
+                ],
+              ),
+            for (final agent in _launches.values)
+              if (openChats?.contains(agent.target) ?? true)
+                Conversation(
+                  target: agent.target,
+                  messages: sent[agent.target] ?? const [],
+                ),
           ],
     rules: signedIn ? List.unmodifiable(rules) : const [],
   );
@@ -369,6 +463,8 @@ class PreviewGateway implements AstationGateway {
     signedIn = false;
     sent.clear();
     _launches.clear();
+    _receipts.clear();
+    _signIns.clear();
     generation++;
     emit();
   }
@@ -413,8 +509,11 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
-  Future<void> pairHost(String context) async =>
-      throw const GatewayFailure('preview', 'Pairing requires the native app.');
+  Future<void> pairHost(String context) async {
+    pairRequests++;
+    throw const GatewayFailure('preview', 'Pairing requires the native app.');
+  }
+
   @override
   Future<DeviceVerifierCheck> beginVerifierCheck(
     String context,
@@ -600,10 +699,61 @@ class PreviewGateway implements AstationGateway {
     'Encryption changes require the home manager.',
   );
   @override
-  Future<void> openDeviceTasks() async => throw const GatewayFailure(
-    'native_unavailable',
-    'Open tasks on the enrolled phone.',
-  );
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  }) async {
+    sentTasks.add((text, deadline, route));
+    final id = 'task-${sentTasks.length}';
+    tasks = [
+      AgentTask(id: id, state: 'sent', prompt: text, deadline: deadline),
+      ...tasks,
+    ];
+    emit();
+    return id;
+  }
+
+  @override
+  Future<void> cancelTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    cancelledTasks.add(taskId);
+  }
+
+  @override
+  Future<void> stopTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    stoppedTasks.add(taskId);
+  }
+
+  @override
+  Future<void> removeTask(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    removedTasks.add(taskId);
+    tasks = [...tasks.where((task) => task.id != taskId)];
+    emit();
+  }
+
+  @override
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) async {
+    readTasks.add(taskId);
+  }
+
   @override
   Future<void> enrollDevice() async => throw const GatewayFailure(
     'preview',
@@ -615,11 +765,21 @@ class PreviewGateway implements AstationGateway {
   }
 
   @override
+  Future<void> openSignIn(Uri uri) async {
+    lastSignIn = uri;
+  }
+
+  @override
   Future<void> connectHost(
     String context,
     String host,
     int trustGeneration,
-  ) async {}
+  ) async {
+    connects.add(host);
+    if (connectFailure case final failure?) throw failure;
+  }
+
+  final connects = <String>[];
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {}
   @override
@@ -824,28 +984,223 @@ class PreviewGateway implements AstationGateway {
   Future<LaunchReceipt> launchAgent(
     WorkspaceBrowseScope scope,
     LaunchProfile profile,
-    LaunchWorkspace workspace,
-  ) async {
+    LaunchWorkspace workspace, {
+    String? auth,
+    String? model,
+  }) async {
     final id = 'preview-launch-${++commandCount}';
+    lastAuth = auth;
+    lastModel = model;
+    final launch = (scope: scope, profile: profile, workspace: workspace);
+    final mode = auth ?? profile.auth.firstOrNull;
+    final used = model ?? profile.model;
+    final claude = profile.provider.toLowerCase().contains('claude');
+    if (launchFailureDetail case final detail?) {
+      return _record(
+        id,
+        LaunchReceipt(requestId: id, status: 'failed', detail: detail),
+      );
+    }
+    if (mode == null && used == null) {
+      return _record(id, _start(id, launch, null));
+    }
+    LaunchReport report(
+      String check, {
+      String? refusal,
+      LaunchSignIn? signIn,
+    }) => LaunchReport(
+      mode: mode ?? 'none',
+      check: check,
+      model: used,
+      refusal: refusal,
+      signIn: signIn,
+    );
+    if (launchRefusal case final refusal?) {
+      return _record(
+        id,
+        LaunchReceipt(
+          requestId: id,
+          status: 'failed',
+          report: report('refused', refusal: refusal),
+        ),
+      );
+    }
+    if (mode == 'oauth') {
+      _signIns[id] = launch;
+      return _record(
+        id,
+        LaunchReceipt(
+          requestId: id,
+          status: 'starting',
+          report: report(
+            'signing_in',
+            signIn: claude
+                ? const LaunchSignIn(
+                    provider: 'claude',
+                    state: 'choose',
+                    kinds: ['claudeai', 'console', 'sso'],
+                  )
+                : LaunchSignIn(
+                    provider: 'codex',
+                    state: 'open',
+                    url: Uri.parse('https://auth.openai.com/codex/device'),
+                    domain: 'auth.openai.com',
+                    code: 'none',
+                    userCode: 'WXYZ-1234',
+                  ),
+          ),
+        ),
+      );
+    }
+    return _record(
+      id,
+      _start(
+        id,
+        launch,
+        report(mode == 'env' && claude ? 'key' : 'not_checked'),
+      ),
+    );
+  }
+
+  LaunchReceipt _record(String id, LaunchReceipt receipt) {
+    _receipts[id] = receipt;
+    emit();
+    return receipt;
+  }
+
+  LaunchReceipt _start(String id, _SignInLaunch launch, LaunchReport? report) {
+    final profile = launch.profile;
     final target = AgentTarget(
       account: codex.account,
       host: profile.host,
-      trustGeneration: scope.trust,
+      trustGeneration: launch.scope.trust,
       session: 'preview-session-$commandCount',
       processGeneration: 'preview-process-$commandCount',
     );
+    final offered =
+        profile.provider.toLowerCase().contains('claude') &&
+        profile.modelChoices.length > 1;
     _launches[id] = AgentSummary(
       target: target,
-      name: workspace.path.isEmpty ? workspace.root : workspace.path,
+      name: launch.workspace.path.isEmpty
+          ? launch.workspace.root
+          : launch.workspace.path,
       provider: profile.provider,
       activity: AgentActivity.ready,
       lifecycle: AgentLifecycle.running,
       updatedAt: clock,
       connected: true,
       canControl: true,
+      model: report?.model,
+      models: offered ? profile.modelChoices : const [],
     );
-    emit();
-    return LaunchReceipt(requestId: id, status: 'started', target: target);
+    return LaunchReceipt(
+      requestId: id,
+      status: 'started',
+      target: target,
+      report: report,
+    );
+  }
+
+  LaunchReceipt _signingIn(String id, LaunchSignIn signIn) {
+    final report = _receipts[id]!.report!;
+    return _record(
+      id,
+      LaunchReceipt(
+        requestId: id,
+        status: 'starting',
+        report: LaunchReport(
+          mode: report.mode,
+          check: 'signing_in',
+          model: report.model,
+          signIn: signIn,
+        ),
+      ),
+    );
+  }
+
+  LaunchSignIn _signIn(String id, String host, int trust, String state) {
+    final launch = _signIns[id];
+    final signIn = _receipts[id]?.report?.signIn;
+    if (launch == null ||
+        launch.scope.host != host ||
+        launch.scope.trust != trust ||
+        signIn == null ||
+        (state != '*' && signIn.state != state)) {
+      throw const GatewayFailure(
+        'invalid_request',
+        'The sign-in is not waiting for this.',
+      );
+    }
+    return signIn;
+  }
+
+  static final _claudeOpen = LaunchSignIn(
+    provider: 'claude',
+    state: 'open',
+    url: Uri.parse('https://claude.ai/oauth/authorize?code=true'),
+    domain: 'claude.ai',
+    code: 'required',
+  );
+
+  @override
+  Future<LaunchReceipt> signInStart(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String kind,
+  ) async {
+    _signIn(requestId, host, trust, 'choose');
+    lastSignInKind = kind;
+    return _signingIn(
+      requestId,
+      openingStep
+          ? const LaunchSignIn(provider: 'claude', state: 'opening')
+          : _claudeOpen,
+    );
+  }
+
+  @override
+  Future<LaunchReceipt> signInCode(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String code,
+  ) async {
+    _signIn(requestId, host, trust, 'open');
+    lastSignInCode = code;
+    return _signingIn(
+      requestId,
+      const LaunchSignIn(provider: 'claude', state: 'verifying'),
+    );
+  }
+
+  @override
+  Future<LaunchReceipt> signInCancel(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) async {
+    _signIn(requestId, host, trust, '*');
+    signInCancels++;
+    _signIns.remove(requestId);
+    final report = _receipts[requestId]!.report!;
+    return _record(
+      requestId,
+      LaunchReceipt(
+        requestId: requestId,
+        status: 'failed',
+        report: LaunchReport(
+          mode: report.mode,
+          check: 'refused',
+          model: report.model,
+          refusal: 'sign_in_canceled',
+        ),
+      ),
+    );
   }
 
   @override
@@ -855,19 +1210,79 @@ class PreviewGateway implements AstationGateway {
     int trust,
     String requestId,
   ) async {
-    final target = _launches[requestId]?.target;
-    if (target == null ||
-        target.host != host ||
-        target.trustGeneration != trust) {
+    if (queryGate case final gate?) {
+      final asked = _receipts[requestId]!;
+      await gate.future;
+      return asked;
+    }
+    final receipt = _receipts[requestId];
+    final launch = _signIns[requestId];
+    final signIn = receipt?.report?.signIn;
+    if (launch != null && signIn != null) {
+      _signIn(requestId, host, trust, '*');
+      if (signIn.state == 'opening') return _signingIn(requestId, _claudeOpen);
+      if (signIn.state == 'verifying' ||
+          (signIn.code == 'none' && deviceConfirmed)) {
+        _signIns.remove(requestId);
+        return _record(
+          requestId,
+          _start(
+            requestId,
+            launch,
+            LaunchReport(
+              mode: 'oauth',
+              check: 'signed_in',
+              model: receipt!.report!.model,
+            ),
+          ),
+        );
+      }
+      return receipt!;
+    }
+    final target = receipt?.target;
+    if (receipt == null ||
+        (target != null &&
+            (target.host != host || target.trustGeneration != trust))) {
       throw const GatewayFailure(
         'unknown_launch',
         'The launch is unavailable.',
       );
     }
-    return LaunchReceipt(
-      requestId: requestId,
-      status: 'started',
-      target: target,
+    return receipt;
+  }
+
+  @override
+  Future<CommandResult> setModel(
+    String context,
+    AgentTarget target,
+    String model,
+  ) async {
+    commandCount++;
+    lastSetModel = model;
+    if (target == claude) {
+      claudeModel = model;
+    } else {
+      for (final entry in _launches.entries.toList()) {
+        final agent = entry.value;
+        if (agent.target != target) continue;
+        _launches[entry.key] = AgentSummary(
+          target: agent.target,
+          name: agent.name,
+          provider: agent.provider,
+          activity: agent.activity,
+          lifecycle: agent.lifecycle,
+          updatedAt: agent.updatedAt,
+          connected: agent.connected,
+          canControl: agent.canControl,
+          model: model,
+          models: agent.models,
+        );
+      }
+    }
+    emit();
+    return CommandResult(
+      requestId: 'preview-model-$commandCount',
+      status: 'completed',
     );
   }
 
@@ -882,3 +1297,9 @@ class PreviewGateway implements AstationGateway {
     detail: 'Sample receipt. No live request.',
   );
 }
+
+typedef _SignInLaunch = ({
+  WorkspaceBrowseScope scope,
+  LaunchProfile profile,
+  LaunchWorkspace workspace,
+});

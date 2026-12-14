@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:astation_mobile/src/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -41,6 +44,131 @@ Map<String, Object?> target() => {
 };
 
 void main() {
+  test('a host ID names its machine the way Atem built it', () {
+    // IDs from Atem's own build_atem_id tests, and real hosts.
+    for (final (id, machine) in [
+      ('Genie-dc1649f-956631ec', 'Genie'),
+      ('Genie-0fed436-b744b8c3', 'Genie'),
+      ('Genie-c6ed4e4-af571944', 'Genie'),
+      ('mbp-e29b41d4a-550e8400', 'mbp'),
+      ('dev-1-abcdef0-12345678', 'dev-1'),
+      ('我的电脑-34567890-abcdef12', '我的电脑'),
+      ('私のパソコン端末-e29b-550e8400', '私のパソコン端末'),
+      // Hostnames of 12 or more characters were cut and carry no filler.
+      ('Brents-Stati-491a943f', 'Brents-Stati'),
+      ('Ezras-MacBoo-f74cd032', 'Ezras-MacBoo'),
+      ('MacBookPro20-550e8400', 'MacBookPro20'),
+      ('ip-10-0-0-12-12345678', 'ip-10-0-0-12'),
+      ('ip-10-0-0-13-87654321', 'ip-10-0-0-13'),
+      ('web-e29b41d4-550e8400', 'web-e29b41d4'),
+      ('e29b41d4a716-550e8400', 'e29b41d4a716'),
+      // Not Atem's shape: the whole ID.
+      ('genie-preview', 'genie-preview'),
+      ('atem', 'atem'),
+      ('Genie-0fed43X-b744b8c3', 'Genie-0fed43X'),
+    ]) {
+      expect(
+        HostSummary(
+          id: id,
+          name: id,
+          platform: 'Atem host',
+          online: null,
+        ).machine,
+        machine,
+        reason: id,
+      );
+    }
+  });
+
+  test('an account keeps only a real name and an https picture', () {
+    final full = AccountSummary.fromJson({
+      'id': 'ab1',
+      'name': ' Ada Lovelace ',
+      'picture': 'https://images.example/ada.png',
+    });
+    expect(full.name, 'Ada Lovelace');
+    expect(full.displayName, 'Ada Lovelace');
+    expect(full.picture, Uri.parse('https://images.example/ada.png'));
+    for (final json in [
+      {'id': 'ab1'},
+      {'id': 'ab1', 'name': '  ', 'picture': 'http://images.example/a.png'},
+      {'id': 'ab1', 'name': 7, 'picture': 'https:///a.png'},
+      {'id': 'ab1', 'picture': 'https://a.example/${'a' * 2048}'},
+    ]) {
+      final account = AccountSummary.fromJson(json);
+      expect(account.name, isNull, reason: '$json');
+      expect(account.displayName, 'Agora.Build account');
+      expect(account.picture, isNull, reason: '$json');
+    }
+  });
+
+  test('a chat carries its task routes and tasks in Atem\'s states', () {
+    final chat = Conversation.fromJson({
+      'target': target(),
+      'messages': [],
+      'loading': false,
+      'canLoadEarlier': false,
+      'taskRoutes': [
+        {'id': 'phone', 'revision': 2, 'label': 'Phone tasks'},
+      ],
+      'tasks': [
+        {
+          'id': 'task-a',
+          'state': 'blocked',
+          'detail': 'paused',
+          'prompt': 'Run the suite',
+          'sentAt': '2026-11-03T12:00:00Z',
+          'deadline': 14400000,
+        },
+        {
+          'id': 'task-b',
+          'state': 'completed',
+          'reply': {'state': 'answered', 'text': 'All green'},
+        },
+        {'id': 'task-c', 'state': 'cancelled', 'cancelRefusal': 'busy'},
+      ],
+    });
+    expect(chat.taskRoutes.single.revision, 2);
+    expect(chat.taskNotice, isNull);
+    final [paused, done, deleted] = chat.tasks;
+    expect(paused.label, 'Paused');
+    expect(paused.notStarted, isTrue);
+    expect(paused.deadline, const Duration(hours: 4));
+    expect(paused.prompt, 'Run the suite');
+    expect(done.label, 'Done');
+    expect(done.hasResult, isTrue);
+    expect(done.reply?.text, 'All green');
+    expect(deleted.label, 'Deleted');
+    expect(deleted.isFinished, isTrue);
+    expect(deleted.cancelRefusal, 'busy');
+
+    final plain = Conversation.fromJson({
+      'target': target(),
+      'messages': [],
+      'loading': false,
+      'canLoadEarlier': false,
+      'taskNotice': 'No task route on the host covers this agent.',
+    });
+    expect(plain.taskRoutes, isEmpty);
+    expect(plain.tasks, isEmpty);
+    expect(plain.taskNotice, contains('No task route'));
+    expect(const AgentTask(id: 'x', state: 'submitted').label, 'Running');
+    expect(const AgentTask(id: 'x', state: 'blocked').label, 'Waiting');
+    expect(
+      const AgentTask(id: 'x', state: 'awaiting_result').notStarted,
+      isFalse,
+    );
+  });
+
+  test('a native screen over the app is reported only when said', () {
+    expect(WorkspaceSnapshot.fromJson(workspace()).nativeScreen, isFalse);
+    expect(
+      WorkspaceSnapshot.fromJson(workspace()..['nativeScreen'] = true)
+          .nativeScreen,
+      isTrue,
+    );
+  });
+
   test('device enrollment requires an explicit native capability', () {
     expect(
       WorkspaceSnapshot.fromJson(workspace()).enrollmentAvailable,
@@ -147,5 +275,327 @@ void main() {
       final json = workspace()..[entry.key] = entry.value;
       expect(() => WorkspaceSnapshot.fromJson(json), throwsFormatException);
     }
+  });
+
+  group('agent sign-in and models', () {
+    Map<String, Object?> profile([Map<String, Object?> extra = const {}]) => {
+      'host': 'host-a',
+      'id': 'claude-default',
+      'name': 'Claude',
+      'provider': 'claude',
+      'revision': 4,
+      ...extra,
+    };
+    Map<String, Object?> launch(Object? report) => {
+      'requestId': 'launch-a',
+      'status': 'starting',
+      'report': report,
+    };
+    Map<String, Object?> open([Map<String, Object?> extra = const {}]) => {
+      'mode': 'oauth',
+      'check': 'signing_in',
+      'model': 'sonnet',
+      'signIn': {
+        'provider': 'claude',
+        'state': 'open',
+        'url': 'https://claude.ai/oauth/authorize?code=true',
+        'domain': 'claude.ai',
+        'code': 'required',
+        'expiresAt': 1765560000000,
+        ...extra,
+      },
+    };
+
+    test('snapshots without the new fields still parse', () {
+      final json = workspace()..['profiles'] = [profile()];
+      final parsed = WorkspaceSnapshot.fromJson(json);
+      final launchProfile = parsed.profiles.single;
+      expect(launchProfile.auth, isEmpty);
+      expect(launchProfile.model, isNull);
+      expect(launchProfile.modelChoices, isEmpty);
+      final agent = parsed.agents.single;
+      expect(agent.model, isNull);
+      expect(agent.models, isEmpty);
+      expect(agent.signInNeeded, isFalse);
+      expect(LaunchReceipt.fromJson(launch(null)).report, isNull);
+    });
+
+    test('profiles and sessions carry modes and models', () {
+      final json = workspace()
+        ..['profiles'] = [
+          profile({
+            'auth': ['oauth', 'env', 'none'],
+            'model': 'opus[1m]',
+            'models': ['sonnet', 'opus[1m]'],
+          }),
+        ];
+      final agent = (json['agents'] as List).single as Map<String, Object?>;
+      agent
+        ..['model'] = 'sonnet'
+        ..['models'] = ['sonnet', 'opus']
+        ..['signIn'] = 'needed';
+      final parsed = WorkspaceSnapshot.fromJson(json);
+      expect(parsed.profiles.single.auth, ['oauth', 'env', 'none']);
+      expect(parsed.profiles.single.model, 'opus[1m]');
+      expect(parsed.profiles.single.modelChoices, ['sonnet', 'opus[1m]']);
+      expect(parsed.agents.single.model, 'sonnet');
+      expect(parsed.agents.single.models, ['sonnet', 'opus']);
+      expect(parsed.agents.single.signInNeeded, isTrue);
+      expect(
+        LaunchProfile.fromJson(profile({'model': 'sonnet'})).modelChoices,
+        ['sonnet'],
+      );
+    });
+
+    test('invalid modes and models are dropped, not shown', () {
+      for (final auth in [
+        ['native'],
+        ['default'],
+        ['credentials'],
+        ['env', 'env'],
+        <String>[],
+        'env',
+        ['env', 'oauth', 'none', 'env'],
+      ]) {
+        expect(LaunchProfile.fromJson(profile({'auth': auth})).auth, isEmpty);
+      }
+      for (final models in [
+        ['sonnet', 'bad name'],
+        ['sonnet', 'sonnet'],
+        [for (var i = 0; i < 33; i++) 'm$i'],
+        ['x' * 129],
+        'sonnet',
+      ]) {
+        expect(
+          LaunchProfile.fromJson(profile({'models': models})).models,
+          isEmpty,
+        );
+      }
+      final outside = LaunchProfile.fromJson(
+        profile({
+          'model': 'haiku',
+          'models': ['sonnet', 'opus'],
+        }),
+      );
+      expect(outside.model, isNull);
+      expect(outside.modelChoices, isEmpty);
+      final json = workspace();
+      ((json['agents'] as List).single as Map<String, Object?>)
+        ..['model'] = 'not a model'
+        ..['models'] = [1, 2]
+        ..['signIn'] = 'yes';
+      final agent = WorkspaceSnapshot.fromJson(json).agents.single;
+      expect(agent.model, isNull);
+      expect(agent.models, isEmpty);
+      expect(agent.signInNeeded, isFalse);
+    });
+
+    test('a launch report parses its sign-in link', () {
+      final report = LaunchReceipt.fromJson(launch(open())).report!;
+      expect(report.mode, 'oauth');
+      expect(report.check, 'signing_in');
+      expect(report.model, 'sonnet');
+      expect(report.signIn!.url!.host, 'claude.ai');
+      expect(report.signIn!.code, 'required');
+      expect(report.signIn!.expiresAt!.millisecondsSinceEpoch, 1765560000000);
+      final choose = LaunchReceipt.fromJson(
+        launch({
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'claude', 'state': 'choose'},
+        }),
+      ).report!;
+      expect(choose.signIn!.kinds, ['claudeai', 'console', 'sso']);
+      final device = LaunchReceipt.fromJson(
+        launch(
+          open({
+            'provider': 'codex',
+            'url': 'https://auth.openai.com/codex/device',
+            'domain': 'auth.openai.com',
+            'code': 'none',
+            'userCode': 'WXYZ-1234',
+          }),
+        ),
+      ).report!;
+      expect(device.signIn!.userCode, 'WXYZ-1234');
+      final refused = LaunchReceipt.fromJson({
+        'requestId': 'launch-a',
+        'status': 'failed',
+        'report': {'mode': 'env', 'check': 'refused', 'refusal': 'no_key'},
+      });
+      expect(refused.report!.refusal, 'no_key');
+      expect(refused.status, 'failed');
+    });
+
+    test('only a failed launch keeps a usable detail', () {
+      LaunchReceipt receipt(String status, Object? detail) =>
+          LaunchReceipt.fromJson({
+            'requestId': 'launch-a',
+            'status': status,
+            'detail': detail,
+          });
+      expect(
+        receipt('failed', 'its workspace was never ready').detail,
+        'its workspace was never ready',
+      );
+      expect(receipt('failed', null).detail, isNull);
+      expect(receipt('failed', '   ').detail, isNull);
+      expect(receipt('failed', 'x' * 1025).detail, isNull);
+      expect(receipt('failed', 7).detail, isNull);
+      expect(receipt('starting', 'a starting launch has none').detail, isNull);
+    });
+
+    test('a report outside the contract is dropped with the receipt kept', () {
+      for (final report in <Object?>[
+        {'mode': 'native', 'check': 'signed_in'},
+        {'mode': 'default', 'check': 'not_checked'},
+        {'mode': 'oauth', 'check': 'logged_in'},
+        {'mode': 'env', 'check': 'refused'},
+        {'mode': 'env', 'check': 'refused', 'refusal': 'no_money'},
+        {'mode': 'env', 'check': 'key', 'refusal': 'no_key'},
+        {'mode': 'oauth', 'check': 'signing_in'},
+        {'mode': 'env', 'check': 'key', 'model': 'bad model'},
+        open({'state': 'waiting'}),
+        open({'provider': 'gemini'}),
+        open({'code': 'maybe'}),
+        open({'url': 'http://claude.ai/oauth'}),
+        open({'url': 'https://claude.ai.example.org/oauth'}),
+        open({'url': 'https://evil.example/', 'domain': 'evil.example'}),
+        open({'url': 'https://user@claude.ai/oauth'}),
+        open({'url': 'https://claude.ai:8443/oauth'}),
+        open({'url': 'https://claude.ai:443/oauth'}),
+        open({'url': 'https://Claude.ai/oauth'}),
+        open({'url': 'https://claude.ai/o auth'}),
+        open({'url': 'https://claude.ai/${'a' * 4096}'}),
+        open({'code': 'none'}),
+        open({'expiresAt': -1}),
+        open({
+          'url': 'https://auth.openai.com/codex/device',
+          'domain': 'auth.openai.com',
+        }),
+        {
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'codex', 'state': 'choose'},
+        },
+        {
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {
+            'provider': 'claude',
+            'state': 'choose',
+            'kinds': ['claudeai', 'bedrock'],
+          },
+        },
+        'signed_in',
+      ]) {
+        final receipt = LaunchReceipt.fromJson(launch(report));
+        expect(receipt.report, isNull, reason: '$report');
+        expect(receipt.status, 'starting');
+      }
+    });
+
+    test('a launch reply without a report keeps the known report', () {
+      final known = LaunchReceipt.fromJson(launch(open()));
+      final next = known.updatedBy(
+        const LaunchReceipt(requestId: 'launch-a', status: 'starting'),
+      );
+      expect(next.report?.signIn?.state, 'open');
+      final verifying = LaunchReceipt.fromJson(
+        launch({
+          'mode': 'oauth',
+          'check': 'signing_in',
+          'signIn': {'provider': 'claude', 'state': 'verifying'},
+        }),
+      );
+      expect(known.updatedBy(verifying).report?.signIn?.state, 'verifying');
+    });
+  });
+  group('a task Atem framed for the agent', () {
+    // Atem's published host-work prompt framing v1 vector, SDK release asset
+    // host-work-prompt-framing-v1.json (sha256 fc6ed81a…).
+    final vector = jsonDecode(
+      File('test/fixtures/host-work-prompt-framing-v1.json').readAsStringSync(),
+    ) as Map<String, Object?>;
+
+    test('shows the sender\'s words of each rendered task', () {
+      final prompts = (vector['prompts'] as List).cast<Map<String, Object?>>();
+      var tasks = 0;
+      for (final case_ in prompts) {
+        final input = case_['input'] as Map<String, Object?>;
+        final header = input['header'] as Map<String, Object?>;
+        final framed = FramedTask.parse(case_['rendered'] as String);
+        if (header['kind'] != 'task') {
+          expect(framed, isNull, reason: case_['name'] as String);
+          continue;
+        }
+        tasks++;
+        final text = input['text'] as String;
+        expect(
+          framed?.taskId,
+          header['task_id'],
+          reason: case_['name'] as String,
+        );
+        // Atem ends the block with a newline of its own unless the text has one.
+        expect(
+          framed?.prompt,
+          text.endsWith('\n') ? text.substring(0, text.length - 1) : text,
+          reason: case_['name'] as String,
+        );
+      }
+      expect(tasks, 7);
+    });
+
+    test('drops only the bar Atem added before a tag-like line', () {
+      const head =
+          '[atem 7QK2-M9XD-4TPA] Atem task 3f2a6c1e-8b7d-4c2a-9e1f-0a1b2c3d4e5f '
+          '/ workflow 9c1e0b7d-2a3b-4c5d-8e6f-7a8b9c0d1e2f from local, route r\n'
+          '[atem 7QK2-M9XD-4TPA] begin prompt (1 bytes)\n';
+      const tail = '\n[atem 7QK2-M9XD-4TPA] end prompt';
+      final cases = (vector['escape'] as List).cast<Map<String, Object?>>();
+      final exact = {
+        'a guessed tag ends the block',
+        'an earlier tag of the same session',
+        'upper case',
+        'mixed case',
+        'leading spaces',
+        'a leading tab',
+      };
+      var recovered = 0;
+      for (final case_ in cases) {
+        final escaped = case_['escaped'] as String;
+        final text = case_['text'] as String;
+        if (escaped.contains('\n') || text.contains('\n')) continue;
+        final shown = FramedTask.parse('$head$escaped$tail')?.prompt;
+        // A look-alike this simple fold misses keeps its bar; nothing else changes.
+        expect(shown, anyOf(text, escaped), reason: case_['name'] as String);
+        if (exact.contains(case_['name'])) {
+          expect(shown, text, reason: case_['name'] as String);
+        }
+        if (shown == text) recovered++;
+      }
+      expect(recovered, greaterThanOrEqualTo(exact.length));
+    });
+
+    test('leaves other messages alone', () {
+      expect(FramedTask.parse('Tell me time'), isNull);
+      expect(
+        FramedTask.parse(
+          '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\nTell me time',
+        ),
+        isNull,
+      );
+      expect(
+        FramedTask.parse(
+          'Look: [atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+          '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, route r\n'
+          '[atem ABAB-RYEP-CREZ] begin prompt (2 bytes)\nhi\n'
+          '[atem ABAB-RYEP-CREZ] end prompt',
+        ),
+        isNull,
+      );
+    });
   });
 }

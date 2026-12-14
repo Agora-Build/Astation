@@ -197,8 +197,24 @@ abstract class AstationGateway {
     String? reference,
   );
   Future<void> enrollDevice();
-  Future<void> openDeviceTasks();
   Future<void> pairHost(String context);
+
+  /// Sends [text] as a task to [target] through [route]; answers its ID.
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  });
+  Future<void> cancelTask(String context, AgentTarget target, String taskId);
+  Future<void> stopTask(String context, AgentTarget target, String taskId);
+  Future<void> removeTask(String context, AgentTarget target, String taskId);
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  );
   Future<HostStorageStatus> hostStorageStatus(
     WorkspaceSnapshot reviewed,
     HostSummary host,
@@ -359,6 +375,7 @@ abstract class AstationGateway {
   );
   Future<void> connectHost(String context, String host, int trustGeneration);
   Future<void> openExternal(Uri uri);
+  Future<void> openSignIn(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
   Future<void> leaveConversation(String context, AgentTarget target);
   Future<bool> requestControl(
@@ -402,13 +419,40 @@ abstract class AstationGateway {
   Future<LaunchReceipt> launchAgent(
     WorkspaceBrowseScope scope,
     LaunchProfile profile,
-    LaunchWorkspace workspace,
-  );
+    LaunchWorkspace workspace, {
+    String? auth,
+    String? model,
+  });
   Future<LaunchReceipt> queryLaunch(
     String context,
     String host,
     int trust,
     String requestId,
+  );
+  Future<LaunchReceipt> signInStart(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String kind,
+  );
+  Future<LaunchReceipt> signInCode(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String code,
+  );
+  Future<LaunchReceipt> signInCancel(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  );
+  Future<CommandResult> setModel(
+    String context,
+    AgentTarget target,
+    String model,
   );
   Future<CommandResult> lookupReceipt(
     String context,
@@ -799,7 +843,56 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
   @override
-  Future<void> openDeviceTasks() => _invoke<void>('openDeviceTasks');
+  Future<String> sendTask(
+    String context,
+    AgentTarget target,
+    String text, {
+    required Duration deadline,
+    required TaskRoute route,
+  }) async {
+    final reply = await _invoke<Map<Object?, Object?>>('sendTask', {
+      'context': context,
+      'target': target.toJson(),
+      'text': text,
+      'deadline': deadline.inMilliseconds,
+      'routeId': route.id,
+      'routeRevision': route.revision,
+    });
+    final id = reply?['taskId'];
+    if (id is! String || id.isEmpty) {
+      throw const GatewayFailure(
+        'invalid_response',
+        'The host sent no task ID.',
+      );
+    }
+    return id;
+  }
+
+  @override
+  Future<void> cancelTask(String context, AgentTarget target, String taskId) =>
+      _task('cancelTask', context, target, taskId);
+  @override
+  Future<void> stopTask(String context, AgentTarget target, String taskId) =>
+      _task('stopTask', context, target, taskId);
+  @override
+  Future<void> removeTask(String context, AgentTarget target, String taskId) =>
+      _task('removeTask', context, target, taskId);
+  @override
+  Future<void> readTaskResult(
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) => _task('readTaskResult', context, target, taskId);
+  Future<void> _task(
+    String method,
+    String context,
+    AgentTarget target,
+    String taskId,
+  ) => _invoke<void>(method, {
+    'context': context,
+    'target': target.toJson(),
+    'taskId': taskId,
+  });
   @override
   Future<void> pairHost(String context) =>
       _invoke<void>('pairHost', {'context': context});
@@ -1140,6 +1233,9 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});
+  @override
+  Future<void> openSignIn(Uri uri) =>
+      _invoke<void>('openSignIn', {'url': uri.toString()});
   Map<String, Object?> _target(String context, AgentTarget target) => {
     'context': context,
     'target': target.toJson(),
@@ -1277,8 +1373,10 @@ class NativeGateway implements AstationGateway {
   Future<LaunchReceipt> launchAgent(
     WorkspaceBrowseScope scope,
     LaunchProfile profile,
-    LaunchWorkspace workspace,
-  ) => _launchReceipt('launchAgent', {
+    LaunchWorkspace workspace, {
+    String? auth,
+    String? model,
+  }) => _launchReceipt('launchAgent', {
     'context': scope.context,
     'host': scope.host,
     'trustGeneration': scope.trust,
@@ -1287,19 +1385,62 @@ class NativeGateway implements AstationGateway {
     'attachment': scope.attachment,
     'deviceListHead': scope.head,
     'workspace': workspace.selection,
+    'auth': ?auth,
+    'model': ?model,
   });
+  Map<String, Object?> _launch(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) => {
+    'context': context,
+    'host': host,
+    'trustGeneration': trust,
+    'requestId': requestId,
+  };
   @override
   Future<LaunchReceipt> queryLaunch(
     String context,
     String host,
     int trust,
     String requestId,
-  ) => _launchReceipt('queryLaunch', {
-    'context': context,
-    'host': host,
-    'trustGeneration': trust,
-    'requestId': requestId,
+  ) => _launchReceipt('queryLaunch', _launch(context, host, trust, requestId));
+  @override
+  Future<LaunchReceipt> signInStart(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String kind,
+  ) => _launchReceipt('signInStart', {
+    ..._launch(context, host, trust, requestId),
+    'kind': kind,
   });
+  @override
+  Future<LaunchReceipt> signInCode(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+    String code,
+  ) => _launchReceipt('signInCode', {
+    ..._launch(context, host, trust, requestId),
+    'code': code,
+  });
+  @override
+  Future<LaunchReceipt> signInCancel(
+    String context,
+    String host,
+    int trust,
+    String requestId,
+  ) => _launchReceipt('signInCancel', _launch(context, host, trust, requestId));
+  @override
+  Future<CommandResult> setModel(
+    String context,
+    AgentTarget target,
+    String model,
+  ) => _command('setModel', {..._target(context, target), 'model': model});
 
   Future<LaunchReceipt> _launchReceipt(
     String method,

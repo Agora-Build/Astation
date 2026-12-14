@@ -6,6 +6,7 @@ import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
 import 'theme.dart';
+import 'reveal.dart';
 
 class MemberProcessesPage extends StatefulWidget {
   const MemberProcessesPage({
@@ -194,119 +195,121 @@ class _MemberProcessesPageState extends State<MemberProcessesPage> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 600),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  if (!authorized)
-                    const Text('Reopen the review on the managing account.')
-                  else ...[
-                    if (busy) const LinearProgressIndicator(),
-                    if (message != null)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Text(message!),
-                      ),
-                    if (row == null) ...[
-                      if (members.isEmpty && !busy)
-                        TextButton(
-                          onPressed: load,
-                          child: const Text('Refresh devices'),
+              child: RevealNewContent(
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    if (!authorized)
+                      const Text('Reopen the review on the managing account.')
+                    else ...[
+                      if (busy) const LinearProgressIndicator(),
+                      if (message != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Text(message!),
                         ),
-                      for (final member in members) ...[
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(member.id),
-                          subtitle: Text(switch (member.status) {
-                            'reviewed' => 'Reviewed for this device list',
-                            'processChanged' =>
-                              'This phone has a new process ID',
-                            'listChanged' => 'Device list changed',
-                            'expired' => 'Service expired',
-                            _ => 'Needs review',
-                          }),
-                          trailing: switch (member.status) {
-                            'reviewed' || 'processChanged' => TextButton(
-                              onPressed: enabled ? () => check(member) : null,
-                              child: const Text('Check live'),
-                            ),
-                            'expired' => null,
-                            _ => const Icon(Icons.chevron_right),
-                          },
-                          onTap: enabled && member.status != 'expired'
-                              ? () => open(member)
-                              : null,
-                        ),
-                        if (checkedMember == member.id)
-                          for (final report in reports)
-                            ListTile(
-                              dense: true,
-                              title: Text(report.slot),
-                              subtitle: SelectableText(report.process),
-                              trailing: Text(
-                                report.answered ? 'Answered' : 'No reply',
+                      if (row == null) ...[
+                        if (members.isEmpty && !busy)
+                          TextButton(
+                            onPressed: load,
+                            child: const Text('Refresh devices'),
+                          ),
+                        for (final member in members) ...[
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(member.id),
+                            subtitle: Text(switch (member.status) {
+                              'reviewed' => 'Reviewed for this device list',
+                              'processChanged' =>
+                                'This phone has a new process ID',
+                              'listChanged' => 'Device list changed',
+                              'expired' => 'Service expired',
+                              _ => 'Needs review',
+                            }),
+                            trailing: switch (member.status) {
+                              'reviewed' || 'processChanged' => TextButton(
+                                onPressed: enabled ? () => check(member) : null,
+                                child: const Text('Check live'),
                               ),
-                            ),
-                      ],
-                    ] else ...[
-                      SelectableText(
-                        row.member,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      Text(
-                        'Device list revision ${row.revision} · ${row.station}',
-                      ),
-                      const SizedBox(height: 18),
-                      const Text(
-                        'Include every process using this member key, even if it is offline. Enter one slot name and process ID per line.',
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: editor,
-                        enabled: enabled,
-                        minLines: 3,
-                        maxLines: 8,
-                        maxLength: 1048576,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        style: const TextStyle(
-                          fontFamily: 'PlexMono',
-                          fontSize: 13,
+                              'expired' => null,
+                              _ => const Icon(Icons.chevron_right),
+                            },
+                            onTap: enabled && member.status != 'expired'
+                                ? () => open(member)
+                                : null,
+                          ),
+                          if (checkedMember == member.id)
+                            for (final report in reports)
+                              ListTile(
+                                dense: true,
+                                title: Text(report.slot),
+                                subtitle: SelectableText(report.process),
+                                trailing: Text(
+                                  report.answered ? 'Answered' : 'No reply',
+                                ),
+                              ),
+                        ],
+                      ] else ...[
+                        SelectableText(
+                          row.member,
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
-                        onChanged: (_) => setState(() {}),
-                        decoration: InputDecoration(
-                          labelText: 'Processes',
-                          counterText: '',
-                          helperText: 'Find a phone’s slot and ID in Account → Device compatibility.',
-                          helperMaxLines: 2,
-                          errorText: entries == null
-                              ? 'Use a unique slot and a valid process ID for each row.'
+                        Text(
+                          'Device list revision ${row.revision} · ${row.station}',
+                        ),
+                        const SizedBox(height: 18),
+                        const Text(
+                          'Include every process using this member key, even if it is offline. Enter one slot name and process ID per line.',
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: editor,
+                          enabled: enabled,
+                          minLines: 3,
+                          maxLines: 8,
+                          maxLength: 1048576,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          style: const TextStyle(
+                            fontFamily: 'PlexMono',
+                            fontSize: 13,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          decoration: InputDecoration(
+                            labelText: 'Processes',
+                            counterText: '',
+                            helperText: 'Find a phone’s slot and ID in Account → Device compatibility.',
+                            helperMaxLines: 2,
+                            errorText: entries == null
+                                ? 'Use a unique slot and a valid process ID for each row.'
+                                : null,
+                          ),
+                        ),
+                        if (removed.isNotEmpty) ...[
+                          const SectionLabel(
+                            'Previously approved rows being removed',
+                          ),
+                          SelectableText(removed.join('\n')),
+                        ],
+                        if (row.incidents.isNotEmpty) ...[
+                          const SectionLabel('Reported conflicts'),
+                          SelectableText(row.incidents.join('\n\n')),
+                        ],
+                        const SizedBox(height: 18),
+                        FilledButton(
+                          onPressed: enabled && entries != null
+                              ? () => save(row, entries)
                               : null,
+                          child: const Text('Approve list'),
                         ),
-                      ),
-                      if (removed.isNotEmpty) ...[
-                        const SectionLabel(
-                          'Previously approved rows being removed',
+                        TextButton(
+                          onPressed: enabled ? load : null,
+                          child: const Text('Choose another member'),
                         ),
-                        SelectableText(removed.join('\n')),
                       ],
-                      if (row.incidents.isNotEmpty) ...[
-                        const SectionLabel('Reported conflicts'),
-                        SelectableText(row.incidents.join('\n\n')),
-                      ],
-                      const SizedBox(height: 18),
-                      FilledButton(
-                        onPressed: enabled && entries != null
-                            ? () => save(row, entries)
-                            : null,
-                        child: const Text('Approve list'),
-                      ),
-                      TextButton(
-                        onPressed: enabled ? load : null,
-                        child: const Text('Choose another member'),
-                      ),
                     ],
                   ],
-                ],
+                ),
               ),
             ),
           ),

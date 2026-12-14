@@ -160,6 +160,8 @@ async fn launch(
         profile_revision: call.profile_revision,
         expires_at: call.expires_at,
         workspace: call.workspace,
+        auth: None,
+        model: None,
     };
     execute(state.0, id, host, headers, Operation::Launch, Some(request))
         .await

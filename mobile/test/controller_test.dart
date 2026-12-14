@@ -156,6 +156,25 @@ void main() {
     },
   );
 
+  test('the host open when the app left reconnects on return', () async {
+    await controller.selectHost(controller.host('genie-preview')!);
+    expect(gateway.connects, ['genie-preview']);
+    await controller.setForeground(false);
+    gateway.genieOnline = false;
+    gateway.emit();
+    await Future<void>.delayed(Duration.zero);
+    await controller.setForeground(true);
+    expect(gateway.connects, ['genie-preview', 'genie-preview']);
+
+    // A host still connected is left as it is.
+    gateway.genieOnline = true;
+    gateway.emit();
+    await Future<void>.delayed(Duration.zero);
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    expect(gateway.connects, ['genie-preview', 'genie-preview']);
+  });
+
   test(
     'approval answers use host-offered exact rules without taking a lease',
     () async {
@@ -243,5 +262,585 @@ void main() {
     expect(gateway.lastExternal, isNull);
     await controller.openExternal(Uri.parse('https://vox.agora.build'));
     expect(gateway.lastExternal?.host, 'vox.agora.build');
+  });
+
+  group('agent sign-in and models', () {
+    late WorkspaceBrowseScope scope;
+    late LaunchWorkspace workspace;
+    LaunchProfile profile(String id) =>
+        controller.snapshot!.profiles.firstWhere((item) => item.id == id);
+    Future<LaunchReceipt?> query(LaunchReceipt receipt) => controller
+        .queryLaunch(controller.snapshot!.context, 'genie-preview', 1, receipt);
+    setUp(() async {
+      scope = controller.workspaceBrowseScope(PreviewGateway.codex.host)!;
+      workspace = (await controller.listWorkspaces(scope)).workspaces.first;
+    });
+
+    test(
+      'a launch passes only the profile\'s offered mode and model',
+      () async {
+        final claude = profile('claude');
+        for (final (chosen, auth, model) in [
+          (claude, 'none', null),
+          (claude, null, 'haiku'),
+          (profile('codex'), 'env', null),
+          (profile('codex'), null, 'sonnet'),
+        ]) {
+          expect(
+            await controller.launch(
+              chosen,
+              workspace,
+              scope,
+              auth: auth,
+              model: model,
+            ),
+            isNull,
+          );
+        }
+        expect(gateway.commandCount, 0);
+        final receipt = await controller.launch(
+          claude,
+          workspace,
+          scope,
+          auth: 'env',
+          model: 'opus',
+        );
+        expect(gateway.lastAuth, 'env');
+        expect(gateway.lastModel, 'opus');
+        expect(receipt?.status, 'started');
+        expect(receipt?.report?.check, 'key');
+        expect(receipt?.report?.model, 'opus');
+      },
+    );
+
+    test('sign-in steps follow the host\'s sign-in state', () async {
+      final context = controller.snapshot!.context;
+      var receipt = (await controller.launch(
+        profile('claude'),
+        workspace,
+        scope,
+        auth: 'oauth',
+      ))!;
+      expect(receipt.status, 'starting');
+      expect(receipt.signingIn, isTrue);
+      expect(receipt.report?.signIn?.state, 'choose');
+      expect(
+        await controller.signInCode(context, 'genie-preview', 1, receipt, 'x'),
+        isNull,
+      );
+      expect(
+        await controller.signInStart(
+          context,
+          'genie-preview',
+          1,
+          receipt,
+          'bedrock',
+        ),
+        isNull,
+      );
+      expect(gateway.lastSignInKind, isNull);
+      receipt = (await controller.signInStart(
+        context,
+        'genie-preview',
+        1,
+        receipt,
+        'console',
+      ))!;
+      expect(gateway.lastSignInKind, 'console');
+      expect(receipt.report?.signIn?.url?.host, 'claude.ai');
+      for (final code in ['   ', 'abc def', 'abc\u0007', 'x' * 4097]) {
+        expect(
+          await controller.signInCode(
+            context,
+            'genie-preview',
+            1,
+            receipt,
+            code,
+          ),
+          isNull,
+        );
+        expect(gateway.lastSignInCode, isNull);
+      }
+      expect(controller.error, contains('Paste the code'));
+      receipt = (await controller.signInCode(
+        context,
+        'genie-preview',
+        1,
+        receipt,
+        ' abc#123\n',
+      ))!;
+      expect(gateway.lastSignInCode, 'abc#123');
+      expect(receipt.report?.signIn?.state, 'verifying');
+      receipt = (await query(receipt))!;
+      expect(receipt.status, 'started');
+      expect(receipt.report?.check, 'signed_in');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.agent(receipt.target)?.model, 'sonnet');
+    });
+
+    test('canceling a sign-in ends the launch', () async {
+      final receipt = (await controller.launch(
+        profile('claude'),
+        workspace,
+        scope,
+      ))!;
+      expect(gateway.lastAuth, isNull);
+      expect(receipt.report?.mode, 'oauth');
+      final canceled = await controller.signInCancel(
+        controller.snapshot!.context,
+        'genie-preview',
+        1,
+        receipt,
+      );
+      expect(gateway.signInCancels, 1);
+      expect(canceled?.pending, isFalse);
+      expect(canceled?.report?.refusal, 'sign_in_canceled');
+      expect(
+        await controller.signInCancel(
+          controller.snapshot!.context,
+          'genie-preview',
+          1,
+          canceled!,
+        ),
+        isNull,
+      );
+      expect(gateway.signInCancels, 1);
+    });
+
+    test('a model switch needs an offered model and an idle agent', () async {
+      const claude = PreviewGateway.claude;
+      expect(await controller.setModel(claude, 'opus'), isNull);
+      await controller.selectConversation(claude);
+      expect(await controller.setModel(claude, 'haiku'), isNull);
+      gateway
+        ..claudeActivity = AgentActivity.working
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.canSetModel(claude), isFalse);
+      expect(await controller.setModel(claude, 'opus'), isNull);
+      expect(gateway.lastSetModel, isNull);
+      gateway
+        ..claudeActivity = AgentActivity.ready
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect((await controller.setModel(claude, 'opus'))?.status, 'completed');
+      expect(gateway.lastSetModel, 'opus');
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.agent(claude)?.model, 'opus');
+      await controller.selectConversation(PreviewGateway.codex);
+      expect(await controller.setModel(PreviewGateway.codex, 'opus'), isNull);
+      expect(gateway.commandCount, 1);
+    });
+  });
+
+  group('chat card lines', () {
+    const codex = PreviewGateway.codex;
+    const claude = PreviewGateway.claude;
+    Future<void> emit() async {
+      gateway.emit();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    test('a card keeps the last line seen after its chat closes', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(
+        controller.chatPreview(codex),
+        startsWith(
+          'The layout is in place. Here is what I would build next. '
+          'Keep the phone composer within reach. Put approvals',
+        ),
+      );
+      expect(
+        controller.chatPreview(claude),
+        'The relay changes are ready. '
+        'I need your approval to run the test suite.',
+      );
+      controller.saveDraft(codex, 'Run the tests');
+      await controller.send(codex);
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+
+      gateway.openChats = {};
+      await emit();
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+
+      // A closed chat shows the host's line when the host has one; the open
+      // chat shows what the phone sees.
+      gateway.hostPreviews = true;
+      await emit();
+      expect(
+        controller.chatPreview(codex),
+        'The layout is in place. Ready to run the mobile tests.',
+      );
+      gateway.openChats = {codex};
+      await emit();
+      expect(controller.chatPreview(codex), 'You: Run the tests');
+    });
+
+    test('a line goes when its session ends', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(controller.chatPreview(codex), isNotEmpty);
+      gateway.codexEnded = true;
+      await emit();
+      gateway.codexEnded = false;
+      gateway.openChats = {};
+      await emit();
+      expect(controller.chatPreview(codex), isEmpty);
+      expect(controller.chatPreview(claude), isNotEmpty);
+    });
+
+    test('lines are forgotten with the account', () async {
+      gateway.hostPreviews = false;
+      await emit();
+      expect(controller.chatPreview(codex), isNotEmpty);
+      await controller.selectEnvironment(ServerEnvironment.production);
+      gateway.openChats = {};
+      await controller.signIn();
+      expect(controller.snapshot?.agents, isNotEmpty);
+      expect(controller.chatPreview(codex), isEmpty);
+    });
+
+    test('a line is plain text from the newest message with words', () {
+      ChatMessage message(
+        String markdown, {
+        MessageRole role = MessageRole.assistant,
+        List<ToolActivity> tools = const [],
+      }) => ChatMessage(
+        id: markdown,
+        role: role,
+        markdown: markdown,
+        createdAt: clock,
+        tools: tools,
+      );
+      expect(
+        latestLine([
+          message(
+            '## Done\n\n- **Fixed** the `relay` test\n'
+            '> see [the PR](https://example.com/1)\n'
+            '```sh\nmake test\n```\n*All* green',
+          ),
+        ]),
+        'Done Fixed the relay test see the PR make test All green',
+      );
+      expect(
+        latestLine([
+          message('Earlier'),
+          message('Check it', role: MessageRole.user),
+          message(' \n '),
+        ]),
+        'You: Check it',
+      );
+      expect(
+        latestLine([
+          message(
+            '[atem ABAB-RYEP-CREZ] Atem task b7e20b49-bdc7-4436-b996-6fee5ed487a6 '
+            '/ workflow 67e9fdaf-9464-4e4f-af22-ee29d5ece2fe from member:a, '
+            'route r\n[atem ABAB-RYEP-CREZ] begin prompt (12 bytes)\n'
+            'Tell me time\n[atem ABAB-RYEP-CREZ] end prompt',
+            role: MessageRole.user,
+          ),
+        ]),
+        'Task: Tell me time',
+      );
+      expect(
+        latestLine([
+          message(
+            '',
+            tools: const [ToolActivity(title: 'Bash', detail: 'echo hi')],
+          ),
+        ]),
+        'Bash: echo hi',
+      );
+      expect(
+        latestLine([message('2*3 and snake_case_name')]),
+        '2*3 and snake_case_name',
+      );
+      expect(latestLine([message('x' * 400)]).length, 240);
+      expect(latestLine(const []), isEmpty);
+    });
+  });
+
+  group('reconnecting without a tap', () {
+    Future<(PreviewGateway, WorkspaceController)> launch(
+      void Function(PreviewGateway) setup,
+    ) async {
+      final launched = PreviewGateway(signedIn: true, clock: clock);
+      setup(launched);
+      final app = WorkspaceController(launched, now: () => clock);
+      await app.start();
+      await Future<void>.delayed(Duration.zero);
+      addTearDown(() async {
+        app.dispose();
+        await launched.dispose();
+      });
+      return (launched, app);
+    }
+
+    test('a launch connects the newest chat\'s host', () async {
+      final (launched, _) = await launch((g) => g.genieOnline = false);
+      expect(launched.connects, ['genie-preview']);
+      // Nothing to do when it is already up.
+      expect(gateway.connects, isEmpty);
+    });
+
+    test('a launch connects once the saved sign-in is back, once', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..signedIn = false
+          ..genieOnline = false,
+      );
+      expect(launched.connects, isEmpty);
+      launched
+        ..signedIn = true
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      launched.emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+    });
+
+    test('a return brings back the host that was connected', () async {
+      gateway
+        ..extraHosts = const [
+          HostSummary(
+            id: 'Truck-1234567-89abcdef',
+            name: 'Truck-1234567-89abcdef',
+            platform: 'Atem host',
+            trustGeneration: 1,
+            online: true,
+          ),
+        ]
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await controller.setForeground(false);
+      gateway
+        ..genieOnline = false
+        ..extraHosts = const [
+          HostSummary(
+            id: 'Truck-1234567-89abcdef',
+            name: 'Truck-1234567-89abcdef',
+            platform: 'Atem host',
+            trustGeneration: 1,
+            online: false,
+          ),
+        ]
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      await controller.setForeground(true);
+      expect(gateway.connects, ['Truck-1234567-89abcdef']);
+    });
+
+    test('closing Pair an Atem brings the host back', () async {
+      final (launched, app) = await launch((_) {});
+      expect(launched.connects, isEmpty);
+      // Opening one closes the host connection.
+      launched
+        ..nativeScreen = true
+        ..genieOnline = false
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, isEmpty);
+      launched
+        ..nativeScreen = false
+        ..emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      // Once only.
+      launched.emit();
+      await Future<void>.delayed(Duration.zero);
+      expect(launched.connects, ['genie-preview']);
+      expect(app.error, isNull);
+    });
+
+    test('it never displaces a host that is connecting', () async {
+      final (launched, _) = await launch(
+        (g) => g
+          ..genieOnline = false
+          ..extraHosts = const [
+            HostSummary(
+              id: 'Truck-1234567-89abcdef',
+              name: 'Truck-1234567-89abcdef',
+              platform: 'Atem host',
+              trustGeneration: 1,
+              online: null,
+              connecting: true,
+            ),
+          ],
+      );
+      expect(launched.connects, isEmpty);
+    });
+
+    test(
+      'a failed automatic connect stays on the cards, not a banner',
+      () async {
+        final (launched, app) = await launch(
+          (g) => g
+            ..genieOnline = false
+            ..connectFailure = const GatewayFailure(
+              'unreachable',
+              'Host is away.',
+            ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(launched.connects, ['genie-preview']);
+        expect(app.error, isNull);
+      },
+    );
+  });
+
+  group('tasks', () {
+    const codex = PreviewGateway.codex;
+    const phone = TaskRoute(id: 'phone', revision: 1, label: 'Phone tasks');
+    const nightly = TaskRoute(id: 'nightly', revision: 3, label: 'Nightly');
+
+    test('a task goes by the chosen route and deadline', () async {
+      gateway.taskRoutes = const [phone, nightly];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      expect(controller.taskRoute(codex), phone);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      controller.setComposingTask(codex, true);
+      expect(controller.composingTask(codex), isTrue);
+      controller.setTaskDeadline(codex, const Duration(minutes: 30));
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      controller.setTaskDeadline(codex, const Duration(hours: 4));
+      controller.setTaskRoute(codex, nightly);
+      controller.setTaskRoute(
+        codex,
+        const TaskRoute(id: 'gone', revision: 1, label: 'Gone'),
+      );
+      expect(controller.taskRoute(codex), nightly);
+      controller.saveDraft(codex, '  Run the release checks  ');
+      expect(await controller.sendTask(codex), 'task-1');
+      expect(gateway.sentTasks.single, (
+        'Run the release checks',
+        const Duration(hours: 4),
+        nightly,
+      ));
+      expect(controller.draft(codex), isEmpty);
+      expect(gateway.commandCount, 0);
+    });
+
+    test('a task needs a route, an open chat and words', () async {
+      controller.saveDraft(codex, 'Do it');
+      expect(await controller.sendTask(codex), isNull);
+      await controller.selectConversation(codex);
+      expect(controller.canSendTask(codex), isFalse);
+      expect(await controller.sendTask(codex), isNull);
+      gateway.taskRoutes = const [phone];
+      gateway.emit();
+      await pumpEventQueue();
+      controller.saveDraft(codex, '   ');
+      expect(await controller.sendTask(codex), isNull);
+      expect(controller.error, 'Describe the task first.');
+      expect(gateway.sentTasks, isEmpty);
+    });
+
+    test('delete withdraws an unstarted task and forgets an ended one; stop is for a running one', () async {
+      gateway.tasks = const [
+        AgentTask(id: 'queued', state: 'queued'),
+        AgentTask(id: 'running', state: 'submitted'),
+        AgentTask(
+          id: 'stopped',
+          state: 'awaiting_result',
+          detail: 'turn interrupted',
+        ),
+        AgentTask(id: 'done', state: 'completed'),
+      ];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      final [queued, running, stopped, done] = controller
+          .conversation(codex)!
+          .tasks;
+      expect(stopped.label, 'Stopped');
+      await controller.cancelTask(codex, running);
+      await controller.cancelTask(codex, done);
+      await controller.cancelTask(codex, queued);
+      expect(gateway.cancelledTasks, ['queued']);
+      await controller.removeTask(codex, queued);
+      await controller.removeTask(codex, running);
+      await controller.removeTask(codex, stopped);
+      await controller.removeTask(codex, done);
+      expect(gateway.removedTasks, ['stopped', 'done']);
+      await controller.stopTask(codex, queued);
+      await controller.stopTask(codex, done);
+      await controller.stopTask(codex, running);
+      expect(gateway.stoppedTasks, ['running']);
+      await controller.readTaskResult(codex, queued);
+      await controller.readTaskResult(codex, running);
+      gateway.tasks = const [
+        AgentTask(id: 'failed', state: 'failed'),
+        AgentTask(id: 'halting', state: 'running', stopping: true),
+      ];
+      gateway.emit();
+      await pumpEventQueue();
+      final [failed, halting] = controller.conversation(codex)!.tasks;
+      await controller.readTaskResult(codex, failed);
+      expect(gateway.readTasks, ['failed']);
+      await controller.stopTask(codex, halting);
+      expect(gateway.stoppedTasks, ['running'], reason: 'one stop at a time');
+    });
+
+    test('send again repeats an ended task\'s words and deadline', () async {
+      gateway.taskRoutes = const [phone];
+      gateway.tasks = const [
+        AgentTask(
+          id: 'done',
+          state: 'completed',
+          prompt: 'Run the checks',
+          deadline: Duration(hours: 4),
+        ),
+        AgentTask(id: 'reopened', state: 'failed'),
+        AgentTask(
+          id: 'odd',
+          state: 'expired',
+          prompt: 'Odd deadline',
+          deadline: Duration(minutes: 5),
+        ),
+      ];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      final [done, reopened, odd] = controller.conversation(codex)!.tasks;
+      controller.saveDraft(codex, 'Keep this draft');
+      expect(await controller.sendTaskAgain(codex, done), 'task-1');
+      // Saved history keeps no words, so a reopened task can't be resent.
+      expect(await controller.sendTaskAgain(codex, reopened), isNull);
+      expect(await controller.sendTaskAgain(codex, odd), 'task-2');
+      expect(gateway.sentTasks, [
+        ('Run the checks', const Duration(hours: 4), phone),
+        ('Odd deadline', const Duration(hours: 1), phone),
+      ]);
+      expect(controller.draft(codex), 'Keep this draft');
+    });
+
+    test('task choices go with the account', () async {
+      gateway.taskRoutes = const [phone, nightly];
+      await controller.selectConversation(codex);
+      gateway.emit();
+      await pumpEventQueue();
+      controller.setComposingTask(codex, true);
+      controller.setTaskDeadline(codex, const Duration(hours: 24));
+      controller.setTaskRoute(codex, nightly);
+      // A new native context alone clears them.
+      gateway.generation++;
+      gateway.emit();
+      await pumpEventQueue();
+      expect(controller.composingTask(codex), isFalse);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      await controller.selectConversation(codex);
+      controller.setComposingTask(codex, true);
+      controller.setTaskDeadline(codex, const Duration(hours: 24));
+      await controller.selectEnvironment(ServerEnvironment.production);
+      await controller.signIn();
+      expect(controller.composingTask(codex), isFalse);
+      expect(controller.taskDeadline(codex), const Duration(hours: 1));
+      await controller.selectConversation(codex);
+      expect(controller.taskRoute(codex), phone);
+    });
   });
 }

@@ -71,6 +71,7 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     private var authorizationMode: AccountAuthorizationMode?
     public var authorizing: Bool { authorizationMode != nil }
     public private(set) var subject: String?
+    public private(set) var profile: AccountProfile?
 
     public static func builtInStation(development: Bool) -> String {
         development ? "https://station-dev.agora.build" : "https://station.agora.build"
@@ -103,9 +104,10 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
         let epoch = generation
         guard try await provider.current(for: configuration) != nil else { return }
         _ = try await provider.validToken(for: configuration)
-        let restored = try await provider.current(for: configuration)?.session.subject
+        let restored = try await provider.current(for: configuration)?.session
         guard generation == epoch else { throw AccountLoginError.changed }
-        subject = restored
+        subject = restored?.subject
+        profile = restored?.profile
     }
 
     public func signIn(selectAccount: Bool = false, integrationOwner: String? = nil) async throws {
@@ -143,14 +145,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             catch AccountLoginError.cancelled { cancelledByIssuer = true; throw AccountLoginError.cancelled }
             catch AccountLoginError.invalidTarget where integrationOwner != nil { throw AccountLoginError.integrationAccessUnavailable }
             let owner: String
+            let signedIn: AccountLoginSession
             if grouped {
                 let grants = try await portalClient.exchangeAccountGrants(code: code, attempt: attempt, redirectURI: redirect, station: configuration)
+                signedIn = grants.station
                 owner = grants.station.subject
                 guard generation == epoch, integrationOwner == nil || owner == integrationOwner else { throw AccountLoginError.changed }
                 if confirmed != owner { try await clearVerifierAccess() }
                 try await provider.finishLogin(grants, attempt: login)
             } else {
                 let session = try await client.exchange(code: code, attempt: attempt, redirectURI: redirect)
+                signedIn = session
                 owner = session.subject
                 guard generation == epoch else { throw AccountLoginError.changed }
                 if confirmed != owner { try await clearVerifierAccess() }
@@ -158,14 +163,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             }
             guard generation == epoch else { throw AccountLoginError.changed }
             subject = owner
+            profile = signedIn.profile
         } catch {
             if selectAccount && held && generation == epoch {
                 subject = nil
+                profile = nil
                 if (!opened || cancelledByIssuer), let previous {
                     do {
                         try await provider.cancelSelection(login, restoring: previous)
                         guard generation == epoch else { throw AccountLoginError.changed }
                         subject = previous.session.subject == confirmed ? confirmed : nil
+                        profile = subject == nil ? nil : previous.session.profile
                     } catch { await provider.cancelLogin(login); throw error }
                 }
             }
@@ -179,15 +187,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
     public func refresh() async throws {
         let epoch = generation
         _ = try await provider.validToken(for: configuration)
-        let refreshed = try await provider.current(for: configuration)?.session.subject
+        let refreshed = try await provider.current(for: configuration)?.session
         guard generation == epoch else { throw AccountLoginError.changed }
-        subject = refreshed
+        subject = refreshed?.subject
+        profile = refreshed?.profile
     }
 
     public func signOut() async throws {
         generation = UUID()
         authorizationMode = nil
         subject = nil
+        profile = nil
         browser?.cancel()
         completeBrowser?(.failure(AccountLoginError.cancelled))
         try await provider.signOut()

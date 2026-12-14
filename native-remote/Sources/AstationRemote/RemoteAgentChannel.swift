@@ -38,6 +38,8 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case renew(session: String)
     case release(session: String)
     case prompt(session: String, request: String, text: String)
+    /// Only to a host listing `session.model`, with a name from the session's `models`.
+    case model(session: String, request: String, model: String)
     case interrupt(session: String, request: String)
     case stop(session: String, request: String)
     case approval(session: String, request: String, approval: String, decision: ApprovalChoice, rule: String?, message: String?)
@@ -342,6 +344,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .renew(session): return try connection.renew(sessionId: session, nowMs: now)
         case let .release(session): return try connection.release(sessionId: session, nowMs: now)
         case let .prompt(session, request, text): return try connection.submitPrompt(sessionId: session, requestId: request, text: text, nowMs: now)
+        case let .model(session, request, model): return try connection.submitModel(sessionId: session, requestId: request, model: model, nowMs: now)
         case let .interrupt(session, request): return try connection.submitInterrupt(sessionId: session, requestId: request, nowMs: now)
         case let .stop(session, request): return try connection.submitStop(sessionId: session, requestId: request, nowMs: now)
         case let .approval(session, request, approval, decision, rule, message):

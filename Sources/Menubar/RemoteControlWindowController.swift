@@ -17,6 +17,9 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
     private var controlButton: NSButton!
     private var releaseButton: NSButton!
     private var activityButton: NSButton!
+    private var modelButton: NSPopUpButton!
+    private var displayedModels: [String] = []
+    private var displayedModel: String?
     private var activityWindow: NSWindow?
     private var stopButton: NSButton!
     private var pasteAndGoButton: NSButton!
@@ -127,11 +130,17 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         releaseButton = button("Release", symbol: "keyboard.badge.ellipsis", action: #selector(releaseControl))
         activityButton = button("Activity", symbol: "clock", action: #selector(showActivity))
         activityButton.toolTip = "View this agent's messages, tools, approvals and request outcomes"
+        modelButton = NSPopUpButton(frame: .zero, pullsDown: true)
+        modelButton.controlSize = .small
+        modelButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        modelButton.target = self
+        modelButton.action = #selector(selectModel)
+        modelButton.isHidden = true
         pasteAndGoButton = button("Paste & Go", symbol: "arrow.turn.down.left", action: #selector(pasteAndGo))
         pasteAndGoButton.toolTip = "Paste the clipboard into the selected remote terminal and press Enter"
         stopButton = button("Stop Agent", symbol: "stop.circle", action: #selector(stopAgent))
         stopButton.toolTip = "Stop this original agent process on the remote machine"
-        let controls = NSStackView(views: [modeLabel, viewButton, controlButton, releaseButton, activityButton, spacer(), pasteAndGoButton, stopButton])
+        let controls = NSStackView(views: [modeLabel, viewButton, controlButton, releaseButton, activityButton, modelButton, spacer(), pasteAndGoButton, stopButton])
         controls.orientation = .horizontal
         controls.spacing = 8
         statusLabel.font = .systemFont(ofSize: 11)
@@ -229,7 +238,10 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         else { sessionPicker.select(nil) }
         sessionPicker.isEnabled = !displayedSessions.isEmpty
         let blockReason = targetClientId.flatMap { hubManager.remoteAccessBlockReason(for: $0) }
-        statusLabel.stringValue = terminal.phase == .offline ? blockReason?.localizedDescription ?? terminal.status : terminal.status
+        let descriptor = terminal.session.flatMap { sessions.registry[$0.terminalId] }
+        let signInNeeded = descriptor?.sign_in == "needed" && promptTarget != nil
+        statusLabel.stringValue = (signInNeeded ? AgentAuthText.provider(descriptor?.provider ?? "") + " isn't signed in on this host. " : "")
+            + (terminal.phase == .offline ? blockReason?.localizedDescription ?? terminal.status : terminal.status)
         statusLabel.textColor = terminal.phase == .failed ? .systemOrange : .secondaryLabelColor
         modeLabel.stringValue = terminal.canInput ? "CONTROLLING" : terminal.phase == .offline ? "OFFLINE" : "VIEWING"
         modeLabel.textColor = terminal.canInput ? .controlAccentColor : .secondaryLabelColor
@@ -239,6 +251,7 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         controlButton.isEnabled = terminal.canTakeControl
         releaseButton.isEnabled = terminal.canRelease
         activityButton.isEnabled = promptTarget != nil
+        refreshModel(descriptor)
         stopButton.isEnabled = terminal.canInput
         pasteAndGoButton.isEnabled = terminal.canInput
         let supportsPrompts = terminal.session.flatMap { sessions.registry[$0.terminalId] }?.capabilities.contains("chat-v1") == true
@@ -290,6 +303,41 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         case .paste(let epoch): if epoch == inputEpoch { pasteClipboard(submit: false) }
         case .oversizedPaste: terminal.input(Data(repeating: 0, count: 16 * 1024 + 1))
         }
+    }
+
+    /// Offered for a session listing `models` on a host with `session.model`; switching needs this
+    /// Mac's lease and an idle agent, and no switch for this process may still await its receipt.
+    private func refreshModel(_ descriptor: AtemSessionDescriptor?) {
+        let models = sessions.features.contains("session.model") && promptTarget != nil ? descriptor?.models ?? [] : []
+        modelButton.isHidden = models.count < 2
+        if models != displayedModels || descriptor?.model != displayedModel {
+            displayedModels = models
+            displayedModel = descriptor?.model
+            modelButton.removeAllItems()
+            modelButton.addItem(withTitle: descriptor?.model.map { "Model: " + AgentAuthText.modelLabel($0) } ?? "Model")
+            for name in models {
+                modelButton.addItem(withTitle: AgentAuthText.modelLabel(name))
+                modelButton.lastItem?.toolTip = name
+                modelButton.lastItem?.representedObject = name
+                modelButton.lastItem?.state = name == descriptor?.model ? .on : .off
+            }
+        }
+        guard let target = promptTarget, models.count > 1 else { modelButton.isEnabled = false; return }
+        let switching = sessions.journal.snapshot.requests.contains {
+            $0.target == target && $0.kind == "model" && $0.receipt?.state.final != true && $0.refusal == nil
+        }
+        let idle = descriptor?.activity == "ready"
+        let controlling = sessions.controls(target) && sessions.controlOwner(for: target) == "native"
+        modelButton.isEnabled = idle && controlling && !switching && sessions.canSubmitModel(target)
+        modelButton.toolTip = !controlling ? "Take Control to switch models"
+            : !idle ? "Switch models when the agent is idle" : switching ? "Switching models" : "Switch this agent's model"
+    }
+
+    @objc private func selectModel() {
+        guard let target = promptTarget, let name = modelButton.selectedItem?.representedObject as? String,
+              name != sessions.registry[target.session_id]?.model else { return }
+        _ = sessions.submit(target, kind: "model", text: name)
+        refresh()
     }
 
     @objc private func refreshSessions() { sessions.refresh(); terminal.refresh() }

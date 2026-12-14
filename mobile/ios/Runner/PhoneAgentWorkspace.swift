@@ -4,6 +4,11 @@ import Foundation
 import LocalAuthentication
 import UIKit
 
+enum PhoneAgentRequestError: LocalizedError {
+  case refused(String)
+  var errorDescription: String? { if case .refused(let message) = self { return message }; return nil }
+}
+
 @MainActor
 protocol PhoneAgentLink: AnyObject {
   @discardableResult func perform(_ operation: RemoteAgentOperation) throws -> String
@@ -64,6 +69,17 @@ final class PhoneRecentChats {
   }
 }
 
+/// A task this phone sent from a chat: its ID and session, never its text.
+/// The keys match the earlier Tasks screen's, so both read one history.
+struct PhoneTask: Codable, Equatable {
+  let host: RemoteWorkHost
+  let session: String
+  let id: String
+  var process: String?
+  var sentAt: UInt64?
+  var deadline: UInt64?
+}
+
 /// One foreground member channel. The UI names the login subject. Only the signed
 /// membership and welcome supply the protocol's account, host and attachment.
 @MainActor
@@ -87,6 +103,18 @@ final class PhoneAgentWorkspace {
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
   private var hostWork: RemoteHostWork?
+  private var taskHistory: RemoteRecoveryStore?
+  private var taskHistoryFailed = false
+  private var sentTasks: [PhoneTask] = []
+  // Saved history keeps no task text, so a prompt shows only in this run.
+  private var taskPrompts: [String: String] = [:]
+  private var taskRoutes: [AtemSessionTarget: Result<[RemoteHostRoute], RemoteHostRouteError>] = [:]
+  private var routesAsked: Set<AtemSessionTarget> = []
+  static let taskFeatures = ["host.work", "host.delegated", "host.routes", "host.reply"]
+  /// A task in one of these needs nothing more from its agent.
+  static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired", "outcome_unknown"]
+  /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
+  static let removableTaskStates = finishedTaskStates.union(["awaiting_result"])
   private var policyRead: RemoteHostPolicySession?
   var confirmedPolicyID: String? { online ? policyRead?.confirmedDecision?.uuidString : nil }
   var hostPolicyNotice: String? { online ? policyRead?.notice : nil }
@@ -353,8 +381,161 @@ final class PhoneAgentWorkspace {
         client.requestSessionList()
       }
     }
+    let control = welcome.permissions.contains("control")
     work.connected(host: host, attachment: welcome.attachmentGen,
-      features: Set(welcome.features).intersection(["host.launch", "host.workspaces"]), control: welcome.permissions.contains("control"))
+      features: Set(welcome.features).intersection(["host.launch", "host.workspaces", "host.agent_options"]
+        + (control ? Self.taskFeatures : [])),
+      control: control)
+    loadTaskHistory()
+    if let selected { followTasks(selected) }
+  }
+
+  private func loadTaskHistory() {
+    guard taskHistory == nil, !taskHistoryFailed else { return }
+    do {
+      let log = try membership()
+      let store = try RemoteRecoveryStore(taskHistoryAccount: host.account_id, genesisHash: log.genesisHash(),
+        deviceID: deviceID)
+      sentTasks = try store.read().map { try PropertyListDecoder().decode([PhoneTask].self, from: $0) } ?? []
+      taskHistory = store
+    } catch {
+      taskHistoryFailed = true
+      sentTasks = []
+    }
+  }
+
+  private func tasks(of target: AtemSessionTarget) -> [PhoneTask] {
+    sentTasks.filter { $0.host == host && $0.session == target.session_id }
+  }
+
+  /// Follows the open chat's tasks and learns which route reaches its agent.
+  private func followTasks(_ target: AtemSessionTarget) {
+    guard let work = hostWork, work.canTrackTasks else { return }
+    for task in tasks(of: target).suffix(16) { work.track(taskID: task.id) }
+    guard work.canDiscoverTaskRoutes, !routesAsked.contains(target) else { return }
+    routesAsked.insert(target)
+    work.discoverTaskRoutes(session: target.session_id, process: target.process_gen) { [weak self] answer in
+      guard let self, isCurrent else { return }
+      // A lost answer is asked again when the chat opens next.
+      if case .failure(let failure) = answer, failure == .disconnected || failure == .timedOut {
+        routesAsked.remove(target)
+      }
+      taskRoutes[target] = answer
+      changed()
+    }
+  }
+
+  func sendTask(_ input: [String: Any], text: String, deadline: UInt64, routeID: String,
+                revision: UInt64) throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, let work = hostWork, let history = taskHistory, selected == target,
+          client.registry[target.session_id]?.state == "running", welcome?.permissions.contains("control") == true,
+          case .success(let routes)? = taskRoutes[target],
+          routes.contains(where: { $0.id == routeID && $0.revision == revision }),
+          !text.isEmpty, text.utf8.count <= 32_768, matches(try membership()) else { throw RemoteChannelError.staleLink }
+    let sentAt = UInt64(Date().timeIntervalSince1970 * 1000)
+    let id = work.enqueue(session: target.session_id, process: target.process_gen, routeID: routeID,
+      revision: revision, prompt: text, deadline: deadline) { [self] taskHost, taskID in
+      guard taskHost == host else { throw RemoteRecoveryError.notCommitted }
+      let next = Array((sentTasks + [PhoneTask(host: host, session: target.session_id, id: taskID,
+        process: target.process_gen, sentAt: sentAt, deadline: deadline)]).suffix(128))
+      try history.write(PropertyListEncoder().encode(next))
+      sentTasks = next
+    }
+    guard let id else {
+      throw PhoneAgentRequestError.refused(work.trackingStatus ?? "Atem didn't take the task. Check the connection and try again.")
+    }
+    taskPrompts[id] = text
+    work.track(taskID: id)
+    changed()
+    return ["taskId": id]
+  }
+
+  /// Withdraws a task its agent hasn't started.
+  func cancelTask(_ input: [String: Any], taskID: String) throws {
+    let target = try checkedTarget(input)
+    guard selected == target, let work = hostWork, tasks(of: target).contains(where: { $0.id == taskID }),
+          work.cancel(taskID: taskID) else { throw RemoteChannelError.staleLink }
+    changed()
+  }
+
+  /// Stops a running task's turn once.
+  func stopTask(_ input: [String: Any], taskID: String) throws {
+    let target = try checkedTarget(input)
+    guard selected == target, let work = hostWork, tasks(of: target).contains(where: { $0.id == taskID }),
+          work.interrupt(taskID: taskID) else { throw RemoteChannelError.staleLink }
+    changed()
+  }
+
+  /// Forgets a task whose turn ended: its result is no longer wanted.
+  func removeTask(_ input: [String: Any], taskID: String) throws {
+    let target = try checkedTarget(input)
+    guard let work = hostWork, let history = taskHistory,
+          let index = sentTasks.firstIndex(where: { $0.host == host && $0.session == target.session_id && $0.id == taskID }),
+          let state = work.work.first(where: { $0.task_id == taskID })?.state,
+          Self.removableTaskStates.contains(state) else {
+      throw PhoneAgentRequestError.refused("Only a task that stopped running can be deleted.")
+    }
+    var next = sentTasks
+    next.remove(at: index)
+    try history.write(PropertyListEncoder().encode(next))
+    sentTasks = next
+    taskPrompts[taskID] = nil
+    work.untrack(taskID: taskID)
+    changed()
+  }
+
+  func readTaskResult(_ input: [String: Any], taskID: String) throws {
+    let target = try checkedTarget(input)
+    guard selected == target, let work = hostWork, work.canReadReply,
+          tasks(of: target).contains(where: { $0.id == taskID }) else { throw RemoteChannelError.staleLink }
+    work.readReply(taskID: taskID)
+    changed()
+  }
+
+  private func taskPresentation(_ target: AtemSessionTarget) -> [String: Any] {
+    guard let work = hostWork else { return [:] }
+    var out: [String: Any] = [:]
+    if welcome?.permissions.contains("control") != true {
+      out["taskNotice"] = "Tasks need control access on this phone."
+    } else if taskHistoryFailed {
+      out["taskNotice"] = "This phone couldn't read its saved tasks."
+    } else if !work.canSubmitDelegatedTask || !work.canDiscoverTaskRoutes {
+      // A host without phone tasks gets no Chat | Task switch at all.
+    } else {
+      switch taskRoutes[target] {
+      case nil: out["taskNotice"] = "Checking how to reach this agent…"
+      case .success(let routes) where routes.isEmpty:
+        out["taskNotice"] = "No task route on the host covers this agent."
+      case .success(let routes):
+        out["taskRoutes"] = routes.prefix(16).map { ["id": $0.id, "revision": $0.revision, "label": $0.label] }
+      case .failure(.refused(let code)): out["taskNotice"] = "Atem wouldn't list task routes (\(code))."
+      case .failure: out["taskNotice"] = "Couldn't read task routes. Reconnect to try again."
+      }
+    }
+    out["tasks"] = tasks(of: target).suffix(32).reversed().map { task -> [String: Any] in
+      var row: [String: Any] = ["id": task.id]
+      let progress = work.work.first { $0.task_id == task.id }
+      row["state"] = progress?.state ?? "sent"
+      row["detail"] = progress?.detail
+      row["prompt"] = taskPrompts[task.id]
+      if let at = task.sentAt { row["sentAt"] = dates.string(from: Date(timeIntervalSince1970: Double(at) / 1000)) }
+      row["deadline"] = task.deadline
+      row["cancelling"] = work.isCancelling(task.id)
+      row["cancelRefusal"] = work.cancelRefusals[task.id]
+      row["stopping"] = work.isInterrupting(task.id)
+      row["stopResult"] = work.interruptResults[task.id]
+      if let lookup = work.replyLookup, lookup.taskID == task.id {
+        switch lookup.state {
+        case .reading: row["reply"] = ["state": "reading"]
+        case .answered(nil): row["reply"] = ["state": "none"]
+        case .answered(let reply?): row["reply"] = ["state": "answered", "text": reply.text]
+        case .failed(let message): row["reply"] = ["state": "failed", "text": message]
+        }
+      }
+      return row
+    }
+    return out
   }
 
   static func launchTracker(for host: RemoteWorkHost, store: Result<RemoteRecoveryStore, Error>,
@@ -374,10 +555,25 @@ final class PhoneAgentWorkspace {
     }, send: send)
   }
 
+  /// On a host listing `host.agent_options`, a profile is offered only with its modes and models.
+  private var optionsIncomplete: Bool {
+    guard let work = hostWork, work.supportsAgentOptions else { return false }
+    return work.agentOptionsFailed || work.profiles.contains { work.agentOptions(for: $0) == nil }
+  }
+
   var profiles: [[String: Any]] {
-    guard online, let work = hostWork, work.available, !work.needsReconnect, !work.loadingProfiles else { return [] }
-    return work.profiles.map { ["host": host.atem_device_id, "id": $0.id, "revision": $0.revision,
-                                "name": $0.label, "provider": $0.provider] }
+    guard online, let work = hostWork, work.available, !work.needsReconnect, !work.loadingProfiles,
+          !optionsIncomplete else { return [] }
+    return work.profiles.map { profile in
+      var row: [String: Any] = ["host": host.atem_device_id, "id": profile.id, "revision": profile.revision,
+                                "name": profile.label, "provider": profile.provider]
+      if let options = work.agentOptions(for: profile) {
+        row["auth"] = options.auth
+        row["models"] = options.models
+        row["model"] = options.model
+      }
+      return row
+    }
   }
 
   var profileNotice: String? {
@@ -387,6 +583,7 @@ final class PhoneAgentWorkspace {
     if work.storageFailed { return work.status }
     if work.needsReconnect { return "Atem did not return its profiles. Reconnect to try again." }
     if work.loadingProfiles { return "Loading agent profiles..." }
+    if optionsIncomplete { return "Atem did not return each profile's sign-in options. Refresh to try again." }
     if work.profiles.isEmpty { return work.status }
     return nil
   }
@@ -411,6 +608,24 @@ final class PhoneAgentWorkspace {
         host_trust_gen: host.host_trust_gen, session_id: status.session_id, process_gen: status.process_gen)
       guard target.valid else { return nil }
       row["target"] = presentationTarget(target)
+      if status.state == .failed, let detail = status.detail { row["detail"] = detail }
+    }
+    if let report = record.report { row["report"] = Self.presentReport(report) }
+    return row
+  }
+
+  static func presentReport(_ report: RemoteLaunchReport) -> [String: Any] {
+    var row: [String: Any] = ["mode": report.auth.mode, "check": report.auth.check]
+    row["model"] = report.model
+    row["refusal"] = report.refusal
+    if let signIn = report.sign_in {
+      var link: [String: Any] = ["provider": signIn.provider, "state": signIn.state, "expiresAt": signIn.expires_at]
+      link["kinds"] = signIn.kinds
+      link["url"] = signIn.url
+      link["domain"] = signIn.domain
+      link["code"] = signIn.code
+      link["userCode"] = signIn.user_code
+      row["signIn"] = link
     }
     return row
   }
@@ -427,14 +642,28 @@ final class PhoneAgentWorkspace {
     return receipt
   }
 
-  func launch(profile id: String, revision: UInt64, workspace: [String: String]) throws -> [String: Any] {
+  func launch(profile id: String, revision: UInt64, workspace: [String: String],
+              auth: String?, model: String?) throws -> [String: Any] {
     guard online, welcome?.features.contains("host.workspaces") == true, let work = hostWork,
           !work.loadingProfiles, let profile = work.profiles.first(where: { $0.id == id && $0.revision == revision }),
           Set(workspace.keys) == ["id"] || Set(workspace.keys) == ["root", "path"],
-          let request = work.launch(profile, workspace: workspace),
+          let request = work.launch(profile, workspace: workspace, auth: auth, model: model),
           let record = work.currentLaunches.first(where: { $0.requestID == request }),
           let receipt = presentLaunch(record) else { throw RemoteChannelError.notReady }
     return receipt
+  }
+
+  /// Sends one sign-in step and waits briefly for the host's report; the pasted code is never kept.
+  func signIn(requestID: String, _ action: RemoteLaunchSignInAction) async throws -> [String: Any] {
+    guard online, let work = hostWork, work.signIn(requestID: requestID, action) else {
+      throw PhoneAgentRequestError.refused(hostWork?.signInStatus ?? "The sign-in moved on. Check the latest step and try again.")
+    }
+    for _ in 0..<80 where work.isSigningIn(requestID: requestID) {
+      try await Task.sleep(for: .milliseconds(100))
+      guard isCurrent, hostWork === work else { throw RemoteChannelError.staleLink }
+    }
+    if let status = work.signInStatus { throw PhoneAgentRequestError.refused(status) }
+    return try checkLaunch(requestID: requestID)
   }
 
   private func transmit(_ packet: some Encodable, from source: RemoteTerminalConnection) -> Bool {
@@ -489,6 +718,7 @@ final class PhoneAgentWorkspace {
       guard client.readChat(target, retryFailed: true) != nil else { throw RemoteChannelError.notReady }
       if selected != target { earlierPage = nil }
       selected = target
+      followTasks(target)
     }
     changed()
   }
@@ -618,6 +848,23 @@ final class PhoneAgentWorkspace {
     return await firstAnswer(id)
   }
 
+  /// Switching needs the lease: without it the phone asks for control first, never taking it over.
+  func setModel(_ input: [String: Any], model: String) async throws -> [String: Any] {
+    let target = try checkedTarget(input)
+    guard let client = sessionClient, selected == target, welcome?.permissions.contains("control") == true,
+          client.canSubmitModel(target, model: model), matches(try membership()) else { throw RemoteChannelError.staleLink }
+    if !client.controls(target) {
+      guard let attachment = requestControlAttachment(target, client: client),
+            try await requestControl(input, attachment: attachment) else {
+        throw PhoneAgentRequestError.refused("Another device controls this agent. Release control there, then switch models.")
+      }
+    }
+    guard let current = sessionClient, current === client,
+          let id = client.submit(target, kind: "model", text: model) else { throw RemoteChannelError.notReady }
+    changed()
+    return await firstAnswer(id)
+  }
+
   private func interruptReview(_ target: AtemSessionTarget, client: AtemSessionClient) -> String? {
     guard let lease = controlLease(target, client: client), let row = client.registry[target.session_id],
           ["working", "waiting"].contains(row.activity) else { return nil }
@@ -744,12 +991,16 @@ final class PhoneAgentWorkspace {
       guard session.state == "running", let target = client.target(sessionId: session.session_id, process: session.process_gen) else { return nil }
       let date = Date(timeIntervalSince1970: Double(session.activity_since) / 1000)
       let since = dates.string(from: date)
-      return ["target": presentationTarget(target),
+      var row: [String: Any] = ["target": presentationTarget(target),
         "name": session.cwd_label.isEmpty ? session.session_id : session.cwd_label,
         "provider": session.provider, "activity": session.activity, "lifecycle": "running",
         "updatedAt": since, "preview": "", "connected": true, "canControl": client.canReviewApprovals && session.capabilities.contains("chat-v1")
           && (client.controls(target) || client.features.contains("chat.send_acquire")),
         "chatAvailable": session.capabilities.contains("chat-v1") && welcome?.features.contains("chat.history_end") == true]
+      row["model"] = session.model
+      if client.features.contains("session.model") { row["models"] = session.models }
+      row["signIn"] = session.sign_in
+      return row
     }
   }
 
@@ -778,6 +1029,7 @@ final class PhoneAgentWorkspace {
     result["requests"] = client.activityRequests(selected).prefix(16).map { item in
       self.result(item.requestId).merging(["kind": item.kind]) { _, value in value }
     }
+    result.merge(taskPresentation(selected)) { _, task in task }
     if failed { result["notice"] = "Could not load chat." }
     else if reply?.error != nil { result["notice"] = "Could not load earlier messages." }
     return [result]

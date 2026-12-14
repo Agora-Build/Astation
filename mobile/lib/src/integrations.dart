@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'reveal.dart';
 
 class IntegrationsPage extends StatefulWidget {
   const IntegrationsPage({
@@ -311,172 +312,180 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
           ],
         ),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              if (!current)
-                const Text(
-                  'Account or manager access changed. Reopen integrations.',
-                )
-              else if (visible) ...[
-                SelectableText(widget.reviewed.station),
-                const SizedBox(height: 16),
-                if (busy)
-                  const LinearProgressIndicator()
-                else ...[
-                  if (error != null) Text(error!),
-                  if (needsConsent) ...[
-                    const Text(
-                      'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.',
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: () => load(authorize: true),
-                      child: const Text('Continue to Agora.Build'),
-                    ),
-                  ] else if (error != null)
-                    TextButton(onPressed: load, child: const Text('Try again'))
-                  else if (overview?.records.isEmpty == true)
-                    const Text('No integrations on this Station.')
-                  else
-                    for (final record
-                        in overview?.records ?? const <PhoneIntegration>[])
-                      ExpansionTile(
-                        key: ValueKey(record.id),
-                        initiallyExpanded: expandedIntegrations.contains(
-                          record.id,
-                        ),
-                        onExpansionChanged: (open) {
-                          final previous = expandedIntegration;
-                          setState(() {
-                            if (open) {
-                              expandedIntegrations.add(record.id);
-                            } else {
-                              expandedIntegrations.remove(record.id);
-                            }
-                            if (previous != expandedIntegration) {
-                              followCleanup();
-                            }
-                          });
-                        },
-                        tilePadding: EdgeInsets.zero,
-                        title: Text(record.name),
-                        subtitle: Text(statusLabel(record)),
-                        children: [
-                          ListTile(
-                            title: const Text('Requested access'),
-                            subtitle: Text(record.scopes.join(', ')),
+          child: RevealNewContent(
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                if (!current)
+                  const Text(
+                    'Account or manager access changed. Reopen integrations.',
+                  )
+                else if (visible) ...[
+                  SelectableText(widget.reviewed.station),
+                  const SizedBox(height: 16),
+                  if (busy)
+                    const LinearProgressIndicator()
+                  else ...[
+                    if (error != null) Text(error!),
+                    if (needsConsent) ...[
+                      const Text(
+                        'Allow Astation to read and approve your integrations in Agora.Build Portal and connect to this Station.',
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: () => load(authorize: true),
+                        child: const Text('Continue to Agora.Build'),
+                      ),
+                    ] else if (error != null)
+                      TextButton(
+                        onPressed: load,
+                        child: const Text('Try again'),
+                      )
+                    else if (overview?.records.isEmpty == true)
+                      const Text('No integrations on this Station.')
+                    else
+                      for (final record
+                          in overview?.records ?? const <PhoneIntegration>[])
+                        ExpansionTile(
+                          key: ValueKey(record.id),
+                          initiallyExpanded: expandedIntegrations.contains(
+                            record.id,
                           ),
-                          ListTile(
-                            title: const Text('Integration expires'),
-                            subtitle: Text(
-                              MaterialLocalizations.of(context)
-                                  .formatFullDate(record.expiresAt.toLocal()),
-                            ),
-                          ),
-                          ListTile(
-                            title: const Text('Integration ID'),
-                            subtitle: SelectableText(record.id),
-                          ),
-                          if (record.approvedAccess case final grant?
-                              when grant.head ==
-                                      widget
-                                          .controller
-                                          .snapshot
-                                          ?.deviceListHead &&
-                                  grant.expires.isAfter(DateTime.now()))
-                            _ApprovedAccessDetails(grant)
-                          else if (const {
-                            'ready',
-                            'provisioning',
-                            'waiting_for_host',
-                          }.contains(record.state))
-                            const ListTile(
-                              title: Text(
-                                'No current access verified on this device list.',
-                              ),
-                            ),
-                          if (record.removal case final removal?) ...[
+                          onExpansionChanged: (open) {
+                            final previous = expandedIntegration;
+                            setState(() {
+                              if (open) {
+                                expandedIntegrations.add(record.id);
+                              } else {
+                                expandedIntegrations.remove(record.id);
+                              }
+                              if (previous != expandedIntegration) {
+                                followCleanup();
+                              }
+                            });
+                          },
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(record.name),
+                          subtitle: Text(statusLabel(record)),
+                          children: [
                             ListTile(
-                              title: const Text('Service on this device list'),
-                              subtitle: SelectableText(
-                                '${removal.service}\n${removal.fingerprint}',
-                              ),
+                              title: const Text('Requested access'),
+                              subtitle: Text(record.scopes.join(', ')),
                             ),
-                            TextButton(
-                              onPressed: () => remove(record, removal),
-                              child: const Text('Remove revoked access'),
-                            ),
-                          ],
-                          if (record.removalComplete &&
-                              record.changeHead ==
-                                  widget.controller.snapshot?.deviceListHead)
                             ListTile(
-                              leading: const Icon(Icons.check),
-                              title: const Text(
-                                'Access removed from this device list',
-                              ),
-                              subtitle:
-                                  expandedIntegration == record.id &&
-                                      cleanupNotice != null
-                                  ? Text(cleanupNotice!)
-                                  : null,
-                            )
-                          else if (record.removalComplete)
-                            const ListTile(
-                              title: Text(
-                                'Device list changed. Refresh integrations to check removal.',
+                              title: const Text('Integration expires'),
+                              subtitle: Text(
+                                MaterialLocalizations.of(context)
+                                    .formatFullDate(record.expiresAt.toLocal()),
                               ),
                             ),
-                          for (final change in changesFor(record))
-                            TextButton(
-                              onPressed: () async {
-                                final state = widget.controller.snapshot;
-                                if (!current || state?.deviceListHead == null) {
-                                  return;
-                                }
-                                stopCleanup();
-                                await Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                    builder: (_) => _IntegrationAccessPage(
-                                      controller: widget.controller,
-                                      reviewed: state!,
-                                      record: record,
-                                      change: change,
+                            ListTile(
+                              title: const Text('Integration ID'),
+                              subtitle: SelectableText(record.id),
+                            ),
+                            if (record.approvedAccess case final grant?
+                                when grant.head ==
+                                        widget
+                                            .controller
+                                            .snapshot
+                                            ?.deviceListHead &&
+                                    grant.expires.isAfter(DateTime.now()))
+                              _ApprovedAccessDetails(grant)
+                            else if (const {
+                              'ready',
+                              'provisioning',
+                              'waiting_for_host',
+                            }.contains(record.state))
+                              const ListTile(
+                                title: Text(
+                                  'No current access verified on this device list.',
+                                ),
+                              ),
+                            if (record.removal case final removal?) ...[
+                              ListTile(
+                                title: const Text(
+                                  'Service on this device list',
+                                ),
+                                subtitle: SelectableText(
+                                  '${removal.service}\n${removal.fingerprint}',
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => remove(record, removal),
+                                child: const Text('Remove revoked access'),
+                              ),
+                            ],
+                            if (record.removalComplete &&
+                                record.changeHead ==
+                                    widget.controller.snapshot?.deviceListHead)
+                              ListTile(
+                                leading: const Icon(Icons.check),
+                                title: const Text(
+                                  'Access removed from this device list',
+                                ),
+                                subtitle:
+                                    expandedIntegration == record.id &&
+                                        cleanupNotice != null
+                                    ? Text(cleanupNotice!)
+                                    : null,
+                              )
+                            else if (record.removalComplete)
+                              const ListTile(
+                                title: Text(
+                                  'Device list changed. Refresh integrations to check removal.',
+                                ),
+                              ),
+                            for (final change in changesFor(record))
+                              TextButton(
+                                onPressed: () async {
+                                  final state = widget.controller.snapshot;
+                                  if (!current ||
+                                      state?.deviceListHead == null) {
+                                    return;
+                                  }
+                                  stopCleanup();
+                                  await Navigator.of(context).push<void>(
+                                    MaterialPageRoute(
+                                      builder: (_) => _IntegrationAccessPage(
+                                        controller: widget.controller,
+                                        reviewed: state!,
+                                        record: record,
+                                        change: change,
+                                      ),
                                     ),
-                                  ),
-                                );
-                                if (mounted && current) await load();
-                              },
-                              child: Text(
-                                record.pendingApproval == null
-                                    ? change.label
-                                    : change.enrolls
-                                    ? 'Continue saved approval'
-                                    : 'Finish signed change',
+                                  );
+                                  if (mounted && current) await load();
+                                },
+                                child: Text(
+                                  record.pendingApproval == null
+                                      ? change.label
+                                      : change.enrolls
+                                      ? 'Continue saved approval'
+                                      : 'Finish signed change',
+                                ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
+                    if (overview?.pendingElsewhere.isNotEmpty == true) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        'Awaiting host confirmation',
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
-                  if (overview?.pendingElsewhere.isNotEmpty == true) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      'Awaiting host confirmation',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const Text(
-                      'These integrations were revoked at removed Stations.',
-                    ),
-                    for (final row in overview!.pendingElsewhere)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(row.name),
-                        subtitle: SelectableText(row.station),
+                      const Text(
+                        'These integrations were revoked at removed Stations.',
                       ),
+                      for (final row in overview!.pendingElsewhere)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(row.name),
+                          subtitle: SelectableText(row.station),
+                        ),
+                    ],
                   ],
                 ],
               ],
-            ],
+            ),
           ),
         ),
       );
@@ -775,176 +784,179 @@ class _IntegrationAccessPageState extends State<_IntegrationAccessPage> {
     return Scaffold(
       appBar: AppBar(title: Text(widget.change.label)),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            if (approvalOperation != null)
-              const LinearProgressIndicator()
-            else if (retired || !current)
-              const Text(
-                'Reopen integrations to review the current account and device list.',
-              )
-            else ...[
-              Text(
-                result?.name ?? widget.record.name,
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              SelectableText(widget.reviewed.station),
-              const SizedBox(height: 20),
-              if (widget.record.pendingApproval case final saved?) ...[
+        child: RevealNewContent(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              if (approvalOperation != null)
+                const LinearProgressIndicator()
+              else if (retired || !current)
                 const Text(
-                  'Continue delivery of the grant already signed on this phone.',
-                ),
-                if (error != null) Text(error!),
-                FilledButton(
-                  onPressed: busy ? null : () => approve(saved, resume: true),
-                  child: Text(
-                    widget.change.enrolls ? 'Finish approval' : 'Finish change',
-                  ),
-                ),
-              ] else if (result == null) ...[
-                if (widget.record.approvedAccess case final grant?
-                    when widget.change == IntegrationChange.renew)
-                  _ApprovedAccessDetails(grant),
-                if (widget.change == IntegrationChange.enrollSDK)
-                  TextField(
-                    controller: publicKey,
-                    enabled: !busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    minLines: 2,
-                    maxLines: 4,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                      labelText: 'SDK public signing key',
-                      helperText:
-                          'Paste the R9 public key JSON from the SDK holder.',
-                    ),
-                  ),
-                if (widget.change.enrolls) ...[
-                  Text(
-                    'Allowed Atem hosts',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  if (available.isEmpty)
-                    const Text('Pair an Atem host to review access.'),
-                  for (final host in available)
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(host.displayName),
-                      value: hosts.contains(host.id),
-                      onChanged: busy
-                          ? null
-                          : (on) => setState(() {
-                              if (on == true) {
-                                hosts.add(host.id);
-                              } else {
-                                hosts.remove(host.id);
-                              }
-                            }),
-                    ),
-                ],
-                if (widget.change != IntegrationChange.renew)
-                  TextField(
-                    controller: sessions,
-                    onChanged: (_) => setState(() {}),
-                    enabled: !busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: InputDecoration(
-                      labelText:
-                          widget.change == IntegrationChange.restrictSessions
-                          ? 'Session IDs to keep'
-                          : 'Allowed session IDs',
-                      helperText:
-                          widget.change == IntegrationChange.restrictSessions
-                          ? 'Keep at least one session.'
-                          : 'Leave empty for all sessions on the selected hosts.',
-                    ),
-                  ),
-                if (widget.change.enrolls) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: projects,
-                    enabled: !busy,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Allowed project hashes',
-                      helperText:
-                          'Leave empty for all projects on the selected hosts.',
-                    ),
-                  ),
-                  if (widget.record.scopes.contains('agent.prompt'))
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Allow annotated mark tasks'),
-                      subtitle: const Text(
-                        'Send annotated screenshots to agents on the selected hosts.',
-                      ),
-                      value: marks,
-                      onChanged: busy
-                          ? null
-                          : (on) => setState(() => marks = on == true),
-                    ),
-                ],
-                const SizedBox(height: 16),
-                if (error != null) Text(error!),
-                if (busy)
-                  const LinearProgressIndicator()
-                else
-                  FilledButton(
-                    onPressed: canPrepare ? prepare : null,
-                    child: const Text('Review proposed access'),
-                  ),
-              ] else ...[
+                  'Reopen integrations to review the current account and device list.',
+                )
+              else ...[
                 Text(
-                  result.change == IntegrationChange.enrollSDK
-                      ? 'Compare the SHA-256 fingerprint with the SDK holder before approving view access.'
-                      : 'The Station operator can read and process agent content allowed by these permissions.',
+                  result?.name ?? widget.record.name,
+                  style: Theme.of(context).textTheme.headlineSmall,
                 ),
-                for (final (label, value) in [
-                  ('Operations', result.operations.join(', ')),
-                  ('Atem hosts', result.hosts.join('\n')),
-                  (
-                    'Sessions',
-                    result.sessions.isEmpty
-                        ? 'All on selected hosts'
-                        : result.sessions.join('\n'),
+                SelectableText(widget.reviewed.station),
+                const SizedBox(height: 20),
+                if (widget.record.pendingApproval case final saved?) ...[
+                  const Text(
+                    'Continue delivery of the grant already signed on this phone.',
                   ),
-                  (
-                    'Projects',
-                    result.projects.isEmpty
-                        ? 'All on selected hosts'
-                        : result.projects.join('\n'),
-                  ),
-                  if (result.previousExpiry case final previous?
-                      when result.change == IntegrationChange.renew)
-                    ('Previous expiration', dateTime(previous)),
-                  ('Expires', dateTime(result.expires)),
-                  ('Service', result.service),
-                  ('Key fingerprint (SHA-256)', result.fingerprint),
-                ])
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(label),
-                    subtitle: SelectableText(value),
-                  ),
-                if (result.approvalId case final id?) ...[
                   if (error != null) Text(error!),
                   FilledButton(
-                    onPressed: busy ? null : () => approve(id, resume: false),
-                    child: const Text('Approve on this phone'),
+                    onPressed: busy ? null : () => approve(saved, resume: true),
+                    child: Text(
+                      widget.change.enrolls
+                          ? 'Finish approval'
+                          : 'Finish change',
+                    ),
                   ),
-                ] else
-                  const Text('Access is pending a manager signature.'),
-                TextButton(
-                  onPressed: () => setState(() => review = null),
-                  child: const Text('Edit access'),
-                ),
+                ] else if (result == null) ...[
+                  if (widget.record.approvedAccess case final grant?
+                      when widget.change == IntegrationChange.renew)
+                    _ApprovedAccessDetails(grant),
+                  if (widget.change == IntegrationChange.enrollSDK)
+                    TextField(
+                      controller: publicKey,
+                      enabled: !busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      minLines: 2,
+                      maxLines: 4,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'SDK public signing key',
+                        helperText:
+                            'Paste the R9 public key JSON from the SDK holder.',
+                      ),
+                    ),
+                  if (widget.change.enrolls) ...[
+                    Text(
+                      'Allowed Atem hosts',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (available.isEmpty)
+                      const Text('Pair an Atem host to review access.'),
+                    for (final host in available)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(host.displayName),
+                        value: hosts.contains(host.id),
+                        onChanged: busy
+                            ? null
+                            : (on) => setState(() {
+                                if (on == true) {
+                                  hosts.add(host.id);
+                                } else {
+                                  hosts.remove(host.id);
+                                }
+                              }),
+                      ),
+                  ],
+                  if (widget.change != IntegrationChange.renew)
+                    TextField(
+                      controller: sessions,
+                      onChanged: (_) => setState(() {}),
+                      enabled: !busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText:
+                            widget.change == IntegrationChange.restrictSessions
+                            ? 'Session IDs to keep'
+                            : 'Allowed session IDs',
+                        helperText:
+                            widget.change == IntegrationChange.restrictSessions
+                            ? 'Keep at least one session.'
+                            : 'Leave empty for all sessions on the selected hosts.',
+                      ),
+                    ),
+                  if (widget.change.enrolls) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: projects,
+                      enabled: !busy,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                        labelText: 'Allowed project hashes',
+                        helperText: 'Leave empty for all projects on the selected hosts.',
+                      ),
+                    ),
+                    if (widget.record.scopes.contains('agent.prompt'))
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Allow annotated mark tasks'),
+                        subtitle: const Text(
+                          'Send annotated screenshots to agents on the selected hosts.',
+                        ),
+                        value: marks,
+                        onChanged: busy
+                            ? null
+                            : (on) => setState(() => marks = on == true),
+                      ),
+                  ],
+                  const SizedBox(height: 16),
+                  if (error != null) Text(error!),
+                  if (busy)
+                    const LinearProgressIndicator()
+                  else
+                    FilledButton(
+                      onPressed: canPrepare ? prepare : null,
+                      child: const Text('Review proposed access'),
+                    ),
+                ] else ...[
+                  Text(
+                    result.change == IntegrationChange.enrollSDK
+                        ? 'Compare the SHA-256 fingerprint with the SDK holder before approving view access.'
+                        : 'The Station operator can read and process agent content allowed by these permissions.',
+                  ),
+                  for (final (label, value) in [
+                    ('Operations', result.operations.join(', ')),
+                    ('Atem hosts', result.hosts.join('\n')),
+                    (
+                      'Sessions',
+                      result.sessions.isEmpty
+                          ? 'All on selected hosts'
+                          : result.sessions.join('\n'),
+                    ),
+                    (
+                      'Projects',
+                      result.projects.isEmpty
+                          ? 'All on selected hosts'
+                          : result.projects.join('\n'),
+                    ),
+                    if (result.previousExpiry case final previous?
+                        when result.change == IntegrationChange.renew)
+                      ('Previous expiration', dateTime(previous)),
+                    ('Expires', dateTime(result.expires)),
+                    ('Service', result.service),
+                    ('Key fingerprint (SHA-256)', result.fingerprint),
+                  ])
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(label),
+                      subtitle: SelectableText(value),
+                    ),
+                  if (result.approvalId case final id?) ...[
+                    if (error != null) Text(error!),
+                    FilledButton(
+                      onPressed: busy ? null : () => approve(id, resume: false),
+                      child: const Text('Approve on this phone'),
+                    ),
+                  ] else
+                    const Text('Access is pending a manager signature.'),
+                  TextButton(
+                    onPressed: () => setState(() => review = null),
+                    child: const Text('Edit access'),
+                  ),
+                ],
               ],
             ],
-          ],
+          ),
         ),
       ),
     );

@@ -20,6 +20,8 @@ import uniffi.atem_client_ffi.hostWorkResultAnswers
 import java.util.UUID
 
 internal class HostWorkRefused(val reason: String) : Exception()
+/** A refusal whose message is shown to the user as is. */
+internal class AgentRequestRefused(message: String) : Exception(message)
 
 internal data class MobileChatTarget(val host: String, val trust: Long, val session: String, val process: String) {
     fun presentation(owner: String) = mapOf("account" to owner, "host" to host, "trustGeneration" to trust,
@@ -229,12 +231,44 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         return true
     }
 
-    fun launch(profile: String, revision: Long, workspace: Map<*, *>): Map<String, Any> {
+    fun launch(profile: String, revision: Long, workspace: Map<*, *>, auth: String?, model: String?): Map<String, Any> {
+        val choices = requireNotNull(launchProfiles)
         require(online && !profileReconnectRequired &&
             profiles.any { it["id"] == profile && it["revision"] == revision })
-        val receipt = requireNotNull(launches).launch(profile, revision, workspace, now())
+        require(if (choices.agentOptions) choices.options(profile, revision)?.allows(auth, model) == true
+            else auth == null && model == null)
+        val receipt = requireNotNull(launches).launch(profile, revision, workspace, auth, model, now())
         changed()
         return receipt.presentation(owner, host, trust)
+    }
+
+    /** Sends one sign-in step and waits briefly for the host's report; the pasted code is never kept. */
+    suspend fun signIn(id: String, action: String, value: String?): Map<String, Any> {
+        val recovery = requireNotNull(launches)
+        check(online)
+        if (!recovery.signIn(id, action, value, now()))
+            throw AgentRequestRefused(recovery.signInStatus ?: "The sign-in moved on. Check the latest step and try again.")
+        changed()
+        for (attempt in 0 until 80) {
+            if (!recovery.signingIn) break
+            delay(100)
+            check(online && launches === recovery)
+        }
+        recovery.signInStatus?.let { throw AgentRequestRefused(it) }
+        return checkLaunch(id)
+    }
+
+    /** Switching needs the lease: without it the phone asks for control first, never taking it over. */
+    suspend fun setModel(input: Map<*, *>, model: String): Map<String, Any?> {
+        val row = checkTarget(input)
+        val requests = requireNotNull(prompts)
+        require(chat?.session == row.sessionId && chat?.process == row.processGen && requests.canSwitchModel(row, model))
+        if (requests.controlLease(row) == null) {
+            val attachment = requests.requestControlAttachment(row)
+            if (attachment == null || !requests.requestControl(row, attachment))
+                throw AgentRequestRefused("Another device controls this agent. Release control there, then switch models.")
+        }
+        return requests.switchModel(checkTarget(input), model)
     }
 
     private fun requestList() {
@@ -394,11 +428,15 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         requireNotNull(reviews).decide(checkTarget(input), args, revoke)
     fun agents(): List<Map<String, Any>> = if (!online) emptyList() else sessions.values.map { row ->
         val since = MobileDeviceEnrollment.number(JSONObject(row.json), "activity_since")
-        mapOf("target" to target(row), "name" to row.cwdLabel.ifEmpty { row.sessionId }, "provider" to row.provider,
-            "activity" to row.activity, "lifecycle" to "running", "updatedAt" to MobileAgentChat.date(since),
-            "preview" to "", "connected" to true, "canControl" to
+        val item = mutableMapOf<String, Any>("target" to target(row), "name" to row.cwdLabel.ifEmpty { row.sessionId },
+            "provider" to row.provider, "activity" to row.activity, "lifecycle" to "running",
+            "updatedAt" to MobileAgentChat.date(since), "preview" to "", "connected" to true, "canControl" to
                 ("chat-v1" in row.capabilities && prompts?.canSend(row.sessionId, row.processGen) == true),
             "chatAvailable" to ("chat-v1" in row.capabilities && welcome?.features?.contains("chat.history_end") == true))
+        row.model?.let { item["model"] = it }
+        if (welcome?.features?.contains("session.model") == true) item["models"] = row.models
+        row.signIn?.let { item["signIn"] = it }
+        item
     }
     fun conversations(): List<Map<String, Any?>> {
         val active = chat ?: return emptyList()

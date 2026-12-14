@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'controller.dart';
 import 'gateway.dart';
 import 'models.dart';
+import 'reveal.dart';
 
 class MessagingProjectsPage extends StatefulWidget {
   const MessagingProjectsPage({
@@ -153,68 +154,70 @@ class _MessagingProjectsPageState extends State<MessagingProjectsPage> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 600),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  if (!current)
-                    const Text(
-                      'Reopen messaging projects on the managing account.',
-                    )
-                  else ...[
-                    if (busy) const LinearProgressIndicator(),
-                    if (message != null) Text(message!),
-                    if (list != null) ...[
-                      if (pending != null)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            'Finish the confirmed change to ${pending.project.name}',
+              child: RevealNewContent(
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    if (!current)
+                      const Text(
+                        'Reopen messaging projects on the managing account.',
+                      )
+                    else ...[
+                      if (busy) const LinearProgressIndicator(),
+                      if (message != null) Text(message!),
+                      if (list != null) ...[
+                        if (pending != null)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Finish the confirmed change to ${pending.project.name}',
+                            ),
+                            subtitle: const Text(
+                              'Check whether the Station saved the signed change.',
+                            ),
+                            trailing: TextButton(
+                              onPressed: busy ? null : () => load(pending),
+                              child: const Text('Retry'),
+                            ),
                           ),
-                          subtitle: const Text(
-                            'Check whether the Station saved the signed change.',
+                        if (list.projects.isEmpty)
+                          const Text(
+                            'No messaging projects on this device list.',
                           ),
-                          trailing: TextButton(
-                            onPressed: busy ? null : () => load(pending),
-                            child: const Text('Retry'),
+                        for (final project in list.projects)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(project.name),
+                            subtitle: Text(
+                              [
+                                project.hosts.join(', '),
+                                project.ops.join(', '),
+                              ].join('\n'),
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: busy || pending != null
+                                ? null
+                                : () => edit(list, project),
                           ),
-                        ),
-                      if (list.projects.isEmpty)
-                        const Text(
-                          'No messaging projects on this device list.',
-                        ),
-                      for (final project in list.projects)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(project.name),
-                          subtitle: Text(
-                            [
-                              project.hosts.join(', '),
-                              project.ops.join(', '),
-                            ].join('\n'),
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: busy || pending != null
+                        const SizedBox(height: 16),
+                        FilledButton(
+                          onPressed:
+                              busy || pending != null || list.hosts.length < 2
                               ? null
-                              : () => edit(list, project),
+                              : () => edit(list),
+                          child: const Text('Create project'),
                         ),
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed:
-                            busy || pending != null || list.hosts.length < 2
-                            ? null
-                            : () => edit(list),
-                        child: const Text('Create project'),
-                      ),
-                      if (list.hosts.length < 2)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: Text(
-                            'Confirm messaging keys for at least two allowed hosts in Host sending access.',
+                        if (list.hosts.length < 2)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 8),
+                            child: Text(
+                              'Confirm messaging keys for at least two allowed hosts in Host sending access.',
+                            ),
                           ),
-                        ),
+                      ],
                     ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -295,68 +298,72 @@ class _ProjectEditorState extends State<_ProjectEditor> {
             ? 'Create messaging project'
             : 'Restrict $name',
       ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(widget.list.station),
-            if (removing && old != null) ...[
-              Text('Hosts: ${old.hosts.join(', ')}'),
-              Text('Permissions: ${old.ops.join(', ')}'),
-              const Text('Remove this grant from every listed host.'),
-            ] else ...[
-              if (old == null)
-                TextField(
-                  decoration: const InputDecoration(labelText: 'Project name'),
-                  maxLength: 32,
-                  onChanged: (value) => setState(() => name = value.trim()),
-                ),
-              const Text('Hosts'),
-              for (final id in old?.hosts ?? widget.list.hosts)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(id),
-                  value: hosts.contains(id),
-                  onChanged: (on) => setState(() {
-                    if (on == true) {
-                      hosts.add(id);
-                    } else {
-                      hosts.remove(id);
-                    }
-                  }),
-                ),
-              if (old == null) ...[
-                const Text(
-                  'Selected hosts can send messages, notifications and prompts to each other.',
-                ),
-                if (builtIn)
-                  const Text(
-                    'Agora.Build stores sealed messages for up to 24 hours. It can see which hosts exchange messages and when. Only the hosts can read the content.',
-                  ),
+      content: RevealNewContent(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.list.station),
+              if (removing && old != null) ...[
+                Text('Hosts: ${old.hosts.join(', ')}'),
+                Text('Permissions: ${old.ops.join(', ')}'),
+                const Text('Remove this grant from every listed host.'),
               ] else ...[
-                const Text('Permissions'),
-                for (final op in old.ops)
+                if (old == null)
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Project name',
+                    ),
+                    maxLength: 32,
+                    onChanged: (value) => setState(() => name = value.trim()),
+                  ),
+                const Text('Hosts'),
+                for (final id in old?.hosts ?? widget.list.hosts)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(op),
-                    value: ops.contains(op),
+                    title: Text(id),
+                    value: hosts.contains(id),
                     onChanged: (on) => setState(() {
                       if (on == true) {
-                        ops.add(op);
+                        hosts.add(id);
                       } else {
-                        ops.remove(op);
+                        hosts.remove(id);
                       }
                     }),
                   ),
+                if (old == null) ...[
+                  const Text(
+                    'Selected hosts can send messages, notifications and prompts to each other.',
+                  ),
+                  if (builtIn)
+                    const Text(
+                      'Agora.Build stores sealed messages for up to 24 hours. It can see which hosts exchange messages and when. Only the hosts can read the content.',
+                    ),
+                ] else ...[
+                  const Text('Permissions'),
+                  for (final op in old.ops)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(op),
+                      value: ops.contains(op),
+                      onChanged: (on) => setState(() {
+                        if (on == true) {
+                          ops.add(op);
+                        } else {
+                          ops.remove(op);
+                        }
+                      }),
+                    ),
+                ],
+                if (problem != null) Text(problem!),
               ],
-              if (problem != null) Text(problem!),
+              if (old != null)
+                const Text(
+                  'Queued tasks that lose permission cannot start. Other projects may still grant access.',
+                ),
             ],
-            if (old != null)
-              const Text(
-                'Queued tasks that lose permission cannot start. Other projects may still grant access.',
-              ),
-          ],
+          ),
         ),
       ),
       actions: [

@@ -1,5 +1,6 @@
 import Flutter
 import LocalAuthentication
+import SafariServices
 import UIKit
 import AstationRemote
 import AtemClient
@@ -46,6 +47,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var pairingVisible = false
   private var homeTask: Task<Void, Never>?
   private var homeGeneration = UUID()
+  /// Hosts the running home link has authenticated (`homeSettled`).
+  private var homeHosts: Set<String> = []
   private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
   private var recentChatStore: PhoneRecentChats?
@@ -255,12 +258,18 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
-     "account": accountLogin?.subject.map { ["id": $0, "name": "Agora.Build account"] } as Any? ?? NSNull(),
+     "account": accountLogin?.subject.map { subject -> [String: Any] in
+       var account: [String: Any] = ["id": subject]
+       account["name"] = accountLogin?.profile?.name
+       account["picture"] = accountLogin?.profile?.picture
+       return account
+     } as Any? ?? NSNull(),
      "access": access,
      "deviceName": UIDevice.current.model, "deviceId": localDeviceID, "deviceListGenesis": deviceListGenesis as Any? ?? NSNull(),
      "deviceListHead": deviceListHead as Any? ?? NSNull(),
      "loginAvailable": accountLogin != nil,
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
+     "nativeScreen": enrollment != nil,
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
      "managerSetup": managerSetup as Any? ?? NSNull(),
      "hostSendingManagementAvailable": trustedDevices != nil,
@@ -308,6 +317,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       sink?(snapshot())
     }
     homeGeneration = UUID()
+    homeHosts = []
     homeTask?.cancel()
     homeTask = nil
     managerPrompt?.invalidate()
@@ -343,11 +353,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         var delay = 1
         while current() && !Task.isCancelled {
           let start = ProcessInfo.processInfo.systemUptime
+          // A new home link challenges every host again.
+          self?.homeHosts = []
           do {
             try await applicant.serveHome(label: UIDevice.current.model, current: current, policyChanged: { [weak self] host in
               if current(), let agents = self?.agents, agents.host.atem_device_id == host { agents.refreshPolicy() }
             }, encryptionChanged: { [weak self] in
               if current() { self?.publish() }
+            }, hostAuthenticated: { [weak self] host in
+              if current() { self?.homeHosts.insert(host) }
             }, confirm: { [weak self] request in
               guard let self, current(), !Task.isCancelled else { return false }
               return await self.confirmManagerAction("Allow " + request.host + " to unlock its Atem credentials?", current: current)
@@ -365,6 +379,16 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     } catch { notice = error.localizedDescription }
   }
 
+  /// A manager phone's home link challenges each host on connecting, and the
+  /// host ends every agent channel when it answers. An agent link opened first
+  /// would close at once, so wait for that host, up to a few seconds.
+  private func homeSettled(_ host: String, current: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while current(), !Task.isCancelled, !homeHosts.contains(host), ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+  }
+
   private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
     guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return false }
     let context = LAContext()
@@ -374,6 +398,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
       return allowed && current() && !Task.isCancelled
     } onCancel: { context.invalidate() }
+  }
+
+  private func foregroundPresenter() -> UIViewController? {
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+      .first(where: { $0.activationState == .foregroundActive }),
+      var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+    while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+    return top
   }
 
   private func reviewServiceParticipants(_ rows: [String], current: () -> Bool) async -> Bool {
@@ -611,11 +643,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Open Station settings again.", details: nil)); return
       }
       selectServer(environment: environment, station: station, reply: reply)
-    case "openExternal":
+    case "openExternal", "openSignIn":
       guard let text = args["url"] as? String, let url = URL(string: text),
             url.scheme == "https", let host = url.host, !host.isEmpty,
             url.user == nil, url.password == nil else {
         reply(FlutterError(code: "invalid_url", message: "This link cannot be opened safely.", details: nil))
+        return
+      }
+      if call.method == "openSignIn" {
+        // Leaving the app closes the agent connection (`suspendHome`), and the
+        // host ends a sign-in whose connection is gone. A sheet keeps the app
+        // active and the page underneath in place.
+        guard let presenter = foregroundPresenter() else {
+          reply(FlutterError(code: "browser_unavailable", message: "Open Astation again to sign in.", details: nil)); return
+        }
+        let page = SFSafariViewController(url: url)
+        page.modalPresentationStyle = .pageSheet
+        presenter.present(page, animated: true) { reply(nil) }
         return
       }
       UIApplication.shared.open(url, options: [:]) { opened in
@@ -1124,6 +1168,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         let generation = agentGeneration
         let epoch = contextID
         let membership = try applicant.localMembership()
+        // As `resumeHome`: only a manager phone runs a home link.
+        let manager = try applicant.hasManagerSetup() && applicant.hasEnrollmentCheckpoint()
         let launchScope = hashFields(fields: ["astation-phone-launches-v1", login.configuration.issuer, owner,
           login.configuration.resource, membership.accountId(), membership.genesisHash(), applicant.deviceID,
           host.atem_device_id, String(host.host_trust_gen)].map { Data($0.utf8) })
@@ -1131,8 +1177,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           membership: applicant.localMembership, openJournal: PhoneAgentWorkspace.protectedJournal,
           openLaunchStore: { try RemoteRecoveryStore(accountID: launchScope, operation: "phone-launches") },
           policyJournal: { applicant.hostPolicyJournal(host: host, head: $0) },
-          openLink: { current, confirm, observe in
-            try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
+          openLink: { [weak self] current, confirm, observe in
+            if manager { await self?.homeSettled(host.atem_device_id, current: current) }
+            return try await applicant.connect(to: host, current: current, confirm: confirm, observe: observe)
           }, current: { [weak self, weak login] in
           guard let self, let login else { return false }
           return self.agentGeneration == generation && self.contextID == epoch && self.accountLogin === login && login.subject == owner
@@ -1146,7 +1193,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         publish()
         reply(FlutterError(code: "host_changed", message: error.localizedDescription, details: nil))
       }
-    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch":
+    case "listWorkspaces", "browseWorkspace", "launchAgent", "queryLaunch", "signInStart", "signInCode", "signInCancel":
       guard args["context"] as? String == contextID, let agents, agents.owner == accountLogin?.subject,
             args["host"] as? String == agents.host.atem_device_id,
             PhoneAgentWorkspace.counter(args["trustGeneration"]) == agents.host.host_trust_gen,
@@ -1191,10 +1238,31 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               let profile = args["profileId"] as? String,
               let revision = PhoneAgentWorkspace.counter(args["profileRevision"]),
               let workspace = args["workspace"] as? [String: String],
-              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace) else {
+              args["auth"] == nil || args["auth"] is String, args["model"] == nil || args["model"] is String,
+              let receipt = try? agents.launch(profile: profile, revision: revision, workspace: workspace,
+                auth: args["auth"] as? String, model: args["model"] as? String) else {
           reply(FlutterError(code: "launch_unavailable", message: "Refresh the host and choose an agent and workspace again.", details: nil)); return
         }
         reply(receipt); return
+      }
+      if call.method.hasPrefix("signIn") {
+        let action: RemoteLaunchSignInAction?
+        switch call.method {
+        case "signInStart": action = (args["kind"] as? String).map { .start(kind: $0) }
+        case "signInCode": action = (args["code"] as? String).map { .code($0) }
+        default: action = .cancel
+        }
+        guard let id = args["requestId"] as? String, let action else {
+          reply(FlutterError(code: "sign_in_unavailable", message: "Check the sign-in step and try again.", details: nil)); return
+        }
+        Task {
+          do { reply(try await agents.signIn(requestID: id, action)) }
+          catch {
+            reply(FlutterError(code: "sign_in_unavailable", message: (error as? PhoneAgentRequestError)?.errorDescription
+              ?? "Reconnect to this host to continue the sign-in.", details: nil))
+          }
+        }
+        return
       }
       guard let id = args["requestId"] as? String, let receipt = try? agents.checkLaunch(requestID: id) else {
         reply(FlutterError(code: "launch_unavailable", message: "Reconnect to this host to check the saved launch.", details: nil)); return
@@ -1228,7 +1296,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         try? agents.markApprovalSeen(args)
       }
       reply(nil)
-    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule":
+    case "sendPrompt", "interruptTurn", "requestControl", "releaseControl", "stopAgent", "lookupReceipt", "answerApproval", "revokeRule",
+         "setModel", "sendTask", "cancelTask", "stopTask", "removeTask", "readTaskResult":
       guard args["context"] as? String == contextID, let agents, let target = args["target"] as? [String: Any],
             UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
         reply(FlutterError(code: "context_changed", message: "Reconnect to the host to continue.", details: nil)); return
@@ -1253,10 +1322,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(try await agents.lookup(target, requestID: id))
           } else if call.method == "answerApproval" || call.method == "revokeRule" {
             reply(try await agents.decide(args, revoke: call.method == "revokeRule"))
+          } else if call.method == "setModel", let model = args["model"] as? String {
+            reply(try await agents.setModel(target, model: model))
+          } else if call.method == "sendTask", let text = args["text"] as? String,
+                    let deadline = PhoneAgentWorkspace.counter(args["deadline"]),
+                    let route = args["routeId"] as? String,
+                    let revision = PhoneAgentWorkspace.counter(args["routeRevision"]) {
+            reply(try agents.sendTask(target, text: text, deadline: deadline, routeID: route, revision: revision))
+          } else if let task = args["taskId"] as? String,
+                    ["cancelTask", "stopTask", "removeTask", "readTaskResult"].contains(call.method) {
+            switch call.method {
+            case "cancelTask": try agents.cancelTask(target, taskID: task)
+            case "stopTask": try agents.stopTask(target, taskID: task)
+            case "removeTask": try agents.removeTask(target, taskID: task)
+            default: try agents.readTaskResult(target, taskID: task)
+            }
+            reply(nil)
           } else { throw RemoteChannelError.invalidInput }
         } catch {
           let message = call.method == "lookupReceipt" ? "No saved request with this ID belongs to this agent on this phone."
-            : "Could not confirm this request. Check the connection and the agent's activity."
+            : (error as? PhoneAgentRequestError)?.errorDescription
+            ?? "Could not confirm this request. Check the connection and the agent's activity."
           reply(FlutterError(code: "request_unavailable", message: message, details: nil))
         }
       }

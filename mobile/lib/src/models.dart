@@ -141,11 +141,30 @@ class AgentTarget {
 
 @immutable
 class AccountSummary {
-  const AccountSummary({required this.id, required this.name});
+  const AccountSummary({required this.id, this.name, this.picture});
   final String id;
-  final String name;
-  factory AccountSummary.fromJson(Map<String, Object?> json) =>
-      AccountSummary(id: _string(json, 'id'), name: _string(json, 'name'));
+
+  /// From the sign-in's ID token, when the account has them.
+  final String? name;
+  final Uri? picture;
+  String get displayName => name ?? 'Agora.Build account';
+  factory AccountSummary.fromJson(Map<String, Object?> json) => AccountSummary(
+    id: _string(json, 'id'),
+    name: switch (json['name']) {
+      final String name when name.trim().isNotEmpty && name.length <= 200 =>
+        name.trim(),
+      _ => null,
+    },
+    picture: switch (json['picture']) {
+      final String link when link.length <= 2048 => switch (Uri.tryParse(
+        link,
+      )) {
+        final Uri uri when uri.isScheme('https') && uri.host.isNotEmpty => uri,
+        _ => null,
+      },
+      _ => null,
+    },
+  );
 }
 
 enum HostStorageStatus {
@@ -202,6 +221,25 @@ class HostSummary {
   final LaunchReceipt? lastLaunch;
   final String? attachment;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
+
+  /// The machine this Atem runs on, read from its ID. Atem names a host
+  /// `<host part>-<8 hex>`; a hostname under 12 characters is padded with a
+  /// dash and hex filler to exactly 13, and only then is the hostname the
+  /// text before that dash. Longer hostnames were cut to 12 and stay whole.
+  String get machine {
+    final cut = id.lastIndexOf('-');
+    if (cut <= 0 || !RegExp(r'^[0-9a-f]{8}$').hasMatch(id.substring(cut + 1))) {
+      return id;
+    }
+    final part = id.substring(0, cut);
+    final dash = part.lastIndexOf('-');
+    return dash > 0 &&
+            part.runes.length == 13 &&
+            RegExp(r'^[0-9a-f]+$').hasMatch(part.substring(dash + 1))
+        ? part.substring(0, dash)
+        : part;
+  }
+
   String get displayName =>
       id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
@@ -272,6 +310,9 @@ class AgentSummary {
     this.connected = false,
     this.chatAvailable = true,
     this.canControl = false,
+    this.model,
+    this.models = const [],
+    this.signInNeeded = false,
   });
   final AgentTarget target;
   final String name;
@@ -283,6 +324,13 @@ class AgentSummary {
   final bool connected;
   final bool chatAvailable;
   final bool canControl;
+
+  /// The model Atem last set, and the names a controller may switch to.
+  final String? model;
+  final List<String> models;
+
+  /// The provider answered a prompt with its signed-out text.
+  final bool signInNeeded;
 
   bool get canOpenChat =>
       connected && lifecycle == AgentLifecycle.running && chatAvailable;
@@ -300,6 +348,9 @@ class AgentSummary {
         ? _bool(json, 'chatAvailable')
         : true,
     canControl: _bool(json, 'canControl'),
+    model: _modelName(json['model']),
+    models: _modelNames(json['models']),
+    signInNeeded: json['signIn'] == 'needed',
   );
 }
 
@@ -422,6 +473,50 @@ class ChatMessage {
   );
 }
 
+/// A task as Atem frames it for the agent (host-work prompt framing v1): a
+/// tagged header naming the task, then the sender's text between the tag's
+/// begin and end prompt lines, with a `|` added before lines that look like
+/// a tag. Display only: it decides nothing about who sent the text.
+@immutable
+class FramedTask {
+  const FramedTask(this.taskId, this.prompt);
+  final String taskId;
+  final String prompt;
+
+  static final _header = RegExp(
+    r'^\[atem ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\] Atem task '
+    r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) '
+    r'/ workflow ',
+  );
+
+  static FramedTask? parse(String text) {
+    final lines = text.split('\n');
+    final header = _header.firstMatch(lines.first);
+    if (header == null) return null;
+    final tag = '[atem ${header[1]}]';
+    final begin = RegExp(
+      '^${RegExp.escape(tag)} begin prompt \\(\\d+ bytes?\\)\$',
+    );
+    final start = lines.indexWhere(begin.hasMatch);
+    if (start < 0) return null;
+    final end = lines.indexOf('$tag end prompt', start + 1);
+    if (end < 0) return null;
+    final prompt = lines.sublist(start + 1, end).map(_unescape).join('\n');
+    return FramedTask(header[2]!, prompt);
+  }
+
+  // Atem's fold also catches look-alike letters; a line it escaped that
+  // this misses keeps its `|`, which only shows.
+  static String _unescape(String line) {
+    if (!line.startsWith('|')) return line;
+    final rest = line.substring(1);
+    final probe = rest.replaceFirst(RegExp(r'^\|*\s*'), '').toLowerCase();
+    return probe.startsWith('[atem') || probe.startsWith('[atern')
+        ? rest
+        : line;
+  }
+}
+
 @immutable
 class ChatRequestStatus {
   const ChatRequestStatus(this.id, this.status, this.detail, {this.kind});
@@ -450,6 +545,139 @@ class ChatRequestStatus {
       );
 }
 
+/// An owner-approved route on the host that carries tasks to an agent.
+@immutable
+class TaskRoute {
+  const TaskRoute({
+    required this.id,
+    required this.revision,
+    required this.label,
+  });
+  final String id;
+  final int revision;
+  final String label;
+  factory TaskRoute.fromJson(Map<String, Object?> json) => TaskRoute(
+    id: _string(json, 'id', maximum: 256),
+    revision: _integer(json, 'revision'),
+    label: _string(json, 'label', maximum: 256),
+  );
+  @override
+  bool operator ==(Object other) =>
+      other is TaskRoute && other.id == id && other.revision == revision;
+  @override
+  int get hashCode => Object.hash(id, revision);
+}
+
+/// What reading a task's result found.
+@immutable
+class TaskReply {
+  const TaskReply(this.state, [this.text]);
+  final String state;
+  final String? text;
+  factory TaskReply.fromJson(Map<String, Object?> json) => TaskReply(
+    _string(json, 'state', maximum: 32),
+    json['text'] is String ? json['text'] as String : null,
+  );
+}
+
+/// A task this phone sent to an agent, in Atem's own states.
+@immutable
+class AgentTask {
+  const AgentTask({
+    required this.id,
+    required this.state,
+    this.detail,
+    this.prompt,
+    this.sentAt,
+    this.deadline,
+    this.cancelling = false,
+    this.cancelRefusal,
+    this.stopping = false,
+    this.stopResult,
+    this.reply,
+  });
+  final String id;
+
+  /// Atem's state, or `sent` before the host's first receipt.
+  final String state;
+  final String? detail;
+
+  /// Known only in the run that sent it: saved history keeps no task text.
+  final String? prompt;
+  final DateTime? sentAt;
+  final Duration? deadline;
+  final bool cancelling;
+  final String? cancelRefusal;
+  final bool stopping;
+
+  /// What the last Stop got: `stopping`, `not running`, or Atem's refusal.
+  final String? stopResult;
+  final TaskReply? reply;
+
+  static const finished = {
+    'completed',
+    'failed',
+    'cancelled',
+    'expired',
+    'outcome_unknown',
+  };
+  bool get isFinished => finished.contains(state);
+
+  /// Its agent hasn't started it, so Atem can withdraw it.
+  bool get notStarted => const {'sent', 'queued', 'blocked'}.contains(state);
+
+  /// Its agent's turn is under way, so Atem can stop it.
+  bool get isRunning =>
+      const {'submitting', 'submitted', 'running'}.contains(state);
+
+  /// Its turn ended: deleting it only stops following it.
+  bool get isRemovable => isFinished || state == 'awaiting_result';
+  bool get hasResult => state == 'completed' || state == 'failed';
+  bool get wasStopped => detail == 'turn interrupted';
+
+  String get label => switch (state) {
+    'sent' => 'Sent',
+    'queued' => 'Queued',
+    'blocked' when detail == 'paused' => 'Paused',
+    'blocked' => 'Waiting',
+    'submitting' => 'Starting',
+    'submitted' || 'running' => 'Running',
+    'awaiting_result' when wasStopped => 'Stopped',
+    'awaiting_result' => 'Waiting for result',
+    'completed' => 'Done',
+    'failed' => 'Failed',
+    'cancelled' => 'Deleted',
+    'expired' => 'Expired',
+    'outcome_unknown' => 'Outcome unknown',
+    _ => state,
+  };
+
+  factory AgentTask.fromJson(Map<String, Object?> json) {
+    final deadline = json['deadline'];
+    return AgentTask(
+      id: _string(json, 'id', maximum: 64),
+      state: _string(json, 'state', maximum: 64),
+      detail: json['detail'] is String ? json['detail'] as String : null,
+      prompt: json['prompt'] is String ? json['prompt'] as String : null,
+      sentAt: _optionalDate(json['sentAt']),
+      deadline: deadline is int && deadline > 0
+          ? Duration(milliseconds: deadline)
+          : null,
+      cancelling: json['cancelling'] == true,
+      cancelRefusal: json['cancelRefusal'] is String
+          ? json['cancelRefusal'] as String
+          : null,
+      stopping: json['stopping'] == true,
+      stopResult: json['stopResult'] is String
+          ? json['stopResult'] as String
+          : null,
+      reply: json['reply'] == null
+          ? null
+          : TaskReply.fromJson(_object(json['reply'])),
+    );
+  }
+}
+
 @immutable
 class Conversation {
   const Conversation({
@@ -463,6 +691,9 @@ class Conversation {
     this.requestControlAttachment,
     this.interruptReview,
     this.notice,
+    this.taskRoutes = const [],
+    this.taskNotice,
+    this.tasks = const [],
   });
   final AgentTarget target;
   final List<ChatMessage> messages;
@@ -474,6 +705,13 @@ class Conversation {
   final String? requestControlAttachment;
   final String? interruptReview;
   final String? notice;
+
+  /// Routes that carry a task to this agent; empty when [taskNotice] says why.
+  final List<TaskRoute> taskRoutes;
+  final String? taskNotice;
+
+  /// Newest first.
+  final List<AgentTask> tasks;
   factory Conversation.fromJson(Map<String, Object?> json) => Conversation(
     target: AgentTarget.fromJson(_object(json['target'])),
     messages: _list(json['messages'], ChatMessage.fromJson, maximum: 500),
@@ -490,7 +728,192 @@ class Conversation {
     requestControlAttachment: json['requestControlAttachment'] as String?,
     interruptReview: json['interruptReview'] as String?,
     notice: json['notice'] as String?,
+    taskRoutes: _list(
+      json['taskRoutes'] ?? [],
+      TaskRoute.fromJson,
+      maximum: 16,
+    ),
+    taskNotice: json['taskNotice'] as String?,
+    tasks: _list(json['tasks'] ?? [], AgentTask.fromJson, maximum: 32),
   );
+}
+
+/// The provider sign-in a launch is waiting on (`report.check == 'signing_in'`).
+@immutable
+class LaunchSignIn {
+  const LaunchSignIn({
+    required this.provider,
+    required this.state,
+    this.kinds = const [],
+    this.url,
+    this.domain,
+    this.code,
+    this.userCode,
+    this.expiresAt,
+  });
+
+  /// `claude` or `codex`.
+  final String provider;
+
+  /// `choose`, `opening`, `open` or `verifying`.
+  final String state;
+
+  /// With `choose`: the offered `claudeai`, `console` and `sso` kinds.
+  final List<String> kinds;
+
+  /// With `open`: an https link whose host is [domain], on the provider's list.
+  final Uri? url;
+  final String? domain;
+
+  /// With `open`: `required` (paste the page's code) or `none` (confirm
+  /// [userCode] on the page).
+  final String? code;
+  final String? userCode;
+  final DateTime? expiresAt;
+
+  static const signInDomains = {
+    'claude': {'claude.ai', 'console.anthropic.com', 'platform.claude.com'},
+    'codex': {'auth.openai.com'},
+  };
+
+  factory LaunchSignIn.fromJson(Map<String, Object?> json) {
+    final provider = _string(json, 'provider');
+    final state = _string(json, 'state');
+    final domains = signInDomains[provider];
+    if (domains == null ||
+        !const {'choose', 'opening', 'open', 'verifying'}.contains(state)) {
+      throw const FormatException('Invalid sign-in.');
+    }
+    final expiresAt = json['expiresAt'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(
+            _integer(json, 'expiresAt'),
+            isUtc: true,
+          );
+    if (state == 'choose') {
+      const all = ['claudeai', 'console', 'sso'];
+      final kinds = json['kinds'] == null
+          ? all
+          : _strings(json['kinds'], all.toSet(), maximum: all.length);
+      if (provider != 'claude' || kinds.isEmpty) {
+        throw const FormatException('Invalid sign-in choice.');
+      }
+      return LaunchSignIn(
+        provider: provider,
+        state: state,
+        kinds: kinds,
+        expiresAt: expiresAt,
+      );
+    }
+    if (state != 'open') {
+      return LaunchSignIn(
+        provider: provider,
+        state: state,
+        expiresAt: expiresAt,
+      );
+    }
+    final domain = _string(json, 'domain', maximum: 253);
+    final link = _string(json, 'url');
+    final code = _string(json, 'code');
+    final userCode = code == 'none' ? _string(json, 'userCode') : null;
+    // The client core's reading: the text up to the first `/`, `?` or `#`
+    // after `https://` is exactly [domain], so a port or userinfo never matches.
+    final authority = link.startsWith('https://')
+        ? link.substring(8).split(RegExp(r'[/?#]')).first
+        : null;
+    if (link.length > 4096 ||
+        !RegExp(r'^[\x21-\x7e]+$').hasMatch(link) ||
+        authority != domain ||
+        Uri.tryParse(link) == null ||
+        !domains.contains(domain) ||
+        !const {'required', 'none'}.contains(code) ||
+        (userCode != null &&
+            !RegExp(r'^[\x21-\x7e]{1,64}$').hasMatch(userCode))) {
+      throw const FormatException('Invalid sign-in link.');
+    }
+    return LaunchSignIn(
+      provider: provider,
+      state: state,
+      url: Uri.parse(link),
+      domain: domain,
+      code: code,
+      userCode: userCode,
+      expiresAt: expiresAt,
+    );
+  }
+}
+
+/// How a launch signs in to its provider, and the model it used.
+@immutable
+class LaunchReport {
+  const LaunchReport({
+    required this.mode,
+    required this.check,
+    this.model,
+    this.refusal,
+    this.signIn,
+  });
+
+  /// `none`, `env` or `oauth`.
+  final String mode;
+
+  /// `pending`, `key`, `signed_in`, `signing_in`, `not_checked` or `refused`.
+  final String check;
+  final String? model;
+
+  /// With `refused`: `no_key`, `settings_key`, `sign_in_failed`,
+  /// `sign_in_expired`, `sign_in_link_rejected` or `sign_in_canceled`.
+  final String? refusal;
+  final LaunchSignIn? signIn;
+
+  /// Anything outside the contract hides the whole report.
+  static LaunchReport? tryParse(Object? value) {
+    if (value == null) return null;
+    try {
+      return LaunchReport._fromJson(_object(value));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory LaunchReport._fromJson(Map<String, Object?> json) {
+    final mode = _string(json, 'mode');
+    final check = _string(json, 'check');
+    final refusal = json['refusal'] == null ? null : _string(json, 'refusal');
+    final model = json['model'];
+    if (!const {'none', 'env', 'oauth'}.contains(mode) ||
+        !const {
+          'pending',
+          'key',
+          'signed_in',
+          'signing_in',
+          'not_checked',
+          'refused',
+        }.contains(check) ||
+        (model != null && _modelName(model) == null) ||
+        (check == 'refused') != (refusal != null) ||
+        (refusal != null &&
+            !const {
+              'no_key',
+              'settings_key',
+              'sign_in_failed',
+              'sign_in_expired',
+              'sign_in_link_rejected',
+              'sign_in_canceled',
+            }.contains(refusal)) ||
+        (check == 'signing_in') != (json['signIn'] != null)) {
+      throw const FormatException('Invalid launch report.');
+    }
+    return LaunchReport(
+      mode: mode,
+      check: check,
+      model: model as String?,
+      refusal: refusal,
+      signIn: check == 'signing_in'
+          ? LaunchSignIn.fromJson(_object(json['signIn']))
+          : null,
+    );
+  }
 }
 
 @immutable
@@ -500,13 +923,22 @@ class LaunchReceipt {
     required this.status,
     this.target,
     this.refusalCode,
+    this.report,
+    this.detail,
   });
   final String requestId;
   final String status;
   final AgentTarget? target;
   final String? refusalCode;
+  final LaunchReport? report;
+
+  /// Why a `failed` launch failed, as the host wrote it (a fixed text
+  /// naming no path).
+  final String? detail;
 
   bool get pending => status == 'pending' || status == 'starting';
+
+  bool get signingIn => pending && report?.signIn != null;
 
   LaunchReceipt updatedBy(LaunchReceipt? next) {
     if (!pending ||
@@ -515,6 +947,17 @@ class LaunchReceipt {
         (target != null && next.target != target) ||
         next.status == 'pending') {
       return this;
+    }
+    // A reply without a report carries less, not contrary, information.
+    if (next.report == null && report != null) {
+      return LaunchReceipt(
+        requestId: next.requestId,
+        status: next.status,
+        target: next.target,
+        refusalCode: next.refusalCode,
+        report: report,
+        detail: next.detail,
+      );
     }
     return next;
   }
@@ -540,6 +983,15 @@ class LaunchReceipt {
       status: status,
       target: target,
       refusalCode: status == 'refused' ? json['refusalCode'] as String? : null,
+      report: LaunchReport.tryParse(json['report']),
+      detail: switch (json['detail']) {
+        final String text
+            when status == 'failed' &&
+                text.trim().isNotEmpty &&
+                text.length <= 1024 =>
+          text,
+        _ => null,
+      },
     );
   }
 }
@@ -552,19 +1004,51 @@ class LaunchProfile {
     required this.name,
     required this.provider,
     required this.revision,
+    this.auth = const [],
+    this.model,
+    this.models = const [],
   });
   final String host;
   final String id;
   final String name;
   final String provider;
   final int revision;
-  factory LaunchProfile.fromJson(Map<String, Object?> json) => LaunchProfile(
-    host: _string(json, 'host'),
-    id: _string(json, 'id'),
-    name: _string(json, 'name'),
-    provider: _string(json, 'provider'),
-    revision: _integer(json, 'revision'),
-  );
+
+  /// Approved sign-in modes (`env`, `oauth`, `none`); the first is the
+  /// default. Empty when the host does not report modes.
+  final List<String> auth;
+  final String? model;
+  final List<String> models;
+
+  /// The models a launch may pick from.
+  List<String> get modelChoices => models.isNotEmpty ? models : [?model];
+
+  factory LaunchProfile.fromJson(Map<String, Object?> json) {
+    var model = _modelName(json['model']);
+    var models = _modelNames(json['models']);
+    if (model != null && models.isNotEmpty && !models.contains(model)) {
+      model = null;
+      models = const [];
+    }
+    List<String> auth;
+    try {
+      auth = json['auth'] == null
+          ? const []
+          : _strings(json['auth'], const {'env', 'oauth', 'none'}, maximum: 3);
+    } on FormatException {
+      auth = const [];
+    }
+    return LaunchProfile(
+      host: _string(json, 'host'),
+      id: _string(json, 'id'),
+      name: _string(json, 'name'),
+      provider: _string(json, 'provider'),
+      revision: _integer(json, 'revision'),
+      auth: auth,
+      model: model,
+      models: models,
+    );
+  }
 }
 
 @immutable
@@ -1059,8 +1543,8 @@ class WorkspaceSnapshot {
     this.deviceListHead,
     this.loginAvailable = false,
     this.enrollmentAvailable = false,
-    this.deviceTasksAvailable = true,
     this.hostPairingAvailable = false,
+    this.nativeScreen = false,
     this.hostSendingManagementAvailable = false,
     this.integrationReviewAvailable = false,
     this.deviceInvitationAvailable = false,
@@ -1096,8 +1580,11 @@ class WorkspaceSnapshot {
   final String? deviceListHead;
   final bool loginAvailable;
   final bool enrollmentAvailable;
-  final bool deviceTasksAvailable;
   final bool hostPairingAvailable;
+
+  /// A native screen (Pair an Atem) is over the app; opening one
+  /// closes the host connection.
+  final bool nativeScreen;
   final bool hostSendingManagementAvailable;
   final bool integrationReviewAvailable;
   final bool deviceInvitationAvailable;
@@ -1141,6 +1628,7 @@ class WorkspaceSnapshot {
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
+      nativeScreen: json['nativeScreen'] == true,
       hostSendingManagementAvailable:
           json['hostSendingManagementAvailable'] == true,
       integrationReviewAvailable: json['integrationReviewAvailable'] == true,
@@ -1187,9 +1675,6 @@ class WorkspaceSnapshot {
       enrollmentAvailable: json.containsKey('enrollmentAvailable')
           ? _bool(json, 'enrollmentAvailable')
           : false,
-      deviceTasksAvailable: json.containsKey('deviceTasksAvailable')
-          ? _bool(json, 'deviceTasksAvailable')
-          : true,
       hosts: _list(json['hosts'], HostSummary.fromJson, maximum: 256),
       recoveryRequests: _list(
         json['recoveryRequests'] ?? [],
@@ -1317,6 +1802,38 @@ String _string(
     throw FormatException('Invalid native $key.');
   }
   return value;
+}
+
+/// Distinct values from [allowed], at least one.
+List<String> _strings(
+  Object? value,
+  Set<String> allowed, {
+  required int maximum,
+}) {
+  if (value is! List ||
+      value.isEmpty ||
+      value.length > maximum ||
+      value.any((item) => item is! String || !allowed.contains(item)) ||
+      value.toSet().length != value.length) {
+    throw const FormatException('Invalid native list.');
+  }
+  return List.unmodifiable(value.cast<String>());
+}
+
+final _modelPattern = RegExp(r'^[A-Za-z0-9._:/@\[\]-]{1,128}$');
+
+String? _modelName(Object? value) =>
+    value is String && _modelPattern.hasMatch(value) ? value : null;
+
+/// 1–32 distinct model names, or none when any entry is invalid.
+List<String> _modelNames(Object? value) {
+  if (value is! List ||
+      value.length > 32 ||
+      value.any((item) => _modelName(item) == null) ||
+      value.toSet().length != value.length) {
+    return const [];
+  }
+  return List.unmodifiable(value.cast<String>());
 }
 
 int _integer(Map<String, Object?> json, String key) {
