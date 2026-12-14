@@ -215,16 +215,68 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         }
     }
 
+    /// An expired service still on the device list, with its Agora.Build integration when one matches its key.
+    struct ExpiredService: Equatable {
+        let id: String
+        let name: String?
+        let revoked: Bool
+    }
+
+    static func expiredServices(log: MembershipLog?, records: [PortalIntegrationRecord], nowMs: UInt64) -> [ExpiredService] {
+        guard let log else { return [] }
+        return log.members().filter { $0.status == .active && $0.kind == "service" && ($0.expiresAt.map { $0 <= nowMs } ?? false) }
+            .map { member in
+                let record = IntegrationApprovalViewController.listedServiceRecord(member.deviceId, records: records, log: log)
+                return ExpiredService(id: member.deviceId, name: record?.name,
+                    revoked: record.map { ["revoking", "revoked"].contains($0.state) } ?? false)
+            }
+    }
+
+    /// Agora.Build offers Revoke only before an integration is revoked, so don't ask for it again.
+    private static func removalSteps(_ service: ExpiredService) -> String {
+        guard let name = service.name else {
+            return "Revoke its integration in Agora.Build if it isn't revoked yet, then remove its revoked access in Integrations."
+        }
+        let remove = "open Integrations, select “\(name)” and choose Remove Revoked Access."
+        return service.revoked ? "It's already revoked in Agora.Build, so " + remove : "Revoke it in Agora.Build, then " + remove
+    }
+
+    /// Refusals whose alert can name expired services and their integrations.
+    static func mentionsServices(_ error: Error) -> Bool {
+        if error is AstationRecoveryCoordinator.ProcessReviewsRequired { return true }
+        if case .expiredEnrolledService? = error as? RemoteVerifierGateError { return true }
+        return false
+    }
+
+    private static func label(_ service: ExpiredService) -> String {
+        service.name.map { "“\($0)” (\(service.id))" } ?? service.id
+    }
+
     /// A device-list change stops before its review when a verifier hasn't confirmed support. The status line
     /// alone reads as a dead button, so these refusals also get an alert saying what to do.
-    static func blockedChangeAlert(_ error: Error) -> (title: String, text: String)? {
+    static func blockedChangeAlert(_ error: Error, expired: [ExpiredService] = []) -> (title: String, text: String)? {
+        let resetNote = "Removal changes the device list, so review member processes again before signing."
         if let required = error as? AstationRecoveryCoordinator.ProcessReviewsRequired {
+            // An expired service can't report, so reviewing it won't help.
+            let lapsed = expired.filter { required.members.contains($0.id) }
+            let review = required.members.filter { id in !lapsed.contains { $0.id == id } }
+            let removals = lapsed.map { "• " + label($0) + ": " + removalSteps($0) }.joined(separator: "\n")
+            guard !review.isEmpty else {
+                return ("Remove expired services first",
+                    "These services have expired and are still on the account device list (revision \(required.revision)):\n\n" +
+                    removals + "\n\n" + resetNote)
+            }
             return ("Review member processes first",
                 "Astation signs this change only after the processes of every Astation on the account are reviewed for the current device list (revision \(required.revision)) and report. These need a current review:\n\n" +
-                required.members.map { "• " + $0 }.joined(separator: "\n") +
-                "\n\nChoose Review Member Processes… for each one, and keep each device's Astation open while you confirm so its processes can report. Every device-list change, including this one, needs a fresh review.")
+                review.map { "• " + $0 }.joined(separator: "\n") +
+                "\n\nChoose Review Member Processes… for each one, and keep each device's Astation open while you confirm so its processes can report. Every device-list change, including this one, needs a fresh review." +
+                (removals.isEmpty ? "" : "\n\nThese services have expired. Remove them instead of reviewing them:\n\n" + removals))
         }
         guard let gate = error as? RemoteVerifierGateError else { return nil }
+        if case .expiredEnrolledService(let id) = gate, let service = expired.first(where: { $0.id == id }), service.name != nil {
+            return ("This change can't be signed yet",
+                label(service) + " has expired and is still on the account device list. " + removalSteps(service) + " " + resetNote)
+        }
         switch gate {
         case .unconfirmedHosts(let ids):
             return ("Waiting for Atem hosts",
@@ -478,7 +530,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             } catch {
                 guard generation == epoch else { return }
                 status.stringValue = error.localizedDescription
-                if let blocked = Self.blockedChangeAlert(error), let window {
+                var expired: [ExpiredService] = []
+                if Self.mentionsServices(error) {
+                    let log = try? await coordinator.hostSenderMembership()
+                    let records = (try? await hub.controlPortal().owned(stationOrigin: coordinator.relayURL)) ?? []
+                    guard generation == epoch else { return }
+                    expired = Self.expiredServices(log: log, records: records, nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+                }
+                if let blocked = Self.blockedChangeAlert(error, expired: expired), let window {
                     let alert = NSAlert()
                     alert.messageText = blocked.title
                     alert.informativeText = blocked.text

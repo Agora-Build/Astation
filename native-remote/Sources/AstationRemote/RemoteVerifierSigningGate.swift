@@ -22,7 +22,7 @@ public enum RemoteVerifierGateError: LocalizedError, Equatable {
         case .unconfirmedHosts(let ids):
             return "Waiting for a compatible session from these enrolled Atem hosts: " + ids.joined(separator: ", ") + "."
         case .expiredEnrolledService(let id):
-            return "Service \(id) has expired and is still on the account device list. Retire its integration in Agora.Build, then remove its revoked access in Astation."
+            return "Service \(id) has expired and is still on the account device list. Revoke its integration in Agora.Build if it isn't revoked yet, then remove its revoked access in Astation's Integrations."
         case .expiredProposedService:
             return "This integration request has expired. Review a current request from Agora.Build."
         case .staleConnection, .staleMembership:

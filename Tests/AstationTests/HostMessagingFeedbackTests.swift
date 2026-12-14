@@ -23,6 +23,45 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertTrue(alert.text.contains("Review Member Processes"))
     }
 
+    func testAnExpiredServiceNamesItsIntegrationAndSkipsARevokeAlreadyDone() throws {
+        typealias C = HostSenderAccessWindowController
+        let error = RemoteVerifierGateError.expiredEnrolledService("svc-a")
+        let revoked = try XCTUnwrap(C.blockedChangeAlert(error, expired: [.init(id: "svc-a", name: "Pause test", revoked: true)]))
+        XCTAssertTrue(revoked.text.hasPrefix("“Pause test” (svc-a) has expired"))
+        XCTAssertTrue(revoked.text.contains("already revoked in Agora.Build, so open Integrations, select “Pause test” and choose Remove Revoked Access."))
+        XCTAssertFalse(revoked.text.contains("Revoke it"))
+        XCTAssertTrue(revoked.text.contains("review member processes again"))
+
+        let live = try XCTUnwrap(C.blockedChangeAlert(error, expired: [.init(id: "svc-a", name: "Pause test", revoked: false)]))
+        XCTAssertTrue(live.text.contains("Revoke it in Agora.Build, then open Integrations"))
+
+        for unknown in [[], [C.ExpiredService(id: "svc-a", name: nil, revoked: false)], [.init(id: "svc-b", name: "Other", revoked: true)]] {
+            XCTAssertEqual(try XCTUnwrap(C.blockedChangeAlert(error, expired: unknown)).text, error.localizedDescription)
+        }
+    }
+
+    func testExpiredServicesAreListedForRemovalNotReview() throws {
+        typealias C = HostSenderAccessWindowController
+        let expired = [C.ExpiredService(id: "svc-a", name: "Pause test", revoked: true), .init(id: "svc-b", name: nil, revoked: false)]
+        let mixed = try XCTUnwrap(C.blockedChangeAlert(
+            AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46, members: ["astation-mac", "svc-a"]), expired: expired))
+        XCTAssertEqual(mixed.title, "Review member processes first")
+        XCTAssertTrue(mixed.text.contains("These need a current review:\n\n• astation-mac\n\n"))
+        XCTAssertTrue(mixed.text.contains("Remove them instead of reviewing them:\n\n• “Pause test” (svc-a): It's already revoked"))
+        XCTAssertFalse(mixed.text.contains("svc-b"), "only services the refusal names")
+
+        let onlyExpired = try XCTUnwrap(C.blockedChangeAlert(
+            AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46, members: ["svc-a", "svc-b"]), expired: expired))
+        XCTAssertEqual(onlyExpired.title, "Remove expired services first")
+        XCTAssertTrue(onlyExpired.text.contains("(revision 46)"))
+        XCTAssertTrue(onlyExpired.text.contains("• svc-b: Revoke its integration in Agora.Build if it isn't revoked yet"))
+        XCTAssertFalse(onlyExpired.text.contains("Review Member Processes…"))
+
+        XCTAssertTrue(C.mentionsServices(AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 1, members: ["m"])))
+        XCTAssertTrue(C.mentionsServices(RemoteVerifierGateError.expiredEnrolledService("svc-a")))
+        XCTAssertFalse(C.mentionsServices(RemoteVerifierGateError.unconfirmedVerifiers))
+    }
+
     func testMacWithoutManagerRoleShowsTheLineAManagerReviews() {
         let text = HostSenderAccessWindowController.platformReviewText(member: "astation-release",
             line: "mac AQEBAQEBAQEBAQEBAQEBAQ")
