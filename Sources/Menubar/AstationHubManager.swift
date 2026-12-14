@@ -1646,6 +1646,15 @@ class AstationHubManager: ObservableObject {
         }
     }
 
+    /// A link re-authenticating keeps its registration and channels; host verification and storage-key
+    /// exchanges started under the earlier proof end, as they do at a disconnect.
+    func endProofBoundOperations(clientId: String) {
+        DispatchQueue.main.async {
+            self.atemVerification.disconnect(clientId: clientId)
+            self.atemStorageKeys.disconnect(clientId: clientId)
+        }
+    }
+
     func removeClient(withId clientId: String) {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
