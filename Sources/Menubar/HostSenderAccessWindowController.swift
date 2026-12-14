@@ -128,6 +128,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             hosts.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         status.textColor = .secondaryLabelColor
+        status.isSelectable = true
         hosts.target = self; hosts.action = #selector(selectedHost)
         hosts.setAccessibilityLabel("Host sender")
         for (button, action) in [(refresh, #selector(reload)), (openSession, #selector(checkHostSession)), (servers, #selector(reviewServers)),
@@ -278,7 +279,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                         hub.stationRelayUrl == origin && hub.signedInAccount == owner && hub.portalSettings?.issuer == issuer && !hub.accountSignInRequired
                 }
                 let coordinator = try hub.recoveryCoordinator()
-                let log = try await coordinator.hostSenderMembership(checkMessagingStation: true)
+                let log: MembershipLog
+                do { log = try await coordinator.hostSenderMembership(checkMessagingStation: true) }
+                catch RemoteRecoveryError.requiresReview {
+                    guard let line = coordinator.platformVerifierLine else { throw RemoteRecoveryError.requiresReview }
+                    if generation == epoch { status.stringValue = Self.platformReviewText(member: coordinator.managerID, line: line) }
+                    return
+                }
                 guard active(), !Task.isCancelled else { throw AccountLoginError.changed }
                 self.coordinator = coordinator; current = active
                 try populate(log: log, coordinator: coordinator, previous: previous)
@@ -288,6 +295,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()
+    }
+
+    /// A Mac without the manager role has no controls here; it shows what a manager reviews instead.
+    static func platformReviewText(member: String, line: String) -> String {
+        "This Mac doesn't manage this account, so a manager reviews its processes. On a manager, choose " +
+            "Review Member Processes…, select " + member + ", and enter:\n\n" + line +
+            "\n\nThe ID changes whenever Astation restarts. Keep Astation open here while the manager signs."
     }
 
     private var selectedRow: Row? {
@@ -707,7 +721,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 guard active() else { throw AccountLoginError.changed }
                 let edit = NSAlert()
                 edit.messageText = "Processes for " + member
-                edit.informativeText = "Include every SDK process using this key, even offline ones. Enter its configured slot name and SDK process ID on each line, separated by a space."
+                edit.informativeText = "Include every SDK process using this key, even offline ones. Enter its configured slot name and SDK process ID on each line, separated by a space. A phone answers as " +
+                    RemotePhoneVerifierCheck.slot + ", and a Mac without the manager role as " + AstationRecoveryCoordinator.platformVerifierSlot + "."
                 var draft = review.previous?.lines ?? []
                 if member == coordinator.managerID {
                     edit.informativeText += "\n\nThis Mac's current SDK process ID is " + verifierReportProcess() +

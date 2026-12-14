@@ -1128,6 +1128,75 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
     }
 
+    func testMacWithoutManagerRoleAnswersUnderThePlatformSlot() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        let origin = coordinator.relayURL, member = coordinator.managerID
+        XCTAssertNil(coordinator.platformVerifierLine)
+        let other = try await addSecondManager(harness: h)
+        try await append(["action": "set_roles", "device_id": member, "roles": ["control", "view"]],
+            harness: h, signer: "manager-b", identity: other)
+        // The manager-only load still refreshes the list before it refuses.
+        do { _ = try await coordinator.hostSenderMembership(); XCTFail("a demoted Mac loaded manager controls") }
+        catch RemoteRecoveryError.requiresReview {}
+        let stored = await h.relay.log
+        let log = try XCTUnwrap(stored)
+        XCTAssertEqual(coordinator.platformVerifierLine, "mac " + verifierReportProcess())
+        XCTAssertEqual(coordinator.localVerifierOrigins, [origin])
+
+        let wall = AstationRecoveryCoordinator.clock().wallMs
+        let challenge = try verifierReportChallenge(signer: "member:" + member, slot: "mac",
+            origin: origin, connection: 1, issuedAt: wall, expiresAt: wall + 30_000)
+        let challengeObject = try JSONSerialization.jsonObject(with: Data(challenge.utf8))
+        let head: [String: Any] = ["seq": log.head().seq, "hash": log.head().hash]
+        var reads = 0, posts = 0
+        RecoveryReportHTTPStub.lock.withLock {
+            RecoveryReportHTTPStub.response = { request, bytes in
+                let input = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                if request.url?.lastPathComponent == "verifier-requests" {
+                    reads += 1
+                    XCTAssertEqual(input["signer"] as? String, "member:" + member)
+                    XCTAssertEqual(input["slot"] as? String, "mac")
+                    XCTAssertEqual(input["expected"] as? NSDictionary, head as NSDictionary)
+                    return try JSONSerialization.data(withJSONObject: ["challenges": [challengeObject]])
+                }
+                posts += 1
+                let report = try XCTUnwrap(input["report"] as? [String: Any])
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: report), as: UTF8.self)
+                let checked = try verifyVerifierReport(log: log, reportJson: json, expectedChallengeJson: challenge, nowMs: wall)
+                XCTAssertTrue(checked.atHead)
+                XCTAssertEqual(checked.process, verifierReportProcess())
+                return try JSONSerialization.data(withJSONObject: ["challenge": challengeObject, "expected": head,
+                    "reports": [report]] as [String: Any])
+            }
+        }
+        defer { RecoveryReportHTTPStub.lock.withLock { RecoveryReportHTTPStub.response = nil } }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryReportHTTPStub.self]
+        let prompts = h.ownerRequests.count
+        try await coordinator.answerVerifierChallenges(at: origin, current: { true }) { active in
+            try RemoteRecoveryHTTP(relayURL: origin, configuration: config, accessToken: {
+                guard await active() else { throw AccountLoginError.changed }
+                return "verifier-test"
+            })
+        }
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(h.ownerRequests.count, prompts, "answering never asks the owner")
+        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 1)
+
+        // Restored to manager, it reviews itself again before it answers.
+        try await append(["action": "set_roles", "device_id": member, "roles": ["control", "manage", "view"]],
+            harness: h, signer: "manager-b", identity: other)
+        _ = try await coordinator.hostSenderMembership()
+        XCTAssertNil(coordinator.platformVerifierLine)
+        XCTAssertTrue(coordinator.localVerifierOrigins.isEmpty)
+        try await coordinator.answerVerifierChallenges(at: origin, current: { true }) { _ in
+            XCTFail("an unreviewed manager requested a token"); throw AccountLoginError.changed
+        }
+    }
+
     func testLocalVerifierNeedsAReviewedSlotAndCurrentContextThroughTokenAcquisition() async throws {
         let h = RecoveryCoordinatorHarness()
         let coordinator = try h.coordinator(confirmProcessRoster: { true })
