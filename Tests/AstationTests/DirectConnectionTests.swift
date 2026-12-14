@@ -112,7 +112,7 @@ final class DirectConnectionTests: XCTestCase {
         _ = socket.close()
     }
 
-    func testStationReconnectReauthenticatesSameLocalSocketAndFencesOldGeneration() throws {
+    func testStationReconnectReauthenticatesSameLocalSocketAndKeepsItsChannels() throws {
         let fixture = try DirectServerFixture(host: "127.0.0.1")
         defer { fixture.shutdown() }
         try assertProxyReauthentication(fixture: fixture, host: "127.0.0.1",
@@ -234,65 +234,102 @@ final class DirectConnectionTests: XCTestCase {
         auth: @escaping ([String: String]) -> AstationMessage) throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         defer { try? group.syncShutdownGracefully() }
-        var firstID = "", nextID = ""
+        var clientID = "", reauthID = ""
+        var pendingProof: [String: String]?
         let (_, socket) = try connect(host: host, fixture: fixture, group: group, authMessage: {
-            firstID = $0["clientId"] ?? ""
+            clientID = $0["clientId"] ?? ""
             return auth($0)
         }).wait()
         let firstChallenge = expectation(description: "First proof challenge follows authentication")
         let retryChallenge = #"{"type":"relay","op":"host_challenge","v":1,"nonce":"after-suspension"}"#
-        let receivedRetry = expectation(description: "Fresh proof challenge reaches the original local generation")
+        let receivedRetry = expectation(description: "Fresh proof challenge reaches the local link")
+        let duringProof = expectation(description: "Channel traffic continues while the proof is pending")
         let reauthenticated = expectation(description: "Fresh authentication on the same socket")
-        let nextChallenge = expectation(description: "New generation gets its own challenge")
-        let closedOldChannel = expectation(description: "Old channel closes before reauthentication")
-        var sawOldClose = false
+        let nextChallenge = expectation(description: "The kept link takes the next challenge")
+        var sawClose = false
         try socket.eventLoop.submit { socket.onText { socket, text in
             if text == "first-proxy-challenge" { firstChallenge.fulfill(); return }
-            if text == retryChallenge { XCTAssertFalse(sawOldClose); receivedRetry.fulfill(); return }
+            if text == retryChallenge { receivedRetry.fulfill(); return }
             if text == "next-proxy-challenge" { nextChallenge.fulfill(); return }
-            if let fields = try? AtemSessionJSON.validatePacket(Data(text.utf8)), fields["type"]?.string == "channel",
-               fields["channel"]?.string == "old_1", fields["event"]?.string == "close" {
-                sawOldClose = true; closedOldChannel.fulfill(); return
+            if text == "during-proof", let fields = pendingProof {
+                duringProof.fulfill()
+                socket.send(String(decoding: try! JSONEncoder().encode(auth(fields)), as: UTF8.self))
+                return
             }
+            if let fields = try? AtemSessionJSON.validatePacket(Data(text.utf8)), fields["type"]?.string == "channel",
+               fields["event"]?.string == "close" { sawClose = true; return }
             guard let message = try? AstationMessage.decodePacket(Data(text.utf8)),
                   case .statusUpdate(let status, let fields) = message else { return }
             if status == "auth_required" {
-                XCTAssertTrue(sawOldClose)
-                nextID = fields["clientId"] ?? ""
-                let response = try! JSONEncoder().encode(auth(fields))
-                socket.send(String(decoding: response, as: UTF8.self))
+                reauthID = fields["clientId"] ?? ""
+                pendingProof = fields
+                fixture.server.sendChannel(Data("during-proof".utf8), clientID: clientID) { XCTAssertNil($0) }
             } else if status == "auth" || status == "authenticated" { reauthenticated.fulfill() }
         } }.wait()
-        fixture.server.sendChannel(Data(#"{"type":"channel","event":"open","channel":"old_1","transport":"direct"}"#.utf8),
-            clientID: firstID) { XCTAssertNil($0) }
+        let open = Data(#"{"type":"channel","event":"open","channel":"old_1","transport":"direct"}"#.utf8)
+        fixture.server.sendChannel(open, clientID: clientID) { XCTAssertNil($0) }
         let challenge = Data(#"{"type":"relay","op":"host_challenge","v":1}"#.utf8)
-        fixture.server.sendStationProxy(challenge, clientID: firstID) { error in
+        fixture.server.sendStationProxy(challenge, clientID: clientID) { error in
             XCTAssertNil(error)
-            fixture.server.sendChannel(Data("first-proxy-challenge".utf8), clientID: firstID) { XCTAssertNil($0) }
+            fixture.server.sendChannel(Data("first-proxy-challenge".utf8), clientID: clientID) { XCTAssertNil($0) }
         }
         wait(for: [firstChallenge], timeout: 3)
-        fixture.server.sendStationProxy(Data(retryChallenge.utf8), clientID: firstID, retryChallenge: true) {
+        fixture.server.sendStationProxy(Data(retryChallenge.utf8), clientID: clientID, retryChallenge: true) {
             XCTAssertNil($0)
         }
         wait(for: [receivedRetry], timeout: 3)
-        XCTAssertTrue(nextID.isEmpty)
-        fixture.server.sendStationProxy(challenge, clientID: firstID) { error in
+        XCTAssertTrue(reauthID.isEmpty)
+        fixture.server.sendStationProxy(challenge, clientID: clientID) { error in
             XCTAssertEqual(error as? RemoteChannelError, .staleLink)
+            // A challenge while the proof is pending starts no second re-authentication.
+            fixture.server.sendStationProxy(challenge, clientID: clientID) {
+                XCTAssertEqual($0 as? RemoteChannelError, .staleLink)
+            }
         }
-        wait(for: [closedOldChannel, reauthenticated], timeout: 3)
-        XCTAssertNotEqual(nextID, firstID)
-        XCTAssertFalse(nextID.isEmpty)
+        wait(for: [duringProof, reauthenticated], timeout: 3)
+        XCTAssertEqual(reauthID, clientID, "the link keeps its client")
+        XCTAssertFalse(sawClose, "a re-authentication closes no channel")
         XCTAssertFalse(socket.isClosed)
-        let stale = expectation(description: "Old generation is fenced")
-        fixture.server.sendChannel(Data("stale".utf8), clientID: firstID) { error in
-            XCTAssertEqual(error as? RemoteChannelError, .staleLink); stale.fulfill()
+        let kept = expectation(description: "The kept handle is still live, so it can't be opened again")
+        fixture.server.sendChannel(open, clientID: clientID) { error in
+            XCTAssertEqual(error as? RemoteChannelError, .notReady); kept.fulfill()
         }
-        fixture.server.sendStationProxy(challenge, clientID: nextID) { error in
+        fixture.server.sendStationProxy(challenge, clientID: clientID) { error in
             XCTAssertNil(error)
-            fixture.server.sendChannel(Data("next-proxy-challenge".utf8), clientID: nextID) { XCTAssertNil($0) }
+            fixture.server.sendChannel(Data("next-proxy-challenge".utf8), clientID: clientID) { XCTAssertNil($0) }
         }
-        wait(for: [stale, nextChallenge], timeout: 3)
+        wait(for: [kept, nextChallenge], timeout: 3)
         _ = socket.close()
+    }
+
+    func testReauthenticationAsAnotherAtemEndsTheLink() throws {
+        let fixture = try DirectServerFixture(host: "127.0.0.1")
+        defer { fixture.shutdown() }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { try? group.syncShutdownGracefully() }
+        var clientID = ""
+        let auth = loopbackAuthMessage(fixture: fixture, atemId: "proxy-host")
+        let other = loopbackAuthMessage(fixture: fixture, atemId: "other-host")
+        let (_, socket) = try connect(host: "127.0.0.1", fixture: fixture, group: group, authMessage: {
+            clientID = $0["clientId"] ?? ""; return auth($0)
+        }).wait()
+        let closed = expectation(description: "A proof from another Atem ends the link")
+        try socket.eventLoop.submit {
+            socket.onText { socket, text in
+                guard let message = try? AstationMessage.decodePacket(Data(text.utf8)),
+                      case .statusUpdate(let status, let fields) = message, status == "auth_required" else { return }
+                socket.send(String(decoding: try! JSONEncoder().encode(other(fields)), as: UTF8.self))
+            }
+            socket.onClose.whenComplete { _ in closed.fulfill() }
+        }.wait()
+        let challenge = Data(#"{"type":"relay","op":"host_challenge","v":1}"#.utf8)
+        fixture.server.sendStationProxy(challenge, clientID: clientID) { error in
+            XCTAssertNil(error)
+            fixture.server.sendStationProxy(challenge, clientID: clientID) {
+                XCTAssertEqual($0 as? RemoteChannelError, .staleLink)
+            }
+        }
+        wait(for: [closed], timeout: 3)
     }
 
     func testInvalidLoopbackProofIsRejected() throws {
