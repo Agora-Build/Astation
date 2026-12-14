@@ -23,6 +23,14 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertTrue(alert.text.contains("Review Member Processes"))
     }
 
+    func testMacWithoutManagerRoleShowsTheLineAManagerReviews() {
+        let text = HostSenderAccessWindowController.platformReviewText(member: "astation-release",
+            line: "mac AQEBAQEBAQEBAQEBAQEBAQ")
+        XCTAssertTrue(text.contains("select astation-release"))
+        XCTAssertTrue(text.contains("\n\nmac AQEBAQEBAQEBAQEBAQEBAQ\n\n"))
+        XCTAssertTrue(text.contains("changes whenever Astation restarts"))
+    }
+
     func testOtherVerifierRefusalsKeepTheirReason() throws {
         let errors: [RemoteVerifierGateError] = [.unconfirmedVerifiers, .invalidRoster, .expiredEnrolledService("svc-1"),
             .processConflict(member: "m", slot: "s"), .processMismatch(member: "m", slot: "s")]

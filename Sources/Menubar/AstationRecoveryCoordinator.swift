@@ -2123,12 +2123,30 @@ extension AstationRecoveryCoordinator {
     var localVerifierOrigins: [String] {
         guard !uncertain, let log = membershipLog, log.frozen() == nil else { return [] }
         let genesis = log.genesisHash(), head = log.head()
-        return (saved.processRosters ?? [:]).compactMap { origin, members in
+        var origins = Set((saved.processRosters ?? [:]).compactMap { origin, members -> String? in
             guard let roster = members[managerID], roster.member == managerID, roster.origin == origin,
                   roster.localReporterSlot != nil, roster.genesis == genesis, roster.sequence == head.seq,
                   roster.headHash == head.hash, PortalIntegrationRecord.validOrigin(origin) else { return nil }
             return origin
-        }.sorted()
+        })
+        if answersUnderPlatformSlot(at: relayURL, log: log), PortalIntegrationRecord.validOrigin(relayURL) { origins.insert(relayURL) }
+        return origins.sorted()
+    }
+
+    /// A Mac without the manager role cannot review its own processes. Like a phone, it answers under a
+    /// fixed platform slot, and a manager's review of `mac <process ID>` decides whether the answer counts.
+    static let platformVerifierSlot = "mac"
+
+    private func answersUnderPlatformSlot(at origin: String, log: MembershipLog) -> Bool {
+        guard origin == relayURL, let member = log.member(deviceId: managerID) else { return false }
+        return member.status == .active && member.kind == "native" && !member.roles.contains("manage")
+    }
+
+    /// The line a manager enters to review this Mac, when it answers under the platform slot.
+    var platformVerifierLine: String? {
+        guard !uncertain, let log = membershipLog, log.frozen() == nil,
+              answersUnderPlatformSlot(at: relayURL, log: log) else { return nil }
+        return Self.platformVerifierSlot + " " + verifierReportProcess()
     }
 
     /// These counts describe this inspection. No live connection or signing
@@ -2600,11 +2618,16 @@ extension AstationRecoveryCoordinator {
     private func answerLocalVerifierChallenges(at origin: String, current: @escaping @MainActor @Sendable () -> Bool,
         transport: (@escaping @MainActor @Sendable () -> Bool) throws -> any RemoteVerifierReportTransport) async throws {
         guard current(), !Task.isCancelled, !uncertain,
-              let roster = saved.processRosters?[origin]?[managerID], let slot = roster.localReporterSlot,
-              let log = membershipLog?.snapshot(), log.frozen() == nil,
-              roster.genesis == log.genesisHash(), roster.sequence == log.head().seq, roster.headHash == log.head().hash,
-              try reviewedProcessSlots(member: managerID, log: log, stationOrigin: origin).contains(where: { $0.slot == slot })
-        else { return }
+              let log = membershipLog?.snapshot(), log.frozen() == nil else { return }
+        let slot: String
+        if let roster = saved.processRosters?[origin]?[managerID], let reviewed = roster.localReporterSlot,
+           roster.genesis == log.genesisHash(), roster.sequence == log.head().seq, roster.headHash == log.head().hash,
+           try reviewedProcessSlots(member: managerID, log: log, stationOrigin: origin).contains(where: { $0.slot == reviewed }) {
+            slot = reviewed
+        } else if answersUnderPlatformSlot(at: origin, log: log) {
+            try requireDurableRecoveryCheckpoint()
+            slot = Self.platformVerifierSlot
+        } else { return }
         let anchor = try RemoteVerifierReportAnchor(log: log)
         let head = log.head(), generation = verifierReportGeneration
         let active: @MainActor @Sendable () -> Bool = { [weak self] in
