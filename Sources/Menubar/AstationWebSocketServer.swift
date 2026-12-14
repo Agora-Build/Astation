@@ -548,16 +548,15 @@ class AstationWebSocketServer {
         let current = authenticatedSessionIds[clientId]
         var reply: AstationMessage?
         if context.scope == .loopback {
+            // The link's own session, never a lookup by Atem id, which could resolve to another session.
             if authInfo["method"] == "local_proof", let store = localBootstrapStore, let atemId = authInfo["atem_id"],
-               let rawHostname = authInfo["hostname"], let proof = authInfo["proof"],
-               let current, sessionStore.get(sessionId: current)?.atemId == atemId,
+               let proof = authInfo["proof"], let current, let session = sessionStore.get(sessionId: current),
+               session.isValid, session.atemId == atemId,
                DeviceAuthentication.verify(proof: proof, token: store.token, challenge: context.challenge,
                    astationId: AstationIdentity.shared.id, atemId: atemId, sessionId: "local") {
-                let session = sessionStore.createOrRefreshLocal(hostname: DeviceAuthentication.deviceLabel(rawHostname), atemId: atemId)
-                if session.id == current {
-                    reply = .auth(info: ["status": "granted", "method": "local_proof", "session_id": session.id,
-                        "token": session.token, "protocol": DeviceAuthentication.protocolVersion])
-                }
+                sessionStore.refresh(sessionId: current)
+                reply = .auth(info: ["status": "granted", "method": "local_proof", "session_id": current,
+                    "token": session.token, "protocol": DeviceAuthentication.protocolVersion])
             }
         } else if let sessionId = authInfo["session_id"], sessionId == current, let atemId = authInfo["atem_id"],
                   let proof = authInfo["proof"], sessionStore.authenticate(sessionId: sessionId, atemId: atemId,
