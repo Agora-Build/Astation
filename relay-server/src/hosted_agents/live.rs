@@ -417,6 +417,7 @@ async fn protected_service_against_real_host_keeps_public_execution_closed() {
                 &session,
                 &request,
                 evidence["prompt"].as_str().unwrap(),
+                None,
                 connection.now(),
             )
             .expect("one prompt without takeover");

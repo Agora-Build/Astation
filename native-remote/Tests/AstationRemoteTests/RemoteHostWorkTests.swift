@@ -67,7 +67,7 @@ final class RemoteHostWorkTests: XCTestCase {
     private var session: SessionInfo {
         SessionInfo(sessionId: "ses-aaaaaaaaaaaa", processGen: "33333333-3333-4333-8333-333333333333",
             provider: "codex", cwdLabel: "phone", state: "running", activity: "ready", controllerSession: nil,
-            leaseEpoch: nil, capabilities: [], model: nil, models: [], signIn: nil, json: "{}")
+            leaseEpoch: nil, capabilities: [], model: nil, models: [], signIn: nil, lastMessage: nil, json: "{}")
     }
 
     @MainActor

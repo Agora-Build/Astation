@@ -195,7 +195,7 @@ pub(super) async fn run(
             evidence["requests"] = json!([{"request_id":request,"kind":"prompt","text":prompt}]);
             connection
                 .attached
-                .submit_prompt(session, &request, &prompt, connection.now())
+                .submit_prompt(session, &request, &prompt, None, connection.now())
                 .expect("one explicit test prompt, no takeover")
         };
         save_evidence(path, &evidence);

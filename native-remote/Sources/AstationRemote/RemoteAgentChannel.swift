@@ -343,7 +343,7 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .acquire(session, takeover): return try connection.acquire(sessionId: session, takeover: takeover, nowMs: now)
         case let .renew(session): return try connection.renew(sessionId: session, nowMs: now)
         case let .release(session): return try connection.release(sessionId: session, nowMs: now)
-        case let .prompt(session, request, text): return try connection.submitPrompt(sessionId: session, requestId: request, text: text, nowMs: now)
+        case let .prompt(session, request, text): return try connection.submitPrompt(sessionId: session, requestId: request, text: text, deliver: nil, nowMs: now)
         case let .model(session, request, model): return try connection.submitModel(sessionId: session, requestId: request, model: model, nowMs: now)
         case let .interrupt(session, request): return try connection.submitInterrupt(sessionId: session, requestId: request, nowMs: now)
         case let .stop(session, request): return try connection.submitStop(sessionId: session, requestId: request, nowMs: now)
