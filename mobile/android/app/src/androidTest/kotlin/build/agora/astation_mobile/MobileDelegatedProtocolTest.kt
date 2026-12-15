@@ -40,6 +40,7 @@ class MobileDelegatedProtocolTest {
         is AtemException.Push -> code
         is AtemException.Stored -> code
         is AtemException.Report -> code
+        is AtemException.Credential -> code
         is AtemException.BadWelcome -> "bad_welcome"
         is AtemException.Request -> "request"
         is AtemException.State -> "state"
