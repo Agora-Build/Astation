@@ -403,6 +403,45 @@ async fn redis_chat_crosses_replicas_both_ways_in_order() {
     assert_eq!(gone["connection_id"], remote_id.as_str());
 }
 
+/// When the owner's socket ends, its handles on a host on the other replica
+/// close there too; one the host already closed is not closed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn redis_the_owner_socket_ending_closes_its_handles_across_replicas() {
+    let _guard = REDIS_LOCK.lock().await;
+    let (_shared, one, two) = two_replicas().await;
+    let code = "astation-owner-channels";
+    let key = TestKey::generate();
+    let mut owner = verified_astation(&one.ws, code, &key, "registered").await;
+    let mut remote = connect_atem(&two.ws, code, "atem-remote").await;
+    let remote_id = next_client_json(&mut owner).await["connection_id"].as_str().unwrap().to_string();
+    let mut local = connect_atem(&one.ws, code, "atem-local").await;
+    let local_id = next_client_json(&mut owner).await["connection_id"].as_str().unwrap().to_string();
+    let open = |handle: &str| serde_json::json!({"type":"channel","event":"open","channel":handle,"transport":"relay"});
+    let closed = |handle: &str| serde_json::json!({"type":"channel","event":"close","channel":handle,"reason":"closed"});
+    for (atem_id, connection, handle) in [
+        ("atem-remote", &remote_id, "native_1"),
+        ("atem-remote", &remote_id, "native_2"),
+        ("atem-local", &local_id, "native_3"),
+    ] {
+        send_json(&mut owner, serde_json::json!({"atem_id":atem_id,"connection_id":connection,"payload":open(handle)})).await;
+    }
+    assert_eq!(next_client_json(&mut remote).await, open("native_1"));
+    assert_eq!(next_client_json(&mut remote).await, open("native_2"));
+    assert_eq!(next_client_json(&mut local).await, open("native_3"));
+
+    let host_close = serde_json::json!({"type":"channel","event":"close","channel":"native_2"});
+    send_json(&mut remote, host_close.clone()).await;
+    assert_eq!(next_client_json(&mut owner).await["payload"], host_close);
+    eventually("the host close reached the owner's replica", || one.state.relay.owner_channel_count() == 2).await;
+
+    owner.close(None).await.unwrap();
+    assert_eq!(next_client_json(&mut remote).await, closed("native_1"));
+    assert_eq!(next_client_json(&mut local).await, closed("native_3"));
+    assert_silent(&mut remote, 200).await;
+    assert_silent(&mut local, 200).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn redis_stale_connection_ids_are_dropped_across_replicas() {

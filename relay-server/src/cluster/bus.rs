@@ -34,6 +34,8 @@ pub enum InboxMessage {
     /// A host socket closed these exact channel handles while suspended.
     RetireChannels { source: super::ConnRef, handles: Vec<String> },
     ChannelReply { handle: String, source: super::ConnRef, frame: String, reply_to: String, delivery: String },
+    /// A host closed a handle the owner opened, or its socket ended (`handle: None`).
+    OwnerChannelClosed { owner: String, host: super::ConnRef, handle: Option<String> },
     /// Queue `frame` on each listed local connection (one publish per
     /// target replica, fanned out there).
     Deliver {
@@ -75,7 +77,8 @@ pub fn drop_if_oversize(replica_id: &str, message: &InboxMessage, payload_len: u
         InboxMessage::ChannelDeliver { connection_id, .. }
         | InboxMessage::CheckChannelProxy { connection_id, .. }
         | InboxMessage::VerificationDeliver { connection_id, .. } => vec![crate::relay::mask_code(connection_id)],
-        InboxMessage::ChannelDelivered { .. } | InboxMessage::ChannelReply { .. } | InboxMessage::RetireChannels { .. } => vec![],
+        InboxMessage::ChannelDelivered { .. } | InboxMessage::ChannelReply { .. } | InboxMessage::RetireChannels { .. }
+        | InboxMessage::OwnerChannelClosed { .. } => vec![],
         InboxMessage::Deliver { connection_ids, .. } => {
             connection_ids.iter().map(|id| crate::relay::mask_code(id)).collect()
         }
@@ -98,7 +101,7 @@ pub fn drop_if_oversize(replica_id: &str, message: &InboxMessage, payload_len: u
 pub fn apply_inbox(local: &LocalSockets, message: InboxMessage) {
     match message {
         InboxMessage::ChannelDeliver { .. } | InboxMessage::CheckChannelProxy { .. } | InboxMessage::ChannelDelivered { .. } | InboxMessage::ChannelReply { .. } | InboxMessage::RetireChannels { .. } | InboxMessage::CloseUnproved { .. }
-        | InboxMessage::VerificationDeliver { .. } => {
+        | InboxMessage::VerificationDeliver { .. } | InboxMessage::OwnerChannelClosed { .. } => {
             // Requires the hub's r9 broker; dispatched before this legacy socket handler.
         }
         InboxMessage::Deliver { connection_ids, frame } => {
