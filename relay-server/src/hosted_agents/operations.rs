@@ -402,6 +402,7 @@ pub(super) async fn perform(
                 acquire: Some(true),
                 takeover: Some(true),
                 expected_controller: call.expected_controller.clone(),
+                deliver: None,
             };
             let frame = connection
                 .attached
@@ -422,6 +423,7 @@ pub(super) async fn perform(
                 session,
                 call.request_id.as_deref().ok_or_else(invalid)?,
                 call.text.as_deref().ok_or_else(invalid)?,
+                None,
                 connection.now(),
             )
             .map_err(|_| stale())?,
