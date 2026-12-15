@@ -30,19 +30,28 @@ export async function deployCoolify({
     throw new Error('Expected a Coolify /api/v1/deploy?uuid=... URL');
   }
   const webhook = new URL(webhookURL);
-  const request = async url => {
-    const response = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(30_000),
-      redirect: 'error',
-    });
+  const send = (url, method) => fetchImpl(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
+  });
+  const read = async response => {
     if (!response.ok) {
       throw new Error(`Coolify API returned HTTP ${response.status}`);
     }
     return response.json();
   };
+  const request = async url => read(await send(url, 'GET'));
 
-  const queued = await request(webhook);
+  // Coolify versions differ on the deploy trigger's method: older ones take
+  // GET, and newer ones answer it 405 and take POST.
+  let trigger = await send(webhook, 'GET');
+  if (trigger.status === 405) {
+    await trigger.body?.cancel();
+    trigger = await send(webhook, 'POST');
+  }
+  const queued = await read(trigger);
   const deployments = queued.deployments;
   if (!Array.isArray(deployments) || deployments.length !== 1 || !deployments[0].deployment_uuid) {
     throw new Error('Coolify did not return one queued deployment');
