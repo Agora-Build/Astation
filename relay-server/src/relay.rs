@@ -43,6 +43,7 @@ use crate::AppState;
 mod verification;
 mod delegated;
 mod host_suspension;
+mod owner_channels;
 #[cfg(feature = "host-senders")]
 mod host_mail;
 pub(crate) mod proxy;
@@ -256,6 +257,7 @@ struct HubInner {
     push_delivery: std::sync::OnceLock<Arc<crate::push_delivery::PushDelivery>>,
     recovery_probes: crate::remote_api::recovery_probe::ProbeBroker,
     remote_channels: crate::remote_api::channels::ChannelBroker,
+    owner_channels: owner_channels::OwnerChannels,
     recovery: std::sync::OnceLock<Arc<crate::remote_api::recovery::RecoveryStore>>,
     host_routes: std::sync::Mutex<HashMap<String, TrackedHost>>,
     proxy_authorities: std::sync::Mutex<HashMap<String, Arc<proxy::NativeAuthority>>>,
@@ -324,6 +326,7 @@ impl RelayHub {
                 push_delivery: std::sync::OnceLock::new(),
                 recovery_probes: crate::remote_api::recovery_probe::ProbeBroker::default(),
                 remote_channels: crate::remote_api::channels::ChannelBroker::default(),
+                owner_channels: owner_channels::OwnerChannels::default(),
                 recovery: std::sync::OnceLock::new(),
                 host_routes: std::sync::Mutex::new(HashMap::new()),
                 proxy_authorities: std::sync::Mutex::new(HashMap::new()),
@@ -938,6 +941,9 @@ impl RelayHub {
                         let _ = hub.inner.bus.send_inbox(&reply_to, InboxMessage::ChannelDelivered { delivery, accepted }).await;
                     }
                     BusEvent::Inbox(InboxMessage::RetireChannels { source, handles }) => hub.channels().retire_channels(&source, &handles),
+                    BusEvent::Inbox(InboxMessage::OwnerChannelClosed { owner, host, handle }) => {
+                        hub.inner.owner_channels.closed(&owner, &host, handle.as_deref());
+                    }
                     BusEvent::Inbox(InboxMessage::ChannelReply { handle, source, frame, reply_to, delivery }) => {
                         let accepted = hub.channel_reply_checked(&handle, &source, &frame).await;
                         let _ = hub.inner.bus.send_inbox(&reply_to, InboxMessage::ChannelDelivered { delivery, accepted }).await;
@@ -3033,6 +3039,9 @@ async fn handle_ws(
                     // Evicted (no code): keep reading until the client goes.
                     Err(_) => {
                         watch_close = false;
+                        if role == "astation" {
+                            hub.close_owner_channels(&connection_id).await;
+                        }
                         continue;
                     }
                 }
@@ -3303,9 +3312,13 @@ async fn handle_ws(
                                     let frame = atem_envelope(&atem_id, &connection_id, &text);
                                     let channel = crate::remote_api::channels::Envelope::parse(&text);
                                     if let Some(channel) = channel {
-                                        if !hub.deliver_channel(&owner, frame).await {
+                                        let delivered = hub.deliver_channel(&owner, frame).await;
+                                        if !delivered {
                                             let close = serde_json::json!({"type":"channel","event":"close","channel":channel.channel,"reason":"closed"}).to_string();
                                             let _ = hub.deliver_channel(&hub.me(&connection_id), close).await;
+                                        }
+                                        if !delivered || channel.event() == "close" {
+                                            hub.owner_channel_closed(&owner, &hub.me(&connection_id), Some(&channel.channel)).await;
                                         }
                                     } else if serde_json::from_str::<serde_json::Value>(&text).ok().is_none_or(|v| v["type"] != "channel") {
                                         hub.deliver(&owner, frame).await;
@@ -3421,7 +3434,7 @@ async fn handle_ws(
                                 #[derive(Deserialize)]
                                 struct TargetPayload<'a> { #[serde(borrow)] payload: &'a serde_json::value::RawValue }
                                 if let Ok(raw) = serde_json::from_str::<TargetPayload>(&text) {
-                                    if payload["type"] == "channel" { let _ = hub.deliver_channel(&target, raw.payload.get().into()).await; }
+                                    if payload["type"] == "channel" { hub.forward_owner_channel(&connection_id, &target, &payload, raw.payload.get()).await; }
                                     else if matches!(payload["type"].as_str(), Some("verifyKeys" | "deviceVerified" | "verifyAbort")) {
                                         // Strictly validate the whole envelope before granting this
                                         // control-plane path; preserve original signed payload bytes.
@@ -3463,6 +3476,9 @@ async fn handle_ws(
     }
     hub.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner()).remove(&connection_id);
     hub.inner.verifications.lock().unwrap_or_else(|e| e.into_inner()).remove(&connection_id);
+    if role == "astation" {
+        hub.close_owner_channels(&connection_id).await;
+    }
 
     // Cleanup: leave the room (a stale close can't remove a newer connection).
     match role.as_str() {
@@ -3470,6 +3486,9 @@ async fn handle_ws(
             Ok(leave) => {
                 if leave.removed || leave.room_removed {
                     hub.room_changed(&code).await;
+                }
+                if let Some(owner) = &leave.owner {
+                    hub.owner_channel_closed(owner, &hub.me(&connection_id), None).await;
                 }
                 if leave.removed {
                     if let Some(owner) = leave.owner {
