@@ -367,6 +367,16 @@ fn get_device_serves_grants_only_at_the_kids_the_directory_pins() {
     assert!(!store::current(&directory, &unknown_scope));
 }
 
+#[tokio::test]
+async fn a_body_past_its_bound_is_too_large_and_a_cut_one_invalid() {
+    use axum::body::{Body, Bytes};
+    assert_eq!(super::body(Body::from("{}"), 2).await.unwrap(), b"{}");
+    assert_eq!(super::body(Body::from("{} "), 2).await.unwrap_err().parts().0, StatusCode::PAYLOAD_TOO_LARGE);
+    let chunks = vec![Ok::<_, std::io::Error>(Bytes::from_static(b"{")), Err(std::io::Error::other("cut"))];
+    let cut = super::body(Body::from_stream(futures_util::stream::iter(chunks)), 64).await.unwrap_err();
+    assert_eq!(cut.parts(), (StatusCode::BAD_REQUEST, "invalid_request", Some("a body that didn't arrive whole")));
+}
+
 #[test]
 fn one_replicas_window_limits_a_host_per_minute() {
     use crate::cluster::ratelimit::RateDecision;

@@ -56,6 +56,8 @@ CREATE TABLE cred_grants (
     ciphertext BYTEA NOT NULL,
     PRIMARY KEY (genesis_hash, device_id, grant_type, scope_hmac, kid)
 );
+-- A rotation deletes the grants of every device at the kid it replaced.
+CREATE INDEX cred_grants_by_kid ON cred_grants (genesis_hash, grant_type, scope_hmac, kid);
 
 -- A host's newest certificate with its ceremony values. Untrusted: a manager
 -- seals only to a device key it authenticated itself.
@@ -73,16 +75,24 @@ CREATE TABLE cred_devices (
     PRIMARY KEY (genesis_hash, device_id)
 );
 
--- One entry per value served, written in the read's transaction. No foreign
--- key: a host read must never wait on, or fail with, a device-list update.
+-- Which host fetched which version of a value, and when: one entry per (device,
+-- scope, name, version) with its first and last fetch and their count, upserted in
+-- the value read's transaction. `seq` moves on at each fetch, so a manager paging
+-- by it sees every change. No foreign key: a host read must never wait on, or fail
+-- with, a device-list update.
+CREATE SEQUENCE cred_fetch_log_seq;
 CREATE TABLE cred_fetch_log (
-    id BIGSERIAL PRIMARY KEY,
     genesis_hash TEXT NOT NULL,
     device_id TEXT NOT NULL,
     scope_hmac BYTEA NOT NULL CHECK (octet_length(scope_hmac) = 32),
     name_hmac BYTEA NOT NULL CHECK (octet_length(name_hmac) = 32),
     version BIGINT NOT NULL CHECK (version > 0),
-    fetched_at BIGINT NOT NULL
+    first_at BIGINT NOT NULL,
+    last_at BIGINT NOT NULL,
+    count BIGINT NOT NULL CHECK (count > 0),
+    seq BIGINT NOT NULL DEFAULT nextval('cred_fetch_log_seq'),
+    PRIMARY KEY (genesis_hash, device_id, scope_hmac, name_hmac, version)
 );
-CREATE INDEX cred_fetch_log_by_list ON cred_fetch_log (genesis_hash, id);
-CREATE INDEX cred_fetch_log_by_age ON cred_fetch_log (fetched_at);
+ALTER SEQUENCE cred_fetch_log_seq OWNED BY cred_fetch_log.seq;
+CREATE INDEX cred_fetch_log_by_list ON cred_fetch_log (genesis_hash, seq);
+CREATE INDEX cred_fetch_log_by_age ON cred_fetch_log (last_at);

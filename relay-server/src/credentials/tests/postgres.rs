@@ -227,11 +227,13 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     assert_eq!(fetches.len(), 1);
     assert_eq!((fetches[0]["device_id"].clone(), fetches[0]["scope"].clone(), fetches[0]["name"].clone(), fetches[0]["version"].clone()),
         (json!("dev-1"), project.clone(), ask["name_hmac"].clone(), json!(3)));
-    let after = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={}", fetches[0]["id"]), None).await;
+    assert_eq!((fetches[0]["count"].clone(), fetches[0]["first_at"].clone()), (json!(1), fetches[0]["last_at"].clone()));
+    let first_seq = fetches[0]["seq"].clone();
+    let after = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={first_seq}"), None).await;
     assert_eq!(after.body["fetches"], json!([]));
 
     // A device-list update holds the list's lock and root row: a host's value read
-    // doesn't wait for it, and its log row commits.
+    // doesn't wait for it, and its log entry commits.
     let mut update = database.pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(&genesis).execute(&mut *update).await.unwrap();
     sqlx::query("SELECT 1 FROM remote_recovery_roots WHERE genesis_hash=$1 FOR UPDATE").bind(&genesis).execute(&mut *update).await.unwrap();
@@ -243,8 +245,20 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     .expect("a value read waited on a list update");
     assert_eq!(during.body["rows"][s(&ask["name_hmac"])], row_hex(&v["rows"][2]));
     update.rollback().await.unwrap();
-    let logged = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={}", fetches[0]["id"]), None).await;
-    assert_eq!(logged.body["fetches"].as_array().unwrap().len(), 1);
+    // The same version fetched again: one entry, counted, moved past the page's cursor.
+    let logged = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={first_seq}"), None).await;
+    let again = logged.body["fetches"].as_array().unwrap();
+    assert_eq!((again.len(), again[0]["count"].clone(), again[0]["first_at"].clone()), (1, json!(2), fetches[0]["first_at"].clone()));
+    // Concurrent reads of one value through both replicas each count in its one entry.
+    let ask_value = json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]});
+    let concurrent = futures_util::future::join_all((0..8).map(|i| {
+        let app = if i % 2 == 0 { &host } else { &manager };
+        read(app, HOST, "dev-1", ask_value.clone())
+    }))
+    .await;
+    assert!(concurrent.iter().all(|r| r.status == StatusCode::OK), "{:?}", concurrent.iter().map(|r| r.body.clone()).collect::<Vec<_>>());
+    let all = manage(&manager, &genesis, Method::GET, "/fetches", None).await;
+    assert_eq!((all.body["fetches"].as_array().unwrap().len(), all.body["fetches"][0]["count"].clone()), (1, json!(10)));
 
     // The manager's own reads: every manifest held, and rows with or without values.
     let state = manage(&manager, &genesis, Method::GET, "", None).await;
@@ -283,9 +297,15 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     let dup = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("application/json"), duplicate.into_bytes()).await;
     assert_eq!(refusal(&dup).1, "invalid_request");
 
-    // A manager's login must own the list.
+    // A manager's login must own the list, before the Station reads its body.
     let foreign = call(&manager, Method::GET, &format!("/api/remote/v1/logs/{genesis}/cred"), Some("Bearer mallory"), None, vec![]).await;
     assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+    for path in ["commit", "grants", "read", "devices/dev-1"] {
+        let method = if path.starts_with("devices") { Method::PUT } else { Method::POST };
+        let uri = format!("/api/remote/v1/logs/{genesis}/cred/{path}");
+        let unread = call(&manager, method, &uri, Some("Bearer mallory"), Some("application/json"), b"not json".to_vec()).await;
+        assert_eq!(unread.status, StatusCode::NOT_FOUND, "{path}");
+    }
     let anonymous = call(&manager, Method::GET, &format!("/api/remote/v1/logs/{genesis}/cred"), None, None, vec![]).await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
     database.cleanup().await;
@@ -350,8 +370,9 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
 
     // A delete: the manifest stops listing a name, and its row goes with it.
     let fewer = w.manifest(project, &kid, 7, vec![e1]);
+    let fewer_pin = Writer::pin(&fewer);
     let mut pins3: Vec<DirectoryPin> = pins2.iter().filter(|p| p.scope_hmac != project).cloned().collect();
-    pins3.push(Writer::pin(&fewer));
+    pins3.push(fewer_pin.clone());
     let deleted = manage(&a, &genesis, Method::POST, "/commit",
         Some(json!({"v": 1, "base": done.body["hash"], "directory": w.directory(counter + 2, pins3), "manifests": [fewer]}))).await;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
@@ -372,6 +393,13 @@ async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
     let state = manage(&a, &genesis, Method::GET, "", None).await;
     assert_eq!(hexs(&state.body, "manifests").len(), 2);
     assert_eq!(read(&b, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project.to_hex()]})).await.body, json!({"v": 1}));
+    // Its last manifest pinned again without being sent: refused, as its rows are gone.
+    let mut repinned = global_only.clone();
+    repinned.push(fewer_pin);
+    let stale = manage(&a, &genesis, Method::POST, "/commit",
+        Some(json!({"v": 1, "base": removed.body["hash"], "directory": w.directory(counter + 4, repinned)}))).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert!(stale.body["detail"].as_str().unwrap().contains("doesn't hold"), "{}", stale.body);
     // Made again, its manifest counter goes on from the last one.
     let (again, entry) = w.row(project, &kid, &key, "ANTHROPIC_API_KEY", 5, "sk-ant-again");
     let restart = w.manifest(project, &kid, 7, vec![entry.clone()]);
@@ -422,6 +450,19 @@ async fn postgres_grants_follow_the_hosts_certificate() {
     assert_eq!(manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": all}))).await.status, StatusCode::OK);
     assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(ceremony.upload())).await.status, StatusCode::OK);
     assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 3);
+    // A certificate no longer bound to the host's newest add_host (it was removed and
+    // added again): no grants until it is verified again.
+    sqlx::query("UPDATE cred_devices SET host_trust_gen = host_trust_gen + 1 WHERE device_id='dev-1'").execute(&database.pool).await.unwrap();
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
+    assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(ceremony.upload())).await.status, StatusCode::OK);
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 3);
+    // Grants sealed to a device key other than the certificate's are never served.
+    let set_device_pub = |key: Vec<u8>| sqlx::query("UPDATE cred_devices SET device_pub=$1 WHERE device_id='dev-1'").bind(key).execute(&database.pool);
+    set_device_pub(vec![0x44; 32]).await.unwrap();
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
+    set_device_pub(ceremony.device_pub.to_vec()).await.unwrap();
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 3);
     let empty_upload = manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": []}))).await;
     assert_eq!(empty_upload.status, StatusCode::BAD_REQUEST);
     // The host paired again with a new device key: grants sealed to the old one go.
@@ -460,20 +501,23 @@ async fn postgres_the_per_device_limit_answers_in_json_with_retry_after() {
     let limited = device(&app, HOST, "dev-1").await;
     assert_eq!((limited.status, limited.body.clone()), (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate_limited"})));
     assert_eq!(limited.headers["retry-after"], "17");
-    // The fetch log keeps a year.
+    // The fetch log keeps an entry a year after its last fetch.
     let now = chrono::Utc::now().timestamp_millis();
     let year = FETCH_LOG_DAYS * 24 * 60 * 60 * 1000;
-    for (list, at) in [(genesis.as_str(), now - year - 1), (genesis.as_str(), now - 1000)] {
-        sqlx::query("INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, fetched_at) VALUES ($1,'dev-1',$2,$2,1,$3)")
-            .bind(list)
+    for (version, last) in [(1i64, now - year - 1), (2, now - 1000)] {
+        sqlx::query("INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, first_at, last_at, count)
+                     VALUES ($1,'dev-1',$2,$2,$3,$4,$5,1)")
+            .bind(&genesis)
             .bind(vec![1u8; 32])
-            .bind(at)
+            .bind(version)
+            .bind(now - year - 5000)
+            .bind(last)
             .execute(&database.pool)
             .await
             .unwrap();
     }
     collect_fetch_log(&database.pool, now).await.unwrap();
-    let left: Vec<i64> = sqlx::query_scalar("SELECT fetched_at FROM cred_fetch_log").fetch_all(&database.pool).await.unwrap();
+    let left: Vec<i64> = sqlx::query_scalar("SELECT last_at FROM cred_fetch_log").fetch_all(&database.pool).await.unwrap();
     assert_eq!(left, [now - 1000]);
     database.cleanup().await;
 }

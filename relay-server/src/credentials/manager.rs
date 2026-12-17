@@ -44,6 +44,25 @@ async fn login(state: &AppState, headers: &HeaderMap) -> Result<String, Refusal>
     })
 }
 
+/// A login that owns the list, checked before a body is read (`open` checks again).
+async fn owner(state: &AppState, headers: &HeaderMap, genesis: &str) -> Result<String, Refusal> {
+    let subject = login(state, headers).await?;
+    if !super::hmac_ok(genesis) {
+        return Err(Refusal::not_found());
+    }
+    let pool = state.recovery.pool().ok_or_else(Refusal::unavailable)?;
+    let found: Option<String> = sqlx::query_scalar("SELECT account_subject FROM remote_recovery_roots WHERE genesis_hash=$1")
+        .bind(genesis)
+        .fetch_optional(&pool)
+        .await
+        .map_err(db)?;
+    if found.as_deref() == Some(subject.as_str()) {
+        Ok(subject)
+    } else {
+        Err(Refusal::not_found())
+    }
+}
+
 /// The login's device list, in a transaction: locked against list updates and
 /// other writes for a write, one snapshot for a read.
 async fn open(
@@ -222,10 +241,12 @@ pub(super) fn check_commit(log: &Membership, held: &Held, commit: &Commit) -> Re
             return Err(Refusal::invalid("a scope's manifest twice"));
         }
     }
+    // A pin the commit doesn't carry must be one the held directory has: a scope it
+    // dropped kept its manifest but not its rows.
     for pin in &directory.entries {
-        if !manifests.contains_key(&pin.scope_hmac.0)
-            && !held.manifests.get(&pin.scope_hmac.0).is_some_and(|m| store::pinned(&directory, m))
-        {
+        let kept = held.directory.as_ref().and_then(|d| d.directory.pin(&pin.scope_hmac)) == Some(pin)
+            && held.manifests.get(&pin.scope_hmac.0).is_some_and(|m| store::pinned(&directory, m));
+        if !manifests.contains_key(&pin.scope_hmac.0) && !kept {
             return Err(Refusal::conflict("a pin names a manifest this Station doesn't hold"));
         }
     }
@@ -418,7 +439,7 @@ pub(crate) async fn commit(
 ) -> Response {
     respond(
         async {
-            let subject = login(&state, &headers).await?;
+            let subject = owner(&state, &headers, &genesis).await?;
             let commit: Commit = typed(&json(&headers, body, MAX_COMMIT).await?, MAX_COMMIT)?;
             let (mut tx, log) = open(&state, &subject, &genesis, true).await?;
             let scopes: Vec<Hmac> = commit
@@ -457,7 +478,7 @@ pub(crate) async fn grants(
 ) -> Response {
     respond(
         async {
-            let subject = login(&state, &headers).await?;
+            let subject = owner(&state, &headers, &genesis).await?;
             let upload: Grants = typed(&json(&headers, body, MAX_COMMIT).await?, MAX_COMMIT)?;
             if upload.grants.is_empty() || upload.grants.len() > MAX_GRANTS {
                 return Err(Refusal::invalid(format!("1 to {MAX_GRANTS} grants a request")));
@@ -588,7 +609,7 @@ pub(crate) async fn certificate(
 ) -> Response {
     respond(
         async {
-            let subject = login(&state, &headers).await?;
+            let subject = owner(&state, &headers, &genesis).await?;
             if !id_ok(&device) {
                 return Err(Refusal::invalid("a host id outside the device list's id rule"));
             }
@@ -689,7 +710,7 @@ pub(crate) async fn read_rows(
 ) -> Response {
     respond(
         async {
-            let subject = login(&state, &headers).await?;
+            let subject = owner(&state, &headers, &genesis).await?;
             let value = super::strict(&json(&headers, body, MAX_REQUEST).await?, MAX_REQUEST)?;
             let (mut tx, _) = open(&state, &subject, &genesis, false).await?;
             let object = value.as_object().ok_or_else(|| Refusal::invalid("not a JSON object"))?;
@@ -740,7 +761,9 @@ pub(crate) struct After {
     after: Option<String>,
 }
 
-/// The fetch log, oldest first: which host fetched which version, and when.
+/// The fetch log in `seq` order: which host fetched which version, first and last
+/// when, and how often. An entry fetched again moves to the end, so paging on
+/// `next` sees each change.
 pub(crate) async fn fetches(
     State(state): State<AppState>,
     Path(genesis): Path<String>,
@@ -751,13 +774,13 @@ pub(crate) async fn fetches(
         async {
             let after = match after.after.as_deref() {
                 None => 0,
-                Some(text) => text.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| Refusal::invalid("after isn't a fetch id"))?,
+                Some(text) => text.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| Refusal::invalid("after isn't a fetch seq"))?,
             };
             let (mut tx, _) = open(&state, &login(&state, &headers).await?, &genesis, false).await?;
-            type Found = (i64, String, Vec<u8>, Vec<u8>, i64, i64);
+            type Found = (i64, String, Vec<u8>, Vec<u8>, i64, i64, i64, i64);
             let found: Vec<Found> = sqlx::query_as(
-                "SELECT id, device_id, scope_hmac, name_hmac, version, fetched_at FROM cred_fetch_log
-                 WHERE genesis_hash=$1 AND id>$2 ORDER BY id LIMIT $3",
+                "SELECT seq, device_id, scope_hmac, name_hmac, version, first_at, last_at, count FROM cred_fetch_log
+                 WHERE genesis_hash=$1 AND seq>$2 ORDER BY seq LIMIT $3",
             )
             .bind(&genesis)
             .bind(after)
@@ -768,9 +791,9 @@ pub(crate) async fn fetches(
             let next = (found.len() as i64 == FETCH_PAGE).then(|| found.last().map(|f| f.0)).flatten();
             let fetches: Vec<Value> = found
                 .into_iter()
-                .map(|(id, device, scope, name, version, at)| {
-                    json!({"id": id, "device_id": device, "scope": hex(&scope), "name": hex(&name),
-                        "version": version, "fetched_at": at})
+                .map(|(seq, device, scope, name, version, first, last, count)| {
+                    json!({"seq": seq, "device_id": device, "scope": hex(&scope), "name": hex(&name), "version": version,
+                        "first_at": first, "last_at": last, "count": count})
                 })
                 .collect();
             Ok(json!({"v": VERSION, "fetches": fetches, "next": next}))

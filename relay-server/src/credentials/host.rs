@@ -4,6 +4,8 @@
 use super::store::{self, Hmac};
 use super::{answer, db, hex, hmac, Refusal, RowWire, MAX_REQUEST, VERSION};
 use crate::AppState;
+use atem_client::credentials::statements::Directory;
+use atem_client::membership::Membership;
 use axum::{
     body::Body,
     extract::{Query, State},
@@ -19,6 +21,8 @@ pub(crate) const MAX_SCOPES: usize = 64;
 pub(crate) const MAX_NAMES: usize = 1024;
 /// Requests a minute for one host, across both routes and every replica.
 pub(crate) const DEVICE_LIMIT_PER_MINUTE: u64 = 600;
+/// A value read's tries when concurrent reads of one value contend for its log entry.
+const READ_ATTEMPTS: u32 = 8;
 
 /// One `POST read`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +134,7 @@ pub(super) async fn caller(state: &AppState, headers: &HeaderMap, uri: &Uri) -> 
 
 /// Judged at the Station's device-list head: the bound host must be a current
 /// host of a list of the session's data account, and never a member.
-async fn admit(conn: &mut PgConnection, caller: &Caller) -> Result<(), Refusal> {
+async fn admit(conn: &mut PgConnection, caller: &Caller) -> Result<Membership, Refusal> {
     let Some(list) = store::list(conn, &caller.genesis).await? else {
         return Err(Refusal::forbidden("this session's device list isn't on this Station"));
     };
@@ -143,21 +147,29 @@ async fn admit(conn: &mut PgConnection, caller: &Caller) -> Result<(), Refusal> 
     if list.log.host(&caller.host).is_none() {
         return Err(Refusal::forbidden("this session's host isn't current in its device list"));
     }
-    Ok(())
+    Ok(list.log)
 }
 
 /// One replica's window when no shared limiter runs (a single instance, or Redis
 /// down): the per-IP governor still applies in front of it.
-static LOCAL: Mutex<Option<HashMap<String, (i64, u64)>>> = Mutex::new(None);
+static LOCAL: Mutex<Option<Windows>> = Mutex::new(None);
+
+#[derive(Default)]
+struct Windows {
+    /// The minute past windows were last dropped in: at most one sweep a minute.
+    swept: i64,
+    counts: HashMap<String, (i64, u64)>,
+}
 
 pub(super) fn local_hit(key: &str, now: i64) -> crate::cluster::ratelimit::RateDecision {
     let minute = now.div_euclid(60);
     let mut guard = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
-    let windows = guard.get_or_insert_with(HashMap::new);
-    if windows.len() > 10_000 {
-        windows.retain(|_, (m, _)| *m == minute);
+    let windows = guard.get_or_insert_with(Windows::default);
+    if windows.swept != minute && windows.counts.len() > 10_000 {
+        windows.counts.retain(|_, (m, _)| *m == minute);
+        windows.swept = minute;
     }
-    let window = windows.entry(key.to_string()).or_insert((minute, 0));
+    let window = windows.counts.entry(key.to_string()).or_insert((minute, 0));
     if window.0 != minute {
         *window = (minute, 0);
     }
@@ -194,33 +206,73 @@ async fn begin(state: &AppState) -> Result<sqlx::Transaction<'static, sqlx::Post
     Ok(tx)
 }
 
+/// This host's grants at the directory's current kids, sealed to the device key of
+/// its certificate: a host removed and added again has none until it is verified again.
+async fn served_grants(
+    conn: &mut PgConnection,
+    caller: &Caller,
+    log: &Membership,
+    directory: &Directory,
+) -> Result<Vec<store::StoredGrant>, Refusal> {
+    let certificate = store::certificates(conn, &caller.genesis, Some(&caller.host))
+        .await?
+        .remove(&caller.host)
+        .filter(|c| c.bound(log, &caller.host));
+    let Some(certificate) = certificate else { return Ok(Vec::new()) };
+    Ok(store::grants(conn, &caller.genesis, &caller.host)
+        .await?
+        .into_iter()
+        .filter(|g| {
+            g.grant.device_id == caller.host
+                && g.grant.device_pub == certificate.device_pub
+                && store::current(directory, &g.grant)
+        })
+        .collect())
+}
+
 /// `GET device`'s body: the newest directory and this host's grants at its current kids.
-pub(super) async fn device_answer(conn: &mut PgConnection, caller: &Caller) -> Result<Value, Refusal> {
+async fn device_answer(conn: &mut PgConnection, caller: &Caller, log: &Membership) -> Result<Value, Refusal> {
     let Some(stored) = store::directory(conn, &caller.genesis).await? else {
         return Ok(json!({"v": VERSION, "directory": null, "grants": []}));
     };
-    let grants: Vec<_> = store::grants(conn, &caller.genesis, &caller.host)
-        .await?
-        .into_iter()
-        .filter(|g| g.grant.device_id == caller.host && store::current(&stored.directory, &g.grant))
-        .map(|g| g.wire())
-        .collect();
+    let grants: Vec<_> = served_grants(conn, caller, log, &stored.directory).await?.iter().map(|g| g.wire()).collect();
     Ok(json!({"v": VERSION, "directory": stored.signed.wire(), "grants": grants}))
 }
 
-/// `POST read`'s body. A value read writes its fetch-log row in the caller's transaction.
-pub(super) async fn read_answer(conn: &mut PgConnection, caller: &Caller, form: Form) -> Result<Value, Refusal> {
+/// Why a read's transaction ended without an answer.
+enum Fault {
+    Refused(Refusal),
+    /// A concurrent read recorded the same fetch after this one's snapshot.
+    Contended,
+}
+
+impl From<Refusal> for Fault {
+    fn from(refusal: Refusal) -> Self {
+        Fault::Refused(refusal)
+    }
+}
+
+fn logged(error: sqlx::Error) -> Fault {
+    let code = error.as_database_error().and_then(|e| e.code());
+    if matches!(code.as_deref(), Some("40001" | "40P01")) {
+        Fault::Contended
+    } else {
+        Fault::Refused(db(error))
+    }
+}
+
+/// `POST read`'s body. A value read records its fetch in the caller's transaction.
+async fn read_answer(conn: &mut PgConnection, caller: &Caller, log: &Membership, form: &Form) -> Result<Value, Fault> {
     let mut body = Map::new();
     body.insert("v".into(), json!(VERSION));
     let Some(stored) = store::directory(conn, &caller.genesis).await? else { return Ok(Value::Object(body)) };
     let directory = &stored.directory;
-    let granted: BTreeSet<Hmac> = store::grants(conn, &caller.genesis, &caller.host)
+    let granted: BTreeSet<Hmac> = served_grants(conn, caller, log, directory)
         .await?
         .into_iter()
-        .filter(|g| g.grant.device_id == caller.host && store::current(directory, &g.grant))
         .filter_map(|g| g.grant.scope_hmac.map(|s| s.0))
         .collect();
-    let scopes: Vec<Hmac> = match &form {
+    let scopes: Vec<Hmac> = match form {
         Form::Manifests(scopes) => scopes.clone(),
         Form::Names(scope, _) | Form::Value(scope, _) => vec![*scope],
     };
@@ -239,29 +291,33 @@ pub(super) async fn read_answer(conn: &mut PgConnection, caller: &Caller, form: 
             }
         }
         Form::Names(scope, names) => {
-            if let Some(manifest) = manifests.get(&scope) {
-                let rows = store::rows(conn, &caller.genesis, &scope, Some(&names)).await?;
+            if let Some(manifest) = manifests.get(scope) {
+                let rows = store::rows(conn, &caller.genesis, scope, Some(names)).await?;
                 insert_rows(&mut body, rows.into_iter().filter(|(_, r)| store::listed(&manifest.manifest, &r.row)), false);
             }
         }
         Form::Value(scope, name) => {
-            if let Some(manifest) = manifests.get(&scope) {
-                let rows = store::rows(conn, &caller.genesis, &scope, Some(&[name])).await?;
+            if let Some(manifest) = manifests.get(scope) {
+                let rows = store::rows(conn, &caller.genesis, scope, Some(&[*name])).await?;
                 let served: Vec<_> = rows.into_iter().filter(|(_, r)| store::listed(&manifest.manifest, &r.row)).collect();
+                let now = chrono::Utc::now().timestamp_millis();
                 for (_, row) in &served {
                     sqlx::query(
-                        "INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, fetched_at)
-                         VALUES ($1,$2,$3,$4,$5,$6)",
+                        "INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, first_at, last_at, count)
+                         VALUES ($1,$2,$3,$4,$5,$6,$6,1)
+                         ON CONFLICT (genesis_hash, device_id, scope_hmac, name_hmac, version) DO UPDATE SET
+                           last_at = GREATEST(cred_fetch_log.last_at, EXCLUDED.last_at), count = cred_fetch_log.count + 1,
+                           seq = nextval('cred_fetch_log_seq')",
                     )
                     .bind(&caller.genesis)
                     .bind(&caller.host)
                     .bind(row.row.scope_hmac.0.to_vec())
                     .bind(row.row.name_hmac.0.to_vec())
                     .bind(row.row.version as i64)
-                    .bind(chrono::Utc::now().timestamp_millis())
+                    .bind(now)
                     .execute(&mut *conn)
                     .await
-                    .map_err(db)?;
+                    .map_err(logged)?;
                 }
                 insert_rows(&mut body, served.into_iter(), true);
             }
@@ -287,8 +343,8 @@ pub(crate) async fn device(State(state): State<AppState>, headers: HeaderMap, ur
         let caller = caller(&state, &headers, &uri).await?;
         limit(&state, &caller).await?;
         let mut tx = begin(&state).await?;
-        admit(&mut tx, &caller).await?;
-        let body = device_answer(&mut tx, &caller).await?;
+        let log = admit(&mut tx, &caller).await?;
+        let body = device_answer(&mut tx, &caller, &log).await?;
         tx.commit().await.map_err(db)?;
         Ok::<_, Refusal>(answer(body))
     }
@@ -303,12 +359,22 @@ pub(crate) async fn read(State(state): State<AppState>, headers: HeaderMap, uri:
         let bytes = super::body(body, MAX_REQUEST).await?;
         super::json_body(&headers)?;
         let form = parse(&bytes)?;
-        let mut tx = begin(&state).await?;
-        admit(&mut tx, &caller).await?;
-        let body = read_answer(&mut tx, &caller, form).await?;
-        // No log row, no value: the answer goes out only once the log commits.
-        tx.commit().await.map_err(db)?;
-        Ok::<_, Refusal>(answer(body))
+        let mut attempt = 1;
+        loop {
+            let mut tx = begin(&state).await?;
+            let log = admit(&mut tx, &caller).await?;
+            // No log entry, no value: the answer goes out only once the log commits.
+            let result = match read_answer(&mut tx, &caller, &log, &form).await {
+                Ok(body) => tx.commit().await.map(|_| body).map_err(logged),
+                Err(fault) => Err(fault),
+            };
+            match result {
+                Ok(body) => return Ok::<_, Refusal>(answer(body)),
+                Err(Fault::Contended) if attempt < READ_ATTEMPTS => attempt += 1,
+                Err(Fault::Contended) => return Err(Refusal::unavailable()),
+                Err(Fault::Refused(refusal)) => return Err(refusal),
+            }
+        }
     }
     .await
     .unwrap_or_else(IntoResponse::into_response)

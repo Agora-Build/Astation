@@ -201,15 +201,26 @@ pub(crate) fn json_body(headers: &HeaderMap) -> Result<(), Refusal> {
     }
 }
 
+/// A body of at most `max` bytes: 413 past it, 400 when it doesn't arrive whole.
 pub(crate) async fn body(body: axum::body::Body, max: usize) -> Result<Vec<u8>, Refusal> {
-    axum::body::to_bytes(body, max).await.map(|b| b.to_vec()).map_err(|_| Refusal::too_large())
+    use futures_util::StreamExt;
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| Refusal::invalid("a body that didn't arrive whole"))?;
+        if bytes.len() + chunk.len() > max {
+            return Err(Refusal::too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
-/// A fetch-log row is kept a year.
+/// A fetch-log entry is kept a year after its last fetch.
 pub(crate) const FETCH_LOG_DAYS: i64 = 365;
 
 pub(crate) async fn collect_fetch_log(pool: &sqlx::PgPool, now_ms: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM cred_fetch_log WHERE fetched_at <= $1")
+    sqlx::query("DELETE FROM cred_fetch_log WHERE last_at <= $1")
         .bind(now_ms - FETCH_LOG_DAYS * 24 * 60 * 60 * 1000)
         .execute(pool)
         .await
