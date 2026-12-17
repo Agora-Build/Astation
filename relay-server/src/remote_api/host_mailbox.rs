@@ -119,9 +119,10 @@ impl Mailboxes<'_> {
     ) -> Result<(Value, Option<HostRef>), Error> {
         let refuse = |code| put_refused(put, code).map(|v| (v, None));
         // The Station keeps no native mailbox, and a host link never carries a native's object.
-        let Ok((_, body)) = put.mail() else {
+        if put.native().is_ok() {
             return refuse(PutRefusal::Forbidden);
-        };
+        }
+        let (_, body) = put.mail().map_err(invalid)?;
         let recipient = &body.recipient;
         if body.account_id != log.account_id()
             || body.genesis_hash != log.genesis_hash()

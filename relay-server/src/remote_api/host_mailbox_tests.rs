@@ -165,14 +165,31 @@ fn native_put(f: &Fixture, object_id: &str) -> MailboxToStation {
     MailboxToStation::Put(MailboxPut::new(id(), object))
 }
 
+// Decode refuses an object of neither kind; only a put built here can carry one.
+fn neither_put(f: &Fixture) -> MailboxToStation {
+    let MailboxToStation::Put(put) = envelope(f, f.created + 120_000, &id()) else {
+        unreachable!()
+    };
+    let mut object = put.object().to_json();
+    object["body"]["sender"] = serde_json::json!({"device_id": "dev phone"});
+    let object = SignedObject::parse(object.to_string().as_bytes()).unwrap();
+    MailboxToStation::Put(MailboxPut::new(id(), object))
+}
+
 #[test]
-fn host_mail_refuses_a_natives_put_naming_its_id() {
+fn host_mail_refuses_each_kinds_put_naming_its_id() {
     let (f, _) = two_hosts();
-    let object_id = id();
-    let refused = forbidden(&native_put(&f, &object_id)).unwrap();
-    assert_eq!(refused["op"], "mailbox_put_refused");
-    assert_eq!(refused["code"], "forbidden");
-    assert_eq!(refused["id"], object_id);
+    let (host_id, native_id) = (id(), id());
+    for (put, object_id) in [
+        (envelope(&f, f.created + 120_000, &host_id), &host_id),
+        (native_put(&f, &native_id), &native_id),
+    ] {
+        let refused = forbidden(&put).unwrap();
+        assert_eq!(refused["op"], "mailbox_put_refused");
+        assert_eq!(refused["code"], "forbidden");
+        assert_eq!(refused["id"], object_id.as_str());
+    }
+    assert!(forbidden(&neither_put(&f)).is_err());
 }
 
 #[tokio::test]
@@ -242,6 +259,10 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
             .unwrap(),
         forbidden(&native).unwrap()
     );
+    assert!(first
+        .mailbox_exchange(&a, Some(&neither_put(&f)))
+        .await
+        .is_err());
     let reused = envelope(&f, f.created + 120_000, &msg_id);
     assert_eq!(
         first
