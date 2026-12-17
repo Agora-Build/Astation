@@ -44,20 +44,26 @@ impl MailboxRoute {
         HeadsWithMailbox {
             heads: Heads::decode(raw.to_string().as_bytes()).map_err(invalid)?,
             mailbox: Some(mailbox),
+            native_mailbox: None,
         }
         .to_json()
         .map_err(invalid)
     }
 }
 
+fn put_refused(put: &MailboxPut, code: PutRefusal) -> Result<Value, Error> {
+    MailboxPutRefused {
+        request_id: put.request_id.clone(),
+        id: put.object_id().ok_or_else(|| invalid("mailbox object has no id"))?,
+        code,
+    }
+    .to_json()
+    .map_err(invalid)
+}
+
 pub(crate) fn forbidden(call: &MailboxToStation) -> Result<Value, Error> {
     let frame = match call {
-        MailboxToStation::Put(put) => MailboxPutRefused {
-            request_id: put.request_id.clone(),
-            id: put.mail().map_err(invalid)?.1.id,
-            code: PutRefusal::Forbidden,
-        }
-        .to_json(),
+        MailboxToStation::Put(put) => return put_refused(put, PutRefusal::Forbidden),
         MailboxToStation::Sync(_) => MailboxToHost::SyncRefused(RefusalCode::Forbidden).to_json(),
         MailboxToStation::Done(_) => MailboxToHost::DoneRefused(RefusalCode::Forbidden).to_json(),
     };
@@ -111,17 +117,12 @@ impl Mailboxes<'_> {
         put: &MailboxPut,
         wall_ms: u64,
     ) -> Result<(Value, Option<HostRef>), Error> {
+        let refuse = |code| put_refused(put, code).map(|v| (v, None));
+        // The Station keeps no native mailbox, and a host link never carries a native's object.
+        if put.native().is_ok() {
+            return refuse(PutRefusal::Forbidden);
+        }
         let (_, body) = put.mail().map_err(invalid)?;
-        let refuse = |code| {
-            MailboxPutRefused {
-                request_id: put.request_id.clone(),
-                id: body.id.clone(),
-                code,
-            }
-            .to_json()
-            .map(|v| (v, None))
-            .map_err(invalid)
-        };
         let recipient = &body.recipient;
         if body.account_id != log.account_id()
             || body.genesis_hash != log.genesis_hash()

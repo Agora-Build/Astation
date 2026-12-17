@@ -2719,7 +2719,7 @@ where S: futures_util::Sink<Message> + Unpin {
     #[cfg(feature = "host-senders")]
     let mailbox_head = if matches!(&frame.route, Some((FrameScope::MailboxHeads, _))) {
         use atem_client::control::{relay::Accept, Heads};
-        Heads::decode_with(frame.text.as_bytes(), Accept { mailbox: true }).ok().and_then(|v| v.mailbox)
+        Heads::decode_with(frame.text.as_bytes(), Accept { mailbox: true, native_mailbox: false }).ok().and_then(|v| v.mailbox)
     } else { None };
     let send = |text| async move {
         match channels {
