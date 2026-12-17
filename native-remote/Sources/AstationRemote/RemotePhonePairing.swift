@@ -130,7 +130,7 @@ public final class RemotePhonePairing {
         let session = try authority.grant(host: request.host)
         binding = session
         do {
-            try await socket.send(.string(RemoteEnrollmentCoding.json(["type": "relayBind", "session_id": session.id])))
+            try await socket.send(.string(authority.relayBind(session)))
         } catch { if owner === socket { introduction.ownerRoomClosed() }; throw error }
     }
 

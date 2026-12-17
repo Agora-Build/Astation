@@ -194,6 +194,8 @@ final class RelayIdentityRecoveryLifecycleTests: XCTestCase {
         }
         let sessions = try XCTUnwrap(frames.first { $0["type"] as? String == "relaySessions" })
         XCTAssertEqual(sessions["sessions"] as? [String], ["existing-pairing"])
+        // No known host or device list: the resync stays in the old shape.
+        XCTAssertNil(sessions["hosts"])
         XCTAssertEqual(fixture.hub.deviceSessionStore.getAllActive().map(\.id), ["existing-pairing"])
     }
 

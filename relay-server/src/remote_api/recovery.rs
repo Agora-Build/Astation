@@ -869,6 +869,7 @@ impl RecoveryStore {
         };
         sqlx::query("DELETE FROM station_manager_requests WHERE retain_until_ms <= $1")
             .bind(now().wall_ms as i64).execute(pool).await?;
+        crate::credentials::collect_fetch_log(pool, now().wall_ms as i64).await?;
         #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
             sqlx::query("DELETE FROM station_host_mail WHERE expires_at <= $1")

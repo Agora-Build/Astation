@@ -501,15 +501,19 @@ enum RelayIdentityProtocol {
     }
 
     /// Full resync; session IDs are de-duplicated and sorted for a stable payload.
-    static func sessionsMessage(sessionIds: [String]) -> String? {
-        encode([
-            "type": "relaySessions",
-            "sessions": Array(Set(sessionIds)).sorted()
-        ])
+    /// `hosts` rides beside `sessions` so a Station that predates it ignores it.
+    static func sessionsMessage(sessionIds: [String], hosts: [String: RelaySessionHost] = [:]) -> String? {
+        let listed = Set(sessionIds)
+        var message: [String: Any] = ["type": "relaySessions", "sessions": listed.sorted()]
+        let claimed = hosts.filter { listed.contains($0.key) }
+        if !claimed.isEmpty { message["hosts"] = claimed.mapValues(\.fields) }
+        return encode(message)
     }
 
-    static func bindMessage(sessionId: String) -> String? {
-        encode(["type": "relayBind", "session_id": sessionId])
+    static func bindMessage(sessionId: String, host: RelaySessionHost? = nil) -> String? {
+        var message: [String: Any] = ["type": "relayBind", "session_id": sessionId]
+        if let host { message.merge(host.fields) { _, new in new } }
+        return encode(message)
     }
 
     static func unbindMessage(sessionId: String) -> String? {
@@ -580,4 +584,23 @@ enum RelayIdentityProtocol {
         }
         return String(data: data, encoding: .utf8)
     }
+}
+
+/// The host a pairing session belongs to, as the Station's credentials routes
+/// require (Atem #236): the host's `atem_device_id` and the device list's genesis.
+struct RelaySessionHost: Equatable {
+    let host: String
+    let genesis: String
+
+    /// Only values the Station takes: the device-list id rule and a lowercase hash.
+    init?(host: String, genesis: String) {
+        let idBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-".utf8)
+        let hexBytes = Set("0123456789abcdef".utf8)
+        guard (1...128).contains(host.utf8.count), host.utf8.allSatisfy(idBytes.contains),
+              genesis.utf8.count == 64, genesis.utf8.allSatisfy(hexBytes.contains) else { return nil }
+        self.host = host
+        self.genesis = genesis
+    }
+
+    var fields: [String: String] { ["host": host, "genesis": genesis] }
 }

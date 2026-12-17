@@ -1747,6 +1747,32 @@ fn relay_control_type(message: &serde_json::Value) -> Option<&str> {
     .then_some(kind)
 }
 
+/// The host a binding message claims for a session (Atem #236): `host` (the
+/// `atem_device_id`, the device-list id rule) and `genesis` (64 lowercase hex),
+/// both or neither. `Err` for anything else.
+fn claimed_host(
+    host: Option<&serde_json::Value>,
+    genesis: Option<&serde_json::Value>,
+) -> Result<Option<crate::identity_store::SessionHost>, ()> {
+    match (host, genesis) {
+        (None, None) => Ok(None),
+        (Some(host), Some(genesis)) => {
+            let host = host.as_str().filter(|h| atem_client::credentials::statements::id_ok(h));
+            let genesis = genesis.as_str().filter(|g| {
+                g.len() == 64 && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+            match (host, genesis) {
+                (Some(host), Some(genesis)) => Ok(Some(crate::identity_store::SessionHost {
+                    host: host.to_owned(),
+                    genesis: genesis.to_owned(),
+                })),
+                _ => Err(()),
+            }
+        }
+        _ => Err(()),
+    }
+}
+
 fn valid_session_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && session_id.len() <= MAX_SESSION_ID_LEN
@@ -2385,7 +2411,26 @@ async fn apply_binding_message(
                     None => return relay_ack_err(kind, "invalid session_id"),
                 }
             }
-            match identity.replace_all(code, &sessions, now).await {
+            // `hosts` beside `sessions`, so a Station that predates it ignores it.
+            let mut hosts = BTreeMap::new();
+            match message.get("hosts") {
+                None => {}
+                Some(serde_json::Value::Object(claimed)) => {
+                    for (session, claim) in claimed {
+                        let Some(fields) = claim.as_object().filter(|f| f.len() == 2) else {
+                            return relay_ack_err(kind, "invalid host binding");
+                        };
+                        match claimed_host(fields.get("host"), fields.get("genesis")) {
+                            Ok(Some(host)) if sessions.contains(session) => {
+                                hosts.insert(session.clone(), host);
+                            }
+                            _ => return relay_ack_err(kind, "invalid host binding"),
+                        }
+                    }
+                }
+                Some(_) => return relay_ack_err(kind, "invalid host binding"),
+            }
+            match identity.replace_all_hosts(code, &sessions, &hosts, now).await {
                 Ok(outcome) => {
                     if outcome.skipped > 0 {
                         tracing::warn!(
@@ -2414,7 +2459,10 @@ async fn apply_binding_message(
                 return relay_ack_err(kind, "invalid session_id");
             };
             if kind == "relayBind" {
-                match identity.bind(session_id, code, now).await {
+                let Ok(host) = claimed_host(message.get("host"), message.get("genesis")) else {
+                    return relay_ack_err(kind, "invalid host binding");
+                };
+                match identity.bind_host(session_id, code, host.as_ref(), now).await {
                     Ok(BindOutcome::Bound) => {
                         tracing::info!(
                             "Astation {} bound session {}",
@@ -5734,6 +5782,56 @@ pub(crate) mod tests {
         }
         send_json(&mut host, serde_json::json!({"probe":"ordinary-host-message"})).await;
         assert_eq!(next_client_json(&mut owner).await["payload"], serde_json::json!({"probe":"ordinary-host-message"}));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn binding_messages_carry_the_sessions_host() {
+        let state = memory_identity_state();
+        let (base_url, server) = spawn_relay(state.clone()).await;
+        let code = "astation-host-binder";
+        let key = TestKey::generate();
+        let mut astation = verified_astation(&base_url, code, &key, "registered").await;
+        let genesis = "0f".repeat(32);
+        let identity = state.identity.clone();
+        let host = |session: &'static str| {
+            let identity = identity.clone();
+            async move {
+                let now = chrono::Utc::now().timestamp();
+                identity.resolve_session(session, now).await.unwrap().and_then(|b| b.host)
+                    .map(|h| (h.host, h.genesis))
+            }
+        };
+
+        let ack = control(&mut astation, serde_json::json!({
+            "type":"relayBind","session_id":"s1","host":"Genie-dc1649f","genesis":genesis})).await;
+        assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relayBind","ok":true}));
+        assert_eq!(host("s1").await, Some(("Genie-dc1649f".into(), genesis.clone())));
+
+        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s1","s2"],
+            "hosts":{"s2":{"host":"Truck-1","genesis":genesis}}})).await;
+        assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relaySessions","ok":true,"skipped":0}));
+        assert_eq!(host("s1").await, Some(("Genie-dc1649f".into(), genesis.clone())));
+        assert_eq!(host("s2").await, Some(("Truck-1".into(), genesis.clone())));
+
+        // Malformed claims are refused whole and change nothing.
+        for bad in [
+            serde_json::json!({"type":"relayBind","session_id":"s3","host":"Genie"}),
+            serde_json::json!({"type":"relayBind","session_id":"s3","genesis":genesis}),
+            serde_json::json!({"type":"relayBind","session_id":"s3","host":"精灵","genesis":genesis}),
+            serde_json::json!({"type":"relayBind","session_id":"s3","host":"Genie","genesis":genesis.to_uppercase()}),
+            serde_json::json!({"type":"relayBind","session_id":"s3","host":7,"genesis":genesis}),
+            serde_json::json!({"type":"relaySessions","sessions":["s3"],"hosts":{"s4":{"host":"Genie","genesis":genesis}}}),
+            serde_json::json!({"type":"relaySessions","sessions":["s3"],"hosts":{"s3":{"host":"Genie"}}}),
+            serde_json::json!({"type":"relaySessions","sessions":["s3"],"hosts":{"s3":{"host":"Genie","genesis":genesis,"x":1}}}),
+            serde_json::json!({"type":"relaySessions","sessions":["s3"],"hosts":["s3"]}),
+        ] {
+            let ack = control(&mut astation, bad.clone()).await;
+            assert_eq!(ack["ok"], false, "{bad}");
+            assert_eq!(ack["message"], "invalid host binding", "{bad}");
+        }
+        assert_eq!(resolve(&state, "s3").await, None);
+        assert_eq!(resolve(&state, "s2").await.as_deref(), Some(code));
         server.abort();
     }
 

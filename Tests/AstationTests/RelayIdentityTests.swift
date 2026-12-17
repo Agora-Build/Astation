@@ -225,6 +225,31 @@ final class RelayIdentityTests: XCTestCase {
         XCTAssertEqual(unbind["session_id"] as? String, "session-1")
     }
 
+    func testBindingMessagesNameTheSessionsHost() throws {
+        let genesis = String(repeating: "0f", count: 32)
+        let host = try XCTUnwrap(RelaySessionHost(host: "Genie-dc1649f", genesis: genesis))
+        let bind = try object(RelayIdentityProtocol.bindMessage(sessionId: "session-1", host: host))
+        XCTAssertEqual(Set(bind.keys), ["type", "session_id", "host", "genesis"])
+        XCTAssertEqual(bind["host"] as? String, "Genie-dc1649f")
+        XCTAssertEqual(bind["genesis"] as? String, genesis)
+
+        let sessions = try object(RelayIdentityProtocol.sessionsMessage(sessionIds: ["s-2", "s-1"],
+            hosts: ["s-1": host, "gone": host]))
+        XCTAssertEqual(Set(sessions.keys), ["type", "sessions", "hosts"])
+        XCTAssertEqual(sessions["sessions"] as? [String], ["s-1", "s-2"])
+        XCTAssertEqual(sessions["hosts"] as? [String: [String: String]],
+            ["s-1": ["host": "Genie-dc1649f", "genesis": genesis]])
+
+        // Only what the Station takes: the device-list id rule and a lowercase genesis.
+        XCTAssertNil(RelaySessionHost(host: "精灵", genesis: genesis))
+        XCTAssertNil(RelaySessionHost(host: "a b", genesis: genesis))
+        XCTAssertNil(RelaySessionHost(host: "", genesis: genesis))
+        XCTAssertNil(RelaySessionHost(host: String(repeating: "a", count: 129), genesis: genesis))
+        XCTAssertNil(RelaySessionHost(host: "Genie", genesis: genesis.uppercased()))
+        XCTAssertNil(RelaySessionHost(host: "Genie", genesis: "0f"))
+        XCTAssertNotNil(RelaySessionHost(host: "host.a_b:c-1", genesis: genesis))
+    }
+
     func testAccountControlMessages() throws {
         let registration = try object(RelayIdentityProtocol.registerAccountMessage(
             accessToken: "token-value",

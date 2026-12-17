@@ -1885,6 +1885,10 @@ public final class RemotePhoneEnrollment {
         }
         defer { socket.cancel(with: .goingAway, reason: nil) }
         guard account == membership.accountId() else { throw RemoteDeviceEnrollmentError.wrongContext }
+        // Sessions bound before the Station took hosts gain theirs here; the acks are ignored.
+        for session in try authority.liveSessions() {
+            try await socket.send(.string(authority.relayBind(session)))
+        }
         let connectionID = UUID()
         homeConnectionID = connectionID
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)

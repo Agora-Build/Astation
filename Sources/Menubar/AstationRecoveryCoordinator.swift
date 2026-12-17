@@ -1730,6 +1730,9 @@ final class AstationRecoveryCoordinator {
         return log
     }
 
+    /// The genesis of this account's device list, which the Station's session bindings name.
+    var committedGenesis: String? { try? currentKit()?.genesisHash }
+
     private func currentKit() throws -> RemoteRecoveryKit? {
         if let text = saved.restoreKit { return try RemoteRecoveryKit(text: text) }
         return try loadBootstrap()?.kit(now: now())

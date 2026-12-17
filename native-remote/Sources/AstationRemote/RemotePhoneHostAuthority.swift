@@ -136,6 +136,25 @@ final class RemotePhoneHostAuthority {
         return session
     }
 
+    /// A `relayBind` naming the session's host in this device list, which the
+    /// Station's credentials routes require (Atem #236).
+    func relayBind(_ session: Session) throws -> String {
+        try Self.relayBindMessage(sessionID: session.id, host: session.host, genesis: genesis)
+    }
+
+    static func relayBindMessage(sessionID: String, host: String, genesis: String) throws -> String {
+        guard RemoteRecoveryKit.validID(host), RemoteRecoveryKit.validHash(genesis) else {
+            throw RemoteChannelError.invalidInput
+        }
+        return try RemoteEnrollmentCoding.json(["type": "relayBind", "session_id": sessionID, "host": host, "genesis": genesis])
+    }
+
+    /// Sessions still valid, bound again on each new Station connection.
+    func liveSessions() throws -> [Session] {
+        let time = now().wallMs
+        return try load().sessions.values.filter { Self.valid($0, at: time) }.sorted { $0.host < $1.host }
+    }
+
     func hasPin(host: String) throws -> Bool { try load().pins[host] != nil }
     var hasEncryptionOperation: Bool { (try? load().encryption) != nil }
 

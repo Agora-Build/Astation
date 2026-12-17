@@ -4,6 +4,7 @@ mod account_identity;
 mod account_store;
 mod auth;
 mod cluster;
+mod credentials;
 mod encryption;
 mod identity_store;
 mod integration_auth;
@@ -583,6 +584,9 @@ fn router(state: AppState) -> Router {
             "/api/vault/:id/encryption",
             post(vault_routes::rewrite_encryption_handler),
         )
+        // Atem Credentials, a host's reads (Atem #236)
+        .route("/api/cred/v1/device", get(credentials::host::device))
+        .route("/api/cred/v1/read", post(credentials::host::read))
         // Atem Memory API routes (knowledge sync)
         .route(
             "/api/memory/batch",

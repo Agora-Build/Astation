@@ -1,0 +1,463 @@
+//! The routes end to end on PostgreSQL: a manager on one replica, a host on
+//! another, both on one database, and the host's own checks over every answer.
+use super::*;
+use crate::cluster::ratelimit::{RateDecision, SharedRateLimiter};
+use crate::identity_store::{IdentityStore, PgIdentityStore, SessionHost};
+use crate::remote_api::recovery::RecoveryStore;
+use crate::test_database::TestDatabase;
+use atem_client::credentials::read::{check_read, ReadInput, Signed as ReadSigned};
+use atem_client::credentials::value::open as open_text;
+use atem_client::credentials::verify::verify_grant;
+use atem_client::credentials::{grant::open_grant_with_secret, Floor, SealedGrant};
+use axum::{
+    body::{to_bytes, Body},
+    http::{HeaderMap, Method, Request},
+    routing::{get, post},
+    Router,
+};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const ENV: &str = "RECOVERY_TEST_DATABASE_URL";
+const HOST: &str = "6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f";
+const OLD_CLIENT: &str = "0b5d1c3e-7a9f-4e2b-8c6d-1f3a5b7c9d0e";
+const REMOVED: &str = "2c4e6a8b-0d1f-4a3c-9e5b-7d9f1b3d5f7a";
+const MANAGER: &str = "3d5f7b9c-1e2a-4b4d-8f6c-8e0a2c4e6a8b";
+const SERVICE: &str = "4e6a8c0d-2f3b-4c5e-9a7d-9f1b3d5f7b9c";
+const OTHER_ACCOUNT: &str = "5f7b9d1e-3a4c-4d6f-8b8e-0a2c4e6a8c0d";
+
+fn replica_with(pool: sqlx::PgPool, relay: Option<crate::relay::RelayHub>) -> Router {
+    let mut state = crate::tests::test_state();
+    state.accounts = Arc::new(crate::account_store::InMemoryAccountStore::with_verifier(
+        state.knowledge.clone(),
+        state.vault.clone(),
+        Arc::new(crate::remote_api::recovery::tests::TestAccountVerifier),
+    ));
+    state.identity = Arc::new(PgIdentityStore::new(pool.clone()));
+    state.recovery = RecoveryStore::postgres(pool);
+    if let Some(relay) = relay {
+        state.relay = relay;
+    }
+    Router::new()
+        .route("/api/cred/v1/device", get(host::device))
+        .route("/api/cred/v1/read", post(host::read))
+        .nest("/api/remote/v1", crate::remote_api::routes())
+        .with_state(state)
+}
+
+fn replica(pool: sqlx::PgPool) -> Router {
+    replica_with(pool, None)
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+async fn call(app: &Router, method: Method, uri: &str, auth: Option<&str>, content_type: Option<&str>, body: Vec<u8>) -> Reply {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(auth) = auth {
+        request = request.header("authorization", auth);
+    }
+    if let Some(content_type) = content_type {
+        request = request.header("content-type", content_type);
+    }
+    let response = app.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 64 << 20).await.unwrap();
+    Reply { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+}
+
+async fn manage(app: &Router, genesis: &str, method: Method, path: &str, body: Option<Value>) -> Reply {
+    let uri = format!("/api/remote/v1/logs/{genesis}/cred{path}");
+    let content_type = body.is_some().then_some("application/json");
+    call(app, method, &uri, Some("Bearer alice"), content_type, body.map(|b| serde_json::to_vec(&b).unwrap()).unwrap_or_default()).await
+}
+
+async fn device(app: &Router, session: &str, id: &str) -> Reply {
+    call(app, Method::GET, &format!("/api/cred/v1/device?id={id}"), Some(&format!("session {session}")), None, vec![]).await
+}
+
+async fn read(app: &Router, session: &str, id: &str, body: Value) -> Reply {
+    let uri = format!("/api/cred/v1/read?id={id}");
+    call(app, Method::POST, &uri, Some(&format!("session {session}")), Some("application/json"), serde_json::to_vec(&body).unwrap()).await
+}
+
+/// The vectors' device list as the Station holds it for the login "alice", and
+/// sessions bound by its managers (one by an old client, naming no host).
+async fn setup(database: &TestDatabase) -> String {
+    let list = device_list();
+    let genesis = list.genesis_hash().to_hex();
+    sqlx::query("INSERT INTO remote_recovery_roots (genesis_hash, account_subject, state) VALUES ($1, 'alice', $2)")
+        .bind(&genesis)
+        .bind(json!({"account": "acct-1", "membership": list.to_stored(), "blobs": {}}))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let identity = PgIdentityStore::new(database.pool.clone());
+    let now = chrono::Utc::now().timestamp();
+    for (session, astation, host) in [
+        (HOST, "acct-1", Some("dev-1")),
+        (OLD_CLIENT, "acct-1", None),
+        (REMOVED, "acct-1", Some("host-old")),
+        (MANAGER, "acct-1", Some("mgr-1")),
+        (SERVICE, "acct-1", Some("svc-1")),
+        (OTHER_ACCOUNT, "acct-2", Some("dev-1")),
+    ] {
+        let host = host.map(|h| SessionHost { host: h.into(), genesis: genesis.clone() });
+        identity.bind_host(session, astation, host.as_ref(), now).await.unwrap();
+    }
+    genesis
+}
+
+fn hexs(v: &Value, key: &str) -> BTreeSet<String> {
+    v[key].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+}
+
+fn wire_bytes(signed: &Value) -> ReadSigned {
+    ReadSigned { statement: base64(s(&signed["statement"])).unwrap(), signature: base64(s(&signed["signature"])).unwrap() }
+}
+
+/// The host's own read (the shared core's `check_read`) over the Station's
+/// answers, then the scope grant opened with the device's secret and the value
+/// opened under its scope key: the plain value.
+fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, scope: Hash32, name: Hash32) -> String {
+    let v = vectors();
+    let list = device_list();
+    let me = Device { device_id: "dev-1".into(), device_pub: unhex32(s(&v["derived"]["device_pub"])) };
+    let grants: Vec<ReadSigned> = device_answer["grants"].as_array().unwrap().iter().map(|g| wire_bytes(&g["signed"])).collect();
+    let directory = wire_bytes(&device_answer["directory"]);
+    let manifest = wire_bytes(manifest);
+    let row_signed = wire_bytes(&row["row"]);
+    let outcome = check_read(&list, &ReadInput {
+        device: &me,
+        floor: Floor::default(),
+        grants: &grants,
+        directory: &directory,
+        refetch: None,
+        scope_hmac: scope,
+        name_hmac: name,
+        manifest: &manifest,
+        row: &row_signed,
+        value_c1: s(&row["value"]),
+        name_c1: s(&row["name"]),
+    });
+    let read = outcome.result.unwrap();
+    let pinned = Directory::parse(&directory.statement).unwrap().pin(&scope).unwrap().kid.clone();
+    let grant = device_answer["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|g| {
+            let verified = verify_grant(&list, &me, &wire_bytes(&g["signed"]).statement, &wire_bytes(&g["signed"]).signature).ok()?;
+            (verified.scope_hmac == Some(scope) && verified.kid == pinned).then(|| (verified, g.clone()))
+        })
+        .unwrap();
+    let sealed = SealedGrant {
+        encapped_key: base64(s(&grant.1["encapped_key"])).unwrap().try_into().unwrap(),
+        ciphertext: base64(s(&grant.1["ciphertext"])).unwrap(),
+    };
+    let key = open_grant_with_secret(&grant.0, &sealed, &unhex32(s(&v["inputs"]["device_x25519_secret"]))).unwrap();
+    let binding = TextBinding { account: "acct-1".into(), scope_hmac: scope, kid: read.kid.clone(), name_hmac: name, version: read.version };
+    open_text(CredText::Value, &key, &binding, s(&row["value"])).unwrap().to_string()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
+    let database = TestDatabase::migrated(ENV, 4).await;
+    let genesis = setup(&database).await;
+    let manager = replica(database.pool.clone());
+    let host = replica(database.reconnect(4).await);
+    let v = vectors();
+    let project = v["derived"]["scope_hmac_project"].clone();
+    let global = v["derived"]["scope_hmac_global"].clone();
+
+    // Before the first directory: null and no grants, never a 404.
+    let first = device(&host, HOST, "dev-1").await;
+    assert_eq!((first.status, first.body.clone()), (StatusCode::OK, json!({"v": 1, "directory": null, "grants": []})));
+    assert_eq!(first.headers[CACHE_CONTROL], "no-store");
+    assert_eq!(read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
+
+    // Grants need the host's certificate on this Station first.
+    let refused = manage(&manager, &genesis, Method::POST, "/commit", Some(vectors_commit(&v))).await;
+    assert_eq!((refused.status, refused.body["error"].clone()), (StatusCode::CONFLICT, json!("conflict")));
+    let certified = manage(&manager, &genesis, Method::PUT, "/devices/dev-1", Some(Ceremony::dev1(&device_list()).upload())).await;
+    assert_eq!(certified.status, StatusCode::OK, "{}", certified.body);
+    let devices = manage(&manager, &genesis, Method::GET, "/devices", None).await;
+    assert_eq!(hexs(&devices.body, "devices"), BTreeSet::from(["dev-1".to_string()]));
+    let committed = manage(&manager, &genesis, Method::POST, "/commit", Some(vectors_commit(&v))).await;
+    assert_eq!(committed.status, StatusCode::OK, "{}", committed.body);
+    assert_eq!(committed.body["counter"], 7);
+
+    // GET device: the exact directory, and the grants at its pinned kids only.
+    let answer = device(&host, HOST, "dev-1").await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["directory"], signed_hex(&v["directory"]));
+    let served: BTreeSet<String> = answer.body["grants"].as_array().unwrap().iter().map(|g| g.to_string()).collect();
+    let expected: BTreeSet<String> = v["grants"].as_array().unwrap()[..3].iter().map(|g| grant_hex(g).to_string()).collect();
+    assert_eq!(served, expected);
+
+    // POST read in its three forms; what isn't served is left out.
+    let unknown = "ff".repeat(32);
+    let manifests = read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project, global, unknown]})).await;
+    assert_eq!(manifests.status, StatusCode::OK);
+    assert_eq!(manifests.body["manifests"][s(&global)], signed_hex(&v["manifests"][0]));
+    assert_eq!(manifests.body["manifests"][s(&project)], signed_hex(&v["manifests"][1]));
+    assert_eq!(hexs(&manifests.body, "manifests").len(), 2);
+    let ask = &v["reads"][0];
+    let names = read(&host, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": project,
+        "names": [ask["name_hmac"], v["rows"][3]["name_hmac"], unknown]})).await;
+    assert_eq!(hexs(&names.body, "rows").len(), 2);
+    assert!(names.body["rows"].as_object().unwrap().values().all(|r| r.get("value").is_none()));
+    let value = read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]})).await;
+    let row = &value.body["rows"][s(&ask["name_hmac"])];
+    assert_eq!(*row, row_hex(&v["rows"][2]));
+    let scope = Hash32::from_hex(s(&project)).unwrap();
+    let name = Hash32::from_hex(s(&ask["name_hmac"])).unwrap();
+    let manifest = &manifests.body["manifests"][s(&project)];
+    assert_eq!(host_reads(&answer.body, manifest, row, scope, name), "sk-ant-test-dialf");
+
+    // One fetch logged, for the value read only, visible from the other replica.
+    let log = manage(&manager, &genesis, Method::GET, "/fetches", None).await;
+    let fetches = log.body["fetches"].as_array().unwrap();
+    assert_eq!(fetches.len(), 1);
+    assert_eq!((fetches[0]["device_id"].clone(), fetches[0]["scope"].clone(), fetches[0]["name"].clone(), fetches[0]["version"].clone()),
+        (json!("dev-1"), project.clone(), ask["name_hmac"].clone(), json!(3)));
+    let after = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={}", fetches[0]["id"]), None).await;
+    assert_eq!(after.body["fetches"], json!([]));
+
+    // The manager's own reads: every manifest held, and rows with or without values.
+    let state = manage(&manager, &genesis, Method::GET, "", None).await;
+    assert_eq!(state.body["directory"], signed_hex(&v["directory"]));
+    assert_eq!(hexs(&state.body, "manifests").len(), 2);
+    let rows = manage(&manager, &genesis, Method::POST, "/read",
+        Some(json!({"v": 1, "form": "values", "scope": project, "names": [ask["name_hmac"]]}))).await;
+    assert_eq!(rows.body["rows"][s(&ask["name_hmac"])], row_hex(&v["rows"][2]));
+
+    // The host's refusals.
+    let refusal = |r: &Reply| (r.status, r.body["error"].as_str().unwrap_or("").to_string(), r.body["detail"].as_str().unwrap_or("").to_string());
+    let none = call(&host, Method::GET, "/api/cred/v1/device?id=dev-1", None, None, vec![]).await;
+    assert_eq!(refusal(&none).0, StatusCode::UNAUTHORIZED);
+    assert_eq!(refusal(&device(&host, "a8f1c2d3-0000-4000-8000-000000000000", "dev-1").await).1, "unauthorized");
+    let unbound = refusal(&device(&host, OLD_CLIENT, "dev-1").await);
+    assert_eq!((unbound.0, unbound.2.as_str()), (StatusCode::FORBIDDEN, "this session names no host yet"));
+    assert_eq!(refusal(&device(&host, HOST, "dev-2").await).0, StatusCode::FORBIDDEN);
+    assert_eq!(refusal(&device(&host, HOST, "dev%2D1").await).0, StatusCode::OK);
+    let missing = call(&host, Method::GET, "/api/cred/v1/device", Some(&format!("session {HOST}")), None, vec![]).await;
+    assert_eq!(refusal(&missing).1, "invalid_request");
+    let twice = call(&host, Method::GET, "/api/cred/v1/device?id=dev-1&id=dev-1", Some(&format!("session {HOST}")), None, vec![]).await;
+    assert_eq!(refusal(&twice).0, StatusCode::BAD_REQUEST);
+    for (session, id) in [(REMOVED, "host-old"), (MANAGER, "mgr-1"), (SERVICE, "svc-1"), (OTHER_ACCOUNT, "dev-1")] {
+        let r = refusal(&device(&host, session, id).await);
+        assert_eq!((r.0, r.1.as_str()), (StatusCode::FORBIDDEN, "forbidden"), "{id}: {}", r.2);
+    }
+    let body = serde_json::to_vec(&json!({"v": 1, "form": "manifests", "scopes": [project]})).unwrap();
+    let auth = format!("session {HOST}");
+    let plain = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("text/plain"), body.clone()).await;
+    assert_eq!(refusal(&plain).1, "invalid_request");
+    let charset = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("Application/JSON; charset=utf-8"), body).await;
+    assert_eq!(charset.status, StatusCode::OK);
+    let large = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("application/json"), vec![b' '; (256 << 10) + 1]).await;
+    assert_eq!(refusal(&large), (StatusCode::PAYLOAD_TOO_LARGE, "too_large".into(), String::new()));
+    let duplicate = format!(r#"{{"v":1,"form":"manifests","scopes":[{project}],"scopes":[{project}]}}"#);
+    let dup = call(&host, Method::POST, "/api/cred/v1/read?id=dev-1", Some(&auth), Some("application/json"), duplicate.into_bytes()).await;
+    assert_eq!(refusal(&dup).1, "invalid_request");
+
+    // A manager's login must own the list.
+    let foreign = call(&manager, Method::GET, &format!("/api/remote/v1/logs/{genesis}/cred"), Some("Bearer mallory"), None, vec![]).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+    let anonymous = call(&manager, Method::GET, &format!("/api/remote/v1/logs/{genesis}/cred"), None, None, vec![]).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_commits_race_rotate_delete_and_remove_scopes() {
+    let database = TestDatabase::migrated(ENV, 6).await;
+    let genesis = setup(&database).await;
+    let a = replica(database.pool.clone());
+    let b = replica(database.reconnect(4).await);
+    let w = Writer::new(device_list());
+    let v = w.v.clone();
+    assert_eq!(manage(&a, &genesis, Method::PUT, "/devices/dev-1", Some(Ceremony::dev1(&w.list).upload())).await.status, StatusCode::OK);
+    let first = manage(&a, &genesis, Method::POST, "/commit", Some(vectors_commit(&v))).await;
+    let base = first.body["hash"].clone();
+    let manifests: Vec<Value> = v["manifests"].as_array().unwrap().iter().map(signed_hex).collect();
+    let pins: Vec<DirectoryPin> = manifests.iter().map(Writer::pin).collect();
+
+    // Two managers commit on one base through two replicas: one wins.
+    let (one, two) = tokio::join!(
+        manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": base, "directory": w.directory(8, pins.clone())}))),
+        manage(&b, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": base, "directory": w.directory(9, pins.clone())}))),
+    );
+    let mut statuses = [one.status, two.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{} {}", one.body, two.body);
+    let won = if one.status == StatusCode::OK { one } else { two };
+    let counter = won.body["counter"].as_u64().unwrap();
+
+    // A kid rotation: the project's rows sealed again under its next key, its
+    // manifest and the directory pinning the next kid, in one commit. The grant at
+    // the next kid (uploaded with the vectors) is served from now on; the old one goes.
+    let project = w.scope("project");
+    let next = &v["inputs"]["next_project_scope_key"];
+    let (kid, key) = (s(&next["kid"]).to_string(), unhex32(s(&next["key"])));
+    let (anthropic, e1) = w.row(project, &kid, &key, "ANTHROPIC_API_KEY", 4, "sk-ant-rotated");
+    let (base_url, e2) = w.row(project, &kid, &key, "ANTHROPIC_BASE_URL", 2, "https://gateway.example.com/anthropic");
+    let rotated = w.manifest(project, &kid, 6, vec![e1.clone(), e2]);
+    let mut pins2: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    pins2.push(Writer::pin(&rotated));
+    let rotation = json!({"v": 1, "base": won.body["hash"], "directory": w.directory(counter + 1, pins2.clone()),
+        "manifests": [rotated], "rows": [anthropic, base_url]});
+    let done = manage(&b, &genesis, Method::POST, "/commit", Some(rotation)).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let answer = device(&a, HOST, "dev-1").await;
+    let kids: BTreeSet<String> = answer.body["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| Grant::parse(&base64(s(&g["signed"]["statement"])).unwrap()).unwrap().kid)
+        .collect();
+    assert_eq!(kids, BTreeSet::from(["1d2e3f40".into(), "2a3b4c5d".into(), kid.clone()]));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_grants WHERE kid='3c4d5e6f'").fetch_one(&database.pool).await.unwrap();
+    assert_eq!(stored, 0, "a grant rotated away stays");
+    let name = e1.name_hmac;
+    let manifest = read(&a, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project.to_hex()]})).await;
+    let value = read(&a, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project.to_hex(), "name": name.to_hex()})).await;
+    let row = &value.body["rows"][name.to_hex()];
+    assert_eq!(host_reads(&answer.body, &manifest.body["manifests"][project.to_hex()], row, project, name), "sk-ant-rotated");
+
+    // A delete: the manifest stops listing a name, and its row goes with it.
+    let fewer = w.manifest(project, &kid, 7, vec![e1]);
+    let mut pins3: Vec<DirectoryPin> = pins2.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    pins3.push(Writer::pin(&fewer));
+    let deleted = manage(&a, &genesis, Method::POST, "/commit",
+        Some(json!({"v": 1, "base": done.body["hash"], "directory": w.directory(counter + 2, pins3), "manifests": [fewer]}))).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    let gone = read(&b, HOST, "dev-1", json!({"v": 1, "form": "names", "scope": project.to_hex(), "names": [v["rows"][3]["name_hmac"]]})).await;
+    assert_eq!(gone.body, json!({"v": 1}));
+
+    // The project scope removed: its rows go, its manifest stays as the counter's mark.
+    let global_only: Vec<DirectoryPin> = pins.iter().filter(|p| p.scope_hmac != project).cloned().collect();
+    let removed = manage(&a, &genesis, Method::POST, "/commit",
+        Some(json!({"v": 1, "base": deleted.body["hash"], "directory": w.directory(counter + 3, global_only.clone())}))).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cred_rows WHERE scope_hmac=$1")
+        .bind(project.0.to_vec())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    let state = manage(&a, &genesis, Method::GET, "", None).await;
+    assert_eq!(hexs(&state.body, "manifests").len(), 2);
+    assert_eq!(read(&b, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project.to_hex()]})).await.body, json!({"v": 1}));
+    // Made again, its manifest counter goes on from the last one.
+    let (again, entry) = w.row(project, &kid, &key, "ANTHROPIC_API_KEY", 5, "sk-ant-again");
+    let restart = w.manifest(project, &kid, 7, vec![entry.clone()]);
+    let mut pins4 = global_only.clone();
+    pins4.push(Writer::pin(&restart));
+    let refused = manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": removed.body["hash"],
+        "directory": w.directory(counter + 4, pins4), "manifests": [restart], "rows": [again.clone()]}))).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let resumed = w.manifest(project, &kid, 8, vec![entry]);
+    let mut pins5 = global_only;
+    pins5.push(Writer::pin(&resumed));
+    let accepted = manage(&a, &genesis, Method::POST, "/commit", Some(json!({"v": 1, "base": removed.body["hash"],
+        "directory": w.directory(counter + 4, pins5), "manifests": [resumed], "rows": [again]}))).await;
+    assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
+    database.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_grants_follow_the_hosts_certificate() {
+    let database = TestDatabase::migrated(ENV, 2).await;
+    let genesis = setup(&database).await;
+    let app = replica(database.pool.clone());
+    let w = Writer::new(device_list());
+    let v = w.v.clone();
+    let ceremony = Ceremony::dev1(&w.list);
+    // No directory yet: nothing to grant against.
+    assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(ceremony.upload())).await.status, StatusCode::OK);
+    let early = manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": [grant_hex(&v["grants"][0])]}))).await;
+    assert_eq!((early.status, early.body["detail"].clone()), (StatusCode::CONFLICT, json!("no directory yet")));
+    // A commit past the remote API's usual 256 KiB.
+    let mut without = vectors_commit(&v);
+    without["grants"] = json!([]);
+    let mut padded = serde_json::to_vec(&without).unwrap();
+    padded.extend(std::iter::repeat_n(b' ', 300 << 10));
+    let uri = format!("/api/remote/v1/logs/{genesis}/cred/commit");
+    let committed = call(&app, Method::POST, &uri, Some("Bearer alice"), Some("application/json"), padded).await;
+    assert_eq!(committed.status, StatusCode::OK, "{}", committed.body);
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
+    // Without a grant at its kid, a scope's manifest and rows aren't served, and nothing is logged.
+    let project = v["derived"]["scope_hmac_project"].clone();
+    let name = v["rows"][2]["name_hmac"].clone();
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [project]})).await.body, json!({"v": 1}));
+    assert_eq!(read(&app, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": name})).await.body, json!({"v": 1}));
+    assert_eq!(manage(&app, &genesis, Method::GET, "/fetches", None).await.body["fetches"], json!([]));
+    // A backfill of the same certificate keeps grants; uploads add them, never lower.
+    let all: Vec<Value> = v["grants"].as_array().unwrap().iter().map(grant_hex).collect();
+    assert_eq!(manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": all}))).await.status, StatusCode::OK);
+    assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(ceremony.upload())).await.status, StatusCode::OK);
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 3);
+    let empty_upload = manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": []}))).await;
+    assert_eq!(empty_upload.status, StatusCode::BAD_REQUEST);
+    // The host paired again with a new device key: grants sealed to the old one go.
+    let renewed = Ceremony { device_pub: [0x33; 32], ..Ceremony::dev1(&w.list) };
+    assert_eq!(manage(&app, &genesis, Method::PUT, "/devices/dev-1", Some(renewed.upload())).await.status, StatusCode::OK);
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"], json!([]));
+    let stale = manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": [grant_hex(&v["grants"][0])]}))).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    let fresh = w.grant(None, s(&v["inputs"]["index_kid"]), &unhex32(s(&v["inputs"]["index_key"])), 7, [0x33; 32]);
+    assert_eq!(manage(&app, &genesis, Method::POST, "/grants", Some(json!({"v": 1, "grants": [fresh]}))).await.status, StatusCode::OK);
+    assert_eq!(device(&app, HOST, "dev-1").await.body["grants"].as_array().unwrap().len(), 1);
+    database.cleanup().await;
+}
+
+struct Limited;
+
+#[async_trait::async_trait]
+impl SharedRateLimiter for Limited {
+    fn backend_name(&self) -> &'static str {
+        "test"
+    }
+
+    async fn hit(&self, bucket: &str, key: &str, limit: u64, _now: i64) -> Result<RateDecision, crate::cluster::StoreError> {
+        assert_eq!((bucket, limit), ("cred-device", host::DEVICE_LIMIT_PER_MINUTE));
+        assert!(key.ends_with("/dev-1"), "{key}");
+        Ok(RateDecision::Limited { retry_after_secs: 17 })
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_the_per_device_limit_answers_in_json_with_retry_after() {
+    let database = TestDatabase::migrated(ENV, 2).await;
+    let genesis = setup(&database).await;
+    let app = replica_with(database.pool.clone(), Some(crate::relay::RelayHub::with_rate_limiter(Arc::new(Limited))));
+    let limited = device(&app, HOST, "dev-1").await;
+    assert_eq!((limited.status, limited.body.clone()), (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate_limited"})));
+    assert_eq!(limited.headers["retry-after"], "17");
+    // The fetch log keeps a year, and nothing of a list that is gone.
+    let now = chrono::Utc::now().timestamp_millis();
+    let year = FETCH_LOG_DAYS * 24 * 60 * 60 * 1000;
+    for (list, at) in [(genesis.as_str(), now - year - 1), (genesis.as_str(), now - 1000), (&"ee".repeat(32)[..], now)] {
+        sqlx::query("INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, fetched_at) VALUES ($1,'dev-1',$2,$2,1,$3)")
+            .bind(list)
+            .bind(vec![1u8; 32])
+            .bind(at)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    collect_fetch_log(&database.pool, now).await.unwrap();
+    let left: Vec<i64> = sqlx::query_scalar("SELECT fetched_at FROM cred_fetch_log").fetch_all(&database.pool).await.unwrap();
+    assert_eq!(left, [now - 1000]);
+    database.cleanup().await;
+}

@@ -1165,4 +1165,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return MobileDeviceApplicant(identity, auth.config.issuer, owner, station, auth.enrollmentTransport(owner, current),
             { genesis, after -> auth.managerEntries(owner, genesis, after) }, ::now, ::check)
     }
+
+    companion object {
+        /** The genesis of the device list a home checkpoint holds, or null before it holds one. */
+        internal fun listGenesis(state: JSONObject): String? = when {
+            state.optBoolean("joined") -> state.optString("genesis").takeIf(MobileDeviceEnrollment::hash)
+            state.has("entry") -> signedObjectInfo(state.getString("entry")).entryHash
+            else -> null
+        }
+    }
 }
