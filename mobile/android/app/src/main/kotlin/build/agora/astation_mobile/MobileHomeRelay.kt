@@ -40,6 +40,8 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
         try {
             val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
             require(state.getString("account") == account && current())
+            // Sessions bound before the Station took hosts gain theirs here; the acks are ignored.
+            MobileHostPairing.savedBinds(state, System.currentTimeMillis()).forEach(room::send)
             Connection(room, identity.deviceId)
         } catch (failure: Throwable) { room.close(); throw failure }
     }

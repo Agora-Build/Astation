@@ -10,7 +10,7 @@
 //! 0003_astation_identity). All times are unix seconds supplied by the caller.
 
 use async_trait::async_trait;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -91,6 +91,22 @@ fn dedup_sessions(sessions: &[String]) -> Vec<String> {
     listed
 }
 
+/// The host a manager says holds a session (Atem #236): its `atem_device_id`
+/// and the genesis of the device list that names it. The managers' claim only;
+/// the credentials routes check it against that list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionHost {
+    pub host: String,
+    pub genesis: String,
+}
+
+/// A live binding: the Astation that owns it and, once claimed, its host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundSession {
+    pub astation_id: String,
+    pub host: Option<SessionHost>,
+}
+
 #[derive(Clone, Copy)]
 pub enum BindingUse<'a> {
     Resolve,
@@ -161,6 +177,18 @@ pub trait IdentityStore: Send + Sync {
         now: i64,
     ) -> Result<BindOutcome, IdentityError>;
 
+    /// `bind`, also recording the session's host when given. Without one an
+    /// existing host is kept. Stores that keep no hosts ignore it.
+    async fn bind_host(
+        &self,
+        session_id: &str,
+        astation_id: &str,
+        _host: Option<&SessionHost>,
+        now: i64,
+    ) -> Result<BindOutcome, IdentityError> {
+        self.bind(session_id, astation_id, now).await
+    }
+
     /// Remove the binding only if `astation_id` owns it. Returns whether a
     /// binding was removed.
     async fn unbind(&self, session_id: &str, astation_id: &str) -> Result<bool, IdentityError>;
@@ -174,6 +202,30 @@ pub trait IdentityStore: Send + Sync {
         sessions: &[String],
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError>;
+
+    /// `replace_all`, also recording the host of each listed session in
+    /// `hosts`. Listed sessions without one keep the host they had.
+    async fn replace_all_hosts(
+        &self,
+        astation_id: &str,
+        sessions: &[String],
+        _hosts: &BTreeMap<String, SessionHost>,
+        now: i64,
+    ) -> Result<ReplaceOutcome, IdentityError> {
+        self.replace_all(astation_id, sessions, now).await
+    }
+
+    /// `resolve`, with the session's host when a manager named one.
+    async fn resolve_session(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Option<BoundSession>, IdentityError> {
+        Ok(self.resolve(session_id, now).await?.map(|astation_id| BoundSession {
+            astation_id,
+            host: None,
+        }))
+    }
 
     /// The owning Astation of a live binding. `None` if missing or expired.
     /// Refreshes `last_used_at` when it is at least an hour old.
@@ -207,6 +259,7 @@ struct BindingRec {
     #[allow(dead_code)]
     created_at: i64,
     last_used_at: i64,
+    host: Option<SessionHost>,
 }
 
 #[derive(Default)]
@@ -216,11 +269,20 @@ struct IdentityState {
 }
 
 impl IdentityState {
-    fn bind(&mut self, session_id: &str, astation_id: &str, now: i64) -> BindOutcome {
+    fn bind(
+        &mut self,
+        session_id: &str,
+        astation_id: &str,
+        host: Option<&SessionHost>,
+        now: i64,
+    ) -> BindOutcome {
         match self.bindings.get_mut(session_id) {
             Some(b) if b.astation_id != astation_id => BindOutcome::OwnedByOther,
             Some(b) => {
                 b.last_used_at = now;
+                if let Some(host) = host {
+                    b.host = Some(host.clone());
+                }
                 BindOutcome::Bound
             }
             None => {
@@ -230,11 +292,26 @@ impl IdentityState {
                         astation_id: astation_id.to_string(),
                         created_at: now,
                         last_used_at: now,
+                        host: host.cloned(),
                     },
                 );
                 BindOutcome::Bound
             }
         }
+    }
+
+    fn lookup(&mut self, session_id: &str, now: i64, usage: BindingUse<'_>) -> Option<BoundSession> {
+        let b = self.bindings.get_mut(session_id)?;
+        if !usage.accepts(&b.astation_id) || is_expired(b.last_used_at, now) {
+            return None;
+        }
+        if !matches!(usage, BindingUse::CheckOwner(_)) && needs_touch(b.last_used_at, now) {
+            b.last_used_at = now;
+        }
+        Some(BoundSession {
+            astation_id: b.astation_id.clone(),
+            host: b.host.clone(),
+        })
     }
 }
 
@@ -329,6 +406,16 @@ impl IdentityStore for InMemoryIdentityStore {
         astation_id: &str,
         now: i64,
     ) -> Result<BindOutcome, IdentityError> {
+        self.bind_host(session_id, astation_id, None, now).await
+    }
+
+    async fn bind_host(
+        &self,
+        session_id: &str,
+        astation_id: &str,
+        host: Option<&SessionHost>,
+        now: i64,
+    ) -> Result<BindOutcome, IdentityError> {
         let mut st = self.state.lock().await;
         if st
             .keys
@@ -337,7 +424,7 @@ impl IdentityStore for InMemoryIdentityStore {
         {
             return Err(IdentityError::Db("Astation identity is revoked".to_string()));
         }
-        Ok(st.bind(session_id, astation_id, now))
+        Ok(st.bind(session_id, astation_id, host, now))
     }
 
     async fn unbind(&self, session_id: &str, astation_id: &str) -> Result<bool, IdentityError> {
@@ -355,6 +442,16 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         astation_id: &str,
         sessions: &[String],
+        now: i64,
+    ) -> Result<ReplaceOutcome, IdentityError> {
+        self.replace_all_hosts(astation_id, sessions, &BTreeMap::new(), now).await
+    }
+
+    async fn replace_all_hosts(
+        &self,
+        astation_id: &str,
+        sessions: &[String],
+        hosts: &BTreeMap<String, SessionHost>,
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError> {
         let listed = dedup_sessions(sessions);
@@ -375,7 +472,7 @@ impl IdentityStore for InMemoryIdentityStore {
             ..Default::default()
         };
         for sid in &listed {
-            match st.bind(sid, astation_id, now) {
+            match st.bind(sid, astation_id, hosts.get(sid), now) {
                 BindOutcome::Bound => out.bound += 1,
                 BindOutcome::OwnedByOther => out.skipped += 1,
             }
@@ -390,17 +487,16 @@ impl IdentityStore for InMemoryIdentityStore {
         usage: BindingUse<'_>,
     ) -> Result<Option<String>, IdentityError> {
         let mut st = self.state.lock().await;
-        let b = match st.bindings.get_mut(session_id) {
-            None => return Ok(None),
-            Some(b) => b,
-        };
-        if !usage.accepts(&b.astation_id) || is_expired(b.last_used_at, now) {
-            return Ok(None);
-        }
-        if !matches!(usage, BindingUse::CheckOwner(_)) && needs_touch(b.last_used_at, now) {
-            b.last_used_at = now;
-        }
-        Ok(Some(b.astation_id.clone()))
+        Ok(st.lookup(session_id, now, usage).map(|b| b.astation_id))
+    }
+
+    async fn resolve_session(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Option<BoundSession>, IdentityError> {
+        let mut st = self.state.lock().await;
+        Ok(st.lookup(session_id, now, BindingUse::Resolve))
     }
 }
 
@@ -480,17 +576,23 @@ async fn upsert_owned_binding(
     conn: &mut sqlx::PgConnection,
     session_id: &str,
     astation_id: &str,
+    host: Option<&SessionHost>,
     now: i64,
 ) -> Result<bool, IdentityError> {
+    // Host and genesis are written together, so each COALESCE keeps or replaces both.
     let res = sqlx::query(
-        "INSERT INTO session_bindings (session_id, astation_id, created_at, last_used_at) \
-         VALUES ($1, $2, $3, $3) \
-         ON CONFLICT (session_id) DO UPDATE SET last_used_at = EXCLUDED.last_used_at \
+        "INSERT INTO session_bindings (session_id, astation_id, created_at, last_used_at, host, genesis) \
+         VALUES ($1, $2, $3, $3, $4, $5) \
+         ON CONFLICT (session_id) DO UPDATE SET last_used_at = EXCLUDED.last_used_at, \
+           host = COALESCE(EXCLUDED.host, session_bindings.host), \
+           genesis = COALESCE(EXCLUDED.genesis, session_bindings.genesis) \
          WHERE session_bindings.astation_id = EXCLUDED.astation_id",
     )
     .bind(session_id)
     .bind(astation_id)
     .bind(now)
+    .bind(host.map(|h| h.host.as_str()))
+    .bind(host.map(|h| h.genesis.as_str()))
     .execute(conn)
     .await
     .map_err(db_err)?;
@@ -603,10 +705,20 @@ impl IdentityStore for PgIdentityStore {
         astation_id: &str,
         now: i64,
     ) -> Result<BindOutcome, IdentityError> {
+        self.bind_host(session_id, astation_id, None, now).await
+    }
+
+    async fn bind_host(
+        &self,
+        session_id: &str,
+        astation_id: &str,
+        host: Option<&SessionHost>,
+        now: i64,
+    ) -> Result<BindOutcome, IdentityError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         lock_astation(&mut tx, astation_id).await?;
         ensure_not_revoked(&mut tx, astation_id).await?;
-        let ok = upsert_owned_binding(&mut tx, session_id, astation_id, now).await?;
+        let ok = upsert_owned_binding(&mut tx, session_id, astation_id, host, now).await?;
         if ok {
             self.observe_bound_sessions(&mut tx, &[session_id]).await?;
         }
@@ -638,6 +750,16 @@ impl IdentityStore for PgIdentityStore {
         sessions: &[String],
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError> {
+        self.replace_all_hosts(astation_id, sessions, &BTreeMap::new(), now).await
+    }
+
+    async fn replace_all_hosts(
+        &self,
+        astation_id: &str,
+        sessions: &[String],
+        hosts: &BTreeMap<String, SessionHost>,
+        now: i64,
+    ) -> Result<ReplaceOutcome, IdentityError> {
         let listed = dedup_sessions(sessions);
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         lock_astation(&mut tx, astation_id).await?;
@@ -658,7 +780,7 @@ impl IdentityStore for PgIdentityStore {
         };
         let mut bound = Vec::new();
         for sid in &listed {
-            if upsert_owned_binding(&mut tx, sid, astation_id, now).await? {
+            if upsert_owned_binding(&mut tx, sid, astation_id, hosts.get(sid), now).await? {
                 bound.push(sid.as_str());
                 out.bound += 1;
             } else {
@@ -676,17 +798,38 @@ impl IdentityStore for PgIdentityStore {
         now: i64,
         usage: BindingUse<'_>,
     ) -> Result<Option<String>, IdentityError> {
-        let row: Option<(String, i64)> = sqlx::query_as(
-            "SELECT astation_id, last_used_at FROM session_bindings WHERE session_id = $1",
+        Ok(self.lookup(session_id, now, usage).await?.map(|b| b.astation_id))
+    }
+
+    async fn resolve_session(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Option<BoundSession>, IdentityError> {
+        self.lookup(session_id, now, BindingUse::Resolve).await
+    }
+}
+
+impl PgIdentityStore {
+    async fn lookup(
+        &self,
+        session_id: &str,
+        now: i64,
+        usage: BindingUse<'_>,
+    ) -> Result<Option<BoundSession>, IdentityError> {
+        type Row = (String, i64, Option<String>, Option<String>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT astation_id, last_used_at, host, genesis FROM session_bindings WHERE session_id = $1",
         )
         .bind(session_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
-        let (astation_id, last_used_at) = match row {
+        let (astation_id, last_used_at, host, genesis) = match row {
             None => return Ok(None),
             Some(r) => r,
         };
+        let host = host.zip(genesis).map(|(host, genesis)| SessionHost { host, genesis });
         if !usage.accepts(&astation_id) || is_expired(last_used_at, now) {
             return Ok(None);
         }
@@ -707,8 +850,8 @@ impl IdentityStore for PgIdentityStore {
             if touched.rows_affected() == 0 {
                 // Another replica may have refreshed, removed or replaced this
                 // binding. Only a live row for the original owner still counts.
-                return sqlx::query_scalar(
-                    "SELECT astation_id FROM session_bindings
+                let live: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                    "SELECT astation_id, host, genesis FROM session_bindings
                      WHERE session_id=$1 AND astation_id=$2 AND last_used_at>$3",
                 )
                 .bind(session_id)
@@ -716,10 +859,14 @@ impl IdentityStore for PgIdentityStore {
                 .bind(now.saturating_sub(BINDING_TTL_SECS))
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(db_err);
+                .map_err(db_err)?;
+                return Ok(live.map(|(astation_id, host, genesis)| BoundSession {
+                    astation_id,
+                    host: host.zip(genesis).map(|(host, genesis)| SessionHost { host, genesis }),
+                }));
             }
         }
-        Ok(Some(astation_id))
+        Ok(Some(BoundSession { astation_id, host }))
     }
 }
 
@@ -868,6 +1015,35 @@ pub(crate) mod tests {
             assert_eq!(s.bind("s1", A, T0).await.unwrap(), BindOutcome::Bound);
             assert_eq!(s.resolve("s1", T0 + 1).await.unwrap().as_deref(), Some(A));
             assert_eq!(s.resolve("unknown", T0).await.unwrap(), None);
+        }
+
+        pub async fn bind_records_the_sessions_host(s: &dyn IdentityStore) {
+            let host = |h: &str| SessionHost { host: h.into(), genesis: "ab".repeat(32) };
+            let bound = |h: Option<&str>| Some(BoundSession { astation_id: A.into(), host: h.map(host) });
+            // An old client's bind names no host.
+            s.bind("s1", A, T0).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0).await.unwrap(), bound(None));
+            s.bind_host("s1", A, Some(&host("Genie-1")), T0 + 1).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 2).await.unwrap(), bound(Some("Genie-1")));
+            // A bind without a host keeps it; another claim replaces it.
+            s.bind("s1", A, T0 + 3).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 4).await.unwrap(), bound(Some("Genie-1")));
+            s.bind_host("s1", A, Some(&host("Truck-2")), T0 + 5).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 6).await.unwrap(), bound(Some("Truck-2")));
+            // Another Astation can't claim it.
+            assert_eq!(
+                s.bind_host("s1", B, Some(&host("Evil")), T0 + 7).await.unwrap(),
+                BindOutcome::OwnedByOther
+            );
+            assert_eq!(s.resolve_session("s1", T0 + 8).await.unwrap(), bound(Some("Truck-2")));
+            // A resync records the listed hosts and keeps the others'.
+            s.bind_host("s2", A, Some(&host("Old-3")), T0 + 9).await.unwrap();
+            let hosts = BTreeMap::from([("s3".to_string(), host("New-4"))]);
+            s.replace_all_hosts(A, &v(&["s1", "s2", "s3"]), &hosts, T0 + 10).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 11).await.unwrap(), bound(Some("Truck-2")));
+            assert_eq!(s.resolve_session("s2", T0 + 11).await.unwrap(), bound(Some("Old-3")));
+            assert_eq!(s.resolve_session("s3", T0 + 11).await.unwrap(), bound(Some("New-4")));
+            assert_eq!(s.resolve_session("s3", T0 + 8 * DAY).await.unwrap(), None);
         }
 
         pub async fn bind_owned_by_other_is_rejected(s: &dyn IdentityStore) {
@@ -1059,6 +1235,7 @@ pub(crate) mod tests {
         list_keys_returns_all,
         touch_key_never_registers,
         bind_and_resolve,
+        bind_records_the_sessions_host,
         bind_owned_by_other_is_rejected,
         rebind_by_owner_refreshes,
         unbind_requires_ownership,
@@ -1221,6 +1398,7 @@ pub(crate) mod tests {
         list_keys_returns_all,
         touch_key_never_registers,
         bind_and_resolve,
+        bind_records_the_sessions_host,
         bind_owned_by_other_is_rejected,
         rebind_by_owner_refreshes,
         unbind_requires_ownership,

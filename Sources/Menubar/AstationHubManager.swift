@@ -3666,11 +3666,28 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// Full resync: the relay sets this Astation's bindings to exactly these sessions.
+    /// Full resync: the relay sets this Astation's bindings to exactly these sessions,
+    /// naming each one's host where known, so sessions bound before hosts were sent are bound again.
     private func sendRelaySessionsResync() {
-        let sessionIds = deviceSessionStore.getAllActive().map { $0.id }
-        guard let text = RelayIdentityProtocol.sessionsMessage(sessionIds: sessionIds) else { return }
-        sendRelayIdentityControl(text, label: "relaySessions(\(sessionIds.count))")
+        let sessions = deviceSessionStore.getAllActive()
+        let genesis = relaySessionGenesis()
+        var hosts: [String: RelaySessionHost] = [:]
+        for session in sessions {
+            if let host = relaySessionHost(session, genesis: genesis) { hosts[session.id] = host }
+        }
+        guard let text = RelayIdentityProtocol.sessionsMessage(sessionIds: sessions.map(\.id), hosts: hosts) else { return }
+        sendRelayIdentityControl(text, label: "relaySessions(\(sessions.count))")
+    }
+
+    /// The device list the Station checks a session's host against (Atem #236).
+    private func relaySessionGenesis() -> String? {
+        dispatchPrecondition(condition: .onQueue(.main))
+        return MainActor.assumeIsolated { try? recoveryCoordinator().committedGenesis }
+    }
+
+    private func relaySessionHost(_ session: SessionInfo, genesis: String?) -> RelaySessionHost? {
+        guard let host = session.atemId, let genesis else { return nil }
+        return RelaySessionHost(host: host, genesis: genesis)
     }
 
     func requestRelayAccountState() {
@@ -4059,7 +4076,10 @@ class AstationHubManager: ObservableObject {
     /// Bind a granted pairing session on the relay (any grant path: relay, LAN, loopback).
     /// While unverified this is a no-op; the next verification's resync includes it.
     func sendRelayBind(sessionId: String) {
-        guard let text = RelayIdentityProtocol.bindMessage(sessionId: sessionId) else { return }
+        let host = deviceSessionStore.get(sessionId: sessionId).flatMap {
+            relaySessionHost($0, genesis: relaySessionGenesis())
+        }
+        guard let text = RelayIdentityProtocol.bindMessage(sessionId: sessionId, host: host) else { return }
         sendRelayIdentityControl(text, label: "relayBind")
     }
 
