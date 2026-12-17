@@ -72,6 +72,62 @@ mod tests {
         padded.push(' ');
         assert_eq!(features(&padded), None);
     }
+
+    #[tokio::test]
+    async fn host_mail_features_without_host_senders_get_heads_right_after() {
+        use crate::remote_api::{
+            host_route_tests::proof, push_ingress::tests::Fixture, recovery::RecoveryStore,
+        };
+        use atem_client::host_route::HostChallenge;
+        let store = RecoveryStore::memory();
+        store
+            .configure_delegated("https://station-dev.agora.build", 1)
+            .await
+            .unwrap();
+        let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+        f.publish(&store).await;
+        let hub = RelayHub::new();
+        hub.configure_recovery(store.clone());
+        let mut outbox = hub.local().register(
+            "host",
+            "phone",
+            SocketRole::Atem {
+                atem_id: "host-a".into(),
+            },
+        );
+        let challenge = HostChallenge::new("phone");
+        let (binding, _) = store
+            .admit_host(
+                &proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a").to_string(),
+                challenge.nonce,
+                "phone",
+                "host-a",
+                hub.me("host"),
+            )
+            .await
+            .unwrap();
+        hub.track_host_route(binding.clone());
+        assert!(hub
+            .publish_host_route(&binding, None)
+            .await
+            .unwrap()
+            .is_ok());
+        let features =
+            r#"{"type":"relay","op":"host_features","v":1,"features":["host.native_mail"]}"#;
+        assert_eq!(hub.host_mail_frame("host", features).await, Ok(true));
+        let heads = outbox
+            .frames
+            .try_recv()
+            .expect("heads right after the announcement");
+        assert!(matches!(&heads.route,
+            Some((FrameScope::DelegatedFeed, route)) if *route == binding));
+        let heads: serde_json::Value = serde_json::from_str(&heads.text).unwrap();
+        assert_eq!(heads["op"], "heads");
+        assert!(heads.get("mailbox").is_none());
+        // A repeated announcement is still ignored.
+        assert_eq!(hub.host_mail_frame("host", features).await, Ok(true));
+        assert!(outbox.frames.try_recv().is_err());
+    }
 }
 
 // Serde skips the nested object without building a tree. The shared mailbox
@@ -249,18 +305,33 @@ impl RelayHub {
                     let Some(route) = routes.get_mut(conn).filter(|route| {
                         route.binding == binding && route.host_senders == Announcement::Pending
                     }) else {
-                        return false;
+                        return None;
                     };
                     route.host_senders = if enabled {
                         Announcement::Advertised
                     } else {
                         Announcement::Retired
                     };
-                    enabled
+                    Some(enabled)
                 })
-                .await;
-            if accept == Some(true) {
-                self.wake_mailbox(&binding.genesis, &binding.host, binding.host_trust_gen);
+                .await
+                .flatten();
+            match accept {
+                Some(true) => {
+                    self.wake_mailbox(&binding.genesis, &binding.host, binding.host_trust_gen)
+                }
+                // A host trusts only heads sent after its announcement (Atem's
+                // native mailbox gate), so don't wait for the periodic heads.
+                Some(false) => {
+                    let heads = self.delegated_heads(&binding);
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(30), heads).await,
+                        Ok(true)
+                    ) {
+                        tracing::debug!("Could not send heads after host_features");
+                    }
+                }
+                None => {}
             }
             return Ok(true);
         }
