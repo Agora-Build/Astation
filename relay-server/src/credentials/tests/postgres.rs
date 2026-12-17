@@ -165,6 +165,62 @@ fn host_reads(device_answer: &Value, manifest: &Value, row: &Value, scope: Hash3
     open_text(CredText::Value, &key, &binding, s(&row["value"])).unwrap().to_string()
 }
 
+/// Astation's own writes (native-remote `RemoteCredentialRelayFixtureTests`), in order:
+/// a first commit with no certified host, the certificate, the grants it then owes,
+/// a project scope, an update, a delete and a rotation that re-grants dev-1.
+fn astation_writes() -> Value {
+    serde_json::from_str(include_str!("../fixtures/astation-writes-v1.json")).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres"]
+async fn postgres_a_host_reads_what_astation_writes() {
+    let database = TestDatabase::migrated(ENV, 4).await;
+    let genesis = setup(&database).await;
+    let manager = replica(database.pool.clone());
+    let host = replica(database.reconnect(4).await);
+    let fixture = astation_writes();
+    assert_eq!(s(&fixture["genesis"]), genesis);
+
+    let mut counter = 0;
+    for step in fixture["steps"].as_array().unwrap() {
+        let reply = if let Some(commit) = step.get("commit") {
+            manage(&manager, &genesis, Method::POST, "/commit", Some(commit.clone())).await
+        } else if let Some(grants) = step.get("grants") {
+            manage(&manager, &genesis, Method::POST, "/grants", Some(grants.clone())).await
+        } else {
+            manage(&manager, &genesis, Method::PUT, &format!("/devices/{}", s(&step["device"])), Some(step["upload"].clone())).await
+        };
+        assert_eq!(reply.status, StatusCode::OK, "{step}: {}", reply.body);
+        if step.get("commit").is_some() {
+            let committed = reply.body["counter"].as_u64().unwrap();
+            assert!(committed > counter);
+            counter = committed;
+        }
+    }
+    let replayed = manage(&manager, &genesis, Method::POST, "/commit", Some(fixture["steps"][0]["commit"].clone())).await;
+    assert_eq!(replayed.status, StatusCode::CONFLICT);
+
+    // dev-1 holds grants at the current kids only: the index and both scopes'.
+    let answer = device(&host, HOST, "dev-1").await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["grants"].as_array().unwrap().len(), 3);
+    let reads = fixture["reads"].as_array().unwrap();
+    for wanted in reads {
+        let (scope, name) = (wanted["scope_hmac"].clone(), wanted["name_hmac"].clone());
+        let manifests = read(&host, HOST, "dev-1", json!({"v": 1, "form": "manifests", "scopes": [scope]})).await;
+        let value = read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": scope, "name": name})).await;
+        assert_eq!(value.status, StatusCode::OK, "{}", value.body);
+        let row = &value.body["rows"][s(&name)];
+        let plain = host_reads(&answer.body, &manifests.body["manifests"][s(&scope)], row,
+            Hash32::from_hex(s(&scope)).unwrap(), Hash32::from_hex(s(&name)).unwrap());
+        assert_eq!(plain, s(&wanted["value"]));
+    }
+    let fetches = manage(&manager, &genesis, Method::GET, "/fetches", None).await;
+    assert_eq!(fetches.body["fetches"].as_array().unwrap().len(), reads.len());
+    database.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {

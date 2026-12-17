@@ -30,6 +30,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private let transcriptionController: TranscriptionViewController
     private let dictationController: VoiceDictationViewController?
     private lazy var credentialsController = CredentialsViewController(
+        backend: { [weak hubManager] in MainActor.assumeIsolated { hubManager?.atemCredentials } },
         reportedProjects: { [weak self] in self?.hubManager.credentialProjectSuggestions ?? [] },
         requestProjects: { [weak self] in self?.hubManager.requestCredentialProjects() },
         projectUpdates: hubManager.$credentialProjectSuggestions.eraseToAnyPublisher()

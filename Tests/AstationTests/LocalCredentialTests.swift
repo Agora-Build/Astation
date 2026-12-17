@@ -1,5 +1,6 @@
 import AppKit
 import Security
+import AstationRemote
 import XCTest
 @testable import Menubar
 
@@ -81,11 +82,7 @@ final class LocalCredentialTests: XCTestCase {
         XCTAssertEqual(entry.project, "github.com/agora-build/atem")
         XCTAssertEqual(entry.scopeLabel, "github.com/Agora-Build/Atem")
         XCTAssertThrowsError(try store.save(name: "KEY", project: "https://github.com/AGORA-BUILD/ATEM", value: "duplicate", expectedRevision: snapshot.revision))
-        let editor = CredentialEditor(entry: entry, snapshot: snapshot)
-        XCTAssertEqual(editor.projectField.stringValue, "github.com/Agora-Build/Atem")
-        editor.input.value = "replacement"
-        let input = try editor.validatedInput()
-        try reloaded.save(name: input.name, project: input.project, value: input.value, updating: entry.id, expectedRevision: snapshot.revision)
+        try reloaded.save(name: entry.name, project: entry.scopeLabel, value: "replacement", updating: entry.id, expectedRevision: snapshot.revision)
         XCTAssertEqual(try store.snapshot().entries.first?.scopeLabel, "github.com/Agora-Build/Atem")
         XCTAssertEqual(try LocalCredentialStore.projectLabel("https://user:synthetic@github.com/Agora-Build/Atem.GIT"), "github.com/Agora-Build/Atem")
     }
@@ -257,27 +254,38 @@ final class LocalCredentialTests: XCTestCase {
     }
 
     func testEditorRequiresProjectWhenSelectedAndStartsUpdateWithBlankValue() throws {
-        let snapshot = LocalCredentialSnapshot(revision: UUID(), entries: [])
-        let form = CredentialEditor(entry: nil, snapshot: snapshot)
+        let form = CredentialEditor(entry: nil)
         form.nameField.stringValue = "Key"
         form.input.value = "value"
-        XCTAssertNil(try form.validatedInput().project)
+        XCTAssertEqual(try form.validatedInput().scope, .global)
+        XCTAssertNil(try form.validatedInput().label)
         form.projectButton.state = .on
         XCTAssertThrowsError(try form.validatedInput())
+        form.projectField.stringValue = "local:scratch"
+        XCTAssertThrowsError(try form.validatedInput()) { XCTAssertEqual($0 as? RemoteCredentialError, .localProject) }
         form.projectField.stringValue = "git@github.com:Owner/Repo.git"
-        XCTAssertEqual(try form.validatedInput().project, "github.com/Owner/Repo")
-        let existing = LocalCredentialMetadata(id: UUID(), name: "Key", project: "github.com/owner/repo", version: 2, updatedAt: Date())
-        let update = CredentialEditor(entry: existing, snapshot: snapshot)
+        XCTAssertEqual(try form.validatedInput().scope, .project("github.com/owner/repo"))
+        XCTAssertEqual(try form.validatedInput().label, "github.com/Owner/Repo")
+        form.nameField.stringValue = "my key"
+        XCTAssertThrowsError(try form.validatedInput()) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidName) }
+        form.nameField.stringValue = "Key"
+        form.input.value = "a\u{0}b"
+        XCTAssertThrowsError(try form.validatedInput()) { XCTAssertEqual($0 as? RemoteCredentialError, .invalidValue) }
+        let existing = CredentialEntry(scope: .project("github.com/owner/repo"), scopeLabel: "github.com/Owner/Repo",
+            name: "Key", version: 2, lastFetch: nil)
+        let update = CredentialEditor(entry: existing)
         XCTAssertFalse(update.nameField.isEnabled)
         XCTAssertFalse(update.projectField.isEnabled)
+        XCTAssertEqual(update.projectField.stringValue, "github.com/Owner/Repo")
         XCTAssertTrue(update.input.value.isEmpty)
+        update.input.value = "replacement"
+        XCTAssertEqual(try update.validatedInput().scope, .project("github.com/owner/repo"))
         form.clear()
         XCTAssertTrue(form.input.value.isEmpty)
     }
 
     func testProjectPickerIncludesAtemAndSavedScopesAndRetainsManualEntry() throws {
-        let saved = LocalCredentialMetadata(id: UUID(), name: "Key", project: "github.com/org/saved", version: 1, updatedAt: Date())
-        let form = CredentialEditor(entry: nil, snapshot: LocalCredentialSnapshot(revision: nil, entries: [saved]),
+        let form = CredentialEditor(entry: nil, savedProjects: ["github.com/org/saved"],
             reportedProjects: ["github.com/Org/Reported", "git@github.com:Org/Saved.git", "not a project"])
         XCTAssertTrue(form.projectField.isEditable)
         XCTAssertEqual(form.projectField.objectValues as? [String], ["github.com/Org/Reported", "github.com/Org/Saved"])
@@ -286,18 +294,16 @@ final class LocalCredentialTests: XCTestCase {
         form.projectField.selectItem(at: 0)
         form.projectField.stringValue = "github.com/org/reported"
         form.input.value = "synthetic"
-        XCTAssertEqual(try form.validatedInput().project, "github.com/org/reported")
+        XCTAssertEqual(try form.validatedInput().scope, .project("github.com/org/reported"))
         form.projectField.stringValue = "git@github.com:Other/Manual.git"
         form.updateProjectSuggestions(["github.com/org/new"])
         XCTAssertEqual(form.projectField.stringValue, "git@github.com:Other/Manual.git")
-        XCTAssertEqual(try form.validatedInput().project, "github.com/Other/Manual")
+        XCTAssertEqual(try form.validatedInput().label, "github.com/Other/Manual")
         XCTAssertEqual(form.input.value, "synthetic")
     }
 
     func testProjectPickerDeduplicatesCaseVariantsAndKeepsSavedSpelling() throws {
-        let saved = LocalCredentialMetadata(id: UUID(), name: "Key", project: "github.com/org/repo", version: 1,
-            updatedAt: Date(), projectLabel: "github.com/Org/Repo")
-        let form = CredentialEditor(entry: nil, snapshot: LocalCredentialSnapshot(revision: nil, entries: [saved]),
+        let form = CredentialEditor(entry: nil, savedProjects: ["github.com/Org/Repo"],
             reportedProjects: ["github.com/org/repo", "github.com/ORG/REPO", "github.com/Other/Project"])
         XCTAssertEqual(form.projectField.objectValues as? [String], ["github.com/Org/Repo", "github.com/Other/Project"])
         form.projectField.stringValue = "github.com/Manual/Project"
@@ -334,26 +340,8 @@ final class LocalCredentialTests: XCTestCase {
         XCTAssertTrue(try LocalCredentialStore(account: account).snapshot().entries.isEmpty)
     }
 
-    func testCredentialsViewLoadsMetadataAndDisablesWritesOnStorageFailure() throws {
-        let storage = CredentialTestStorage(), store = LocalCredentialStore(account: "test", storage: storage)
-        try store.save(name: "EXAMPLE_KEY", project: nil, value: "synthetic-private-value", expectedRevision: nil)
-        let controller = CredentialsViewController(account: { "test" }, makeStore: { _ in store }, authenticate: { _, reply in reply(false); return {} })
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
-        controller.view.frame = NSRect(x: 0, y: 0, width: 520, height: 560)
-        controller.view.layoutSubtreeIfNeeded()
-        let children = descendants(controller.view)
-        let add = try XCTUnwrap(children.compactMap { $0 as? NSButton }.first { $0.title == "Add Credential" })
-        XCTAssertTrue(add.isEnabled)
-        XCTAssertEqual(controller.numberOfRows(in: NSTableView()), 1)
-        XCTAssertFalse(children.compactMap { ($0 as? NSTextField)?.stringValue }.contains("synthetic-private-value"))
-        storage.failRead = true
-        controller.viewWillAppear()
-        XCTAssertFalse(add.isEnabled)
-        XCTAssertEqual(controller.numberOfRows(in: NSTableView()), 0)
-    }
-
     func testEditorLayoutFitsMaskedAndMultilineInput() throws {
-        let form = CredentialEditor(entry: nil, snapshot: LocalCredentialSnapshot(revision: nil, entries: []))
+        let form = CredentialEditor(entry: nil)
         let content = try XCTUnwrap(form.panel.contentView)
         for visible in [false, true] {
             form.input.showButton.state = visible ? .on : .off
@@ -369,35 +357,6 @@ final class LocalCredentialTests: XCTestCase {
                 XCTAssertLessThanOrEqual(frame.maxX, content.bounds.width)
                 XCTAssertLessThanOrEqual(frame.maxY, content.bounds.height)
             }
-        }
-    }
-
-    func testDeleteConfirmationRequiresActiveControllerAndCancelsLateApproval() throws {
-        for cancelled in [false, true] {
-            let storage = CredentialTestStorage(), store = LocalCredentialStore(account: "test", storage: storage)
-            try store.save(name: "EXAMPLE_KEY", project: nil, value: "synthetic-value", expectedRevision: nil)
-            var approvals = 0
-            var confirm: ((NSApplication.ModalResponse) -> Void)?
-            let controller = CredentialsViewController(account: { "test" }, makeStore: { _ in store }, authenticate: { _, reply in
-                approvals += 1
-                reply(true)
-                return {}
-            }, presentConfirmation: { _, _, reply in confirm = reply })
-            let window = NSWindow(contentViewController: controller)
-            defer { controller.cancelPending(); window.close() }
-            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
-            let children = descendants(controller.view)
-            let table = try XCTUnwrap(children.compactMap { $0 as? NSTableView }.first)
-            let delete = try XCTUnwrap(children.compactMap { $0 as? NSButton }.first { $0.title == "Delete" })
-            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-            delete.performClick(nil)
-            let respond = try XCTUnwrap(confirm)
-            XCTAssertFalse(delete.isEnabled)
-            if cancelled { controller.cancelPending(); controller.refreshForDisplay() }
-            respond(.alertFirstButtonReturn)
-            respond(.alertFirstButtonReturn)
-            XCTAssertEqual(approvals, cancelled ? 0 : 1)
-            XCTAssertEqual(try store.snapshot().entries.count, cancelled ? 1 : 0)
         }
     }
 }

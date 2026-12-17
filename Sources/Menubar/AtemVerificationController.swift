@@ -58,6 +58,8 @@ final class AtemVerificationController {
     private let prepareHost: (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys,
         @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void
     private let now: () -> Date
+    /// A host verified: its certificate and ceremony values, for the credentials Station.
+    private let verified: (_ account: String, _ genesis: String, _ host: String, RemoteCredentialCertificate) -> Void
     private var attempts: [AtemVerificationRoute: Attempt] = [:]
     private var approvalInFlight: UUID?
     private var promptId: UUID?
@@ -72,7 +74,8 @@ final class AtemVerificationController {
         prepareKeys: @escaping (String, Data, @escaping (Result<AtemVerifyKeys, Error>) -> Void) -> Void,
         prepareHost: @escaping (RemotePairingCommit, RemotePairingReveal, AtemVerifyKeys,
             @escaping (Result<AtemPreparedHostMembership, Error>) -> Void) -> Void,
-        now: @escaping () -> Date = Date.init) {
+        now: @escaping () -> Date = Date.init,
+        verified: @escaping (String, String, String, RemoteCredentialCertificate) -> Void = { _, _, _, _ in }) {
         self.identity = identity
         self.account = account
         self.key = key
@@ -82,6 +85,7 @@ final class AtemVerificationController {
         self.prepareKeys = prepareKeys
         self.prepareHost = prepareHost
         self.now = now
+        self.verified = verified
     }
 
     func start(_ commit: AtemVerifyCommit, route: AtemVerificationRoute, account capturedAccount: String) {
@@ -162,6 +166,12 @@ final class AtemVerificationController {
                                 certificate.membership = try AtemVerifiedMembership(entries: entries)
                                 self.attempts.removeValue(forKey: route)
                                 self.send(.deviceVerified(certificate), route)
+                                if let genesis = try? keys.remote().genesisHash {
+                                    self.verified(attempt.commit.context.accountID, genesis, route.deviceId, RemoteCredentialCertificate(hostTrustGen: attempt.commit.hostTrustGeneration,
+                                        certificate: RemoteCredentialSigned(statement: certificate.deviceVerified.statement,
+                                            signature: certificate.deviceVerified.signature),
+                                        hostChannelPub: capturedReveal.hostChannelPublicKey, nonceA: capturedReveal.nonce, nonceS: keys.nonce))
+                                }
                             } catch { self.abort(route, reason: error.localizedDescription) }
                         }
                     }

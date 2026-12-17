@@ -435,14 +435,14 @@ relay-server/
 
 ## Configuration
 
-Settings > Credentials manages named API keys and passwords in this Mac's
-protected Keychain, with Global or Git-project scopes and Touch ID or Mac-password authentication for saves,
-updates, copies and deletion. The project picker combines encrypted suggestions
-from verified, unlocked Atem devices with saved scopes; another Git remote can
-always be entered manually. Original capitalization is retained, while identity
-and duplicate checks ignore case. Credentials remain local; Atem credential
-retrieval is not implemented. See the
-[credentials guide](docs/credentials.md) for setup and current availability.
+Settings > Credentials manages named API keys and passwords for Atem hosts,
+end-to-end encrypted on the Station: this Mac encrypts and signs each change, and
+the hosts granted a Global or Git-project scope fetch its values with
+`atem cred get`. Saves, updates, copies, deletion and host access need Touch ID or
+the Mac password. The project picker combines encrypted suggestions from verified,
+unlocked Atem devices with existing scopes; another Git remote can always be
+entered manually. See the [credentials guide](docs/credentials.md) for setup,
+host access and what each missing step means.
 
 Atem can run on another machine. Pair with `atem pair`, compare the safety code
 on both machines, then click **Codes Match** and approve Touch ID on the Mac,
@@ -459,7 +459,7 @@ Encryption. A **Turning on** or **Turning off** banner is still pending, even
 when its field counts show no remaining migration work. Run an updated,
 verified `atem cred unlock` to finish it, then confirm **On** or **Off** in
 Astation. The accepted completion is durable and does not require Atem to
-remain online. This setting does not change the local credential Keychain.
+remain online. This setting does not change Atem credentials.
 See [migration completion](docs/credentials.md#complete-an-encryption-migration).
 
 Sign in through Astation's menu or Settings. The app opens a browser for OAuth

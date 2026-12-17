@@ -1,33 +1,63 @@
-# Credentials on This Mac
+# Atem Credentials
 
-Open Astation Settings and select **Credentials**. This editor saves named API
-keys, passwords, PEM text and JSON values in the protected Mac Keychain. Use a
-provisioned Astation build; ad hoc or unsigned builds cannot access this store.
-The Keychain item requires an unlocked Mac and is not synced through iCloud.
+Open Astation Settings and select **Credentials**. This editor keeps named API
+keys, passwords, PEM text and JSON values for your Atem hosts, end-to-end
+encrypted. The Mac encrypts each value and signs every change; the Station keeps
+only ciphertext, signed statements and HMAC'd names; and only the hosts you grant
+a scope can open its values, with `atem cred get`.
+
+The panel needs three things, and says which one is missing:
+
+- You are signed in to your Agora.Build account for the selected Station.
+- The account has a device list on this Mac (pair a host or set up recovery).
+- This Mac is a current manager of that list with a P-256 (Secure Enclave) key.
+
+The scope keys live only in this Mac's protected Keychain (a provisioned build,
+this device only, never synced), not in the Recovery Kit. If they are lost, or
+another manager wrote the account's credentials, the panel offers to take over:
+new keys at counters far above the old ones. Hosts can fetch again once granted,
+but earlier values cannot be read and must be entered again.
 
 ## Add and update
 
-1. Click **Add Credential** and enter a name such as `OPENAI_API_KEY`.
+1. Click **Add Credential** and enter a name such as `OPENAI_API_KEY`. Names use
+   letters, digits, `.`, `_` or `-`, start with a letter or digit and are at most
+   64 characters.
 2. Leave **Use project scope** unchecked for Global. For a project credential,
    check it and choose a project from the editable list, or enter the Git remote or normalized key, such as
-   `github.com/owner/repo`. HTTPS and `git@host:owner/repo.git` forms normalize
-   to the same scope.
+   `github.com/owner/repo`. HTTPS, SSH and `git@host:owner/repo.git` forms
+   normalize to the same scope. A `local:` project has no scope.
 3. Paste the value. **Show multiline value** opens a text editor for PEM, JSON
    or multiline values. Values retain their exact whitespace and may contain
-   up to 64 KiB of UTF-8 text.
-4. Click **Save Securely** and approve with Touch ID or your Mac login password.
-   The credential appears in the list only after the Keychain write succeeds.
+   up to 64 KiB of UTF-8 text. `ANTHROPIC_BASE_URL` must be an `https://` URL
+   with a DNS host name; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` must be
+   visible ASCII, and a scope holds only one of the two.
+4. Click **Save Securely**. Touch ID or your Mac login password approves the
+   change; the prompt names it and the hosts that receive grants. The value is
+   encrypted on this Mac before anything leaves it.
 
-Project spelling is retained for display and saving: `github.com/Agora-Build/Atem`
-stays capitalized. Project comparisons and credential names are case-insensitive,
-so case variants share one scope and appear once in suggestions. Existing
-lowercase records remain readable; their original spelling can only be restored
-when a Git remote or a manually entered spelling supplies it.
+To replace a value, select its row and click **Update**. The saved value is not
+displayed in the editor; enter a replacement. The version increases with every
+save and is never reused, even after a delete. **Last Fetched By** shows the
+newest host fetch from the Station's fetch log.
 
-Names match case-insensitively within a scope. Global `openai` and project
-`openai` can have different values. To replace one, select its row and click
-**Update**. The saved value is not displayed in the editor; enter a replacement.
-The version increases after a successful save.
+## Host access
+
+Selecting a credential shows its scope's hosts. Each current host of the account
+is listed with its state:
+
+- **Granted**: it can fetch this scope's values.
+- **Not yet granted**: it is ticked, but holds no grant yet. Click **Grant Missing**.
+- **Not granted**: it is not ticked for this scope.
+- **Needs verification**: the Station holds no certificate this Mac can check for
+  it. Run `atem pair verify` on that host; Astation uploads the new certificate.
+  Hosts verified before this version have no stored certificate and need this once.
+
+Tick or untick hosts and click **Save Access**. Adding a host sends its grant.
+Removing one gives the scope a new key, encrypts its values again under it, and
+grants the remaining hosts in the same change; the removed host gets nothing new.
+A new Global scope is granted to every current host; a new project scope to the
+hosts that reported that project, or every current host when none did.
 
 ## Project suggestions from Atem
 
@@ -92,7 +122,7 @@ upgrade command; building alone does not replace a global npm installation.
 Project names are encrypted to the verified Astation even when memory encryption
 is off. They are suggestions, not device permissions. See the
 [discovery protocol](../designs/credential-project-discovery.md) for trust and
-revocation rules. Credential values remain local to this Mac.
+revocation rules.
 
 ## Complete an encryption migration
 
@@ -115,36 +145,41 @@ encryption state. With encryption on, shared memory, skills and vault content
 are encrypted before reaching it, while routing identifiers, timestamps and
 ciphertext sizes remain visible. Migration cannot prove erasure of old
 plaintext backups. Turning encryption off migrates shared content to plaintext;
-it does not alter this Mac's credential store. Atem's local `knowledge.db`
+it does not alter Atem credentials. Atem's local `knowledge.db`
 remains plaintext with mode 0600.
 
 ## Copy and delete
 
 Select a row and click **Copy Value**, then approve with Touch ID or your Mac
-login password. The clipboard clears after 30 seconds or app termination,
-provided it still contains that copy. A later clipboard change is retained.
+login password. Astation reads the value from the Station, checks its signed
+row, manifest and directory, and opens it with this Mac's scope key. The
+clipboard clears after 30 seconds or app termination, provided it still
+contains that copy. A later clipboard change is retained.
 
-Select **Delete**, confirm and authenticate with Touch ID or your Mac login
-password to remove the saved credential.
-Cancelling or failing authentication changes nothing. If another operation
-changes the store while a prompt is pending, the stale operation is refused;
-refresh and reopen the editor. Storage errors retain existing credentials.
+Select **Delete**, confirm and approve to remove the credential; hosts can no
+longer fetch it. Deleting a scope's last credential removes the scope and its
+host access too. Cancelling or failing authentication changes nothing.
 
-## Availability and boundaries
+If the Station changed while you were approving, Astation reads it again and
+asks you to approve the rebuilt change. If the Station answers with credentials
+older than ones this Mac already saw, nothing is trusted or changed.
 
-These credentials are available on this Mac. Atem currently implements device
-verification, key unlock/status and memory encryption, but not the designed
-`atem cred get/list` service. This editor does not publish credentials to the
-relay or to Atem. Building that integration requires the signed scope directory,
-manifests, per-device scope grants and read commands described in Atem's
-[encryption design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md).
-The shared-notes vault is separate.
+## Credentials saved only on this Mac
 
-The editor's store is separate from Agora account sign-in and from account-data
-encryption. Turning memory encryption on or off does not change its contents
-or Keychain protection. Save secrets in this editor rather than memory, skills,
-instruction files or shared notes. Credential synchronization and identity
-recovery for this local store remain separate work.
+Earlier versions of Astation kept credentials only in this Mac's Keychain. If any
+remain, the panel offers **Move to Station…**: it lists what moves (a name Atem
+can't take, such as `my key`, moves as `my_key`) and what can't. One approval
+encrypts, signs and commits them together; only then are they removed from this
+Mac. When there are none, nothing is shown.
+
+## Boundaries
+
+Astation writes and grants; Atem hosts read with `atem cred get` and verify every
+statement themselves (see Atem's
+[encryption design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md)).
+Atem credentials are separate from Agora account sign-in, from account-data
+encryption and from the shared-notes vault. Save secrets here rather than in
+memory, skills, instruction files or shared notes.
 
 ## Local build and validation
 
