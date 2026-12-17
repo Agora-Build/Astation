@@ -1733,6 +1733,15 @@ final class AstationRecoveryCoordinator {
     /// The genesis of this account's device list, which the Station's session bindings name.
     var committedGenesis: String? { try? currentKit()?.genesisHash }
 
+    /// The committed device list, refreshed, for signing Atem credentials as this manager.
+    func credentialLog() async throws -> MembershipLog {
+        try begin(); defer { busy = false }
+        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+        let log = try await refreshedLog(genesis: kit.genesisHash)
+        try requireManager(log, createKeys: false)
+        return log.snapshot()
+    }
+
     private func currentKit() throws -> RemoteRecoveryKit? {
         if let text = saved.restoreKit { return try RemoteRecoveryKit(text: text) }
         return try loadBootstrap()?.kit(now: now())

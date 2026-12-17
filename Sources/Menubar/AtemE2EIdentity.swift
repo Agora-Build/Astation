@@ -411,6 +411,20 @@ final class AtemE2EIdentity {
         return try crypto.sign(request.input, material: record.material)
     }
 
+    static let credentialLabels: Set<String> = ["atem-cred-row-v1", "atem-cred-manifest-v1", "atem-scope-directory-v1", "atem-cred-grant-v1"]
+
+    /// A credential statement the shared core built; the caller has just confirmed the write with the owner.
+    func signCredentialStatement(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {
+        guard request.purpose == .credentials, request.freshConfirmation, request.keyId == keyID,
+              Self.credentialLabels.contains(request.label), request.bodyJson == nil else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try crypto.sign(request.input, material: record.material)
+    }
+
     func signChannel(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {
         try RemoteRoutineChannelSigner.validate(request, keyID: keyID)
         lock.lock(); defer { lock.unlock() }

@@ -49,6 +49,7 @@ private final class VerificationHarness {
     var pendingPreparation: (() -> Void)?
     var pendingPublication: (() -> Void)?
     var publicationCount = 0
+    var verifiedHosts: [(account: String, genesis: String, host: String, certificate: RemoteCredentialCertificate)] = []
     var genesis: RemoteRecoveryBootstrap?
     var log: MembershipLog?
     lazy var identity = AtemE2EIdentity(storage: storage, crypto: crypto)
@@ -128,7 +129,7 @@ private final class VerificationHarness {
                 } catch { completion(.failure(error)) }
             }
             if deferPreparation { pendingPreparation = finish } else { finish() }
-        }, now: { [unowned self] in time })
+        }, now: { [unowned self] in time }, verified: { [unowned self] in verifiedHosts.append(($0, $1, $2, $3)) })
 
     func begin() throws {
         // The host commits to its channel key before learning the account and genesis.
@@ -161,6 +162,31 @@ final class AtemVerificationControllerTests: XCTestCase {
         XCTAssertEqual(sentKeys.accountID, h.account)
         XCTAssertEqual(atemStatementFields(certificate.deviceVerified)[7],
             try h.reveal.remote().transcript(keys: sentKeys.remote()))
+    }
+
+    func testTheCertificateAndCeremonyKeptForCredentialsBindToTheHostsAddHost() throws {
+        let h = VerificationHarness()
+        try h.begin()
+        XCTAssertTrue(h.verifiedHosts.isEmpty)
+        try XCTUnwrap(h.approvals.last)(true)
+        let sent = try XCTUnwrap(h.certificates.first)
+        let kept = try XCTUnwrap(h.verifiedHosts.first)
+        XCTAssertEqual(h.verifiedHosts.count, 1)
+        XCTAssertEqual(kept.account, h.account)
+        XCTAssertEqual(kept.host, h.route.deviceId)
+        XCTAssertEqual(kept.certificate.certificate.statement, sent.deviceVerified.statement)
+        XCTAssertEqual(kept.certificate.nonceA, h.reveal.nonce)
+        let entries = try XCTUnwrap(sent.membership).entries.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        let now = AstationRecoveryCoordinator.clock()
+        let log = try MembershipLog.verify(accountId: h.account, genesisHash: kept.genesis, entries: entries, now: now)
+        // What a custodian checks before sealing a grant to this host.
+        XCTAssertEqual(RemoteCredentialHostCheck.check(log: log, hostID: kept.host, certificate: kept.certificate, now: now),
+            .bound(devicePub: h.reveal.devicePub))
+
+        let denied = VerificationHarness()
+        try denied.begin()
+        try XCTUnwrap(denied.approvals.last)(false)
+        XCTAssertTrue(denied.verifiedHosts.isEmpty)
     }
 
     func testPlainAccountCompletesCeremonyWithoutReadingItsBackedUpKey() throws {

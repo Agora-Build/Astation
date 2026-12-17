@@ -96,6 +96,17 @@ Atem pairing. Sharing stops on address loss or app quit and starts off after
 relaunch. Keep UI/docs network-neutral and refer to "this Mac" and "your development
 machine". See `docs/android-device-sharing.md` for validation limits.
 
+**Atem credentials** (`CredentialsViewController.swift`, `AtemCredentialService.swift`, native-remote
+`RemoteCredential*.swift`): Settings → Credentials is a custodian manager for Atem's end-to-end
+credentials (Atem `designs/e2e-encryption.md`, "Credentials"). `RemoteCredentialCustodian` keeps the
+keystore (keys, floors, counters, a signed-but-unconfirmed commit's exact bytes), builds every statement
+through the shared core and commits to the Station's `/api/remote/v1/logs/:genesis/cred` routes. The Mac
+keeps the keystore in the data-protection Keychain (`build.agora.astation.atem-credentials-v1`, account
+`<data account>/<genesis>`), signs with its Secure Enclave key after one Touch ID per write, and keeps each
+host's verification certificate (`build.agora.astation.atem-host-ceremonies-v1`) for the Station. The
+relay's Postgres suite replays `relay-server/src/credentials/fixtures/astation-writes-v1.json`; regenerate
+it with `ASTATION_WRITE_CRED_FIXTURE=1 swift test --package-path native-remote --filter RemoteCredentialRelayFixtureTests`.
+
 **AstationHubManager** (`AstationHubManager.swift`): Central business logic:
 - `connectedClients: [ConnectedClient]` - tracked Atem connections
 - `markTasks: [MarkTask]` - task tracker (taskId, description, status, assignedTo)

@@ -788,8 +788,34 @@ class AstationHubManager: ObservableObject {
                     }, membership: approval)))
                 } catch { completion(.failure(error)) }
             }
+        },
+        verified: { [weak self] account, genesis, host, certificate in
+            MainActor.assumeIsolated {
+                self?.atemCredentials.hostVerified(account: account, genesis: genesis, host: host, certificate: certificate)
+            }
         }
     )
+    /// Atem credentials: the Credentials panel's writes and reads, as this Mac's manager.
+    @MainActor lazy var atemCredentials = AtemCredentialService(identity: atemE2EIdentity, managerID: AstationIdentity.shared.id,
+        context: { [weak self] in
+            guard let self else { throw AtemCredentialServiceError.unavailable("Astation is closing.") }
+            guard !self.needsAccountSignIn else { throw AtemCredentialServiceError.signedOut }
+            let coordinator = try self.recoveryCoordinator()
+            guard let genesis = coordinator.committedGenesis else { throw AtemCredentialServiceError.noDeviceList }
+            return (.init(account: coordinator.accountID, genesis: genesis, relayURL: coordinator.relayURL), coordinator)
+        },
+        accessToken: { [weak self] relay in
+            { @MainActor [weak self] in
+                guard let self else { throw AccountLoginError.signInRequired }
+                return try await self.accountAuth.accessToken(relayURL: relay)
+            }
+        },
+        reportedHosts: { [weak self] project in
+            guard let self else { return [] }
+            return self.credentialProjectReports.values.filter { report in
+                report.account == self.e2eDataAccount && report.projects.contains { $0.lowercased() == project }
+            }.map(\.deviceId)
+        })
     private lazy var atemStorageKeys = AtemStorageKeyController(
         identity: atemE2EIdentity,
         account: { [weak self] in self?.e2eDataAccount ?? "" },
