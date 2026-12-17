@@ -700,8 +700,50 @@ pub(crate) async fn read_state(
     )
 }
 
-/// `{"v":1,"form":"names"|"values","scope","names":[…]}`: a scope's rows held,
-/// with their values only for `values` (1 to 64 names; 1 to 1024 for `names`).
+/// A manager's row read: `{"v":1,"form":"names"|"values","scope","names":[…]}`,
+/// values only for `values` (1 to 64 names; 1 to 1024 for `names`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RowRead {
+    pub values: bool,
+    pub scope: Hmac,
+    pub names: Vec<Hmac>,
+}
+
+pub(super) fn parse_rows(bytes: &[u8]) -> Result<RowRead, Refusal> {
+    let value = super::strict(bytes, MAX_REQUEST)?;
+    let object = value.as_object().ok_or_else(|| Refusal::invalid("not a JSON object"))?;
+    let values = match object.get("form").and_then(Value::as_str) {
+        Some("names") => false,
+        Some("values") => true,
+        _ => return Err(Refusal::invalid("an unknown form")),
+    };
+    if object.keys().any(|k| !["v", "form", "scope", "names"].contains(&k.as_str())) {
+        return Err(Refusal::invalid("an unknown field"));
+    }
+    if object.get("v").and_then(Value::as_u64) != Some(VERSION) {
+        return Err(Refusal::invalid("v is 1"));
+    }
+    let scope = object
+        .get("scope")
+        .and_then(Value::as_str)
+        .and_then(hmac)
+        .ok_or_else(|| Refusal::invalid("scope isn't 64 lowercase hex characters"))?;
+    let names: Vec<Hmac> = object
+        .get("names")
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().map(|n| n.as_str().and_then(hmac)).collect::<Option<Vec<_>>>())
+        .ok_or_else(|| Refusal::invalid("names aren't 64 lowercase hex characters each"))?;
+    let most = if values { MAX_VALUES } else { super::host::MAX_NAMES };
+    if names.is_empty() || names.len() > most {
+        return Err(Refusal::invalid(format!("1 to {most} hmacs a request")));
+    }
+    if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+        return Err(Refusal::invalid("an hmac asked twice"));
+    }
+    Ok(RowRead { values, scope, names })
+}
+
+/// A scope's rows held, with their values only for `values`.
 pub(crate) async fn read_rows(
     State(state): State<AppState>,
     Path(genesis): Path<String>,
@@ -711,42 +753,13 @@ pub(crate) async fn read_rows(
     respond(
         async {
             let subject = owner(&state, &headers, &genesis).await?;
-            let value = super::strict(&json(&headers, body, MAX_REQUEST).await?, MAX_REQUEST)?;
+            let read = parse_rows(&json(&headers, body, MAX_REQUEST).await?)?;
             let (mut tx, _) = open(&state, &subject, &genesis, false).await?;
-            let object = value.as_object().ok_or_else(|| Refusal::invalid("not a JSON object"))?;
-            let values = match object.get("form").and_then(Value::as_str) {
-                Some("names") => false,
-                Some("values") => true,
-                _ => return Err(Refusal::invalid("an unknown form")),
-            };
-            if object.keys().any(|k| !["v", "form", "scope", "names"].contains(&k.as_str())) {
-                return Err(Refusal::invalid("an unknown field"));
-            }
-            if object.get("v").and_then(Value::as_u64) != Some(VERSION) {
-                return Err(Refusal::invalid("v is 1"));
-            }
-            let scope = object
-                .get("scope")
-                .and_then(Value::as_str)
-                .and_then(hmac)
-                .ok_or_else(|| Refusal::invalid("scope isn't 64 lowercase hex characters"))?;
-            let names: Vec<Hmac> = object
-                .get("names")
-                .and_then(Value::as_array)
-                .and_then(|a| a.iter().map(|n| n.as_str().and_then(hmac)).collect::<Option<Vec<_>>>())
-                .ok_or_else(|| Refusal::invalid("names aren't 64 lowercase hex characters each"))?;
-            let most = if values { MAX_VALUES } else { super::host::MAX_NAMES };
-            if names.is_empty() || names.len() > most {
-                return Err(Refusal::invalid(format!("1 to {most} hmacs a request")));
-            }
-            if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
-                return Err(Refusal::invalid("an hmac asked twice"));
-            }
-            let rows: Map<String, Value> = store::rows(&mut tx, &genesis, &scope, Some(&names))
+            let rows: Map<String, Value> = store::rows(&mut tx, &genesis, &read.scope, Some(&read.names))
                 .await?
                 .into_iter()
                 .map(|(name, r)| {
-                    let wire = RowWire { row: r.signed.wire(), value: values.then_some(r.value), name: r.name };
+                    let wire = RowWire { row: r.signed.wire(), value: read.values.then_some(r.value), name: r.name };
                     (hex(&name), json!(wire))
                 })
                 .collect();

@@ -367,6 +367,41 @@ fn get_device_serves_grants_only_at_the_kids_the_directory_pins() {
     assert!(!store::current(&directory, &unknown_scope));
 }
 
+#[test]
+fn a_managers_row_reads_are_bounded_strict_and_never_ask_twice() {
+    use super::manager::{parse_rows, RowRead};
+    let h = |i: usize| format!("{i:064x}");
+    let ask = |form: &str, n: usize| json!({"v": 1, "form": form, "scope": h(1), "names": (0..n).map(h).collect::<Vec<_>>()});
+    let parse = |v: Value| parse_rows(v.to_string().as_bytes());
+    assert_eq!(parse(ask("values", 64)).unwrap(), RowRead { values: true, scope: unhex32(&h(1)), names: (0..64).map(|i| unhex32(&h(i))).collect() });
+    assert!(!parse(ask("names", 1024)).unwrap().values);
+    let mut twice = ask("names", 2);
+    twice["names"][1] = twice["names"][0].clone();
+    let mut extra = ask("names", 1);
+    extra["value"] = json!(true);
+    let mut upper = ask("names", 1);
+    upper["scope"] = json!(h(1).to_uppercase().replace('0', "A"));
+    let mut version = ask("names", 1);
+    version["v"] = json!(2);
+    for (bad, why) in [
+        (ask("values", 65), "1 to 64"),
+        (ask("values", 0), "1 to 64"),
+        (ask("names", 1025), "1 to 1024"),
+        (twice, "asked twice"),
+        (extra, "unknown field"),
+        (ask("manifests", 1), "unknown form"),
+        (upper, "scope isn't"),
+        (version, "v is 1"),
+    ] {
+        let refusal = parse(bad).unwrap_err();
+        let (status, code, detail) = refusal.parts();
+        assert_eq!((status, code), (StatusCode::BAD_REQUEST, "invalid_request"), "{why}");
+        assert!(detail.unwrap().contains(why), "{why}: {detail:?}");
+    }
+    let duplicate = format!(r#"{{"v":1,"form":"names","scope":"{0}","names":["{0}"],"names":["{0}"]}}"#, h(1));
+    assert_eq!(parse_rows(duplicate.as_bytes()).unwrap_err().parts().2, Some("not strict JSON"));
+}
+
 #[tokio::test]
 async fn a_body_past_its_bound_is_too_large_and_a_cut_one_invalid() {
     use axum::body::{Body, Bytes};

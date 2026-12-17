@@ -15,6 +15,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
 pub(crate) const MAX_SCOPES: usize = 64;
@@ -153,6 +154,7 @@ async fn admit(conn: &mut PgConnection, caller: &Caller) -> Result<Membership, R
 /// One replica's window when no shared limiter runs (a single instance, or Redis
 /// down): the per-IP governor still applies in front of it.
 static LOCAL: Mutex<Option<Windows>> = Mutex::new(None);
+static FALLBACK_WARNED: AtomicI64 = AtomicI64::new(i64::MIN);
 
 #[derive(Default)]
 struct Windows {
@@ -188,7 +190,10 @@ async fn limit(state: &AppState, caller: &Caller) -> Result<(), Refusal> {
         match limiter.hit("cred-device", &key, DEVICE_LIMIT_PER_MINUTE, now).await {
             Ok(decision) => decision,
             Err(e) => {
-                tracing::debug!("credentials: shared limit unavailable, this replica's applies: {}", e);
+                // Once a minute: each replica then counts on its own.
+                if FALLBACK_WARNED.swap(now.div_euclid(60), Ordering::Relaxed) != now.div_euclid(60) {
+                    tracing::warn!("credentials: shared device limit unavailable, each replica limits alone: {}", e);
+                }
                 local_hit(&key, now)
             }
         }
