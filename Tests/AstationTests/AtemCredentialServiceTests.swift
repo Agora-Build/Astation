@@ -37,6 +37,19 @@ final class AtemCredentialServiceTests: XCTestCase {
         return try CredStatementRequest(log: log, kind: .directory, statement: statement, signer: "mgr-1", keyId: keyID)
     }
 
+    @MainActor
+    func testANewProjectScopeDefaultsOnlyToHostsThatReportedIt() throws {
+        let (identity, _, _) = try identity()
+        let reports = ["github.com/agora-build/dialf": ["dev-2", "gone"]]
+        let service = AtemCredentialService(identity: identity, managerID: "mgr-1",
+            context: { throw AtemCredentialServiceError.signedOut }, accessToken: { _ in { "" } },
+            reportedHosts: { reports[$0] ?? [] })
+        let hosts = ["dev-1", "dev-2", "dev-3"]
+        XCTAssertEqual(service.defaultHosts(for: .global, among: hosts), hosts)
+        XCTAssertEqual(service.defaultHosts(for: .project("github.com/agora-build/dialf"), among: hosts), ["dev-2"])
+        XCTAssertEqual(service.defaultHosts(for: .project("github.com/agora-build/other"), among: hosts), [])
+    }
+
     func testTheMacSignsOnlyCredentialStatementsWithItsExpectedKey() throws {
         let log = try vectorLog()
         let (identity, crypto, publicKey) = try identity()

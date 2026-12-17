@@ -134,7 +134,7 @@ protocol AtemCredentialBackend: AnyObject {
     func grantAccess() async throws -> Int
     func value(scope: RemoteCredentialScope, name: String) async throws -> String
     /// The hosts a new scope is granted to: every current host for Global; for a
-    /// project, the hosts that reported it (every current host when none did).
+    /// project, only the hosts that reported it (none when none did).
     func defaultHosts(for scope: RemoteCredentialScope, among hosts: [String]) -> [String]
 }
 
@@ -228,8 +228,7 @@ final class AtemCredentialService: AtemCredentialBackend {
 
     func defaultHosts(for scope: RemoteCredentialScope, among hosts: [String]) -> [String] {
         guard let project = scope.projectKey else { return hosts }
-        let reported = Set(reportedHosts(project)).intersection(hosts)
-        return reported.isEmpty ? hosts : reported.sorted()
+        return Set(reportedHosts(project)).intersection(hosts).sorted()
     }
 
     /// Keeps a newly verified host's certificate and offers it to the Station.

@@ -57,7 +57,8 @@ Tick or untick hosts and click **Save Access**. Adding a host sends its grant.
 Removing one gives the scope a new key, encrypts its values again under it, and
 grants the remaining hosts in the same change; the removed host gets nothing new.
 A new Global scope is granted to every current host; a new project scope to the
-hosts that reported that project, or every current host when none did.
+hosts that reported that project only; when none did, no host is ticked until you
+tick one.
 
 ## Project suggestions from Atem
 

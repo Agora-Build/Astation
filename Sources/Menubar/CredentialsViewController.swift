@@ -747,11 +747,17 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             self.run("Approve to move \(moved.count) credential(s) to the Station.",
                 done: "Moved \(moved.count) credential(s) to the Station and removed them from this Mac.", { backend in
                     try await backend.apply(change, takeover: false)
-                }, finished: { failure in
+                }, finished: { [weak self] failure in
                     guard failure == nil else { return }
+                    var stayed = 0
                     for id in moved {
-                        do { try store.delete(id: id, expectedRevision: try store.snapshot().revision) }
-                        catch { Log.warn("[Credentials] A moved credential stayed on this Mac: \(error.localizedDescription)") }
+                        do { try store.delete(id: id, expectedRevision: try store.snapshot().revision) } catch {
+                            stayed += 1
+                            Log.warn("[Credentials] A moved credential stayed on this Mac: \(error.localizedDescription)")
+                        }
+                    }
+                    if stayed > 0 {
+                        self?.status.stringValue = "Moved \(moved.count) credential(s) to the Station, but \(stayed) couldn't be removed from this Mac's Keychain."
                     }
                 })
         }
