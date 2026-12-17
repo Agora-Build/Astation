@@ -230,6 +230,22 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     let after = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={}", fetches[0]["id"]), None).await;
     assert_eq!(after.body["fetches"], json!([]));
 
+    // A device-list update holds the list's lock and root row: a host's value read
+    // doesn't wait for it, and its log row commits.
+    let mut update = database.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(&genesis).execute(&mut *update).await.unwrap();
+    sqlx::query("SELECT 1 FROM remote_recovery_roots WHERE genesis_hash=$1 FOR UPDATE").bind(&genesis).execute(&mut *update).await.unwrap();
+    let during = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read(&host, HOST, "dev-1", json!({"v": 1, "form": "value", "scope": project, "name": ask["name_hmac"]})),
+    )
+    .await
+    .expect("a value read waited on a list update");
+    assert_eq!(during.body["rows"][s(&ask["name_hmac"])], row_hex(&v["rows"][2]));
+    update.rollback().await.unwrap();
+    let logged = manage(&manager, &genesis, Method::GET, &format!("/fetches?after={}", fetches[0]["id"]), None).await;
+    assert_eq!(logged.body["fetches"].as_array().unwrap().len(), 1);
+
     // The manager's own reads: every manifest held, and rows with or without values.
     let state = manage(&manager, &genesis, Method::GET, "", None).await;
     assert_eq!(state.body["directory"], signed_hex(&v["directory"]));
@@ -444,10 +460,10 @@ async fn postgres_the_per_device_limit_answers_in_json_with_retry_after() {
     let limited = device(&app, HOST, "dev-1").await;
     assert_eq!((limited.status, limited.body.clone()), (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate_limited"})));
     assert_eq!(limited.headers["retry-after"], "17");
-    // The fetch log keeps a year, and nothing of a list that is gone.
+    // The fetch log keeps a year.
     let now = chrono::Utc::now().timestamp_millis();
     let year = FETCH_LOG_DAYS * 24 * 60 * 60 * 1000;
-    for (list, at) in [(genesis.as_str(), now - year - 1), (genesis.as_str(), now - 1000), (&"ee".repeat(32)[..], now)] {
+    for (list, at) in [(genesis.as_str(), now - year - 1), (genesis.as_str(), now - 1000)] {
         sqlx::query("INSERT INTO cred_fetch_log (genesis_hash, device_id, scope_hmac, name_hmac, version, fetched_at) VALUES ($1,'dev-1',$2,$2,1,$3)")
             .bind(list)
             .bind(vec![1u8; 32])

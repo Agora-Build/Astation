@@ -84,4 +84,5 @@ CREATE TABLE cred_fetch_log (
     version BIGINT NOT NULL CHECK (version > 0),
     fetched_at BIGINT NOT NULL
 );
-CREATE INDEX cred_fetch_log_by_list ON cred_fetch_log (genesis_hash, fetched_at);
+CREATE INDEX cred_fetch_log_by_list ON cred_fetch_log (genesis_hash, id);
+CREATE INDEX cred_fetch_log_by_age ON cred_fetch_log (fetched_at);

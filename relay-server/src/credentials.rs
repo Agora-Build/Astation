@@ -205,18 +205,15 @@ pub(crate) async fn body(body: axum::body::Body, max: usize) -> Result<Vec<u8>, 
     axum::body::to_bytes(body, max).await.map(|b| b.to_vec()).map_err(|_| Refusal::too_large())
 }
 
-/// A fetch-log row is kept a year, and goes with its device list.
+/// A fetch-log row is kept a year.
 pub(crate) const FETCH_LOG_DAYS: i64 = 365;
 
 pub(crate) async fn collect_fetch_log(pool: &sqlx::PgPool, now_ms: i64) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "DELETE FROM cred_fetch_log WHERE fetched_at <= $1
-            OR NOT EXISTS (SELECT 1 FROM remote_recovery_roots r WHERE r.genesis_hash = cred_fetch_log.genesis_hash)",
-    )
-    .bind(now_ms - FETCH_LOG_DAYS * 24 * 60 * 60 * 1000)
-    .execute(pool)
-    .await
-    .map(|_| ())
+    sqlx::query("DELETE FROM cred_fetch_log WHERE fetched_at <= $1")
+        .bind(now_ms - FETCH_LOG_DAYS * 24 * 60 * 60 * 1000)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) fn db(error: sqlx::Error) -> Refusal {
