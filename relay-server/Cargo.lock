@@ -97,7 +97,7 @@ dependencies = [
 [[package]]
 name = "atem-client"
 version = "0.1.0"
-source = "git+https://github.com/Agora-Build/Atem.git?rev=b8af982670a5c96d471f8eda90d5d12063394bc3#b8af982670a5c96d471f8eda90d5d12063394bc3"
+source = "git+https://github.com/Agora-Build/Atem.git?rev=6703746d9c7892038fe48735e8b6534f8f27196f#6703746d9c7892038fe48735e8b6534f8f27196f"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

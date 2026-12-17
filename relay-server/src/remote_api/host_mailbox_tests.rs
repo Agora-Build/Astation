@@ -3,7 +3,10 @@ use crate::{
     cluster::ConnRef, remote_api::push_ingress::tests::Fixture, test_database::TestDatabase,
 };
 use atem_client::{
-    host_mail::{seal_envelope, EnvelopePlain, HostRef, MailFields},
+    host_mail::{
+        seal_envelope, seal_native_envelope, EnvelopePlain, HostRef, MailFields, NativeFields,
+        NativePlain,
+    },
     host_route::{host_route_message, sign_host_route, HostChallenge, HostRouteBody},
     keys::enc_kid,
     membership::{entry::HostRecord, sign_entry, Action},
@@ -135,6 +138,43 @@ fn envelope(f: &Fixture, expiry: u64, object_id: &str) -> MailboxToStation {
     MailboxToStation::Put(MailboxPut::new(id(), object))
 }
 
+fn native_put(f: &Fixture, object_id: &str) -> MailboxToStation {
+    let enc = f.keys.public_key(&f.enc_key).unwrap();
+    let fields = NativeFields {
+        account_id: f.log.account_id().into(),
+        genesis_hash: f.log.genesis_hash(),
+        device_id: "phone".into(),
+        recipient: HostRef {
+            host_id: "host-b".into(),
+            host_trust_gen: 1,
+        },
+        enc_kid: enc_kid(&enc).unwrap(),
+        id: object_id.into(),
+        created_at: f.created,
+        expires_at: f.created + 120_000,
+        signed_at_head: f.log.head(),
+    };
+    let object = seal_native_envelope(
+        &f.keys,
+        &KeyId::new("manager"),
+        &fields,
+        &NativePlain::Cancel { task_id: id() },
+        &enc,
+    )
+    .unwrap();
+    MailboxToStation::Put(MailboxPut::new(id(), object))
+}
+
+#[test]
+fn host_mail_refuses_a_natives_put_naming_its_id() {
+    let (f, _) = two_hosts();
+    let object_id = id();
+    let refused = forbidden(&native_put(&f, &object_id)).unwrap();
+    assert_eq!(refused["op"], "mailbox_put_refused");
+    assert_eq!(refused["code"], "forbidden");
+    assert_eq!(refused["id"], object_id);
+}
+
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolation() {
@@ -191,6 +231,16 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
             .unwrap()
             .unwrap()["code"],
         "forbidden"
+    );
+    // A native's object on a host link is refused and never stored.
+    let native = native_put(&f, &id());
+    assert_eq!(
+        first
+            .mailbox_exchange(&a, Some(&native))
+            .await
+            .unwrap()
+            .unwrap(),
+        forbidden(&native).unwrap()
     );
     let reused = envelope(&f, f.created + 120_000, &msg_id);
     assert_eq!(
@@ -300,7 +350,10 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
     let write_head = |text: String| async move {
         Heads::decode_with(
             text.as_bytes(),
-            atem_client::control::relay::Accept { mailbox: true },
+            atem_client::control::relay::Accept {
+                mailbox: true,
+                native_mailbox: false,
+            },
         )
         .unwrap()
         .mailbox

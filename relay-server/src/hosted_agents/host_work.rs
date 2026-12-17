@@ -193,7 +193,7 @@ async fn publish(
 }
 
 macro_rules! request_by_id {
-    ($handler:ident, $operation:ident, $request:ident, $field:ident) => {
+    ($handler:ident, $operation:ident, $request:ident, $field:ident $(, $extra:ident: $value:expr)*) => {
         async fn $handler(
             State(state): State<IntegrationState>,
             Path((id, host, identity)): Path<(String, String, String)>,
@@ -205,6 +205,7 @@ macro_rules! request_by_id {
                 id: new_id(),
                 host: call.host,
                 $field: identity,
+                $($extra: $value,)*
             };
             execute(
                 state.0,
@@ -223,7 +224,7 @@ request_by_id!(launch_query, LaunchQuery, LaunchQuery, request_id);
 request_by_id!(message_query, MessageQuery, MessageQuery, message_id);
 request_by_id!(work_query, Task, WorkQuery, task_id);
 request_by_id!(reply_query, Task, ReplyQuery, task_id);
-request_by_id!(interrupt_task, Interrupt, WorkInterrupt, task_id);
+request_by_id!(interrupt_task, Interrupt, WorkInterrupt, task_id, rollback: None);
 
 async fn resolve_task(
     State(state): State<IntegrationState>,
