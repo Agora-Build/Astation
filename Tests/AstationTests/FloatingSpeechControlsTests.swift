@@ -267,6 +267,30 @@ final class FloatingSpeechControlsTests: XCTestCase {
         XCTFail("Native caption scrolling did not move and settle: initial=\(initial), final=\(previous), delta=\(delta)")
     }
 
+    func testCaptionsFitBesideALegacyScrollerAndNeverScrollSideways() async throws {
+        _ = NSApplication.shared
+        let recorder = setup(SpeechCaptureLog()), engine = SpeechControlEngine()
+        let manager = AudioTranscriptionManager(recorder: recorder, defaults: defaults(), engineFactory: { _ in engine })
+        let toast = TranscriptionToastController(manager: manager, showWindow: false)
+        defer { manager.stop() }
+        manager.selectMode(.mic); try await wait { manager.state == .running }
+        await engine.emit("First caption.")
+        try await wait { manager.floatingCaptionBuffer.lines.count == 1 }
+        let (scroll, _) = try captionViews(toast)
+        scroll.scrollerStyle = .legacy
+        await engine.emit(Array(repeating: "a long caption line that wraps across the floating window", count: 30).joined(separator: " "), id: "long")
+        try await wait { manager.floatingCaptionBuffer.lines.count == 2 }
+        let (_, text) = try captionViews(toast)
+        XCTAssertGreaterThan(text.bounds.height, scroll.contentView.bounds.height)
+        XCTAssertLessThanOrEqual(text.frame.width, scroll.contentView.bounds.width)
+        // A sideways offset (a horizontal swipe while the text was wider) is undone by the next caption.
+        scroll.contentView.setBoundsOrigin(NSPoint(x: 12, y: scroll.contentView.bounds.origin.y))
+        await engine.emit("Latest words.", id: "latest")
+        try await wait { manager.floatingCaptionBuffer.lines.count == 3 }
+        XCTAssertEqual(scroll.contentView.bounds.origin.x, 0)
+        XCTAssertEqual(scroll.contentView.bounds.maxY, text.bounds.maxY, accuracy: 1)
+    }
+
     func testManualCaptionScrollHoldsSnapshotFor15SecondsAndResumesWithoutNewSpeech() async throws {
         _ = NSApplication.shared
         let recorder = setup(SpeechCaptureLog()), engine = SpeechControlEngine()
