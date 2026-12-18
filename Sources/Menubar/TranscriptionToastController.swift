@@ -331,9 +331,9 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
             textView.isSelectable = !segments.isEmpty
             textView.setSelectedRange(selection ?? NSRange(location: 0, length: 0))
             resizeToContent()
-            if selection == nil && (!reviewExpired || speechOngoing) { textView.scrollToEndOfDocument(nil) }
+            if selection == nil && (!reviewExpired || speechOngoing) { scrollCaptionsToEnd() }
         }
-        if reviewExpired && speechOngoing { textView.scrollToEndOfDocument(nil) }
+        if reviewExpired && speechOngoing { scrollCaptionsToEnd() }
         textView.isSelectable = !rendered.isEmpty
         copyButton.isEnabled = !rendered.isEmpty
         updateCopyTooltip()
@@ -493,7 +493,11 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
 
     private func resizeToContent() {
         guard let panel else { return }
-        let width = panel.frame.width - 40
+        // A legacy (always-shown) scroller narrows the clip view; text wider than it
+        // scrolls sideways and clips the start of each line.
+        let width = NSScrollView.contentSize(forFrameSize: NSSize(width: panel.frame.width - 40, height: 100),
+            horizontalScrollerClass: nil, verticalScrollerClass: CaptionScroller.self, borderType: .noBorder,
+            controlSize: .regular, scrollerStyle: scroll.scrollerStyle).width
         textView.frame.size.width = width
         textView.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
@@ -505,6 +509,12 @@ final class TranscriptionToastController: NSObject, NSTextViewDelegate, NSPopove
         panel.setFrame(frame, display: true)
         textView.frame.size.height = contentHeight
     }
+    private func scrollCaptionsToEnd() {
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, textView.frame.height - clip.bounds.height)))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     @objc private func copyCaptions() {
         refresh()
         guard copyButton.isEnabled else { return }
