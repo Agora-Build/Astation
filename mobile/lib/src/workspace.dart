@@ -147,6 +147,7 @@ class ChatsHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final chats = controller.recentChats;
     final state = controller.snapshot!;
+    missedOpenTarget(controller, WorkspaceTab.chats, state);
     return RefreshIndicator(
       onRefresh: controller.refresh,
       child: RevealNewContent(
@@ -198,7 +199,12 @@ class ChatsHome extends StatelessWidget {
             if (state.unlockRequests.isNotEmpty ||
                 state.hostRemovals.isNotEmpty ||
                 state.custodyNotices.isNotEmpty)
-              UnlockCustody(controller: controller),
+              OpenTargetAnchor(
+                key: const ValueKey('open-custody'),
+                controller: controller,
+                target: OpenTarget.custody,
+                child: UnlockCustody(controller: controller),
+              ),
             if (controller.snapshot!.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
             if (controller.pendingApprovals.isNotEmpty)
@@ -1981,6 +1987,10 @@ class _AccountHomeState extends State<AccountHome> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final state = controller.snapshot!;
+    final landing = ModalRoute.isCurrentOf(context) == true
+        ? controller.openTarget
+        : null;
+    missedOpenTarget(controller, WorkspaceTab.account, state);
     return RevealNewContent(
       child: ListView(
         padding: const EdgeInsets.all(22),
@@ -2057,34 +2067,45 @@ class _AccountHomeState extends State<AccountHome> {
               state.enrollmentAvailable &&
               !state.preview &&
               state.deviceId.isNotEmpty)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.verified_user_outlined),
-              title: const Text('Device compatibility'),
-              onTap: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => DeviceVerifierScreen(
-                    controller: controller,
-                    reviewed: state,
+            // Only scrolls: the screen answers verifier requests once open.
+            OpenTargetAnchor(
+              key: const ValueKey('open-device-compatibility'),
+              controller: controller,
+              target: OpenTarget.deviceCompatibility,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.verified_user_outlined),
+                title: const Text('Device compatibility'),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => DeviceVerifierScreen(
+                      controller: controller,
+                      reviewed: state,
+                    ),
                   ),
                 ),
               ),
             ),
           if (state.enrolled &&
               (state.managerRequestAvailable || state.managerSetupPending))
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.admin_panel_settings_outlined),
-              title: Text(
-                state.managerSetupPending
-                    ? 'Finish Manager Setup'
-                    : state.managerRequestApproved
-                    ? 'Manager Request Approved'
-                    : 'Request Manager Access',
+            OpenTargetAnchor(
+              key: const ValueKey('open-manager-access'),
+              controller: controller,
+              target: OpenTarget.managerSetup,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.admin_panel_settings_outlined),
+                title: Text(
+                  state.managerSetupPending
+                      ? 'Finish Manager Setup'
+                      : state.managerRequestApproved
+                      ? 'Manager Request Approved'
+                      : 'Request Manager Access',
+                ),
+                onTap: controller.busy || !controller.foreground
+                    ? null
+                    : () => controller.requestManagerAccess(state),
               ),
-              onTap: controller.busy || !controller.foreground
-                  ? null
-                  : () => controller.requestManagerAccess(state),
             ),
           if (state.deviceInvitationAvailable)
             ListTile(
@@ -2098,119 +2119,132 @@ class _AccountHomeState extends State<AccountHome> {
           if (state.enrolled &&
               state.managesDeviceList &&
               state.trustedDevices.isNotEmpty)
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              leading: const Icon(Icons.devices_rounded),
-              title: const Text('Trusted devices'),
-              children: [
-                for (final device in state.trustedDevices) ...[
-                  ListTile(title: SelectableText(device.device)),
-                  for (final role in TrustedDeviceRole.values)
-                    SwitchListTile(
-                      title: Text(switch (role) {
-                        TrustedDeviceRole.control => 'Control agents',
-                        TrustedDeviceRole.manage =>
-                          'Manage devices and account access',
-                      }),
-                      value: device.roles.contains(role.name),
-                      onChanged: controller.busy || !controller.foreground
-                          ? null
-                          : (allow) => controller.changeDeviceRole(
-                              state,
-                              device,
-                              role,
-                              allow,
-                            ),
+            OpenTargetAnchor(
+              key: const ValueKey('open-trusted-devices'),
+              controller: controller,
+              target: OpenTarget.trustedDevices,
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                initiallyExpanded: landing == OpenTarget.trustedDevices,
+                leading: const Icon(Icons.devices_rounded),
+                title: const Text('Trusted devices'),
+                children: [
+                  for (final device in state.trustedDevices) ...[
+                    ListTile(title: SelectableText(device.device)),
+                    for (final role in TrustedDeviceRole.values)
+                      SwitchListTile(
+                        title: Text(switch (role) {
+                          TrustedDeviceRole.control => 'Control agents',
+                          TrustedDeviceRole.manage =>
+                            'Manage devices and account access',
+                        }),
+                        value: device.roles.contains(role.name),
+                        onChanged: controller.busy || !controller.foreground
+                            ? null
+                            : (allow) => controller.changeDeviceRole(
+                                state,
+                                device,
+                                role,
+                                allow,
+                              ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: controller.busy || !controller.foreground
+                            ? null
+                            : () =>
+                                  controller.removeTrustedDevice(state, device),
+                        child: const Text('Remove device'),
+                      ),
                     ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: controller.busy || !controller.foreground
-                          ? null
-                          : () => controller.removeTrustedDevice(state, device),
-                      child: const Text('Remove device'),
-                    ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           if (state.enrolled &&
               state.managesDeviceList &&
               state.deviceListHead != null &&
               state.hosts.isNotEmpty)
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              leading: const Icon(Icons.dns_outlined),
-              title: const Text('Paired hosts'),
-              children: [
-                HostConnectionsTile(controller: controller, reviewed: state),
-                for (final host in state.hosts)
-                  ListTile(
-                    title: Text(host.displayName),
-                    subtitle: Text(
-                      host.hostPolicyNotice ??
-                          switch ((host.online, host.relayOnlyPolicy)) {
-                            _
-                                when state.transportPolicy?.matches == true &&
-                                    state.transportPolicy!.conflicts.contains(
-                                      host.id,
-                                    ) =>
-                              'Conflicting policy. Review Host connections.',
-                            (true, true) => 'Relay-only policy on',
-                            (true, false) => 'Relay-only policy off',
-                            (true, null) => 'Host policy unconfirmed',
-                            _ when host.connecting => 'Connecting…',
-                            _
-                                when state.transportPolicy?.matches == true &&
-                                    state.transportPolicy!.acknowledged
-                                        .contains(host.id) =>
-                              'Acknowledged the last request',
-                            _ => 'Connect to check policy',
-                          },
-                    ),
-                    onTap:
-                        host.online == true ||
-                            host.connecting ||
-                            controller.busy ||
-                            !controller.foreground ||
-                            host.trustGeneration == null
-                        ? null
-                        : () => controller.selectHost(
-                            host,
-                            reviewedContext: state.context,
-                          ),
-                    trailing: PopupMenuButton<String>(
-                      tooltip: 'Options for ${host.displayName}',
-                      enabled:
-                          !controller.busy &&
-                          controller.canReviewPairedHost(state, host),
-                      onSelected: (action) {
-                        if (action == 'storage') {
-                          unawaited(
-                            showHostStorageStatus(
-                              context,
-                              controller,
-                              state,
+            OpenTargetAnchor(
+              key: const ValueKey('open-paired-hosts'),
+              controller: controller,
+              target: OpenTarget.pairedHosts,
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                initiallyExpanded: landing == OpenTarget.pairedHosts,
+                leading: const Icon(Icons.dns_outlined),
+                title: const Text('Paired hosts'),
+                children: [
+                  HostConnectionsTile(controller: controller, reviewed: state),
+                  for (final host in state.hosts)
+                    ListTile(
+                      title: Text(host.displayName),
+                      subtitle: Text(
+                        host.hostPolicyNotice ??
+                            switch ((host.online, host.relayOnlyPolicy)) {
+                              _
+                                  when state.transportPolicy?.matches == true &&
+                                      state.transportPolicy!.conflicts.contains(
+                                        host.id,
+                                      ) =>
+                                'Conflicting policy. Review Host connections.',
+                              (true, true) => 'Relay-only policy on',
+                              (true, false) => 'Relay-only policy off',
+                              (true, null) => 'Host policy unconfirmed',
+                              _ when host.connecting => 'Connecting…',
+                              _
+                                  when state.transportPolicy?.matches == true &&
+                                      state.transportPolicy!.acknowledged
+                                          .contains(host.id) =>
+                                'Acknowledged the last request',
+                              _ => 'Connect to check policy',
+                            },
+                      ),
+                      onTap:
+                          host.online == true ||
+                              host.connecting ||
+                              controller.busy ||
+                              !controller.foreground ||
+                              host.trustGeneration == null
+                          ? null
+                          : () => controller.selectHost(
                               host,
+                              reviewedContext: state.context,
                             ),
-                          );
-                        } else if (action == 'remove') {
-                          unawaited(controller.removeHost(state, host));
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: 'storage',
-                          child: Text('Storage key status'),
-                        ),
-                        PopupMenuItem(
-                          value: 'remove',
-                          child: Text('Remove host'),
-                        ),
-                      ],
+                      trailing: PopupMenuButton<String>(
+                        tooltip: 'Options for ${host.displayName}',
+                        enabled:
+                            !controller.busy &&
+                            controller.canReviewPairedHost(state, host),
+                        onSelected: (action) {
+                          if (action == 'storage') {
+                            unawaited(
+                              showHostStorageStatus(
+                                context,
+                                controller,
+                                state,
+                                host,
+                              ),
+                            );
+                          } else if (action == 'remove') {
+                            unawaited(controller.removeHost(state, host));
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'storage',
+                            child: Text('Storage key status'),
+                          ),
+                          PopupMenuItem(
+                            value: 'remove',
+                            child: Text('Remove host'),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           _setting(
             'Agora.Build account',
@@ -2232,24 +2266,34 @@ class _AccountHomeState extends State<AccountHome> {
                 ),
               ),
             ),
-          _setting(
-            'Devices & security',
-            Icons.verified_user_outlined,
-            () => _info(context, 'Devices & security', [
-              const Text(
-                'Your trusted devices authorize access to your account’s Atem instances.',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-                style: TextStyle(height: 1.7, color: AppColors.muted),
-              ),
-              if (state.access == DeviceAccess.notEnrolled ||
-                  state.access == DeviceAccess.pending) ...[
-                const SizedBox(height: 20),
-                DeviceAccessButton(controller: controller),
-              ],
-            ]),
+          OpenTargetAnchor(
+            key: const ValueKey('open-device-setup'),
+            controller: controller,
+            target:
+                state.access == DeviceAccess.notEnrolled ||
+                    state.access == DeviceAccess.pending
+                ? OpenTarget.managerSetup
+                : null,
+            open: (context) => showDeviceAccess(context, controller),
+            child: _setting(
+              'Devices & security',
+              Icons.verified_user_outlined,
+              () => _info(context, 'Devices & security', [
+                const Text(
+                  'Your trusted devices authorize access to your account’s Atem instances.',
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
+                  style: TextStyle(height: 1.7, color: AppColors.muted),
+                ),
+                if (state.access == DeviceAccess.notEnrolled ||
+                    state.access == DeviceAccess.pending) ...[
+                  const SizedBox(height: 20),
+                  DeviceAccessButton(controller: controller),
+                ],
+              ]),
+            ),
           ),
           _setting(
             'This device',
@@ -2468,6 +2512,68 @@ class _AccountHomeState extends State<AccountHome> {
     trailing: const Icon(Icons.chevron_right, size: 17),
     onTap: onTap,
   );
+}
+
+/// After [tab] is built from [state], drops an open target whose section
+/// didn't appear (anchors take theirs during that frame's layout).
+void missedOpenTarget(
+  WorkspaceController controller,
+  WorkspaceTab tab,
+  WorkspaceSnapshot state,
+) {
+  final target = controller.openTarget;
+  if (target == null || target.tab != tab) return;
+  WidgetsBinding.instance.addPostFrameCallback(
+    (_) => controller.openTargetMissed(target, state),
+  );
+}
+
+/// Where a development launch's [target] lands when this first appears:
+/// [open] shows the screen behind [child], or else the list scrolls to it.
+/// Neither happens over another route or sheet.
+class OpenTargetAnchor extends StatefulWidget {
+  const OpenTargetAnchor({
+    super.key,
+    required this.controller,
+    required this.target,
+    required this.child,
+    this.open,
+  });
+  final WorkspaceController controller;
+  final OpenTarget? target;
+  final void Function(BuildContext context)? open;
+  final Widget child;
+  @override
+  State<OpenTargetAnchor> createState() => _OpenTargetAnchorState();
+}
+
+class _OpenTargetAnchorState extends State<OpenTargetAnchor> {
+  // Only on first appearance: a later change of state never opens it.
+  @override
+  void initState() {
+    super.initState();
+    final target = widget.target;
+    if (target == null || widget.controller.openTarget != target) return;
+    widget.controller.openTargetShown(target);
+    final open = widget.open;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      if (open != null) {
+        open(context);
+      } else {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOutCubic,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _StationOwnershipReview extends StatefulWidget {
