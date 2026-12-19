@@ -73,6 +73,7 @@ jobs:
           CI_CONTEXT_PATH: ${{ steps.ci-run.outputs.event == 'workflow_dispatch' && format('{0}/smt-ci-context/context.json', runner.temp) || '' }}
           EXTERNAL_REVIEW_STABILITY_HOURS: "3"
           EXPECTED_CI_JOBS: Build macOS|Webapp Tests|Relay Server Tests
+          CI_GATE_JOB: Branch CI Gate
           GITHUB_TOKEN: ${{ github.token }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id || inputs.ci_run_id }}
 

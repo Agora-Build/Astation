@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - '**'
   pull_request:
     branches:
       - main
@@ -23,8 +23,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    name: Branch CI Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      macos: ${{ steps.check.outputs.macos }}
+      relay: ${{ steps.check.outputs.relay }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # A branch push with an open PR is already covered by that PR's run.
+        # Branch pushes and PRs run only the suites their files need; main and
+        # dispatched runs run everything. Cross-reads (shared vectors, the
+        # credential fixtures, native-remote fixtures) count for both suites.
+        run: |
+          run=true macos=true relay=true filtered=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != main ]; then
+            open=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --state open --json number -q length)
+            [ "$open" -gt 0 ] && run=false
+            compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA")
+            if [ "$(jq '.files | length' <<<"$compare")" -lt 300 ]; then
+              files=$(jq -r '.files[].filename' <<<"$compare"); filtered=true
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" -q '.[].filename'); filtered=true
+          fi
+          if [ "$filtered" = true ]; then
+            macos=false relay=false
+            while IFS= read -r f; do
+              case "$f" in
+                "") ;;
+                relay-server/src/credentials/fixtures/*|relay-server/src/credentials/tests/*) macos=true relay=true ;;
+                designs/protocol/fixtures/*|native-remote/*|.github/workflows/ci.yml) macos=true relay=true ;;
+                relay-server/*) relay=true ;;
+                mobile/*|webapp/*|scripts/tests/*|.github/scripts/*) ;;
+                *) macos=true ;;
+              esac
+            done <<<"$files"
+          fi
+          echo "run=$run macos=$macos relay=$relay"
+          { echo "run=$run"; echo "macos=$macos"; echo "relay=$relay"; } >> "$GITHUB_OUTPUT"
+
   build-macos:
     name: Build macOS
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.macos == 'true'
     runs-on: macos-15
     permissions:
       contents: read
@@ -103,6 +152,8 @@ jobs:
 
   test-webapp:
     name: Webapp Tests
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +192,8 @@ jobs:
 
   test-relay-server:
     name: Relay Server Tests
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.relay == 'true'
     runs-on: ubuntu-latest
     services:
       valkey:

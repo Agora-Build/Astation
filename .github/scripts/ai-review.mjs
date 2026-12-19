@@ -232,8 +232,19 @@ export async function validateTestedPullRequest(client, runId, dispatchContext =
     .split("|")
     .map((name) => name.trim())
     .filter(Boolean);
+  // A path-filtered job is skipped, which counts only when the gate succeeded.
+  const gate = (process.env.CI_GATE_JOB || "").trim();
+  const gated = gate !== "" && jobs.some((job) => job.name === gate && job.conclusion === "success");
+  if (gate !== "" && !gated) {
+    throw new Error(`Required CI jobs did not succeed: ${gate}`);
+  }
   const missing = expectedJobs.filter(
-    (name) => !jobs.some((job) => job.name === name && job.conclusion === "success"),
+    (name) =>
+      !jobs.some(
+        (job) =>
+          job.name === name &&
+          (job.conclusion === "success" || (gated && job.conclusion === "skipped")),
+      ),
   );
   if (missing.length > 0) {
     throw new Error(`Required CI jobs did not succeed: ${missing.join(", ")}`);

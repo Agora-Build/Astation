@@ -23,7 +23,7 @@ import {
 process.env.EXPECTED_CI_JOBS = "Build macOS|Webapp Tests|Relay Server Tests";
 process.env.GITHUB_REPOSITORY = "Agora-Build/Astation";
 
-function validationClient({ files, pull, runOverrides = {} }) {
+function validationClient({ files, pull, runOverrides = {}, jobs }) {
   const sha = "a".repeat(40);
   const run = {
     conclusion: "success",
@@ -43,9 +43,11 @@ function validationClient({ files, pull, runOverrides = {} }) {
         if (path.endsWith("/pulls/12")) return pull;
         if (path.includes("/actions/runs/123/jobs")) {
           return {
-            jobs: ["Build macOS", "Webapp Tests", "Relay Server Tests"].map(
-              (name) => ({ conclusion: "success", name }),
-            ),
+            jobs:
+              jobs ||
+              ["Build macOS", "Webapp Tests", "Relay Server Tests"].map(
+                (name) => ({ conclusion: "success", name }),
+              ),
           };
         }
         throw new Error(`Unexpected test API path: ${path}`);
@@ -204,6 +206,42 @@ test("validates the exact successful CI jobs and current PR commit", async () =>
   const context = await validateTestedPullRequest(client, "123");
   assert.equal(context.pull.number, 12);
   assert.deepEqual(context.files, files);
+});
+
+function openPull(sha) {
+  return {
+    changed_files: 1,
+    head: { repo: { full_name: "Agora-Build/Astation" }, sha },
+    number: 12,
+    state: "open",
+  };
+}
+
+test("accepts a path-filtered skipped job only after the gate succeeded", async (t) => {
+  t.after(() => delete process.env.CI_GATE_JOB);
+  process.env.CI_GATE_JOB = "Branch CI Gate";
+  const sha = "a".repeat(40);
+  const files = [
+    { additions: 1, deletions: 0, filename: "relay-server/src/lib.rs", status: "modified" },
+  ];
+  const filtered = [
+    { conclusion: "success", name: "Branch CI Gate" },
+    { conclusion: "skipped", name: "Build macOS" },
+    { conclusion: "success", name: "Webapp Tests" },
+    { conclusion: "success", name: "Relay Server Tests" },
+  ];
+  const ok = validationClient({ files, pull: openPull(sha), jobs: filtered });
+  assert.equal((await validateTestedPullRequest(ok.client, "123")).pull.number, 12);
+
+  const gateFailed = filtered.map((job) =>
+    job.name === "Branch CI Gate" ? { ...job, conclusion: "failure" } : job,
+  );
+  const bad = validationClient({ files, pull: openPull(sha), jobs: gateFailed });
+  await assert.rejects(validateTestedPullRequest(bad.client, "123"), /Branch CI Gate/);
+
+  delete process.env.CI_GATE_JOB;
+  const noGate = validationClient({ files, pull: openPull(sha), jobs: filtered });
+  await assert.rejects(validateTestedPullRequest(noGate.client, "123"), /Build macOS/);
 });
 
 test("rejects workflow changes from external pull requests", async () => {
