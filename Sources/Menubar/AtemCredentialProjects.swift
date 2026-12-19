@@ -77,7 +77,7 @@ enum AtemCredentialProjects {
         guard plain.count <= maximumBytes, let names = try? JSONDecoder().decode([String].self, from: plain),
               names.count <= 256 else { throw AtemIdentityError.invalidState }
         for name in names {
-            guard !name.isEmpty, try LocalCredentialStore.project(name) == name else { throw AtemIdentityError.invalidState }
+            guard !name.isEmpty, try CredentialProject.project(name) == name else { throw AtemIdentityError.invalidState }
         }
         return Array(Set(names)).sorted()
     }
@@ -89,10 +89,10 @@ enum AtemCredentialProjects {
         var keys = Set<String>()
         for entry in entries {
             guard keys.insert(entry.key).inserted,
-                  try LocalCredentialStore.projectLabel(entry.label) == entry.label,
-                  try LocalCredentialStore.project(entry.label) == entry.key else { throw AtemIdentityError.invalidState }
+                  try CredentialProject.projectLabel(entry.label) == entry.label,
+                  try CredentialProject.project(entry.label) == entry.key else { throw AtemIdentityError.invalidState }
         }
         guard keys == Set(projects) else { throw AtemIdentityError.invalidState }
-        return LocalCredentialStore.projectLabels(entries.map(\.label))
+        return CredentialProject.projectLabels(entries.map(\.label))
     }
 }

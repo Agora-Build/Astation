@@ -118,7 +118,8 @@ private final class RouteBridgeFixture {
         bridge = StationRouteRelayBridge(generation: "old-socket", account: "account-test", issuer: "https://auth.example",
             socket: socket, verified: verified, authentication: authentication,
             clients: authenticated ? [ConnectedClient(id: "relay-" + host, clientType: "Atem", connectedAt: Date(),
-                atemId: host, authenticationSessionId: session.id)] : [], store: store, astation: astation,
+                atemId: host, authenticationSessionId: session.id)] : [], store: store,
+            genesis: { String(repeating: "0f", count: 32) }, astation: astation,
             key: { key }, current: { [unowned self] in current },
             receive: { [unowned self] in received.append(Received(bytes: $0, host: $1, session: $2, connection: $3)) })
     }

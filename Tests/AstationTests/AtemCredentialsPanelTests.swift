@@ -31,12 +31,6 @@ private final class FakeCredentialBackend: AtemCredentialBackend {
     }
 }
 
-private final class LegacyStorage: LocalCredentialStorage {
-    var data: Data?
-    func read() throws -> Data? { data }
-    func write(_ data: Data, creating: Bool) throws { self.data = data }
-}
-
 @MainActor
 final class AtemCredentialsPanelTests: XCTestCase {
     private let global = String(repeating: "aa", count: 32), project = String(repeating: "bb", count: 32)
@@ -69,10 +63,10 @@ final class AtemCredentialsPanelTests: XCTestCase {
         return RemoteCredentialOverview(status: status, directoryCounter: 4, scopes: scopes, hosts: hosts, fetchLogUnavailable: false)
     }
 
-    private func panel(_ backend: FakeCredentialBackend, legacy: LocalCredentialStore? = nil, authenticate: Bool = true,
+    private func panel(_ backend: FakeCredentialBackend, authenticate: Bool = true,
         clipboard: CredentialClipboard? = nil,
         confirm: @escaping (NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { _, _ in }) async -> CredentialsViewController {
-        let controller = CredentialsViewController(backend: { backend }, legacyStore: { legacy },
+        let controller = CredentialsViewController(backend: { backend },
             authenticate: { _, reply in reply(authenticate); return {} },
             clipboard: clipboard ?? CredentialClipboard(pasteboard: NSPasteboard(name: .init("astation-test-\(UUID())"))),
             presentConfirmation: { alert, _, reply in confirm(alert, reply) })
@@ -124,7 +118,6 @@ final class AtemCredentialsPanelTests: XCTestCase {
         XCTAssertFalse(shown.contains { $0.contains("not available in this version") })
         XCTAssertTrue(try button(controller, "Grant Missing").isEnabled)
         XCTAssertFalse(try button(controller, "Save Access").isEnabled)
-        XCTAssertTrue(try button(controller, "Move to Station…").superview?.isHidden == true)
 
         table.selectRowIndexes([1], byExtendingSelection: false)
         XCTAssertTrue(texts(controller).contains("Host access: github.com/Org/Repo"))
@@ -245,50 +238,5 @@ final class AtemCredentialsPanelTests: XCTestCase {
               case .removeScope(.project("github.com/org/repo")) = backend.applied[1].change else {
             return XCTFail("\(backend.applied)")
         }
-    }
-
-    func testLocalOnlyCredentialsMoveInOneApprovedWriteThenLeaveThisMac() async throws {
-        for fails in [true, false] {
-            let storage = LegacyStorage(), legacy = LocalCredentialStore(account: "test", storage: storage)
-            try legacy.save(name: "EXAMPLE_KEY", project: nil, value: "synthetic-one", expectedRevision: nil)
-            try legacy.save(name: "my key", project: "git@github.com:Org/Repo.git", value: "synthetic-two",
-                expectedRevision: legacy.snapshot().revision)
-            try legacy.save(name: "!!!", project: nil, value: "synthetic-three", expectedRevision: legacy.snapshot().revision)
-            let backend = FakeCredentialBackend(.success(overview()))
-            if fails { backend.applyError = RemoteCredentialError.cancelled }
-            var alerts: [NSAlert] = []
-            let controller = await panel(backend, legacy: legacy) { alert, reply in alerts.append(alert); reply(.alertFirstButtonReturn) }
-            let move = try button(controller, "Move to Station…")
-            XCTAssertFalse(move.superview?.isHidden ?? true)
-            XCTAssertTrue(texts(controller).contains { $0.hasPrefix("3 credential(s) are saved only on this Mac") })
-            move.performClick(nil)
-            await settle(controller)
-            let text = try XCTUnwrap(alerts.first?.informativeText)
-            XCTAssertTrue(text.contains("my_key (github.com/Org/Repo), renamed from “my key”"), text)
-            XCTAssertTrue(text.contains("“!!!” stays on this Mac"), text)
-            XCTAssertFalse(text.contains("synthetic"))
-            let left = try legacy.snapshot().entries.map(\.name).sorted()
-            if fails {
-                XCTAssertEqual(left, ["!!!", "EXAMPLE_KEY", "my key"])
-                continue
-            }
-            XCTAssertEqual(left, ["!!!"])
-            guard case .batch(let puts)? = backend.applied.first?.change, puts.count == 2,
-                  case .put(.project("github.com/org/repo"), "github.com/Org/Repo", "my_key", "synthetic-two", let projectHosts) = puts[0],
-                  case .put(.global, nil, "EXAMPLE_KEY", "synthetic-one", let globalHosts) = puts[1] else {
-                return XCTFail("\(backend.applied)")
-            }
-            XCTAssertEqual(globalHosts, ["dev-1"], "an existing scope keeps its hosts")
-            XCTAssertEqual(projectHosts, ["dev-1", "dev-2"])
-        }
-    }
-
-    func testMovableNamesFollowAtemsNameRule() {
-        XCTAssertEqual(CredentialsViewController.movableName("OPENAI_API_KEY"), "OPENAI_API_KEY")
-        XCTAssertEqual(CredentialsViewController.movableName("my key"), "my_key")
-        XCTAssertEqual(CredentialsViewController.movableName("-lead"), "lead")
-        XCTAssertEqual(CredentialsViewController.movableName("clé"), "cl_")
-        XCTAssertEqual(CredentialsViewController.movableName(String(repeating: "a", count: 80))?.count, 64)
-        XCTAssertNil(CredentialsViewController.movableName("!!!"))
     }
 }

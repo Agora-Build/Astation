@@ -165,14 +165,6 @@ If the Station changed while you were approving, Astation reads it again and
 asks you to approve the rebuilt change. If the Station answers with credentials
 older than ones this Mac already saw, nothing is trusted or changed.
 
-## Credentials saved only on this Mac
-
-Earlier versions of Astation kept credentials only in this Mac's Keychain. If any
-remain, the panel offers **Move to Station…**: it lists what moves (a name Atem
-can't take, such as `my key`, moves as `my_key`) and what can't. One approval
-encrypts, signs and commits them together; only then are they removed from this
-Mac. When there are none, nothing is shown.
-
 ## Boundaries
 
 Astation writes and grants; Atem hosts read with `atem cred get` and verify every

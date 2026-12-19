@@ -35,9 +35,9 @@ final class AstationR9Connection {
         })
     }
 
-    func canEnrollMessaging(allowLegacy: Bool) -> Bool {
-        guard advertisesHostMessaging == true else { return false }
-        return reportsMessagingStatus ? messagingObservation?.state == .enabled : allowLegacy
+    var canEnrollMessaging: Bool {
+        guard advertisesHostMessaging == true, reportsMessagingStatus else { return false }
+        return messagingObservation?.state == .enabled
     }
     static let messagingConnectionChanged = Notification.Name("AstationR9MessagingConnectionChanged")
     private var router: RemoteChannelRouter!

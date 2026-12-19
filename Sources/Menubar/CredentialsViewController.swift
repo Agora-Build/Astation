@@ -153,7 +153,7 @@ final class CredentialEditor: NSObject {
 
     func updateProjectSuggestions(_ reported: [String]) {
         let value = projectField.stringValue
-        let projects = LocalCredentialStore.projectLabels(savedProjects + reported)
+        let projects = CredentialProject.projectLabels(savedProjects + reported)
         projectField.removeAllItems()
         projectField.addItems(withObjectValues: projects)
         projectField.stringValue = value
@@ -170,7 +170,7 @@ final class CredentialEditor: NSObject {
         if projectButton.state == .on {
             let text = projectField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             scope = try RemoteCredentialScope.project(label: text)
-            label = (try? LocalCredentialStore.projectLabel(text)).flatMap { $0?.lowercased() == scope.projectKey ? $0 : nil }
+            label = (try? CredentialProject.projectLabel(text)).flatMap { $0?.lowercased() == scope.projectKey ? $0 : nil }
                 ?? scope.projectKey
         }
         return (name, scope, label, try Self.value(input.value))
@@ -195,7 +195,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     }
 
     private let backend: () -> AtemCredentialBackend?
-    private let legacyStore: () -> LocalCredentialStore?
     private let actions: LocalCredentialActions
     private let clipboard: CredentialClipboard
     private let reportedProjects: () -> [String]
@@ -204,16 +203,12 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     private let presentConfirmation: (NSAlert, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void
     private var phase = Phase.loading
     private var entries: [CredentialEntry] = []
-    private var legacy = LocalCredentialSnapshot(revision: nil, entries: [])
     private var generation = 0
     /// The write, copy or load in flight (tests await it).
     private(set) var activity: Task<Void, Never>?
     private var writing = false
     private let table = NSTableView()
     private let availability = NSTextField(wrappingLabelWithString: "")
-    private let migrationLabel = NSTextField(wrappingLabelWithString: "")
-    private let migrateButton = NSButton(title: "Move to Station…", target: nil, action: nil)
-    private lazy var migrationRow = NSStackView(views: [migrationLabel, migrateButton])
     private let status = NSTextField(wrappingLabelWithString: "")
     private let addButton = NSButton(title: "Add Credential", target: nil, action: nil)
     private let updateButton = NSButton(title: "Update", target: nil, action: nil)
@@ -230,7 +225,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     private var pendingAlert: NSAlert?
 
     init(backend: @escaping () -> AtemCredentialBackend?,
-         legacyStore: @escaping () -> LocalCredentialStore? = { LocalCredentialStore(account: AstationIdentity.shared.id) },
          authenticate: @escaping LocalCredentialActions.Authenticate = LocalCredentialActions.deviceOwner,
          clipboard: CredentialClipboard = .shared,
          reportedProjects: @escaping () -> [String] = { [] },
@@ -240,7 +234,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
              alert, window, completion in alert.beginSheetModal(for: window, completionHandler: completion)
          }) {
         self.backend = backend
-        self.legacyStore = legacyStore
         actions = LocalCredentialActions(account: { "credentials" }, authenticate: authenticate)
         self.clipboard = clipboard
         self.reportedProjects = reportedProjects
@@ -265,10 +258,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             label.textColor = .secondaryLabelColor
         }
         availability.setAccessibilityLabel("Credential availability")
-        migrationLabel.font = .systemFont(ofSize: 11)
-        migrationRow.orientation = .horizontal
-        migrationRow.alignment = .centerY
-        migrateButton.target = self; migrateButton.action = #selector(moveLocalCredentials)
         table.delegate = self
         table.dataSource = self
         table.rowHeight = 30
@@ -300,7 +289,7 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         grantButton.target = self; grantButton.action = #selector(grantMissing)
         let accessButtons = NSStackView(views: [saveAccessButton, grantButton])
         accessButtons.orientation = .horizontal
-        let stack = NSStackView(views: [title, detail, availability, migrationRow, addButton, scroll, buttons,
+        let stack = NSStackView(views: [title, detail, availability, addButton, scroll, buttons,
             accessTitle, accessDetail, hostsStack, accessButtons, status])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -315,13 +304,11 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -24),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor),
             availability.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            migrationRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
             accessDetail.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
-        migrationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         refreshCredentials()
     }
 
@@ -350,7 +337,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         guard !writing else { return }
         generation += 1
         let current = generation
-        loadLegacy()
         guard let backend = backend() else {
             show(.failed(AtemCredentialServiceError.unavailable("Atem credentials aren't available in this window.").localizedDescription))
             return
@@ -365,10 +351,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
     }
 
     @objc private func refreshAll() { refreshCredentials(); requestProjects() }
-
-    private func loadLegacy() {
-        legacy = (try? legacyStore()?.snapshot()) ?? LocalCredentialSnapshot(revision: nil, entries: [])
-    }
 
     private var overview: RemoteCredentialOverview? {
         if case .loaded(let overview) = phase { return overview }
@@ -387,9 +369,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             table.selectRowIndexes([row], byExtendingSelection: false)
         }
         availability.stringValue = availabilityText()
-        let movable = legacy.entries.count
-        migrationRow.isHidden = movable == 0 || overview == nil
-        migrationLabel.stringValue = "\(movable) credential(s) are saved only on this Mac by an earlier Astation. Move them to the Station so the hosts you grant can fetch them."
         if case .loaded = phase, status.stringValue.isEmpty || status.stringValue.hasPrefix("Loading") {
             status.stringValue = entries.isEmpty ? "No credentials yet. Add a name and value to get started." :
                 "\(entries.count) credential(s). Select one to update, copy or delete, or to see its scope's host access."
@@ -508,7 +487,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
         let target = accessTarget
         saveAccessButton.isEnabled = !busy && overview?.status == .ready && target != nil && tickedHosts != target?.hosts.sorted()
         grantButton.isEnabled = !busy && overview?.status == .ready && (overview?.grantsDue ?? 0) > 0
-        migrateButton.isEnabled = !busy && (overview.map { $0.status == .ready || $0.status == .empty } ?? false)
     }
 
     /// One signed write: the backend asks for Touch ID or the login password with the change's summary.
@@ -659,107 +637,6 @@ final class CredentialsViewController: NSViewController, NSTableViewDataSource, 
             self.run("Approve to delete \(selected.name).", done: "Credential deleted.") { backend in
                 try await backend.apply(change, takeover: false)
             }
-        }
-    }
-
-    // MARK: - Moving credentials an earlier Astation kept on this Mac
-
-    /// A local name Atem can take: letters, digits, '.', '_' or '-', starting with a letter or digit, at most 64.
-    static func movableName(_ name: String) -> String? {
-        if credNameValid(name: name) { return name }
-        var text = String(name.unicodeScalars.map { scalar -> Character in
-            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || ".-_".unicodeScalars.contains(scalar)) ? Character(scalar) : "_"
-        })
-        while let first = text.first, !first.isLetter && !first.isNumber { text.removeFirst() }
-        text = String(text.prefix(64))
-        return credNameValid(name: text) ? text : nil
-    }
-
-    struct MovePlan {
-        struct Item {
-            let entry: LocalCredentialMetadata
-            let name: String
-            let scope: RemoteCredentialScope
-            let label: String?
-        }
-        var items: [Item] = []
-        var kept: [(LocalCredentialMetadata, String)] = []
-    }
-
-    static func movePlan(_ entries: [LocalCredentialMetadata]) -> MovePlan {
-        var plan = MovePlan()
-        var taken = Set<String>()
-        for entry in entries {
-            guard let name = movableName(entry.name) else {
-                plan.kept.append((entry, "no name Atem accepts could be made from it"))
-                continue
-            }
-            let scope: RemoteCredentialScope
-            do { scope = try entry.project.map { try RemoteCredentialScope.project(label: entry.projectLabel ?? $0) } ?? .global }
-            catch {
-                plan.kept.append((entry, error.localizedDescription))
-                continue
-            }
-            guard taken.insert((scope.projectKey ?? "") + "\0" + name).inserted else {
-                plan.kept.append((entry, "another credential in its scope moves under the same name"))
-                continue
-            }
-            plan.items.append(.init(entry: entry, name: name, scope: scope, label: scope == .global ? nil : entry.scopeLabel))
-        }
-        return plan
-    }
-
-    @objc private func moveLocalCredentials() {
-        guard !busy, let overview, let window = view.window, let store = legacyStore() else { return }
-        let snapshot = legacy
-        let plan = Self.movePlan(snapshot.entries)
-        let alert = NSAlert()
-        alert.messageText = plan.items.isEmpty ? "These credentials can't move" : "Move \(plan.items.count) credential(s) to the Station?"
-        var lines = plan.items.map { item in
-            "\(item.name) (\(item.label ?? "Global"))" + (item.name == item.entry.name ? "" : ", renamed from “\(item.entry.name)”")
-        }
-        lines += plan.kept.map { "“\($0.0.name)” stays on this Mac: \($0.1)." }
-        alert.informativeText = lines.joined(separator: "\n") + "\n\nThis Mac encrypts and signs them (Touch ID or your login password), then removes them from its Keychain."
-        if !plan.items.isEmpty { alert.addButton(withTitle: "Move") }
-        alert.addButton(withTitle: plan.items.isEmpty ? "OK" : "Cancel")
-        pendingAlert = alert
-        updateButtons()
-        presentConfirmation(alert, window) { [weak self, weak alert] response in
-            guard let self, let alert, self.pendingAlert === alert else { return }
-            self.pendingAlert = nil
-            guard !plan.items.isEmpty, response == .alertFirstButtonReturn else { self.updateButtons(); return }
-            let hosts = overview.hosts.filter { $0.state != .removed }.map(\.id)
-            var moved: [UUID] = []
-            let change: RemoteCredentialChange
-            do {
-                change = .batch(try plan.items.map { item in
-                    let value = try CredentialEditor.value(store.value(id: item.entry.id, expectedRevision: snapshot.revision))
-                    moved.append(item.entry.id)
-                    let existing = overview.scopes.first { $0.scope == item.scope }?.hosts
-                    return .put(scope: item.scope, label: item.label, name: item.name, value: value,
-                        hosts: existing ?? self.backend()?.defaultHosts(for: item.scope, among: hosts) ?? [])
-                })
-            } catch {
-                self.status.stringValue = error.localizedDescription
-                self.updateButtons()
-                return
-            }
-            self.run("Approve to move \(moved.count) credential(s) to the Station.",
-                done: "Moved \(moved.count) credential(s) to the Station and removed them from this Mac.", { backend in
-                    try await backend.apply(change, takeover: false)
-                }, finished: { [weak self] failure in
-                    guard failure == nil else { return }
-                    var stayed = 0
-                    for id in moved {
-                        do { try store.delete(id: id, expectedRevision: try store.snapshot().revision) } catch {
-                            stayed += 1
-                            Log.warn("[Credentials] A moved credential stayed on this Mac: \(error.localizedDescription)")
-                        }
-                    }
-                    if stayed > 0 {
-                        self?.status.stringValue = "Moved \(moved.count) credential(s) to the Station, but \(stayed) couldn't be removed from this Mac's Keychain."
-                    }
-                })
         }
     }
 

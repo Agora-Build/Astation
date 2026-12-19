@@ -2,6 +2,7 @@ package build.agora.astation_mobile
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class MobileHostPairingBindTest {
@@ -16,10 +17,9 @@ class MobileHostPairingBindTest {
     }
 
     @Test
-    fun withoutAValidHostOrListTheBindStaysInTheOldShape() {
+    fun aBindWithoutAValidHostOrListIsRefused() {
         for ((host, list) in listOf("精灵" to genesis, "a b" to genesis, "Genie" to genesis.uppercase(), "Genie" to null)) {
-            assertEquals(mapOf("type" to "relayBind", "session_id" to session),
-                fields(MobileHostPairing.relayBind(session, host, list)))
+            assertThrows(IllegalArgumentException::class.java) { MobileHostPairing.relayBind(session, host, list) }
         }
     }
 

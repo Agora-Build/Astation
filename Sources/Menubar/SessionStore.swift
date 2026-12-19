@@ -6,7 +6,7 @@ import Foundation
 struct SessionInfo: Codable {
     let id: String
     let hostname: String
-    var atemId: String?
+    var atemId: String
     var lastActivity: Date
     let token: String
     let createdAt: Date
@@ -93,7 +93,7 @@ class SessionStore {
     }
 
     /// Create a new session after pairing approval.
-    func create(hostname: String, atemId: String? = nil) -> SessionInfo {
+    func create(hostname: String, atemId: String) -> SessionInfo {
         let created = queue.sync(flags: .barrier) { () -> SessionInfo in
             let session = SessionInfo(
                 id: UUID().uuidString,
@@ -118,7 +118,6 @@ class SessionStore {
     }
 
     /// Authenticate a device by proving possession of its session token.
-    /// Legacy sessions are bound to the first atem_id that proves the token.
     func authenticate(
         sessionId: String,
         atemId: String,
@@ -132,8 +131,7 @@ class SessionStore {
         }
         let authenticated = queue.sync(flags: .barrier) { () -> SessionInfo? in
             guard var session = sessions[sessionId], session.isValid else { return nil }
-            guard session.atemId == nil || session.atemId == atemId else { return nil }
-            let bindsLegacySession = session.atemId == nil
+            guard session.atemId == atemId else { return nil }
             guard DeviceAuthentication.verify(
                 proof: proof,
                 token: session.token,
@@ -143,13 +141,9 @@ class SessionStore {
                 sessionId: sessionId
             ) else { return nil }
 
-            session.atemId = atemId
             session.lastActivity = Date()
             sessions[sessionId] = session
             saveToDisk()
-            if bindsLegacySession {
-                Log.info("Bound legacy session \(sessionId.prefix(8)) to Atem \(atemId)")
-            }
             return session
         }
         if let authenticated {
@@ -349,12 +343,12 @@ class SessionStore {
 #if DEBUG
 extension SessionStore {
     /// Create a session with specific parameters (for testing).
-    func createTest(id: String, hostname: String, lastActivity: Date) -> SessionInfo {
+    func createTest(id: String, hostname: String, atemId: String = "test-atem", lastActivity: Date) -> SessionInfo {
         return queue.sync(flags: .barrier) {
             let session = SessionInfo(
                 id: id,
                 hostname: hostname,
-                atemId: nil,
+                atemId: atemId,
                 lastActivity: lastActivity,
                 token: generateToken(),
                 createdAt: lastActivity

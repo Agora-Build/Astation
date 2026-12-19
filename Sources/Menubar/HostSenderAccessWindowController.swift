@@ -439,12 +439,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let canReviewProject = messaging && task == nil && current?() == true && !hasSavedChange
         restrictProject.isEnabled = canReviewProject && !projects.isEmpty
         let canReview = canReviewProject && row?.removed == false
-        let legacy = coordinator?.hostMessagingTestEnrollment == true
-        let hostReady = link?.canEnrollMessaging(allowLegacy: legacy) == true
+        let hostReady = link?.canEnrollMessaging == true
         enrollKey.isEnabled = canReview && row?.hasMessagingKey == false && hostReady
         let peerReady = rows.contains { peer in
             peer.hostID != row?.hostID && peer.hasMessagingKey && !peer.revoked &&
-                links[peer.hostID]?.canEnrollMessaging(allowLegacy: legacy) == true
+                links[peer.hostID]?.canEnrollMessaging == true
         }
         createProject.isEnabled = canReview && hostReady && row?.revoked == false && row?.hasMessagingKey == true && peerReady
         // A busy window or a saved change is no messaging reason, so it gets no hint.
@@ -469,11 +468,10 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func confirmMessagingKey() {
         guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
         let id = rows[hosts.indexOfSelectedItem].hostID
-        let legacy = coordinator?.hostMessagingTestEnrollment == true
-        guard let link = hub.messagingLink(for: id, head: head), link.canEnrollMessaging(allowLegacy: legacy) else {
+        guard let link = hub.messagingLink(for: id, head: head), link.canEnrollMessaging else {
             render(); return
         }
-        runMessagingChange(head: head, linkCurrent: { link.canEnrollMessaging(allowLegacy: legacy) && link.membershipHead == head }) {
+        runMessagingChange(head: head, linkCurrent: { link.canEnrollMessaging && link.membershipHead == head }) {
             .enrollKey(host: id, key: try await link.requestMessagingKey())
         }
     }
@@ -481,8 +479,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func createMessagingProject() {
         guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
         let first = rows[hosts.indexOfSelectedItem].hostID
-        let legacy = coordinator?.hostMessagingTestEnrollment == true
-        let links = reviewedMessagingLinks().filter { $0.value.canEnrollMessaging(allowLegacy: legacy) }
+        let links = reviewedMessagingLinks().filter { $0.value.canEnrollMessaging }
         guard let firstLink = links[first] else { render(); return }
         let other = NSPopUpButton()
         other.addItems(withTitles: rows.filter { !$0.revoked && $0.hasMessagingKey && $0.hostID != first && links[$0.hostID] != nil }.map(\.hostID))
@@ -502,7 +499,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         guard alert.runModal() == .alertFirstButtonReturn, let second = other.titleOfSelectedItem, let secondLink = links[second] else { return }
         let project = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         runMessagingChange(head: head, linkCurrent: {
-            [firstLink, secondLink].allSatisfy { $0.membershipHead == head && $0.canEnrollMessaging(allowLegacy: legacy) }
+            [firstLink, secondLink].allSatisfy { $0.membershipHead == head && $0.canEnrollMessaging }
         }) { .createProject(name: project, hosts: [first, second]) }
     }
 
