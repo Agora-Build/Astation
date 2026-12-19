@@ -2224,6 +2224,7 @@ class AstationHubManager: ObservableObject {
         let bridge = StationRouteRelayBridge(generation: generation, account: account, issuer: issuer,
             socket: task, verified: identityRelayVerified, authentication: identityRelayAuthentication,
             clients: connectedClients.filter { $0.id.hasPrefix("relay-") }, store: deviceSessionStore,
+            genesis: { [weak self] in self?.relaySessionGenesis() },
             astation: AstationIdentity.shared.id, key: { [weak self] in
                 guard case .loaded(let key) = self?.relayIdentityKeyManager.state else { return nil }
                 return key
@@ -2264,7 +2265,7 @@ class AstationHubManager: ObservableObject {
             if $0.time != $1.time { return $0.time > $1.time }
             return $0.deviceId < $1.deviceId
         }
-        let projects = LocalCredentialStore.projectLabels(reports.flatMap(\.projects))
+        let projects = CredentialProject.projectLabels(reports.flatMap(\.projects))
         if projects != credentialProjectSuggestions { credentialProjectSuggestions = projects }
     }
 
@@ -2890,8 +2891,7 @@ class AstationHubManager: ObservableObject {
         return directSessionContexts[clientId]
     }
 
-    /// Legacy requests lack the exact process target and current control lease.
-    /// Keep callers informed rather than falling back to an unscoped mutation.
+    /// Input without the exact process target and current control lease is refused, never sent unscoped.
     @discardableResult
     func sendAgentText(_ text: String, agentId: String? = nil, clientId: String? = nil) -> Bool {
         sendScopedAgentInput(clientId: clientId ?? routeToFocusedAtem(), agentId: agentId, kind: "text", value: text)
@@ -3693,16 +3693,17 @@ class AstationHubManager: ObservableObject {
     }
 
     /// Full resync: the relay sets this Astation's bindings to exactly these sessions,
-    /// naming each one's host where known, so sessions bound before hosts were sent are bound again.
+    /// with each one's host. A session without a host in the committed device list is left unbound.
     private func sendRelaySessionsResync() {
         let sessions = deviceSessionStore.getAllActive()
-        let genesis = relaySessionGenesis()
+        // Without a device list no host can be named, and a resync would unbind every session.
+        guard let genesis = relaySessionGenesis() else { return }
         var hosts: [String: RelaySessionHost] = [:]
         for session in sessions {
             if let host = relaySessionHost(session, genesis: genesis) { hosts[session.id] = host }
         }
-        guard let text = RelayIdentityProtocol.sessionsMessage(sessionIds: sessions.map(\.id), hosts: hosts) else { return }
-        sendRelayIdentityControl(text, label: "relaySessions(\(sessions.count))")
+        guard let text = RelayIdentityProtocol.sessionsMessage(hosts: hosts) else { return }
+        sendRelayIdentityControl(text, label: "relaySessions(\(hosts.count))")
     }
 
     /// The device list the Station checks a session's host against (Atem #236).
@@ -3712,8 +3713,8 @@ class AstationHubManager: ObservableObject {
     }
 
     private func relaySessionHost(_ session: SessionInfo, genesis: String?) -> RelaySessionHost? {
-        guard let host = session.atemId, let genesis else { return nil }
-        return RelaySessionHost(host: host, genesis: genesis)
+        guard let genesis else { return nil }
+        return RelaySessionHost(host: session.atemId, genesis: genesis)
     }
 
     func requestRelayAccountState() {
@@ -4102,10 +4103,9 @@ class AstationHubManager: ObservableObject {
     /// Bind a granted pairing session on the relay (any grant path: relay, LAN, loopback).
     /// While unverified this is a no-op; the next verification's resync includes it.
     func sendRelayBind(sessionId: String) {
-        let host = deviceSessionStore.get(sessionId: sessionId).flatMap {
-            relaySessionHost($0, genesis: relaySessionGenesis())
-        }
-        guard let text = RelayIdentityProtocol.bindMessage(sessionId: sessionId, host: host) else { return }
+        guard let session = deviceSessionStore.get(sessionId: sessionId),
+              let host = relaySessionHost(session, genesis: relaySessionGenesis()),
+              let text = RelayIdentityProtocol.bindMessage(sessionId: sessionId, host: host) else { return }
         sendRelayIdentityControl(text, label: "relayBind")
     }
 

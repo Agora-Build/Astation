@@ -177,7 +177,7 @@ final class RelayIdentityRecoveryLifecycleTests: XCTestCase {
         }
     }
 
-    func testVerificationClearsTheRecoveryPauseAndResynchronizesExistingPairings() async throws {
+    func testVerificationClearsTheRecoveryPauseAndKeepsExistingPairings() async throws {
         let fixture = try RecoveryFixture(pending: true)
         fixture.hub.startIdentityRelay()
         fixture.hub.reconnectAfterRelayIdentityKeyRepair()
@@ -192,10 +192,8 @@ final class RelayIdentityRecoveryLifecycleTests: XCTestCase {
         let frames = try socket.sent.map { text in
             try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         }
-        let sessions = try XCTUnwrap(frames.first { $0["type"] as? String == "relaySessions" })
-        XCTAssertEqual(sessions["sessions"] as? [String], ["existing-pairing"])
-        // No known host or device list: the resync stays in the old shape.
-        XCTAssertNil(sessions["hosts"])
+        // Without a device list the Station requires hosts that cannot be named, so no resync is sent.
+        XCTAssertNil(frames.first { $0["type"] as? String == "relaySessions" })
         XCTAssertEqual(fixture.hub.deviceSessionStore.getAllActive().map(\.id), ["existing-pairing"])
     }
 

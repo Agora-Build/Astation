@@ -1749,28 +1749,20 @@ fn relay_control_type(message: &serde_json::Value) -> Option<&str> {
 
 /// The host a binding message claims for a session (Atem #236): `host` (the
 /// `atem_device_id`, the device-list id rule) and `genesis` (64 lowercase hex),
-/// both or neither. `Err` for anything else.
+/// both required. `Err` for anything else.
 fn claimed_host(
     host: Option<&serde_json::Value>,
     genesis: Option<&serde_json::Value>,
-) -> Result<Option<crate::identity_store::SessionHost>, ()> {
-    match (host, genesis) {
-        (None, None) => Ok(None),
-        (Some(host), Some(genesis)) => {
-            let host = host.as_str().filter(|h| atem_client::credentials::statements::id_ok(h));
-            let genesis = genesis.as_str().filter(|g| {
-                g.len() == 64 && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            });
-            match (host, genesis) {
-                (Some(host), Some(genesis)) => Ok(Some(crate::identity_store::SessionHost {
-                    host: host.to_owned(),
-                    genesis: genesis.to_owned(),
-                })),
-                _ => Err(()),
-            }
-        }
-        _ => Err(()),
-    }
+) -> Result<crate::identity_store::SessionHost, ()> {
+    let host = host
+        .and_then(|h| h.as_str())
+        .filter(|h| atem_client::credentials::statements::id_ok(h))
+        .ok_or(())?;
+    let genesis = genesis
+        .and_then(|g| g.as_str())
+        .filter(|g| g.len() == 64 && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .ok_or(())?;
+    Ok(crate::identity_store::SessionHost { host: host.to_owned(), genesis: genesis.to_owned() })
 }
 
 fn valid_session_id(session_id: &str) -> bool {
@@ -2411,24 +2403,23 @@ async fn apply_binding_message(
                     None => return relay_ack_err(kind, "invalid session_id"),
                 }
             }
-            // `hosts` beside `sessions`, so a Station that predates it ignores it.
+            let Some(serde_json::Value::Object(claimed)) = message.get("hosts") else {
+                return relay_ack_err(kind, "invalid host binding");
+            };
             let mut hosts = BTreeMap::new();
-            match message.get("hosts") {
-                None => {}
-                Some(serde_json::Value::Object(claimed)) => {
-                    for (session, claim) in claimed {
-                        let Some(fields) = claim.as_object().filter(|f| f.len() == 2) else {
-                            return relay_ack_err(kind, "invalid host binding");
-                        };
-                        match claimed_host(fields.get("host"), fields.get("genesis")) {
-                            Ok(Some(host)) if sessions.contains(session) => {
-                                hosts.insert(session.clone(), host);
-                            }
-                            _ => return relay_ack_err(kind, "invalid host binding"),
-                        }
+            for (session, claim) in claimed {
+                let Some(fields) = claim.as_object().filter(|f| f.len() == 2) else {
+                    return relay_ack_err(kind, "invalid host binding");
+                };
+                match claimed_host(fields.get("host"), fields.get("genesis")) {
+                    Ok(host) if sessions.contains(session) => {
+                        hosts.insert(session.clone(), host);
                     }
+                    _ => return relay_ack_err(kind, "invalid host binding"),
                 }
-                Some(_) => return relay_ack_err(kind, "invalid host binding"),
+            }
+            if sessions.iter().any(|session| !hosts.contains_key(session)) {
+                return relay_ack_err(kind, "invalid host binding");
             }
             match identity.replace_all_hosts(code, &sessions, &hosts, now).await {
                 Ok(outcome) => {
@@ -2462,7 +2453,7 @@ async fn apply_binding_message(
                 let Ok(host) = claimed_host(message.get("host"), message.get("genesis")) else {
                     return relay_ack_err(kind, "invalid host binding");
                 };
-                match identity.bind_host(session_id, code, host.as_ref(), now).await {
+                match identity.bind_host(session_id, code, Some(&host), now).await {
                     Ok(BindOutcome::Bound) => {
                         tracing::info!(
                             "Astation {} bound session {}",
@@ -3811,6 +3802,22 @@ fn render_pair_page(code: &str, hostname: &str, status: &InitialPageStatus) -> S
 
 #[cfg(test)]
 pub(crate) mod tests {
+    const TEST_GENESIS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    pub(crate) fn bind_msg(session: &str) -> serde_json::Value {
+        serde_json::json!({"type":"relayBind","session_id":session,"host":"Host-1","genesis":TEST_GENESIS})
+    }
+
+    pub(crate) fn sessions_msg(sessions: serde_json::Value) -> serde_json::Value {
+        let hosts: serde_json::Map<String, serde_json::Value> = sessions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str())
+            .map(|s| (s.to_owned(), serde_json::json!({"host":"Host-1","genesis":TEST_GENESIS})))
+            .collect();
+        serde_json::json!({"type":"relaySessions","sessions":sessions,"hosts":hosts})
+    }
     use crate::voice_session::VoiceSessionStore;
     use super::*;
     use tokio::net::TcpStream;
@@ -5568,9 +5575,9 @@ pub(crate) mod tests {
         assert_eq!(next_client_json(&mut atem).await["data"]["data"]["status"], "granted");
 
         // Binding control messages are refused without a verified key.
-        let ack = control(&mut astation, serde_json::json!({"type":"relayBind","session_id":"session-legacy"})).await;
+        let ack = control(&mut astation, bind_msg("session-legacy")).await;
         assert_eq!(ack["ok"], false);
-        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["session-legacy"]})).await;
+        let ack = control(&mut astation, sessions_msg(serde_json::json!(["session-legacy"]))).await;
         assert_eq!(ack["ok"], false);
 
         // Broadcast still reaches the Atem.
@@ -5722,8 +5729,8 @@ pub(crate) mod tests {
         let mut atem = connect_atem(&base_url, code, "atem-a").await;
         assert_eq!(next_client_json(&mut astation).await["relay_event"], "connected");
 
-        control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s1"]})).await;
-        control(&mut astation, serde_json::json!({"type":"relayBind","session_id":"s2"})).await;
+        control(&mut astation, sessions_msg(serde_json::json!(["s1"]))).await;
+        control(&mut astation, bind_msg("s2")).await;
         control(&mut astation, serde_json::json!({"type":"relayUnbind","session_id":"s2"})).await;
         // A repeated relayAuth and relay→Astation frame types are dropped silently.
         send_json(&mut astation, key.relay_auth(&"00".repeat(32), code)).await;
@@ -5809,7 +5816,7 @@ pub(crate) mod tests {
         assert_eq!(host("s1").await, Some(("Genie-dc1649f".into(), genesis.clone())));
 
         let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s1","s2"],
-            "hosts":{"s2":{"host":"Truck-1","genesis":genesis}}})).await;
+            "hosts":{"s1":{"host":"Genie-dc1649f","genesis":genesis},"s2":{"host":"Truck-1","genesis":genesis}}})).await;
         assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relaySessions","ok":true,"skipped":0}));
         assert_eq!(host("s1").await, Some(("Genie-dc1649f".into(), genesis.clone())));
         assert_eq!(host("s2").await, Some(("Truck-1".into(), genesis.clone())));
@@ -5843,12 +5850,12 @@ pub(crate) mod tests {
         let key = TestKey::generate();
         let mut astation = verified_astation(&base_url, code, &key, "registered").await;
 
-        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s1","s2"]})).await;
+        let ack = control(&mut astation, sessions_msg(serde_json::json!(["s1","s2"]))).await;
         assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relaySessions","ok":true,"skipped":0}));
         assert_eq!(resolve(&state, "s1").await.as_deref(), Some(code));
         assert_eq!(resolve(&state, "s2").await.as_deref(), Some(code));
 
-        let ack = control(&mut astation, serde_json::json!({"type":"relayBind","session_id":"s3"})).await;
+        let ack = control(&mut astation, bind_msg("s3")).await;
         assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relayBind","ok":true}));
         assert_eq!(resolve(&state, "s3").await.as_deref(), Some(code));
 
@@ -5857,29 +5864,29 @@ pub(crate) mod tests {
         assert_eq!(resolve(&state, "s1").await, None);
 
         // Full resync: exactly the listed set.
-        control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s2"]})).await;
+        control(&mut astation, sessions_msg(serde_json::json!(["s2"]))).await;
         assert_eq!(resolve(&state, "s2").await.as_deref(), Some(code));
         assert_eq!(resolve(&state, "s3").await, None);
 
         // Another Astation's session: bind refused, resync skips it.
         let now = chrono::Utc::now().timestamp();
         state.identity.bind("s-other", "astation-other", now).await.unwrap();
-        let ack = control(&mut astation, serde_json::json!({"type":"relayBind","session_id":"s-other"})).await;
+        let ack = control(&mut astation, bind_msg("s-other")).await;
         assert_eq!(ack["ok"], false);
         assert!(ack["message"].is_string());
-        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":["s2","s-other"]})).await;
+        let ack = control(&mut astation, sessions_msg(serde_json::json!(["s2","s-other"]))).await;
         assert_eq!(ack, serde_json::json!({"type":"relayAck","for":"relaySessions","ok":true,"skipped":1}));
         assert_eq!(resolve(&state, "s-other").await.as_deref(), Some("astation-other"));
 
         // Too many ids: refused, nothing changes.
         let many: Vec<String> = (0..1001).map(|i| format!("s-many-{i}")).collect();
-        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":many})).await;
+        let ack = control(&mut astation, sessions_msg(serde_json::json!(many))).await;
         assert_eq!(ack["ok"], false);
         assert_eq!(resolve(&state, "s2").await.as_deref(), Some(code));
         assert_eq!(resolve(&state, "s-many-0").await, None);
         // Exactly the cap is fine.
         let cap: Vec<String> = (0..1000).map(|i| format!("s-cap-{i}")).collect();
-        let ack = control(&mut astation, serde_json::json!({"type":"relaySessions","sessions":cap})).await;
+        let ack = control(&mut astation, sessions_msg(serde_json::json!(cap))).await;
         assert_eq!(ack["ok"], true);
         assert_eq!(resolve(&state, "s-cap-999").await.as_deref(), Some(code));
 
@@ -5889,7 +5896,7 @@ pub(crate) mod tests {
             serde_json::json!({"type":"relayBind","session_id":""}),
             serde_json::json!({"type":"relayBind","session_id":"x".repeat(200)}),
             serde_json::json!({"type":"relaySessions","sessions":"s1"}),
-            serde_json::json!({"type":"relaySessions","sessions":[1]}),
+            sessions_msg(serde_json::json!([1])),
             serde_json::json!({"type":"relayUnbind","session_id":7}),
         ] {
             assert_eq!(control(&mut astation, bad.clone()).await["ok"], false, "{bad}");
@@ -5967,7 +5974,7 @@ pub(crate) mod tests {
         assert_routes(&state, &session_id, HttpStatusCode::UNAUTHORIZED).await;
 
         let mut astation = verified_astation(&base_url, code, &key, "registered").await;
-        let ack = control(&mut astation, serde_json::json!({"type":"relayBind","session_id":session_id})).await;
+        let ack = control(&mut astation, bind_msg(&session_id)).await;
         assert_eq!(ack["ok"], true);
         assert_routes(&state, &session_id, HttpStatusCode::OK).await;
 
@@ -5987,7 +5994,7 @@ pub(crate) mod tests {
         let code = "astation-pg-restart";
         let key = TestKey::generate();
         let mut astation = verified_astation(&base_url, code, &key, "registered").await;
-        let ack = control(&mut astation, serde_json::json!({"type":"relayBind","session_id":"pg-session"})).await;
+        let ack = control(&mut astation, bind_msg("pg-session")).await;
         assert_eq!(ack["ok"], true);
         server.abort();
 
@@ -6127,7 +6134,7 @@ pub(crate) mod tests {
         send_json(&mut atem, serde_json::json!({"probe":"db-down"})).await;
         assert_eq!(next_client_json(&mut new).await["payload"]["probe"], "db-down");
 
-        let ack = control(&mut new, serde_json::json!({"type":"relayBind","session_id":"s1"})).await;
+        let ack = control(&mut new, bind_msg("s1")).await;
         assert_eq!(ack["ok"], false);
         assert_eq!(ack["message"], "identity store unavailable");
         // Still the owner.
@@ -6398,7 +6405,7 @@ pub(crate) mod tests {
             deadline: Instant::now() + Duration::from_secs(10),
             state: AuthState::Verified,
         };
-        let bind = |session: &str| serde_json::json!({"type": "relayBind", "session_id": session});
+        let bind = |session: &str| bind_msg(session);
 
         // Still registered: applied.
         assert!(
@@ -6424,7 +6431,7 @@ pub(crate) mod tests {
         for (kind, message) in [
             ("relayBind", bind("s-evicted")),
             ("relayUnbind", serde_json::json!({"type": "relayUnbind", "session_id": "s-live"})),
-            ("relaySessions", serde_json::json!({"type": "relaySessions", "sessions": ["s-evicted"]})),
+            ("relaySessions", sessions_msg(serde_json::json!(["s-evicted"]))),
         ] {
             handle_astation_control(
                 &hub,
@@ -6525,7 +6532,7 @@ pub(crate) mod tests {
         assert_eq!(next_client_json(&mut removed).await["relay_event"], "connected");
         let ack = control(
             &mut removed,
-            serde_json::json!({"type":"relayBind","session_id":session_id}),
+            bind_msg(&session_id),
         )
         .await;
         assert_eq!(ack["ok"], true);

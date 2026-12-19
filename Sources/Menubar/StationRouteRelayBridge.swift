@@ -14,6 +14,7 @@ final class StationRouteRelayBridge {
     private var sessions: [String: String]
     private var allowedSessions: Set<String>
     private let store: SessionStore
+    private let genesis: () -> String?
     private let astation: String
     private let key: () -> RelayIdentityKey?
     private let current: () -> Bool
@@ -26,11 +27,11 @@ final class StationRouteRelayBridge {
 
     init(generation: String, account: String, issuer: String?, socket: IdentityRelaySocket,
          verified: Bool, authentication: IdentityRelayAuthenticationState, clients: [ConnectedClient],
-         store: SessionStore, astation: String, key: @escaping () -> RelayIdentityKey?,
+         store: SessionStore, genesis: @escaping () -> String?, astation: String, key: @escaping () -> RelayIdentityKey?,
          current: @escaping () -> Bool, receive: @escaping (Data, String, String, String) -> Void) {
         self.generation = generation; self.account = account; self.issuer = issuer; self.socket = socket
         self.verified = verified; self.authentication = authentication; self.store = store
-        self.astation = astation; self.key = key; self.current = current; self.receive = receive
+        self.astation = astation; self.genesis = genesis; self.key = key; self.current = current; self.receive = receive
         sessions = Dictionary(clients.compactMap { client in
             client.authenticationSessionId.map { (client.id, $0) }
         }, uniquingKeysWith: { _, newer in newer })
@@ -48,7 +49,7 @@ final class StationRouteRelayBridge {
                 sendRaw(reply)
             case .authResult(let status, _):
                 verified = [RelayIdentityProtocol.statusRegistered, RelayIdentityProtocol.statusVerified].contains(status)
-                if verified, let reply = RelayIdentityProtocol.sessionsMessage(sessionIds: Array(allowedSessions)) { sendRaw(reply) }
+                if verified, let reply = resyncMessage() { sendRaw(reply) }
                 if verified { wakeHosts() }
             default: break
             }
@@ -90,6 +91,17 @@ final class StationRouteRelayBridge {
                 "session_id": session.id, "protocol": DeviceAuthentication.protocolVersion]), host: host, connection: connection)
             sendPayload(RemoteStationRoute.changed, host: host, connection: connection)
         }
+    }
+
+    private func resyncMessage() -> String? {
+        guard let genesis = genesis() else { return nil }
+        var hosts: [String: RelaySessionHost] = [:]
+        for id in allowedSessions {
+            if let session = store.get(sessionId: id), let host = RelaySessionHost(host: session.atemId, genesis: genesis) {
+                hosts[id] = host
+            }
+        }
+        return RelayIdentityProtocol.sessionsMessage(hosts: hosts)
     }
 
     func session(host: String, connection: String) -> String? {

@@ -163,24 +163,6 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(reversed.map(\.id), ["a-session"])
     }
 
-    func testOfflineSessionsExcludeLegacySessionWithoutStableAtemId() {
-        let legacy = makeSession(id: "legacy", atemId: nil)
-
-        let result = AtemClientListModel.offlineSessions(
-            activeSessions: [legacy],
-            connectedClients: [
-                ConnectedClient(
-                    id: "legacy-socket",
-                    clientType: "Atem",
-                    connectedAt: Date(),
-                    hostname: legacy.hostname
-                )
-            ]
-        )
-
-        XCTAssertTrue(result.isEmpty)
-    }
-
     func testOfflineSessionsExcludeExpiredPairings() {
         let expired = makeSession(
             id: "expired",
@@ -199,7 +181,7 @@ final class ConnectionsViewModelTests: XCTestCase {
 
     private func makeSession(
         id: String,
-        atemId: String?,
+        atemId: String,
         lastActivity: Date = Date(),
         createdAt: Date? = nil
     ) -> SessionInfo {

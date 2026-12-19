@@ -68,9 +68,7 @@ enum AtemClientListModel {
 
         var latestSessionByDevice: [String: SessionInfo] = [:]
         for session in activeSessions where session.isValid {
-            // Legacy sessions cannot be matched to a live device until v2 auth
-            // binds them to a stable Atem ID, so do not present a false offline row.
-            guard let atemId = session.atemId else { continue }
+            let atemId = session.atemId
             if onlineAtemIds.contains(atemId) {
                 continue
             }

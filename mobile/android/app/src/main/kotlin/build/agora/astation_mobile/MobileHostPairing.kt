@@ -188,22 +188,20 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
         private fun frame(type: String, data: JSONObject) = MobileHostVerification.frame(type, data)
         /** Names the session's host in this device list, which the Station's credentials routes require (Atem #236). */
         internal fun relayBind(session: String, host: String, genesis: String?): JSONObject {
-            val bind = JSONObject().put("type", "relayBind").put("session_id", session)
-            if (genesis != null && MobileDeviceEnrollment.id(host) && MobileDeviceEnrollment.hash(genesis)) {
-                bind.put("host", host).put("genesis", genesis)
-            }
-            return bind
+            require(genesis != null && MobileDeviceEnrollment.id(host) && MobileDeviceEnrollment.hash(genesis)) { "relayBind needs a host and genesis" }
+            return JSONObject().put("type", "relayBind").put("session_id", session).put("host", host).put("genesis", genesis)
         }
 
         /** Every saved session still in use, to bind again with its host on a new Station connection. */
         internal fun savedBinds(state: JSONObject, now: Long): List<JSONObject> {
             val sessions = state.optJSONObject("host_sessions") ?: return emptyList()
             val genesis = MobileHomeManager.listGenesis(state)
+            if (genesis == null) return emptyList()
             return sessions.keys().asSequence().sorted().mapNotNull { host ->
                 val saved = sessions.optJSONObject(host) ?: return@mapNotNull null
                 val used = saved.optLong("last_used", -1)
                 val session = saved.optString("session")
-                if (used !in 0..now || now - used >= 7L * 24 * 60 * 60 * 1000 || !uuid(session)) null
+                if (!MobileDeviceEnrollment.id(host) || used !in 0..now || now - used >= 7L * 24 * 60 * 60 * 1000 || !uuid(session)) null
                 else relayBind(session, host, genesis)
             }.toList()
         }

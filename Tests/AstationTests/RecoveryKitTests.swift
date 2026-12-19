@@ -149,7 +149,7 @@ final class RecoveryKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("sessions.json")
         let store = SessionStore(storageURL: url)
-        _ = store.create(hostname: "old-device")
+        _ = store.create(hostname: "old-device", atemId: "old-device")
 
         try store.deleteAll()
 

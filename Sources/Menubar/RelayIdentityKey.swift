@@ -500,19 +500,14 @@ enum RelayIdentityProtocol {
         ])
     }
 
-    /// Full resync; session IDs are de-duplicated and sorted for a stable payload.
-    /// `hosts` rides beside `sessions` so a Station that predates it ignores it.
-    static func sessionsMessage(sessionIds: [String], hosts: [String: RelaySessionHost] = [:]) -> String? {
-        let listed = Set(sessionIds)
-        var message: [String: Any] = ["type": "relaySessions", "sessions": listed.sorted()]
-        let claimed = hosts.filter { listed.contains($0.key) }
-        if !claimed.isEmpty { message["hosts"] = claimed.mapValues(\.fields) }
-        return encode(message)
+    /// Full resync of exactly the sessions in `hosts`; the Station requires each one's host.
+    static func sessionsMessage(hosts: [String: RelaySessionHost]) -> String? {
+        encode(["type": "relaySessions", "sessions": hosts.keys.sorted(), "hosts": hosts.mapValues(\.fields)])
     }
 
-    static func bindMessage(sessionId: String, host: RelaySessionHost? = nil) -> String? {
+    static func bindMessage(sessionId: String, host: RelaySessionHost) -> String? {
         var message: [String: Any] = ["type": "relayBind", "session_id": sessionId]
-        if let host { message.merge(host.fields) { _, new in new } }
+        message.merge(host.fields) { _, new in new }
         return encode(message)
     }
 

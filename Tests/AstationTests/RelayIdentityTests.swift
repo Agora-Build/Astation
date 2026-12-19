@@ -203,22 +203,7 @@ final class RelayIdentityTests: XCTestCase {
         XCTAssertEqual(json["signature"] as? String, "3045")
     }
 
-    func testRelaySessionsMessage() throws {
-        let json = try object(RelayIdentityProtocol.sessionsMessage(sessionIds: ["s-2", "s-1", "s-2"]))
-        XCTAssertEqual(Set(json.keys), ["type", "sessions"])
-        XCTAssertEqual(json["type"] as? String, "relaySessions")
-        XCTAssertEqual(json["sessions"] as? [String], ["s-1", "s-2"])
-
-        let empty = try object(RelayIdentityProtocol.sessionsMessage(sessionIds: []))
-        XCTAssertEqual(empty["sessions"] as? [String], [])
-    }
-
-    func testRelayBindAndUnbindMessages() throws {
-        let bind = try object(RelayIdentityProtocol.bindMessage(sessionId: "session-1"))
-        XCTAssertEqual(Set(bind.keys), ["type", "session_id"])
-        XCTAssertEqual(bind["type"] as? String, "relayBind")
-        XCTAssertEqual(bind["session_id"] as? String, "session-1")
-
+    func testRelayUnbindMessage() throws {
         let unbind = try object(RelayIdentityProtocol.unbindMessage(sessionId: "session-1"))
         XCTAssertEqual(Set(unbind.keys), ["type", "session_id"])
         XCTAssertEqual(unbind["type"] as? String, "relayUnbind")
@@ -233,12 +218,13 @@ final class RelayIdentityTests: XCTestCase {
         XCTAssertEqual(bind["host"] as? String, "Genie-dc1649f")
         XCTAssertEqual(bind["genesis"] as? String, genesis)
 
-        let sessions = try object(RelayIdentityProtocol.sessionsMessage(sessionIds: ["s-2", "s-1"],
-            hosts: ["s-1": host, "gone": host]))
+        let sessions = try object(RelayIdentityProtocol.sessionsMessage(hosts: ["s-2": host, "s-1": host]))
         XCTAssertEqual(Set(sessions.keys), ["type", "sessions", "hosts"])
         XCTAssertEqual(sessions["sessions"] as? [String], ["s-1", "s-2"])
         XCTAssertEqual(sessions["hosts"] as? [String: [String: String]],
-            ["s-1": ["host": "Genie-dc1649f", "genesis": genesis]])
+            ["s-1": ["host": "Genie-dc1649f", "genesis": genesis], "s-2": ["host": "Genie-dc1649f", "genesis": genesis]])
+        let empty = try object(RelayIdentityProtocol.sessionsMessage(hosts: [:]))
+        XCTAssertEqual(empty["sessions"] as? [String], [])
 
         // Only what the Station takes: the device-list id rule and a lowercase genesis.
         XCTAssertNil(RelaySessionHost(host: "精灵", genesis: genesis))
