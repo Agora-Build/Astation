@@ -44,6 +44,7 @@ class MobileDelegatedProtocolTest {
         is AtemException.BadWelcome -> "bad_welcome"
         is AtemException.Request -> "request"
         is AtemException.State -> "state"
+        is AtemException.Custody -> code
     }
 
     private fun refuses(code: String, block: () -> Unit) {
@@ -108,6 +109,7 @@ class MobileDelegatedProtocolTest {
                     is RelayToStation.ControlSync -> relayControlSync(call.requestId, call.origin, call.feedId, call.after)
                     is RelayToStation.MembershipFetch -> relayMembershipFetch(call.after)
                     is RelayToStation.ControlAck -> relayControlAck(call.ack)
+                    is RelayToStation.CustodyPut -> error("custody frames are not in this fixture")
                 }
             } else {
                 refuses("wrong_message") { relayDecodeToStation(text) }
@@ -136,6 +138,7 @@ class MobileDelegatedProtocolTest {
                     is RelayToHost.ControlSyncRefused -> relayControlSyncRefused(call.code)
                     is RelayToHost.MembershipFetchRefused -> relayMembershipFetchRefused(call.code)
                     is RelayToHost.ControlAckRefused -> relayControlAckRefused(call.code)
+                    is RelayToHost.CustodyPutResult -> error("custody frames are not in this fixture")
                 }
             }
             assertEquals(text, rebuilt)

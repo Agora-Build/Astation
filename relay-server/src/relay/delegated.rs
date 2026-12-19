@@ -1,8 +1,14 @@
 use super::*;
 use crate::cluster::local::FrameScope;
 use crate::remote_api::recovery::{delegated::Fault, HostBinding};
-use atem_client::control::{CallRefused, RefusalCode, RefusedCall, ToStation};
+use atem_client::control::{CallRefused, CustodyPut, CustodyPutResult, RefusalCode, RefusedCall, ToStation};
+use atem_client::custody::{Code, Outcome};
 use futures_util::StreamExt;
+
+/// Until the Station keeps custody slots, every put is refused as naming no custodian it holds.
+pub(super) fn custody_put_refusal(put: &CustodyPut) -> Option<String> {
+    CustodyPutResult::new(put.request_id.clone(), Outcome::Refused(Code::NotACustodian), None).to_text().ok()
+}
 
 impl RelayHub {
     pub(crate) fn spawn_delegated_heads(&self) -> tokio::task::JoinHandle<()> {
@@ -145,7 +151,7 @@ impl RelayHub {
         if selector["type"] != "relay"
             || !matches!(
                 selector["op"].as_str(),
-                Some("control_sync" | "membership_fetch" | "control_ack")
+                Some("control_sync" | "membership_fetch" | "control_ack" | "custody_put")
             )
         {
             return Ok(false);
@@ -155,6 +161,10 @@ impl RelayHub {
             ToStation::ControlSync(_) => RefusedCall::ControlSync,
             ToStation::MembershipFetch(_) => RefusedCall::MembershipFetch,
             ToStation::ControlAck(_) => RefusedCall::ControlAck,
+            ToStation::CustodyPut(put) => {
+                let frame = custody_put_refusal(put).ok_or(())?;
+                return if self.send_local_checked(connection, frame, true).await { Ok(true) } else { Err(()) };
+            }
         };
         let store = self.inner.recovery.get().ok_or(())?;
         let binding = self.host_binding(connection);
@@ -201,6 +211,19 @@ impl RelayHub {
 #[cfg(all(test, feature = "delegated-host-work"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custody_put_is_refused_until_the_station_keeps_slots() {
+        let put = CustodyPut::with_object_text("0b8f1f0e-2d0c-4f67-9a53-6d4c1a0f7b21", "{}");
+        let text = custody_put_refusal(&put).unwrap();
+        let atem_client::control::ToHost::CustodyPutResult(result) = atem_client::control::ToHost::decode(text.as_bytes()).unwrap() else {
+            panic!("not a custody_put_result");
+        };
+        assert!(result.answers(&put));
+        assert_eq!(result.outcome, Outcome::Refused(Code::NotACustodian));
+        assert!(result.stored().is_none());
+    }
+
     use crate::remote_api::{
         host_route_tests::proof, push_ingress::tests::Fixture, recovery::RecoveryStore,
     };

@@ -81,7 +81,7 @@ struct AgentLaunchView: View {
                                     }
                                     if waiting(record), let signIn = record.report?.sign_in {
                                         AgentSignInCard(work: work, requestID: record.requestID, signIn: signIn,
-                                            hostName: hub.connectedClients.first(where: { $0.id == clientID })?.hostname ?? "this host")
+                                            hostName: hub.connectedClients.first(where: { $0.id == clientID })?.label ?? "this host")
                                             .id(record.requestID)
                                     }
                                 }

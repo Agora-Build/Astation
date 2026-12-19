@@ -160,7 +160,7 @@ final class PhoneHostPairingViewController: UIViewController {
             render(state)
           }, review: { [weak self] request in
             guard let self, valid(id) else { return }
-            message.text = request.name + " wants to pair.\n\nHost ID: " + request.host
+            message.text = (request.name == request.host ? "A host wants to pair." : request.name + " wants to pair.") + "\n\nHost ID: " + request.host
             action.setTitle("Allow pairing", for: .normal)
             action.isHidden = false
           }, compare: { [weak self] safety in

@@ -72,7 +72,7 @@ private final class MemberReportFixture {
             revision: 9, features: [], accountId: log.accountId(), atemDeviceId: "host", hostTrustGen: 1,
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 100_000,
             serverTime: wall, head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil,
-            verifier: verifierInventory(), json: "")
+            verifier: verifierInventory(), displayName: nil, json: "")
         try gate.observeHostWelcome(welcome, on: host)
         if service {
             let manager = try gate.connect(.member("manager"))

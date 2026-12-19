@@ -1,17 +1,11 @@
+import AstationRemote
 import SwiftUI
 
 enum AtemClientListModel {
-    static func displayName(hostname: String, atemId: String?, fallbackId: String) -> String {
-        let hostname = hostname.hasPrefix("relay:") ? String(hostname.dropFirst("relay:".count)) : hostname
-        guard let atemId, !atemId.isEmpty else {
-            return hostname == "unknown" ? String(fallbackId.prefix(8)) + "…" : hostname
-        }
-        if hostname == "unknown"
-            || atemId.caseInsensitiveCompare(hostname) == .orderedSame
-            || atemId.range(of: hostname + "-", options: [.anchored, .caseInsensitive]) != nil {
-            return atemId
-        }
-        return "\(hostname)(\(atemId))"
+    /// One format for every host row and prompt: the name in an isolate beside the atem_id, else the atem_id.
+    static func displayName(displayName: String? = nil, atemId: String?, fallbackId: String) -> String {
+        guard let atemId, !atemId.isEmpty else { return String(fallbackId.prefix(8)) + "…" }
+        return HostDisplayName.label(name: displayName, atemID: atemId)
     }
 
     static func onlineClients(
@@ -271,7 +265,7 @@ private struct OnlineClientRow: View {
 
     private var displayName: String {
         AtemClientListModel.displayName(
-            hostname: client.hostname,
+            displayName: client.displayName,
             atemId: client.atemId,
             fallbackId: client.id
         )
@@ -346,7 +340,7 @@ private struct OfflineClientRow: View {
 
     private var displayName: String {
         AtemClientListModel.displayName(
-            hostname: session.hostname,
+            displayName: session.displayName,
             atemId: session.atemId,
             fallbackId: session.id
         )
@@ -415,7 +409,7 @@ private struct AgentListPanel: View {
             return clientId.map { String($0.prefix(8)) + "…" } ?? "No client selected"
         }
         return AtemClientListModel.displayName(
-            hostname: c.hostname,
+            displayName: c.displayName,
             atemId: c.atemId,
             fallbackId: c.id
         )

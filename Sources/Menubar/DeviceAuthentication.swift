@@ -1,3 +1,4 @@
+import AstationRemote
 import CryptoKit
 import Darwin
 import Foundation
@@ -74,6 +75,11 @@ enum DeviceAuthentication {
             sessionId: sessionId
         )
         return constantTimeEqual(candidate.lowercased(), expected)
+    }
+
+    /// How a pairing prompt names a host: the same label as every list row.
+    static func deviceTitle(displayName: String?, atemId: String) -> String {
+        HostDisplayName.label(name: displayName, atemID: atemId)
     }
 
     static func isValidAtemId(_ value: String) -> Bool {

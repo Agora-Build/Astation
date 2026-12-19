@@ -257,13 +257,12 @@ public final class RemotePhonePairing {
             let auth = try RawFields.read(raw)
             guard auth.values["session_id"] == nil, let device = auth.string("atem_id"),
                   host.utf8.elementsEqual(device.utf8), let code = auth.string("pairing_code"),
-                  let attempt = auth.string("pairing_attempt_id"), let label = auth.string("hostname"),
+                  let attempt = auth.string("pairing_attempt_id"), auth.string("hostname") != nil,
                   introduction.beginAuthentication(code: code, attemptID: attempt, device: host, connection: connection),
                   introduction.canFinishAuthentication(code: code, attemptID: attempt, device: host, connection: connection)
             else { return }
-            let name = label.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespacesAndNewlines)
             let pending = Request(host: host, connection: connection, attempt: attempt,
-                name: (1...255).contains(name.utf8.count) ? name : host)
+                name: HostDisplayName.read(auth.string("display_name")).map(HostDisplayName.isolated) ?? host)
             request = pending
             review(pending)
         default: break

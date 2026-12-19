@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerAccess = "notEnrolled"
     private var managerContext: Pair<MobileAccountAuth, String>? = null
     private var hostDirectory = emptyMap<String, Long>()
+    private val hostNames by lazy { MobileHostNames(this) }
     private var deviceListGenesis: String? = null
     private var deviceListHead: String? = null
     private var agentWorkspace: MobileAgentWorkspace? = null
@@ -162,7 +163,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
-            mapOf("id" to id, "name" to id, "platform" to "Atem host", "trustGeneration" to trust,
+            if (workspace?.welcomed == true) hostNames.put(id, workspace.hostName)
+            mapOf("id" to id, "name" to id, "hostName" to hostNames.get(id), "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,
                 "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
@@ -1461,10 +1463,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                             waiting.setMessage("Waiting for the host's safety code…")
                             dialog("Pair with $name?", "Atem host: $id", "Continue")
-                        }, { name, code, grantsKey ->
+                        }, { name, id, code, grantsKey ->
                             val policy = if (grantsKey) "Approving shares the account data key with this host."
                                 else "This pairing uses the account's encryption-off setting."
-                            dialog("Compare the safety code", "$name\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
+                            dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
                                 current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                         })
                         notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."

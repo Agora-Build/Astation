@@ -30,6 +30,7 @@ final class RemoteDelegatedWireTests: XCTestCase {
                         rebuilt = try relayControlSync(requestId: id, origin: origin, feedId: feed, after: after)
                     case .membershipFetch(let after): rebuilt = try relayMembershipFetch(after: after)
                     case .controlAck(let ack): rebuilt = try relayControlAck(ack: ack)
+                    case .custodyPut(let id, let object): rebuilt = try relayCustodyPut(requestId: id, objectJson: object)
                     }
                     XCTAssertEqual(try canonicalJson(json: rebuilt), try canonicalJson(json: wire))
                 } else {
@@ -49,6 +50,8 @@ final class RemoteDelegatedWireTests: XCTestCase {
                     case .controlSyncRefused(let code): rebuilt = try relayControlSyncRefused(code: code)
                     case .membershipFetchRefused(let code): rebuilt = try relayMembershipFetchRefused(code: code)
                     case .controlAckRefused(let code): rebuilt = try relayControlAckRefused(code: code)
+                    case .custodyPutResult(let id, let outcome, let stored):
+                        rebuilt = try relayCustodyPutResult(requestId: id, outcome: outcome, storedJson: stored)
                     }
                     XCTAssertEqual(try canonicalJson(json: rebuilt), try canonicalJson(json: wire))
                 }

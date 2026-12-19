@@ -241,8 +241,8 @@ internal object MobileDecisionJournal {
             MobileRecoveryRequest.action(true), MobileRecoveryRequest.action(false) ->
                 require(MobileDeviceEnrollment.hash(body.getString("target")))
             "remove" -> require(MobileDeviceEnrollment.id(body.getString("device_id")) && body.getString("device_id") != manager)
-            "remove_host" -> require(MobileDeviceEnrollment.id(body.getString("host_id")))
-            "host_sender_readmit", "host_sender_revoke" -> require(MobileDeviceEnrollment.id(body.getString("host_id")) &&
+            "remove_host" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")))
+            "host_sender_readmit", "host_sender_revoke" -> require(MobileDeviceEnrollment.atemId(body.getString("host_id")) &&
                 (body.getString("action") != "host_sender_revoke" || body.get("interrupt_running") is Boolean))
             "set_roles" -> {
                 val roles = MobileDeviceEnrollment.strings(body.getJSONArray("roles"))

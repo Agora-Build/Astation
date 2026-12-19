@@ -268,7 +268,7 @@ class AstationWebSocketServer {
                     ]
                 )
                 sendMessage(successMsg, to: clientId)
-                registerClient(clientId, hostname: session.hostname, atemId: atemId, sessionId: session.id)
+                registerClient(clientId, hostname: session.hostname, displayName: session.displayName, atemId: atemId, sessionId: session.id)
 
                 Log.info("Client \(clientId.prefix(8)) authenticated via LAN session proof")
                 return
@@ -287,6 +287,7 @@ class AstationWebSocketServer {
             showPairingDialog(
                 code: pairingCode,
                 hostname: DeviceAuthentication.deviceLabel(rawHostname),
+                displayName: HostDisplayName.read(authInfo["display_name"]),
                 atemId: atemId,
                 clientId: clientId,
                 ws: ws
@@ -327,7 +328,8 @@ class AstationWebSocketServer {
         }
 
         let hostname = DeviceAuthentication.deviceLabel(rawHostname)
-        let session = sessionStore.createOrRefreshLocal(hostname: hostname, atemId: atemId)
+        let displayName = HostDisplayName.read(authInfo["display_name"])
+        let session = sessionStore.createOrRefreshLocal(hostname: hostname, atemId: atemId, displayName: displayName)
         authenticatedClients.insert(clientId)
         pendingAuthentication.removeValue(forKey: clientId)
         sendMessage(.auth(info: [
@@ -337,17 +339,18 @@ class AstationWebSocketServer {
             "token": session.token,
             "protocol": DeviceAuthentication.protocolVersion
         ]), to: clientId)
-        registerClient(clientId, hostname: hostname, atemId: atemId, sessionId: session.id)
+        registerClient(clientId, hostname: hostname, displayName: session.displayName, atemId: atemId, sessionId: session.id)
         Log.info("Loopback client \(clientId.prefix(8)) authenticated without interactive pairing")
     }
 
-    private func registerClient(_ clientId: String, hostname: String, atemId: String?, sessionId: String) {
+    private func registerClient(_ clientId: String, hostname: String, displayName: String?, atemId: String?, sessionId: String) {
         authenticatedSessionIds[clientId] = sessionId
         hubManager.addClient(ConnectedClient(
             id: clientId,
             clientType: "Atem",
             connectedAt: Date(),
             hostname: hostname,
+            displayName: displayName,
             atemId: atemId,
             authenticationSessionId: sessionId
         ))
@@ -404,6 +407,7 @@ class AstationWebSocketServer {
     private func showPairingDialog(
         code: String,
         hostname: String,
+        displayName: String?,
         atemId: String,
         clientId: String,
         ws: WebSocket
@@ -415,7 +419,7 @@ class AstationWebSocketServer {
             let alert = NSAlert()
             alert.messageText = "Atem Pairing Request"
             alert.informativeText = """
-            Device: \(hostname)
+            Device: \(DeviceAuthentication.deviceTitle(displayName: displayName, atemId: atemId))
             Code: \(code)
 
             Allow this Atem to connect?
@@ -430,7 +434,7 @@ class AstationWebSocketServer {
                 self.pairingClients.remove(clientId)
                 guard self.connectedClients[clientId] != nil else { return }
                 if response == .alertFirstButtonReturn {
-                    let session = self.sessionStore.create(hostname: hostname, atemId: atemId)
+                    let session = self.sessionStore.create(hostname: hostname, atemId: atemId, displayName: displayName)
                     self.authenticatedClients.insert(clientId)
                     self.pendingAuthentication.removeValue(forKey: clientId)
                     self.sendMessage(.auth(info: [
@@ -439,7 +443,7 @@ class AstationWebSocketServer {
                         "token": session.token,
                         "protocol": DeviceAuthentication.protocolVersion
                     ]), to: clientId)
-                    self.registerClient(clientId, hostname: hostname, atemId: atemId, sessionId: session.id)
+                    self.registerClient(clientId, hostname: hostname, displayName: displayName, atemId: atemId, sessionId: session.id)
                     Log.info("✅ Pairing approved for \(hostname) (\(clientId.prefix(8)))")
                 } else {
                     self.sendMessage(.error(message: "Pairing denied by user"), to: clientId)

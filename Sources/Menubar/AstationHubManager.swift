@@ -2063,6 +2063,15 @@ class AstationHubManager: ObservableObject {
     // MARK: - Atem Instance Management
 
     /// Update a connected client's metadata from a status update.
+    /// Keeps the name a host's welcome gave, for its list row now and for the row once it is offline.
+    func learnHostName(_ name: String?, clientId: String) {
+        guard let index = connectedClients.firstIndex(where: { $0.id == clientId }),
+              let atemId = connectedClients[index].atemId else { return }
+        let name = HostDisplayName.read(name)
+        connectedClients[index].displayName = name
+        deviceSessionStore.setDisplayName(name, atemId: atemId)
+    }
+
     func updateClientActivity(
         clientId: String,
         hostname: String?,
@@ -2420,7 +2429,7 @@ class AstationHubManager: ObservableObject {
                 self.refreshLocalStationProxies()
             }
             self.sessionStateDidChange?(id)
-            let host = DeviceAuthentication.deviceLabel(self.connectedClients.first(where: { $0.id == id })?.hostname ?? "Atem")
+            let host = self.connectedClients.first(where: { $0.id == id })?.label ?? "Atem"
             self.approvalSessionDidChange?(id, client, host)
         }
         client.start()
@@ -2600,6 +2609,7 @@ class AstationHubManager: ObservableObject {
                     self.writeR9Envelope(bytes, context: context, completion: completion)
                 }, welcomed: { [weak self] welcome in
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
+                    self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
                 }, failed: { [weak self] message, unsupported in
@@ -4287,6 +4297,7 @@ class AstationHubManager: ObservableObject {
                 atemId: atemId,
                 connectionId: connectionId,
                 hostname: session.hostname,
+                displayName: session.displayName,
                 sessionId: session.id,
                 response: .statusUpdate(status: "authenticated", data: [
                     "method": "session_proof",
@@ -4310,6 +4321,7 @@ class AstationHubManager: ObservableObject {
         }
 
         let hostname = DeviceAuthentication.deviceLabel(rawHostname)
+        let displayName = HostDisplayName.read(data["display_name"])
         dispatchPrecondition(condition: .onQueue(.main))
         guard MainActor.assumeIsolated({ pairingSession?.beginAuthentication(code: pairingCode,
             attemptID: pairingAttemptID, device: atemId, connection: connectionId) == true }) else {
@@ -4318,7 +4330,7 @@ class AstationHubManager: ObservableObject {
         }
         let alert = NSAlert()
         alert.messageText = "Remote Atem Pairing Request"
-        alert.informativeText = "Device: \(hostname)\nCode: \(pairingCode)\n\nAllow this Atem to connect through the relay?"
+        alert.informativeText = "Device: \(DeviceAuthentication.deviceTitle(displayName: displayName, atemId: atemId))\nCode: \(pairingCode)\n\nAllow this Atem to connect through the relay?"
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Deny")
         alert.alertStyle = .informational
@@ -4336,7 +4348,7 @@ class AstationHubManager: ObservableObject {
             sendHandler?(.auth(info: ["status": "denied", "message": "Pairing denied by user"]), clientId)
             return
         }
-        let session = deviceSessionStore.create(hostname: hostname, atemId: atemId)
+        let session = deviceSessionStore.create(hostname: hostname, atemId: atemId, displayName: displayName)
         MainActor.assumeIsolated {
             pairingSession?.authenticated(.init(device: atemId, session: session.id, connection: connectionId),
                 code: pairingCode, attemptID: pairingAttemptID)
@@ -4346,6 +4358,7 @@ class AstationHubManager: ObservableObject {
             atemId: atemId,
             connectionId: connectionId,
             hostname: hostname,
+            displayName: displayName,
             sessionId: session.id,
             response: .auth(info: [
                 "status": "granted",
@@ -4361,6 +4374,7 @@ class AstationHubManager: ObservableObject {
         atemId: String,
         connectionId: String,
         hostname: String,
+        displayName: String?,
         sessionId: String,
         response: AstationMessage
     ) {
@@ -4381,6 +4395,7 @@ class AstationHubManager: ObservableObject {
                 clientType: "Atem",
                 connectedAt: Date(),
                 hostname: "relay:\(hostname)",
+                displayName: displayName,
                 atemId: atemId,
                 authenticationSessionId: sessionId
             ),
@@ -4434,11 +4449,17 @@ struct ConnectedClient: Identifiable {
     let clientType: String
     let connectedAt: Date
     var hostname: String = "unknown"
+    var displayName: String?
     var atemId: String?
     var authenticationSessionId: String?
     var tag: String = ""
     var lastActivity: Date = Date()
     var isFocused: Bool = false
+
+    /// Name and atem_id as a host is chosen by people.
+    var label: String {
+        AtemClientListModel.displayName(displayName: displayName, atemId: atemId, fallbackId: id)
+    }
 }
 
 

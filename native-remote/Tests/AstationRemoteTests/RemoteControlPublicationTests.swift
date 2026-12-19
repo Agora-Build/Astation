@@ -462,7 +462,7 @@ final class RemoteControlPublicationTests: XCTestCase {
             revision: 9, features: features, accountId: account ?? log.accountId(), atemDeviceId: "host", hostTrustGen: 1,
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
             authorizationMsLeft: 60_000, serverTime: 1_792_400_000_000, head: head ?? log.head(),
-            pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: nil, json: "")
+            pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: nil, displayName: nil, json: "")
     }
 
     private func controlCallRecords(_ call: String) throws -> [String] {

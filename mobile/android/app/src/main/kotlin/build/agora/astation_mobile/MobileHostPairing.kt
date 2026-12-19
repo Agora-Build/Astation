@@ -23,7 +23,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
     private data class Request(val connection: String, val name: String)
 
     suspend fun pair(input: String, knownHosts: Set<String>, allow: suspend (String, String) -> Boolean,
-        compare: suspend (String, String, Boolean) -> Boolean): MobileHomeRelay.Connection {
+        compare: suspend (String, String, String, Boolean) -> Boolean): MobileHomeRelay.Connection {
         val code = input.trim().uppercase(Locale.ROOT)
         require(Regex("[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}").matches(code))
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = knownHosts)
@@ -50,7 +50,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
             if (message.opt("type") in setOf("relayAuthChallenge", "relayAuthResult")) return@repeat
             val host = message.get("atem_id") as String
             val connection = message.get("connection_id") as String
-            require(MobileDeviceEnrollment.id(host) && uuid(connection))
+            require(MobileDeviceEnrollment.atemId(host) && uuid(connection))
             if (message.namesSet() == setOf("atem_id", "connection_id", "relay_event") &&
                 message.opt("relay_event") in setOf("connected", "disconnected")) return@repeat
             require(message.namesSet() == setOf("atem_id", "connection_id", "payload"))
@@ -70,7 +70,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
     }
 
     private suspend fun exchange(room: MobileStationRoom, target: Introduction, code: String, account: String,
-        allow: suspend (String, String) -> Boolean, compare: suspend (String, String, Boolean) -> Boolean) = coroutineScope {
+        allow: suspend (String, String) -> Boolean, compare: suspend (String, String, String, Boolean) -> Boolean) = coroutineScope {
         val scope = currentCoroutineContext()
         fun check() {
             scope.ensureActive()
@@ -131,8 +131,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                     val data = status.getJSONObject("data")
                     if (data.has("session_id") || data.opt("atem_id") != target.host || data.opt("pairing_code") != code ||
                         data.opt("pairing_attempt_id") != target.attempt) continue
-                    val name = (data.get("hostname") as String).filterNot(Char::isISOControl).trim()
-                    val selected = Request(connection, name.takeIf { it.toByteArray().size in 1..255 } ?: target.host)
+                    val selected = Request(connection, MobileHostName.read(data.opt("display_name"))?.let(MobileHostName::isolate) ?: target.host)
                     pending = selected
                     requests.send(selected)
                 }
@@ -163,7 +162,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 expected = "verifyReveal"
                 room.send(route(target.host, request.connection, attempt.keys()))
                 val review = attempt.Reveal(verification.receive())
-                val certificate = manager.completeHost(target.host, review, current) { safety, grantsKey -> compare(request.name, safety, grantsKey) }
+                val certificate = manager.completeHost(target.host, review, current) { safety, grantsKey -> compare(request.name, target.host, safety, grantsKey) }
                 // Hand the next receive to the home manager before Atem can send its first key.
                 reader.cancelAndJoin()
                 check()
@@ -188,7 +187,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
         private fun frame(type: String, data: JSONObject) = MobileHostVerification.frame(type, data)
         /** Names the session's host in this device list, which the Station's credentials routes require (Atem #236). */
         internal fun relayBind(session: String, host: String, genesis: String?): JSONObject {
-            require(genesis != null && MobileDeviceEnrollment.id(host) && MobileDeviceEnrollment.hash(genesis)) { "relayBind needs a host and genesis" }
+            require(genesis != null && MobileDeviceEnrollment.atemId(host) && MobileDeviceEnrollment.hash(genesis)) { "relayBind needs a host and genesis" }
             return JSONObject().put("type", "relayBind").put("session_id", session).put("host", host).put("genesis", genesis)
         }
 
@@ -201,7 +200,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 val saved = sessions.optJSONObject(host) ?: return@mapNotNull null
                 val used = saved.optLong("last_used", -1)
                 val session = saved.optString("session")
-                if (!MobileDeviceEnrollment.id(host) || used !in 0..now || now - used >= 7L * 24 * 60 * 60 * 1000 || !uuid(session)) null
+                if (!MobileDeviceEnrollment.atemId(host) || used !in 0..now || now - used >= 7L * 24 * 60 * 60 * 1000 || !uuid(session)) null
                 else relayBind(session, host, genesis)
             }.toList()
         }

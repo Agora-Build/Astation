@@ -76,6 +76,7 @@ impl RelayHub {
                 }
                 use atem_client::control::{CallRefused, RefusalCode, RefusedCall, ToStation};
                 let call = match ToStation::decode(text.as_bytes()).ok()? {
+                    ToStation::CustodyPut(put) => return super::delegated::custody_put_refusal(&put),
                     ToStation::ControlSync(_) => RefusedCall::ControlSync,
                     ToStation::MembershipFetch(_) => RefusedCall::MembershipFetch,
                     ToStation::ControlAck(_) => RefusedCall::ControlAck,
@@ -123,7 +124,7 @@ pub(crate) async fn handler(
     }
     let valid = |s: &str| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
     if !valid(&params.room)
-        || !valid(&params.atem_id)
+        || !atem_client::identity::atem_id_ok(&params.atem_id)
         || !valid(&params.session_id)
         || uuid::Uuid::parse_str(&params.generation).is_err()
     {

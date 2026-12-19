@@ -36,8 +36,7 @@ enum PairingIntroductionFrame: Equatable {
         _ = try canonicalJson(json: raw)
         let wrapper = try RawFields.read(bytes)
         if let type = wrapper.string("type"), ["relayAuthChallenge", "relayAuthResult"].contains(type) { return .relayNotice }
-        guard let device = wrapper.string("atem_id"), (1...255).contains(device.utf8.count),
-              device.rangeOfCharacter(from: .controlCharacters) == nil, let connection = wrapper.string("connection_id"),
+        guard let device = wrapper.string("atem_id"), atemIdOk(id: device), let connection = wrapper.string("connection_id"),
               connection.utf8.count <= 64, UUID(uuidString: connection) != nil else { throw Invalid.message }
         if let event = wrapper.string("relay_event"), ["connected", "disconnected"].contains(event) {
             guard Set(wrapper.values.keys) == ["atem_id", "connection_id", "relay_event"] else { throw Invalid.message }
