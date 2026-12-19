@@ -83,6 +83,21 @@ private final class NativeChannelFixture {
 
 final class AstationR9NativeChannelTests: XCTestCase {
     @MainActor
+    func testUnlockOperationIDsAreBoundedAndForgottenAfterTheAnswerMemory() {
+        var operations = AstationR9Connection.UnlockOperations()
+        let limit = AstationR9Connection.UnlockOperations.limit
+        for index in 0..<limit + 6 { operations.insert("op-\(index)", now: TimeInterval(index)) }
+        XCTAssertEqual(operations.count, limit)
+        XCTAssertFalse(operations.contains("op-5"), "the oldest leave first")
+        XCTAssertTrue(operations.contains("op-6"))
+        XCTAssertTrue(operations.remove("op-6"))
+        XCTAssertFalse(operations.remove("op-6"), "answered once")
+        operations.insert("late", now: AstationR9Connection.UnlockOperations.lifetime + TimeInterval(limit + 6))
+        XCTAssertEqual(operations.count, 1, "ids never answered within the answer memory are forgotten")
+        XCTAssertTrue(operations.contains("late"))
+    }
+
+    @MainActor
     func testMacVerifierReportUsesOnlyExistingKeysWithoutInteractionAndTheLoadedSDKInventory() throws {
         let f = try NativeChannelFixture()
         let saved = f.storage.data, writes = f.storage.writes

@@ -738,6 +738,39 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(picks, [1, 1], "closing is Later, once")
     }
 
+    func testARemovalAlertActsOnlyInItsOwnScopeAndOnTheDraftItShowed() {
+        let epoch = UUID(), station = "https://station.example"
+        var pending: (hostID: String, generation: UInt64)? = ("host-a", 1)
+        var reads = 0
+        let readPending = { () -> (hostID: String, generation: UInt64)? in reads += 1; return pending }
+        let saved = AstationHubManager.HostRemovalOffer(account: "account-a", station: station, epoch: epoch,
+            host: "host-a", generation: 1, pending: pending)
+        let unsaved = AstationHubManager.HostRemovalOffer(account: "account-a", station: station, epoch: epoch,
+            host: "host-b", generation: 3, pending: pending)
+        XCTAssertTrue(saved.saved)
+        XCTAssertFalse(unsaved.saved, "another host's draft was pending when it showed")
+
+        XCTAssertTrue(saved.allows(account: "account-a", station: station, epoch: epoch, pending: readPending))
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(saved.allows(account: "account-b", station: station, epoch: epoch, pending: readPending))
+        XCTAssertFalse(saved.allows(account: "account-a", station: "https://other.example", epoch: epoch, pending: readPending))
+        XCTAssertFalse(saved.allows(account: "account-a", station: station, epoch: UUID(), pending: readPending),
+            "signed out and in again")
+        XCTAssertEqual(reads, 1, "another scope's draft isn't even read")
+
+        for changed in [("host-b", UInt64(3)), ("host-a", UInt64(2))] {
+            pending = changed
+            XCTAssertFalse(saved.allows(account: "account-a", station: station, epoch: epoch, pending: readPending),
+                "another removal is saved now")
+        }
+        pending = nil
+        XCTAssertFalse(saved.allows(account: "account-a", station: station, epoch: epoch, pending: readPending),
+            "retried or cancelled from another alert")
+        XCTAssertTrue(unsaved.allows(account: "account-a", station: station, epoch: epoch, pending: readPending),
+            "an unsaved removal starts over")
+        XCTAssertFalse(unsaved.allows(account: "account-b", station: station, epoch: epoch, pending: readPending))
+    }
+
     func testCustodyPromptShowsMetadataAndStripsUntrustedFormatting() {
         _ = NSApplication.shared
         let request = custodyRequest(bootID: "boot\u{202e}\u{200b}\n-1", requestTime: 1_760_000_000)

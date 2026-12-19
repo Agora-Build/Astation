@@ -1634,7 +1634,8 @@ final class AstationRecoveryCoordinator {
     /// Deny and Revoke: publishes `remove_host` for `hostID` at `generation` after a fresh owner confirmation.
     /// Nothing is signed once the host is gone or was paired again; a draft that lost its head is drafted
     /// once more, and a signed one is kept as evidence. True once the list no longer holds the host;
-    /// false when it was paired again. A failure leaves the draft for `pendingHostRemoval`.
+    /// false while it holds it again, even after this removal was stored. A failure leaves the draft for
+    /// `pendingHostRemoval`.
     @discardableResult
     func removeHost(_ hostID: String, generation: UInt64, current: () -> Bool) async throws -> Bool {
         try begin(); defer { busy = false }
@@ -1657,7 +1658,8 @@ final class AstationRecoveryCoordinator {
                 if !stored, try publication.outstanding() != nil { try archiveSupersededHostRemoval(removal) }
                 try persist { $0.publication = nil; $0.hostRemoval = nil }
                 self.publication = nil
-                return stored || latest.host(hostId: hostID) == nil
+                // A lost reply can be followed by another manager pairing the host again: it stays.
+                return latest.host(hostId: hostID) == nil
             }
             let append: AppendRequest
             if let retry = try publication.outstanding() {
@@ -1701,16 +1703,23 @@ final class AstationRecoveryCoordinator {
         return (removal.hostID, removal.generation)
     }
 
-    /// The owner gave up on a pending removal. A signed one is kept as evidence: the Station may hold it.
-    func cancelHostRemoval() throws {
+    /// The owner gave up on the pending removal of `hostID` at `generation`; false leaves any other draft
+    /// alone. A signed one is kept as evidence: the Station may hold it.
+    @discardableResult
+    func cancelHostRemoval(_ hostID: String, generation: UInt64) throws -> Bool {
         try begin(); defer { busy = false }
-        guard let data = saved.hostRemoval, let checkpoint = saved.publication else { return }
+        guard let data = saved.hostRemoval, let checkpoint = saved.publication else { return false }
         let removal = try JSONDecoder().decode(HostRemoval.self, from: data)
+        guard removal.hostID == hostID, removal.generation == generation, removal.stationOrigin == relayURL else { return false }
         let draft = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
             genesisHash: removal.genesisHash, now: now(), persist: { _ in })
-        if try draft.outstanding() != nil { return try archiveSupersededHostRemoval(removal) }
+        if try draft.outstanding() != nil {
+            try archiveSupersededHostRemoval(removal)
+            return true
+        }
         try persist { $0.publication = nil; $0.hostRemoval = nil }
         publication = nil
+        return true
     }
 
     private enum HostRemovalDraft {
