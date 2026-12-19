@@ -85,6 +85,28 @@ async fn restore(pool: &PgPool, genesis: &str, host: &str, device: &str, bytes: 
         .execute(pool).await.unwrap();
 }
 
+#[test]
+fn custody_puts_judged_alone_are_exactly_put_checks_first_two_steps() {
+    let rig = Vectors::load();
+    let mut alone = BTreeSet::new();
+    for sequence in rig.v["station"].as_array().unwrap() {
+        for step in sequence["steps"].as_array().unwrap() {
+            let object = rig.bytes(step["put"].as_str().unwrap());
+            let host = step["link_host"].as_str().unwrap();
+            let full = put_check(&object, host, rig.list(&step["head"]), None).outcome;
+            let early = judged_alone(&object, host);
+            assert_eq!(early.is_some(), matches!(full.as_str(), "malformed" | "not_this_host"), "{}", step["put"]);
+            if let Some(outcome) = early {
+                assert_eq!(outcome, full, "{}", step["put"]);
+                alone.insert(outcome.as_str());
+            }
+        }
+    }
+    assert_eq!(alone, BTreeSet::from(["malformed", "not_this_host"]));
+    let oversize = format!(r#"{{"pad":"{}"}}"#, "a".repeat(atem_client::custody::object::MAX_OBJECT_BYTES));
+    assert_eq!(judged_alone(oversize.as_bytes(), "host-a").map(Outcome::as_str), Some("malformed"));
+}
+
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_custody_every_station_sequence_gives_each_outcome_and_slot() {

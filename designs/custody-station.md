@@ -91,12 +91,7 @@ Poll it while the app runs (a few seconds apart) and on wake.
 
 ### Provider delivery
 
-Under the desktop-first rule (Astation #327, `atem_client::push::stages`): a
-desktop custodian's OS push at `created_at` when no desktop is connected; a
-phone's push at `created_at` + 60 s unless it opted into immediate pushes; no
-send at or after `expires_at` − 15 s; a resolved hint cancels what is left.
-The payload is `{"r9_hint":"<signed hint JSON text>"}` (APNs adds `aps`, FCM
-puts it in `data`); the APNs collapse id and the FCM tag are the `unlock_id`;
-a resolved hint is a background (APNs) or data-only (FCM) message. Provider
-dispatch stays off (`push_ready: false`) until membership-bound token
-registration lands, as for approvals and outcome alerts.
+None in this release: a custodian sees unlock hints only by polling the route
+above. Provider push (APNs and FCM) comes in a later release. The Station
+already builds its payload, `{"r9_hint":"<signed hint JSON text>"}` collapsed on
+the `unlock_id`, but nothing schedules or sends it.

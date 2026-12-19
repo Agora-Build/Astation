@@ -263,6 +263,7 @@ struct HubInner {
     proxy_authorities: std::sync::Mutex<HashMap<String, Arc<proxy::NativeAuthority>>>,
     verifications: std::sync::Mutex<HashMap<String, verification::VerificationWindow>>,
     delegated_updates: tokio::sync::Notify,
+    custody_puts: tokio::sync::Semaphore,
     #[cfg(feature = "host-senders")]
     mailbox_updates: tokio::sync::Notify,
 }
@@ -333,6 +334,7 @@ impl RelayHub {
                 proxy_authorities: std::sync::Mutex::new(HashMap::new()),
                 verifications: std::sync::Mutex::new(HashMap::new()),
                 delegated_updates: tokio::sync::Notify::new(),
+                custody_puts: tokio::sync::Semaphore::new(crate::remote_api::recovery::custody::STORE_PUTS),
                 #[cfg(feature = "host-senders")]
                 mailbox_updates: tokio::sync::Notify::new(),
             }),

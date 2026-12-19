@@ -5,7 +5,7 @@
 //! inserted only if still absent) at the list's head, held shared until commit.
 use super::*;
 use atem_client::{
-    custody::{custodian, keeps, put_check, slot_of, Outcome, PutAnswer, Slot},
+    custody::{custodian, keeps, put_check, slot_of, Code, Outcome, PutAnswer, Slot},
     domain::ASTATION_CUSTODY_READ,
     encoding::{b64u, b64u_decode_array, enc},
 };
@@ -18,6 +18,9 @@ const ATTEMPTS: u32 = 8;
 /// Atem keeps at most 8 live puts per link generation; the margin covers
 /// answers still in flight when a put times out and is sent again.
 pub(crate) const LIVE_PUTS: usize = 16;
+/// Puts judged against the store at once on this replica, each holding one
+/// pooled connection: a small share of the pool, whatever the hosts send.
+pub(crate) const STORE_PUTS: usize = 2;
 pub(crate) const CHALLENGE_MS: u64 = 60_000;
 pub(crate) const MAX_CHALLENGES: i64 = 8;
 pub(crate) const MAX_ID_BYTES: usize = 256;
@@ -55,6 +58,16 @@ async fn slot_bytes(
         .bind(&slot.device_id)
         .fetch_optional(&mut *db)
         .await
+}
+
+/// `put_check`'s first two steps, which read neither the list nor the slot:
+/// a put that isn't a copy, or is another host's, is answered without the store.
+pub(crate) fn judged_alone(object: &[u8], link_host: &str) -> Option<Outcome> {
+    match slot_of(object) {
+        None => Some(Outcome::Refused(Code::Malformed)),
+        Some(slot) if slot.host_id != link_host => Some(Outcome::Refused(Code::NotThisHost)),
+        Some(_) => None,
+    }
 }
 
 /// One put at the list `list`, in the caller's transaction: the slot's copy
