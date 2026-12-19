@@ -457,6 +457,16 @@ class PreviewGateway implements AstationGateway {
   Stream<WorkspaceSnapshot> get changes => _changes.stream;
   @override
   Future<WorkspaceSnapshot> readState() async => state();
+
+  /// The development launch's `--astation-open` target, taken once.
+  String? openTarget;
+  @override
+  Future<String?> takeOpenTarget() async {
+    final target = openTarget;
+    openTarget = null;
+    return target;
+  }
+
   @override
   Future<void> signIn({bool chooseAccount = false}) async {
     signedIn = true;

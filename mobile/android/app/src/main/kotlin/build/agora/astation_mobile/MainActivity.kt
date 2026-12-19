@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
 import android.widget.EditText
@@ -36,6 +37,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var revision = 0L
     private var environment = "production"
     private var developmentBuild = false
+    /** The development launch's `astation_open` screen, handed to Flutter once. */
+    private var openTarget: String? = null
+    private var restored = false
     private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var account: MobileAccountAuth? = null
     private var loginResult: MethodChannel.Result? = null
@@ -96,10 +100,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // FlutterActivity configures the engine inside onCreate.
+        restored = savedInstanceState != null
+        super.onCreate(savedInstanceState)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         uniffiEnsureInitialized()
         developmentBuild = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        openTarget = MobileOpenTarget.requested(developmentBuild, restored, intent?.flags ?: 0,
+            intent?.getStringExtra(MobileOpenTarget.EXTRA))
         environment = if (developmentBuild) getPreferences(MODE_PRIVATE)
             .getString("environment", "development") ?: "development" else "production"
         val station = savedStation(environment)
@@ -368,6 +380,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "takeOpenTarget") { result.success(openTarget); openTarget = null; return }
         if (account?.authorizing == true) {
             if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
             if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
