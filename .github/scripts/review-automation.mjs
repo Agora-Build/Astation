@@ -120,6 +120,13 @@ export function canRequestReview(permission) {
   return ["admin", "maintain", "write"].includes(permission);
 }
 
+// CI may merge a pull request before its review finishes, so a merged one is
+// still reviewed at the head it merged with.
+export function isReviewablePull(pull, sha) {
+  return pull?.head?.sha === sha &&
+    (pull.state === "open" || pull.merged === true || Boolean(pull.merged_at));
+}
+
 export function isStableSince(timestamp, hours, now = Date.now()) {
   const since = Date.parse(timestamp);
   const duration = Number(hours) * 60 * 60 * 1_000;

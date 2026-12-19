@@ -6,6 +6,7 @@ import {
   dispatchReviewWorkflow,
   hasCompletedReview,
   hasReviewRequest,
+  isReviewablePull,
   isStableSince,
   latestCiRunForSha,
   matchesSmtReviewCommand,
@@ -105,4 +106,15 @@ test("dispatches the selected provider with a tested CI run ID", async () => {
     inputs: { ci_run_id: "123" },
     ref: "main",
   });
+});
+
+test("reviews an open or merged pull request only at its own head", () => {
+  const sha = "a".repeat(40);
+  assert.equal(isReviewablePull({ state: "open", head: { sha } }, sha), true);
+  assert.equal(isReviewablePull({ state: "closed", merged: true, head: { sha } }, sha), true);
+  assert.equal(isReviewablePull({ state: "closed", merged_at: "2026-12-19T09:04:00Z", head: { sha } }, sha), true);
+  assert.equal(isReviewablePull({ state: "closed", merged: false, merged_at: null, head: { sha } }, sha), false);
+  assert.equal(isReviewablePull({ state: "open", head: { sha: "b".repeat(40) } }, sha), false);
+  assert.equal(isReviewablePull({ state: "closed", merged: true, head: { sha: "b".repeat(40) } }, sha), false);
+  assert.equal(isReviewablePull(undefined, sha), false);
 });
