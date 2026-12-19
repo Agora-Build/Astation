@@ -183,6 +183,10 @@ A push to any branch runs CI, and Mobile when mobile paths change. A push to a
 branch that already has an open PR is skipped, because the PR's run covers it.
 The Claude and Codex review workflows run only after a PR's CI succeeds, so
 open a PR when a change is ready for review. A push to main deploys the Station.
+Branch pushes and PRs skip the macOS build when only `relay-server/` (or mobile
+and webapp) changed, and skip the relay suites when nothing under `relay-server/`
+changed. Shared fixtures (`designs/protocol/fixtures/`, `native-remote/`, the
+credential fixtures) and `ci.yml` run both. Main and dispatched runs run everything.
 
 ## Release Process
 
