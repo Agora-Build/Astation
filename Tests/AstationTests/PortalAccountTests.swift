@@ -7,22 +7,26 @@ import XCTest
 private final class PortalAccountStorage: AccountSessionStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var record: AccountSessionRecord?
-    var locked = false
-    private(set) var lockedReads = 0, reads = 0, heldReads = 0
-    var holdNextRead = false
+    private var isLocked = false, holding = false, counts = (locked: 0, read: 0, held: 0)
+    var locked: Bool { get { lock.withLock { isLocked } } set { lock.withLock { isLocked = newValue } } }
+    var holdNextRead: Bool { get { lock.withLock { holding } } set { lock.withLock { holding = newValue } } }
+    var lockedReads: Int { lock.withLock { counts.locked } }
+    var reads: Int { lock.withLock { counts.read } }
+    var heldReads: Int { lock.withLock { counts.held } }
     private let release = DispatchSemaphore(value: 0)
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
     func releaseHeldRead() { release.signal() }
     func read() throws -> AccountSessionRecord? {
-        lock.lock()
-        let wasLocked = locked, hold = holdNextRead
-        holdNextRead = false
-        if hold { heldReads += 1 }
-        lock.unlock()
+        let (wasLocked, hold) = lock.withLock {
+            let entry = (isLocked, holding)
+            holding = false
+            if entry.1 { counts.held += 1 }
+            return entry
+        }
         if hold { release.wait() }
         lock.lock(); defer { lock.unlock() }
-        if wasLocked { lockedReads += 1; throw AccountLoginError.storage }
-        reads += 1
+        if wasLocked { counts.locked += 1; throw AccountLoginError.storage }
+        counts.read += 1
         return record
     }
     func write(_ value: AccountSessionRecord?) throws { lock.lock(); defer { lock.unlock() }; record = value }
