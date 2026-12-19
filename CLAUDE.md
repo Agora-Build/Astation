@@ -177,6 +177,13 @@ Atem ──WS markTaskResult──→ Astation
     3. Store resultMessage
 ```
 
+## CI
+
+A push to any branch runs CI, and Mobile when mobile paths change. A push to a
+branch that already has an open PR is skipped, because the PR's run covers it.
+The Claude and Codex review workflows run only after a PR's CI succeeds, so
+open a PR when a change is ready for review. A push to main deploys the Station.
+
 ## Release Process
 
 Follow [the macOS release runbook](docs/releases.md) before creating a tag.

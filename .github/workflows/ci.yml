@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - '**'
   pull_request:
     branches:
       - main
@@ -23,8 +23,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gate:
+    name: Branch CI Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A branch push with an open PR is already covered by that PR's run.
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != main ]; then
+            open=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --state open --json number -q length)
+            [ "$open" -gt 0 ] && run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   build-macos:
     name: Build macOS
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: macos-15
     permissions:
       contents: read
@@ -103,6 +126,8 @@ jobs:
 
   test-webapp:
     name: Webapp Tests
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +166,8 @@ jobs:
 
   test-relay-server:
     name: Relay Server Tests
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     services:
       valkey:
