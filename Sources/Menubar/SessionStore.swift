@@ -183,8 +183,8 @@ class SessionStore {
         return local
     }
 
-    /// Remember a host's welcomed name for every session of that host.
-    func setDisplayName(_ name: String, atemId: String) {
+    /// Remember a host's welcomed name for every session of that host; a welcome without one clears it.
+    func setDisplayName(_ name: String?, atemId: String) {
         queue.async(flags: .barrier) {
             var changed = false
             for (id, var session) in self.sessions where session.atemId == atemId && session.displayName != name {

@@ -131,9 +131,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                     val data = status.getJSONObject("data")
                     if (data.has("session_id") || data.opt("atem_id") != target.host || data.opt("pairing_code") != code ||
                         data.opt("pairing_attempt_id") != target.attempt) continue
-                    val name = (data.get("hostname") as String).filterNot(Char::isISOControl).trim()
-                    val shown = MobileHostName.read(data.opt("display_name")) ?: name.takeIf { it.toByteArray().size in 1..255 }
-                    val selected = Request(connection, shown?.let(MobileHostName::isolate) ?: target.host)
+                    val selected = Request(connection, MobileHostName.read(data.opt("display_name"))?.let(MobileHostName::isolate) ?: target.host)
                     pending = selected
                     requests.send(selected)
                 }

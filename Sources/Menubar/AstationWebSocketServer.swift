@@ -419,7 +419,7 @@ class AstationWebSocketServer {
             let alert = NSAlert()
             alert.messageText = "Atem Pairing Request"
             alert.informativeText = """
-            Device: \(DeviceAuthentication.deviceTitle(hostname: hostname, displayName: displayName, atemId: atemId))
+            Device: \(DeviceAuthentication.deviceTitle(displayName: displayName, atemId: atemId))
             Code: \(code)
 
             Allow this Atem to connect?

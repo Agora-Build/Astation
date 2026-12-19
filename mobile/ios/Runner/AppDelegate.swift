@@ -208,7 +208,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           let hostNames = HostNameCache()
           hosts = roster.map { host in
-            if let live, live.host == host { hostNames.remember(live.welcome?.displayName, for: host.atem_device_id) }
+            if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
               "platform": "Atem host", "trustGeneration": host.host_trust_gen]
             if let name = hostNames.name(for: host.atem_device_id) { row["hostName"] = name }

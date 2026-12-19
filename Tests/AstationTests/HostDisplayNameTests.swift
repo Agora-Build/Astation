@@ -33,20 +33,20 @@ final class HostDisplayNameTests: XCTestCase {
     }
 
     func testRowsShowTheNameInAnIsolateBesideTheIDAndNeverMergeByName() {
-        let first = AtemClientListModel.displayName(hostname: "mac", displayName: "Genie", atemId: "a-11111111", fallbackId: "c1")
-        let second = AtemClientListModel.displayName(hostname: "mac", displayName: "Genie", atemId: "b-22222222", fallbackId: "c2")
+        let first = AtemClientListModel.displayName(displayName: "Genie", atemId: "a-11111111", fallbackId: "c1")
+        let second = AtemClientListModel.displayName(displayName: "Genie", atemId: "b-22222222", fallbackId: "c2")
         XCTAssertEqual(first, "\u{2068}Genie\u{2069} (a-11111111)")
         XCTAssertNotEqual(first, second)
-        let rtl = AtemClientListModel.displayName(hostname: "mac", displayName: "اللابتوب", atemId: "a-1", fallbackId: "c")
+        let rtl = AtemClientListModel.displayName(displayName: "اللابتوب", atemId: "a-1", fallbackId: "c")
         XCTAssertEqual(rtl, "\u{2068}اللابتوب\u{2069} (a-1)")
-        let invalid = AtemClientListModel.displayName(hostname: "mac", displayName: "a\u{202E}b", atemId: "a-1", fallbackId: "c")
-        XCTAssertFalse(invalid.contains("\u{202E}"))
+        let invalid = AtemClientListModel.displayName(displayName: "a\u{202E}b", atemId: "a-1", fallbackId: "c")
+        XCTAssertEqual(invalid, "a-1")
     }
 
     func testPairingPromptNamesTheHostByNameAndID() {
-        XCTAssertEqual(DeviceAuthentication.deviceTitle(hostname: "mbp", displayName: "Genie", atemId: "a-1"),
+        XCTAssertEqual(DeviceAuthentication.deviceTitle(displayName: "Genie", atemId: "a-1"),
             "\u{2068}Genie\u{2069} (a-1)")
-        XCTAssertEqual(DeviceAuthentication.deviceTitle(hostname: "mbp", displayName: nil, atemId: "a-1"), "mbp (a-1)")
+        XCTAssertEqual(DeviceAuthentication.deviceTitle(displayName: nil, atemId: "a-1"), "a-1")
     }
 
     func testSessionsKeepAndUpdateTheWelcomedName() throws {
@@ -59,7 +59,9 @@ final class HostDisplayNameTests: XCTestCase {
         XCTAssertEqual(session.displayName, "Office")
         store.setDisplayName("Office Mac", atemId: "atem-office")
         XCTAssertEqual(store.get(sessionId: session.id)?.displayName, "Office Mac")
+        store.setDisplayName(nil, atemId: "atem-office")
+        XCTAssertNil(store.get(sessionId: session.id)?.displayName)
         let reopened = SessionStore(storageURL: url)
-        XCTAssertEqual(reopened.get(sessionId: session.id)?.displayName, "Office Mac")
+        XCTAssertNil(reopened.get(sessionId: session.id)?.displayName)
     }
 }

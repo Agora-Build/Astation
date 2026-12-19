@@ -15,12 +15,24 @@ internal object MobileHostName {
 }
 
 /** Names from each host's last welcome, so an offline host keeps its name. */
-internal class MobileHostNames(context: Context) {
-    private val preferences = context.getSharedPreferences("mobile.host-names.v1", Context.MODE_PRIVATE)
+internal class MobileHostNames(
+    private val load: (String) -> String?,
+    private val store: (String, String?) -> Unit,
+    private val check: (String) -> String? = { displayNameCheck(it).displayName },
+) {
+    constructor(context: Context) : this(
+        { context.getSharedPreferences("mobile.host-names.v1", Context.MODE_PRIVATE).getString(it, null) },
+        { host, name ->
+            context.getSharedPreferences("mobile.host-names.v1", Context.MODE_PRIVATE).edit()
+                .apply { if (name == null) remove(host) else putString(host, name) }.apply()
+        },
+    )
 
-    fun get(host: String): String? = MobileHostName.read(preferences.getString(host, null))
+    fun get(host: String): String? = MobileHostName.read(load(host), check)
 
-    fun put(host: String, name: String) {
-        if (MobileHostName.read(name) == name && get(host) != name) preferences.edit().putString(host, name).apply()
+    /** A welcome without a valid name clears the cached one. */
+    fun put(host: String, name: String?) {
+        val valid = MobileHostName.read(name, check)
+        if (get(host) != valid) store(host, valid)
     }
 }

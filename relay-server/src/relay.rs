@@ -7174,6 +7174,30 @@ pub(crate) mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn a_websocket_atem_id_outside_the_core_rule_is_refused_with_400() {
+        let state = crate::AppState {
+            recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
+            relay: RelayHub::with_ws_limit(8, TEST_AUTH_TIMEOUT),
+            ..memory_identity_state()
+        };
+        let (base_url, server) = spawn_relay(state.clone()).await;
+        state.relay.ensure_room("astation-ids", "host", chrono::Utc::now().timestamp()).await.unwrap();
+        for bad in ["a.b", "a_b", "a:b", "%E5%9B%A2-mac"] {
+            let query = format!("role=atem&code=astation-ids&atem_id={bad}");
+            match connect_from(&base_url, &query, "203.0.113.20", None).await {
+                Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                    assert_eq!(response.status().as_u16(), 400, "{bad}")
+                }
+                other => panic!("expected 400 for {bad}: {:?}", other.map(|_| ())),
+            }
+        }
+        connect_from(&base_url, "role=atem&code=astation-ids&atem_id=Genie-0fed43X-b744b8c3", "203.0.113.20", None)
+            .await
+            .expect("a valid atem_id upgrades");
+        server.abort();
+    }
+
     /// A socket refused before or after the upgrade gives its slot back.
     #[tokio::test]
     async fn refused_and_closed_sockets_release_their_slot() {

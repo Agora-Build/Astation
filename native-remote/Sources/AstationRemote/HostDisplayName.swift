@@ -33,8 +33,9 @@ public struct HostNameCache {
         HostDisplayName.read((defaults.dictionary(forKey: key) as? [String: String])?[host])
     }
 
+    /// A welcome without a valid name clears the cached one.
     public func remember(_ name: String?, for host: String) {
-        guard let name = HostDisplayName.read(name) else { return }
+        let name = HostDisplayName.read(name)
         var names = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
         guard names[host] != name else { return }
         names[host] = name

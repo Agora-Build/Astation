@@ -2065,9 +2065,9 @@ class AstationHubManager: ObservableObject {
     /// Update a connected client's metadata from a status update.
     /// Keeps the name a host's welcome gave, for its list row now and for the row once it is offline.
     func learnHostName(_ name: String?, clientId: String) {
-        guard let name = HostDisplayName.read(name),
-              let index = connectedClients.firstIndex(where: { $0.id == clientId }),
+        guard let index = connectedClients.firstIndex(where: { $0.id == clientId }),
               let atemId = connectedClients[index].atemId else { return }
+        let name = HostDisplayName.read(name)
         connectedClients[index].displayName = name
         deviceSessionStore.setDisplayName(name, atemId: atemId)
     }
@@ -4330,7 +4330,7 @@ class AstationHubManager: ObservableObject {
         }
         let alert = NSAlert()
         alert.messageText = "Remote Atem Pairing Request"
-        alert.informativeText = "Device: \(DeviceAuthentication.deviceTitle(hostname: hostname, displayName: displayName, atemId: atemId))\nCode: \(pairingCode)\n\nAllow this Atem to connect through the relay?"
+        alert.informativeText = "Device: \(DeviceAuthentication.deviceTitle(displayName: displayName, atemId: atemId))\nCode: \(pairingCode)\n\nAllow this Atem to connect through the relay?"
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Deny")
         alert.alertStyle = .informational
@@ -4458,7 +4458,7 @@ struct ConnectedClient: Identifiable {
 
     /// Name and atem_id as a host is chosen by people.
     var label: String {
-        AtemClientListModel.displayName(hostname: hostname, displayName: displayName, atemId: atemId, fallbackId: id)
+        AtemClientListModel.displayName(displayName: displayName, atemId: atemId, fallbackId: id)
     }
 }
 

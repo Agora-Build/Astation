@@ -46,7 +46,10 @@ final class HostDisplayNameTests: XCTestCase {
         XCTAssertNil(cache.name(for: "b-2"))
         cache.remember("私のパソコン", for: "a-1")
         XCTAssertEqual(cache.name(for: "a-1"), "私のパソコン")
+        cache.remember("bad\u{200B}name", for: "a-1")
+        XCTAssertNil(cache.name(for: "a-1"))
+        cache.remember("Genie", for: "a-1")
         cache.remember(nil, for: "a-1")
-        XCTAssertEqual(cache.name(for: "a-1"), "私のパソコン")
+        XCTAssertNil(cache.name(for: "a-1"))
     }
 }

@@ -163,7 +163,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
-            workspace?.hostName?.let { hostNames.put(id, it) }
+            if (workspace?.welcomed == true) hostNames.put(id, workspace.hostName)
             mapOf("id" to id, "name" to id, "hostName" to hostNames.get(id), "platform" to "Atem host", "trustGeneration" to trust,
                 "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
                 "attachment" to workspace?.attachment,

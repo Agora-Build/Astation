@@ -77,10 +77,9 @@ enum DeviceAuthentication {
         return constantTimeEqual(candidate.lowercased(), expected)
     }
 
-    /// How a pairing prompt names a host: its name for people when it has a valid one, else the
-    /// reported hostname, always followed by the atem_id (names are not unique).
-    static func deviceTitle(hostname: String, displayName: String?, atemId: String) -> String {
-        "\(displayName.map(HostDisplayName.isolated) ?? hostname) (\(atemId))"
+    /// How a pairing prompt names a host: the same label as every list row.
+    static func deviceTitle(displayName: String?, atemId: String) -> String {
+        HostDisplayName.label(name: displayName, atemID: atemId)
     }
 
     static func isValidAtemId(_ value: String) -> Bool {
