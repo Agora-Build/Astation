@@ -451,7 +451,8 @@ class StatusBarController: NSObject, NSMenuDelegate {
         let acctTitle = hubManager.accountSignInInProgress ? "Signing in to Agora.Build..."
             : hubManager.needsAccountSignIn
                 ? (hubManager.signedInAccount == nil ? "Sign in to Agora.Build..." : "Sign in again to Agora.Build...")
-                : hubManager.signedInAccount.map { "Agora.Build (\($0))..." } ?? "Sign in to Agora.Build..."
+                : hubManager.signedInAccount.map { "Agora.Build (\(Self.accountLabel(name: hubManager.signedInName, id: $0)))..." }
+                    ?? "Sign in to Agora.Build..."
         let acctItem = NSMenuItem(title: acctTitle, action: #selector(openAccount), keyEquivalent: "")
         acctItem.target = self
         acctItem.isEnabled = !hubManager.accountSignInInProgress
@@ -833,6 +834,13 @@ class StatusBarController: NSObject, NSMenuDelegate {
             Log.info("[StatusBar] Dev Console activated via 5-tap")
             devConsoleController.showWindow()
         }
+    }
+
+    /// The account's name when Auth provides one, else its ID. The menu shortens a long name.
+    static func accountLabel(name: String?, id: String, full: Bool = false) -> String {
+        guard let name else { return id }
+        if full { return "\(name) (\(id))" }
+        return name.count > 40 ? String(name.prefix(39)) + "…" : name
     }
 
     @objc private func openAccount() {

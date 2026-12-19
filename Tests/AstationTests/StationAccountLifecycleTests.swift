@@ -30,10 +30,17 @@ private final class StationTestCache: AccountDataStorage {
 
 private struct StationTestHTTP: AccountOIDCHTTP {
     var tokenStatus = 400
+    // A refresh loads the signing keys before it spends the refresh token.
+    static let keys: Data = {
+        let raw = P256.Signing.PrivateKey().publicKey.x963Representation
+        return try! JSONSerialization.data(withJSONObject: ["keys": [["kid": "test", "kty": "EC", "crv": "P-256",
+            "x": AccountOIDCClient.encode(raw.subdata(in: 1..<33)), "y": AccountOIDCClient.encode(raw.subdata(in: 33..<65))]]])
+    }()
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         if request.url?.path == "/.well-known/openid-configuration" {
             return (Data(#"{"issuer":"https://auth.example","authorization_endpoint":"https://auth.example/authorize","token_endpoint":"https://auth.example/token","jwks_uri":"https://auth.example/jwks"}"#.utf8), 200)
         }
+        if request.url?.path == "/jwks" { return (Self.keys, 200) }
         if request.url?.path == "/token" { return (Data(#"{"error":"invalid_grant"}"#.utf8), tokenStatus) }
         let body = request.url?.path == "/api/v1/connections"
             ? #"{"agora":{"ready":true,"connected":true}}"# : #"{"projects":[]}"#
