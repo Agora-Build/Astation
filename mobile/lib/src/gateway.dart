@@ -181,6 +181,10 @@ class HostVerifierReport {
 abstract class AstationGateway {
   Stream<WorkspaceSnapshot> get changes;
   Future<WorkspaceSnapshot> readState();
+
+  /// A development launch's `OpenTarget` name, answered once; release builds
+  /// and later calls answer null.
+  Future<String?> takeOpenTarget();
   Future<void> signIn({bool chooseAccount = false});
   Future<void> signOut();
   Future<void> selectEnvironment(ServerEnvironment environment);
@@ -795,6 +799,8 @@ class NativeGateway implements AstationGateway {
   Future<WorkspaceSnapshot> readState() async => WorkspaceSnapshot.fromJson(
     Map<String, Object?>.from((await _invoke<Map>('readState'))!),
   );
+  @override
+  Future<String?> takeOpenTarget() => _invoke<String>('takeOpenTarget');
   @override
   Future<void> signIn({bool chooseAccount = false}) =>
       _invoke<void>(chooseAccount ? 'switchAccount' : 'signIn');

@@ -8,6 +8,34 @@ import 'models.dart';
 
 enum WorkspaceTab { chats, agents, account }
 
+/// A screen a development build opens at launch, named by `--astation-open`
+/// on iOS or the `astation_open` extra on Android. Opening one only
+/// navigates, to where the same taps would go.
+enum OpenTarget {
+  chats('chats', WorkspaceTab.chats),
+  agents('agents', WorkspaceTab.agents),
+  account('account', WorkspaceTab.account),
+  trustedDevices('trusted-devices', WorkspaceTab.account),
+  pairedHosts('paired-hosts', WorkspaceTab.account),
+  deviceCompatibility('device-compatibility', WorkspaceTab.account),
+  managerSetup('manager-setup', WorkspaceTab.account),
+  custody('custody', WorkspaceTab.chats);
+
+  const OpenTarget(this.argument, this.tab);
+  final String argument;
+  final WorkspaceTab tab;
+
+  /// Something inside [tab] opens too, once the workspace shows it.
+  bool get inTab => argument != tab.name;
+
+  static OpenTarget? parse(String? argument) {
+    for (final target in values) {
+      if (target.argument == argument) return target;
+    }
+    return null;
+  }
+}
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(this.gateway, {DateTime Function()? now})
     : now = now ?? DateTime.now;
@@ -17,6 +45,12 @@ class WorkspaceController extends ChangeNotifier {
   WorkspaceCatalog? _catalog;
   int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
+
+  /// The development launch's screen, held until it opens or the user picks
+  /// a tab, signs out or switches account.
+  OpenTarget? openTarget;
+  Timer? _openTargetExpiry;
+  bool _openTargetChecked = false;
   AgentTarget? selected;
   String? selectedHost;
   String? error;
@@ -131,12 +165,17 @@ class WorkspaceController extends ChangeNotifier {
       },
     );
     try {
+      openTarget = OpenTarget.parse(await gateway.takeOpenTarget());
+    } catch (_) {}
+    try {
       _accept(await gateway.readState());
     } catch (failure) {
       error = _message(failure);
     }
     if (_disposed) return;
     loading = false;
+    // A snapshot that arrived first leaves readState's copy unaccepted.
+    _showOpenTarget();
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
       if (snapshot?.approvals.any(
@@ -180,6 +219,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    if (previous?.account != null &&
+        previous?.account?.id != next.account?.id) {
+      _dropOpenTarget();
+    }
+    _showOpenTarget();
     if (host(selectedHost) == null) selectedHost = null;
     for (final machine in next.hosts) {
       if (machine.online == true) _lastOnline = machine.id;
@@ -263,6 +307,7 @@ class WorkspaceController extends ChangeNotifier {
         _accept(await gateway.readState());
       });
   Future<void> _reset(Future<void> Function() operation) => _perform(() async {
+    _dropOpenTarget();
     _generation++;
     if (snapshot != null) _retiredContexts.add(snapshot!.context);
     _drafts.clear();
@@ -467,7 +512,54 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
+  /// Switches to the open target's tab once signed in; a new context resets
+  /// the tab, so this repeats until the target has opened.
+  void _showOpenTarget() {
+    final target = openTarget;
+    if (target == null || snapshot?.account == null) return;
+    tab = target.tab;
+    if (!target.inTab) {
+      _dropOpenTarget();
+    } else {
+      // A device list that never loads mustn't keep the target forever.
+      _openTargetExpiry ??= Timer(const Duration(seconds: 20), () {
+        _dropOpenTarget();
+        if (!_disposed) notifyListeners();
+      });
+    }
+  }
+
+  void _dropOpenTarget() {
+    openTarget = null;
+    _openTargetExpiry?.cancel();
+    _openTargetExpiry = null;
+  }
+
+  /// The screen inside the tab that [target] asked for has opened.
+  void openTargetShown(OpenTarget target) {
+    if (openTarget == target) _dropOpenTarget();
+  }
+
+  /// Whether [tab], built from [state], should check once after the frame
+  /// that the open target's section took it. The section is known once the
+  /// device list holding it has loaded, or the phone has none.
+  bool claimOpenTargetCheck(WorkspaceTab tab, WorkspaceSnapshot state) {
+    if (openTarget?.tab != tab ||
+        _openTargetChecked ||
+        (state.enrolled && state.deviceListHead == null)) {
+      return false;
+    }
+    _openTargetChecked = true;
+    return true;
+  }
+
+  /// The tab was built without [target]'s section.
+  void openTargetMissed(OpenTarget target) {
+    if (openTarget == target) _dropOpenTarget();
+  }
+
   void selectTab(WorkspaceTab value) {
+    _dropOpenTarget();
     tab = value;
     if (value == WorkspaceTab.agents) selectedHost = null;
     _leaveSelected();
@@ -1698,6 +1790,7 @@ class WorkspaceController extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _expiry?.cancel();
+    _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
     super.dispose();
   }
