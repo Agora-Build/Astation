@@ -1,0 +1,97 @@
+# Unlock custody: the Station's routes for custodians
+
+The Station side of unlock custody (Atem #234, e2e-encryption.md "Unlock
+custody (#234)", "The Station"). A custodian is a native manager in effect
+with a P-256 `auth_key` at the Station's head (`atem_client::custody::custodian`).
+Every route is under `/api/remote/v1`, needs `Authorization: Bearer <account
+login>` and answers only the login that owns the list. `{genesis_hash}` is 64
+lowercase hex. Errors are `{"error":{"code":"<code>"}}`. The copy routes
+need the Station's delegated store (Postgres); without it they answer 503.
+
+## Reading a custody copy
+
+### 1. Fetch a challenge
+
+`POST /logs/{genesis_hash}/custody/challenges`, body exactly
+`{"device_id":"<the custodian's device id>"}`.
+
+`200 {"challenge":"<b64u, 32 random bytes>","expires_at":<unix ms>}`.
+
+- A challenge is valid for 60 s, for this list and this `device_id` only, and
+  for one read: the read that presents it consumes it, whatever its outcome.
+- At most 8 unexpired challenges per device: the 9th is `429
+  custody_challenge_limit`.
+- A `device_id` that isn't a custodian at the Station's head: `403
+  custody_read_refused`.
+
+### 2. Read the slot
+
+`GET /logs/{genesis_hash}/hosts/{host_id}/custody/{device_id}` with headers
+
+- `Astation-Custody-Challenge: <the challenge, as fetched>`
+- `Astation-Custody-Signature: <b64u of the raw 64-byte P-256 signature r||s, low S>`
+
+The signature is by the custodian's membership `auth_key` (the key it signs
+membership entries and grants with; routine, no owner confirmation) over
+
+```
+enc(["astation-custody-read-v1", jcs({"challenge", "device_id", "genesis_hash", "host_id"})])
+```
+
+`enc` is each field as a 4-byte big-endian length then its bytes
+(`atem_client::encoding::enc`); `jcs` is RFC 8785. The four values are the
+challenge text, the path's `device_id`, the path's `genesis_hash` (hex) and
+the path's `host_id`. This is the manager-request signature's shape
+(`RemoteManagerAccessRequest.input(label, body)` with
+`RemoteP256Signature.normalize`). A high-S signature is refused.
+
+`200`: the body is the slot's custody object, the exact bytes the host's
+`custody_put` stored, `Content-Type: application/json`. Read it with the
+core's `read_copy` / `check_copy`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `invalid_custody_request` | Malformed path, header or body |
+| 401 | `account_login_required` | No login, or not a valid one |
+| 403 | `insufficient_scope` | The login lacks the scope |
+| 403 | `custody_read_refused` | The challenge is unknown, used, expired or another device's; the device isn't a custodian at the head; the signature doesn't verify |
+| 404 | `recovery_record_not_found` | No such list for this login |
+| 404 | `custody_not_found` | The slot holds no copy the Station keeps |
+| 429 | `custody_challenge_limit` | 8 unexpired challenges for the device |
+| 503 | `custody_unavailable` | No delegated store, or storage unavailable; retry |
+
+A device reads only its own slot: the path's `device_id` names the key the
+signature is checked with. Each failure consumes the challenge; fetch a new
+one to retry.
+
+## Unlock requests
+
+A locked host sends the Station one signed `unlock_requested` push hint per
+custodian (`push_hint` on its route; the Station verifies it with the core,
+`UnlockHint::verify` as the relay, and acknowledges it with
+`Identity::to_ack`). A custodian receives each hint addressed to it, and the
+unlock's resolved hint, as the hint's exact signed JSON text: the same text a
+provider payload's `r9_hint` carries.
+
+### In-app delivery
+
+`GET /logs/{genesis_hash}/custody/unlocks/{device_id}`
+
+`200 {"hints":["<signed hint JSON text>", ...]}`: every accepted open hint
+addressed to `device_id` and every accepted resolved hint of the list, until
+the hint's `expires_at` + 300 s, oldest `created_at` first. Verify each with
+`UnlockHint::verify(object, list, now, Verifier::Client)`, keep them in a
+`HintBook` (`offer_unlock`), and open an open hint with `UnlockHint::open` to
+get the request's hash for `unlock_get`. A resolved hint closes every prompt of
+its `unlock_id`. Errors: 400 `invalid_custody_request`, 401
+`account_login_required`, 403 `insufficient_scope`, 404
+`recovery_record_not_found`, 503 `custody_unlocks_unavailable`.
+
+Poll it while the app runs (a few seconds apart) and on wake.
+
+### Provider delivery
+
+None in this release: a custodian sees unlock hints only by polling the route
+above. Provider push (APNs and FCM) comes in a later release. The Station
+already builds its payload, `{"r9_hint":"<signed hint JSON text>"}` collapsed on
+the `unlock_id`, but nothing schedules or sends it.

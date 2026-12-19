@@ -1,13 +1,29 @@
 use super::*;
 use crate::cluster::local::FrameScope;
-use crate::remote_api::recovery::{delegated::Fault, HostBinding};
+use crate::remote_api::recovery::{
+    custody::{self, Unavailable, LIVE_PUTS},
+    delegated::Fault,
+    HostBinding, RecoveryStore,
+};
 use atem_client::control::{CallRefused, CustodyPut, CustodyPutResult, RefusalCode, RefusedCall, ToStation};
-use atem_client::custody::{Code, Outcome};
+use atem_client::custody::PutAnswer;
 use futures_util::StreamExt;
 
-/// Until the Station keeps custody slots, every put is refused as naming no custodian it holds.
-pub(super) fn custody_put_refusal(put: &CustodyPut) -> Option<String> {
-    CustodyPutResult::new(put.request_id.clone(), Outcome::Refused(Code::NotACustodian), None).to_text().ok()
+/// A link generation's custody state: whether the Station sent it `heads`
+/// (O20: no put is answered before), and its puts in progress (M6, counted
+/// apart from mailbox puts).
+#[derive(Default)]
+pub(super) struct CustodyLink {
+    heads: bool,
+    live: Arc<AtomicUsize>,
+}
+
+struct LivePut(Arc<AtomicUsize>);
+
+impl Drop for LivePut {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl RelayHub {
@@ -138,11 +154,100 @@ impl RelayHub {
         }
         let sent = store
             .with_delegated_response(binding, None, |response| {
+                if matches!(response, Ok(Some(_))) {
+                    self.heads_sent(binding);
+                }
                 self.queue_delegated(binding, response)
             })
             .await
             == Some(true);
         sent || self.hold_suspended_proxy(binding, None).await
+    }
+
+    /// Marked before the frame is queued, so a put answering it is never early.
+    pub(super) fn heads_sent(&self, binding: &HostBinding) {
+        let mut routes = self.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(route) = routes.get_mut(&binding.connection.conn).filter(|r| r.binding == *binding) {
+            route.custody.heads = true;
+        }
+    }
+
+    fn admit_custody_put(&self, connection: &str) -> Option<(HostBinding, LivePut)> {
+        let routes = self.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner());
+        let route = routes.get(connection)?;
+        if !route.custody.heads {
+            tracing::debug!("custody put before heads on this link: no answer");
+            return None;
+        }
+        let live = route.custody.live.clone();
+        if live.fetch_add(1, Ordering::AcqRel) >= LIVE_PUTS {
+            live.fetch_sub(1, Ordering::AcqRel);
+            tracing::warn!("over {LIVE_PUTS} live custody puts on one link: no answer");
+            return None;
+        }
+        Some((route.binding.clone(), LivePut(live)))
+    }
+
+    /// Judged off the reader, so a link's puts run together; each answer is
+    /// written only while its link generation is current.
+    fn custody_put(&self, connection: &str, put: CustodyPut) {
+        let Some(store) = self.inner.recovery.get().filter(|s| s.delegated_enabled()).cloned() else {
+            return;
+        };
+        let Some((binding, live)) = self.admit_custody_put(connection) else { return };
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let _live = live;
+            let result = match custody::judged_alone(put.object_bytes(), &binding.host) {
+                Some(outcome) => CustodyPutResult::new(put.request_id.clone(), outcome, None),
+                None => {
+                    let judged =
+                        tokio::time::timeout(Duration::from_secs(30), hub.store_custody_put(&store, &binding, &put))
+                            .await;
+                    match judged {
+                        Ok(Ok(Some(answer))) => match CustodyPutResult::of_answer(put.request_id.clone(), &answer) {
+                            Ok(result) => result,
+                            Err(error) => return tracing::warn!(?error, "custody answer not written"),
+                        },
+                        Ok(Ok(None)) => return,
+                        _ => {
+                            hub.local().close_with(
+                                &binding.connection.conn,
+                                CLOSE_TRY_AGAIN,
+                                "Station synchronization unavailable",
+                            );
+                            return;
+                        }
+                    }
+                }
+            };
+            match result.to_text() {
+                Ok(text) if hub.delegated_peer_current(&binding).await => {
+                    hub.local().send_scoped(&binding, FrameScope::DelegatedFeed, text);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(?error, "custody answer not written"),
+            }
+        });
+    }
+
+    /// Waits for one of this replica's few store puts; a put whose link
+    /// generation was replaced meanwhile isn't judged.
+    async fn store_custody_put(
+        &self,
+        store: &RecoveryStore,
+        binding: &HostBinding,
+        put: &CustodyPut,
+    ) -> Result<Option<PutAnswer>, Unavailable> {
+        let _turn = self.inner.custody_puts.acquire().await.map_err(|_| Unavailable)?;
+        let tracked = {
+            let routes = self.inner.host_routes.lock().unwrap_or_else(|e| e.into_inner());
+            routes.get(&binding.connection.conn).is_some_and(|r| r.binding == *binding)
+        };
+        if !tracked {
+            return Ok(None);
+        }
+        store.custody_put(binding, put.object_bytes()).await
     }
 
     pub(super) async fn delegated_call(&self, connection: &str, text: &str) -> Result<bool, ()> {
@@ -156,14 +261,19 @@ impl RelayHub {
         {
             return Ok(false);
         }
-        let call = ToStation::decode(text.as_bytes()).map_err(|_| ())?;
+        let call = match ToStation::decode(text.as_bytes()) {
+            Ok(call) => call,
+            // An object that isn't one strict I-JSON object: dropped unanswered.
+            Err(_) if selector["op"] == "custody_put" => return Ok(true),
+            Err(_) => return Err(()),
+        };
         let call_kind = match &call {
             ToStation::ControlSync(_) => RefusedCall::ControlSync,
             ToStation::MembershipFetch(_) => RefusedCall::MembershipFetch,
             ToStation::ControlAck(_) => RefusedCall::ControlAck,
             ToStation::CustodyPut(put) => {
-                let frame = custody_put_refusal(put).ok_or(())?;
-                return if self.send_local_checked(connection, frame, true).await { Ok(true) } else { Err(()) };
+                self.custody_put(connection, put.clone());
+                return Ok(true);
             }
         };
         let store = self.inner.recovery.get().ok_or(())?;
@@ -211,19 +321,6 @@ impl RelayHub {
 #[cfg(all(test, feature = "delegated-host-work"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_custody_put_is_refused_until_the_station_keeps_slots() {
-        let put = CustodyPut::with_object_text("0b8f1f0e-2d0c-4f67-9a53-6d4c1a0f7b21", "{}");
-        let text = custody_put_refusal(&put).unwrap();
-        let atem_client::control::ToHost::CustodyPutResult(result) = atem_client::control::ToHost::decode(text.as_bytes()).unwrap() else {
-            panic!("not a custody_put_result");
-        };
-        assert!(result.answers(&put));
-        assert_eq!(result.outcome, Outcome::Refused(Code::NotACustodian));
-        assert!(result.stored().is_none());
-    }
-
     use crate::remote_api::{
         host_route_tests::proof, push_ingress::tests::Fixture, recovery::RecoveryStore,
     };
@@ -356,5 +453,203 @@ mod tests {
         assert!(
             matches!(&written[2], Message::Close(Some(close)) if close.code == CLOSE_TRY_AGAIN)
         );
+    }
+
+    struct Custody {
+        hub: RelayHub,
+        f: Fixture,
+        binding: HostBinding,
+        outbox: crate::cluster::local::SocketOutbox,
+    }
+
+    /// A host-a link on the memory store, before its heads.
+    async fn custody_link() -> Custody {
+        let store = RecoveryStore::memory();
+        store.configure_delegated("https://station-dev.agora.build", 1).await.unwrap();
+        let f = Fixture::new(chrono::Utc::now().timestamp_millis() as u64);
+        f.publish(&store).await;
+        let hub = RelayHub::new();
+        hub.configure_recovery(store.clone());
+        let outbox = hub.local().register("host", "phone", SocketRole::Atem { atem_id: "host-a".into() });
+        let challenge = HostChallenge::new("phone");
+        let (binding, _) = store
+            .admit_host(
+                &proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a").to_string(),
+                challenge.nonce,
+                "phone",
+                "host-a",
+                hub.me("host"),
+            )
+            .await
+            .unwrap();
+        hub.track_host_route(binding.clone());
+        assert!(hub.publish_host_route(&binding, None).await.unwrap().is_ok());
+        Custody { hub, f, binding, outbox }
+    }
+
+    impl Custody {
+        fn put(&self, epoch: u64) -> CustodyPut {
+            let copy = crate::remote_api::recovery::custody::tests::fixture_copy(
+                &self.f.keys, &self.f.host_key, &self.f.log, "phone", epoch,
+            );
+            CustodyPut::new(uuid::Uuid::new_v4().to_string(), &copy)
+        }
+
+        /// The next frame the host's socket writes, within `wait`.
+        async fn written(&mut self, wait: Duration) -> Option<String> {
+            let frame = tokio::time::timeout(wait, self.outbox.frames.recv()).await.ok()??;
+            self.outbox.sent(&frame);
+            let mut written: Vec<Message> = Vec::new();
+            assert!(super::super::write_socket_frame(&mut written, frame, Some(&self.hub)).await);
+            match written.pop() {
+                Some(Message::Text(text)) => Some(text.to_string()),
+                _ => None,
+            }
+        }
+
+        async fn heads(&mut self) {
+            assert!(self.hub.delegated_heads(&self.binding).await);
+            let heads = self.written(Duration::from_secs(2)).await.unwrap();
+            assert!(heads.contains(r#""op":"heads""#), "{heads}");
+        }
+
+        async fn answer(&mut self, put: &CustodyPut) -> Option<CustodyPutResult> {
+            assert_eq!(self.hub.delegated_call("host", &put.to_text().unwrap()).await, Ok(true));
+            let text = self.written(Duration::from_millis(500)).await?;
+            let atem_client::control::ToHost::CustodyPutResult(result) =
+                atem_client::control::ToHost::decode(text.as_bytes()).unwrap()
+            else {
+                panic!("{text}")
+            };
+            assert!(result.answers(put));
+            Some(result)
+        }
+    }
+
+    #[tokio::test]
+    async fn custody_puts_wait_for_heads_and_are_answered_on_their_link() {
+        use atem_client::custody::Outcome;
+        let mut link = custody_link().await;
+        let put = link.put(1);
+        assert!(link.answer(&put).await.is_none(), "no answer before heads (O20)");
+        link.heads().await;
+        let stored = link.answer(&put).await.unwrap();
+        assert_eq!(stored.outcome, Outcome::Stored);
+        assert_eq!(stored.stored(), Some(put.object_bytes()));
+        let again = link.answer(&link.put(1)).await.unwrap();
+        assert_eq!((again.outcome, again.stored()), (Outcome::CustodyConflict, Some(put.object_bytes())));
+        let newer = link.put(2);
+        assert_eq!(link.answer(&newer).await.unwrap().outcome, Outcome::Stored);
+        assert_eq!(link.answer(&put).await.unwrap().outcome, Outcome::CustodySuperseded);
+        // An object that isn't one strict I-JSON object: consumed, unanswered.
+        let duplicate = format!(
+            r#"{{"type":"relay","op":"custody_put","request_id":"{}","object":{{"a":1,"a":2}}}}"#,
+            uuid::Uuid::new_v4()
+        );
+        assert_eq!(link.hub.delegated_call("host", &duplicate).await, Ok(true));
+        assert!(link.written(Duration::from_millis(200)).await.is_none());
+        // A put whose object fails the put's own checks is answered `malformed`.
+        let malformed = CustodyPut::with_object_text(uuid::Uuid::new_v4().to_string(), r#"{"a":1}"#);
+        let refused = link.answer(&malformed).await.unwrap();
+        assert_eq!(refused.outcome.as_str(), "malformed");
+        assert!(refused.stored().is_none());
+    }
+
+    #[tokio::test]
+    async fn custody_puts_are_capped_per_link_generation() {
+        let mut link = custody_link().await;
+        assert!(link.hub.admit_custody_put("host").is_none(), "no heads yet");
+        link.heads().await;
+        let live: Vec<_> = (0..LIVE_PUTS).map(|_| link.hub.admit_custody_put("host").unwrap()).collect();
+        assert!(LIVE_PUTS >= 8, "at least Atem's own cap");
+        assert!(link.hub.admit_custody_put("host").is_none());
+        let put = link.put(1);
+        assert!(link.answer(&put).await.is_none(), "a put over the cap gets no answer");
+        drop(live);
+        assert!(link.answer(&put).await.is_some());
+        // A new link generation counts its own puts and waits for its own heads.
+        let held = link.hub.admit_custody_put("host").unwrap();
+        link.hub.track_host_route(link.binding.clone());
+        assert!(link.hub.admit_custody_put("host").is_none());
+        link.heads().await;
+        let fresh: Vec<_> = (0..LIVE_PUTS).map(|_| link.hub.admit_custody_put("host").unwrap()).collect();
+        drop((held, fresh));
+    }
+
+    fn result(text: &str) -> CustodyPutResult {
+        match atem_client::control::ToHost::decode(text.as_bytes()).unwrap() {
+            atem_client::control::ToHost::CustodyPutResult(result) => result,
+            _ => panic!("{text}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn custody_puts_that_need_no_list_are_answered_while_store_puts_wait() {
+        use atem_client::custody::Outcome;
+        let mut link = custody_link().await;
+        link.heads().await;
+        let hub = link.hub.clone();
+        let taken = hub.inner.custody_puts.acquire_many(custody::STORE_PUTS as u32).await.unwrap();
+        let put = link.put(1);
+        assert_eq!(link.hub.delegated_call("host", &put.to_text().unwrap()).await, Ok(true));
+        assert!(link.written(Duration::from_millis(300)).await.is_none(), "waits for a store put");
+        let vectors = crate::remote_api::recovery::custody::tests::Vectors::load();
+        let oversize = format!(r#"{{"pad":"{}"}}"#, "a".repeat(atem_client::custody::object::MAX_OBJECT_BYTES));
+        for (object, code) in [
+            (r#"{"a":1}"#.to_owned(), "malformed"),
+            (oversize, "malformed"),
+            (String::from_utf8(vectors.bytes("hostb-e1-dev-mac")).unwrap(), "not_this_host"),
+        ] {
+            let early = link.answer(&CustodyPut::with_object_text(uuid::Uuid::new_v4().to_string(), object)).await;
+            let early = early.expect("answered without a store put");
+            assert_eq!((early.outcome.as_str(), early.stored()), (code, None));
+        }
+        drop(taken);
+        let stored = result(&link.written(Duration::from_secs(2)).await.unwrap());
+        assert!(stored.answers(&put));
+        assert_eq!(stored.outcome, Outcome::Stored);
+    }
+
+    #[tokio::test]
+    async fn custody_put_waiting_for_the_store_is_not_judged_once_its_link_is_gone() {
+        use atem_client::custody::Outcome;
+        let mut link = custody_link().await;
+        link.heads().await;
+        let hub = link.hub.clone();
+        let taken = hub.inner.custody_puts.acquire_many(custody::STORE_PUTS as u32).await.unwrap();
+        let put = link.put(1);
+        assert_eq!(link.hub.delegated_call("host", &put.to_text().unwrap()).await, Ok(true));
+        // The socket closes; a reconnect starts a new link generation.
+        link.hub.inner.host_routes.lock().unwrap().remove("host");
+        drop(taken);
+        assert!(link.written(Duration::from_millis(300)).await.is_none());
+        link.hub.track_host_route(link.binding.clone());
+        link.heads().await;
+        // Had the old put been judged, this would be `unchanged`.
+        assert_eq!(link.answer(&put).await.unwrap().outcome, Outcome::Stored);
+    }
+
+    #[tokio::test]
+    async fn custody_puts_get_no_answer_once_their_link_is_replaced() {
+        let mut link = custody_link().await;
+        link.heads().await;
+        let put = link.put(1);
+        let text = put.to_text().unwrap();
+        // The host proves its route again: the old binding is retired.
+        let challenge = HostChallenge::new("phone");
+        let store = link.hub.inner.recovery.get().unwrap().clone();
+        let (replaced, _) = store
+            .admit_host(
+                &proof(&link.f.keys, &link.f.host_key, &link.f.log, &challenge, "host-a").to_string(),
+                challenge.nonce,
+                "phone",
+                "host-a",
+                link.hub.me("other"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(replaced, link.binding);
+        assert_eq!(link.hub.delegated_call("host", &text).await, Ok(true));
+        assert!(link.written(Duration::from_millis(300)).await.is_none());
     }
 }

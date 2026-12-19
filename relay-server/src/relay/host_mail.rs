@@ -257,6 +257,9 @@ impl RelayHub {
                 return false;
             }
         };
+        if call.is_none() {
+            self.heads_sent(binding);
+        }
         let queued = self.local().send_scoped(binding, scope, reply.to_string());
         if let Some(recipient) = recipient {
             self.wake_mailbox(

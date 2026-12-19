@@ -768,6 +768,13 @@ history-loss recovery, after draining/stopping all replicas. A mismatch closes
 a durable fence rather than serving old control state. Do not decrease the
 generation or restore it from the backup.
 
+Unlock custody runs only with the delegated store: a Station that serves
+custodians needs this opt-in build and environment (on station-dev, the
+`:main-dev-host-work` image). Migration `0060_custody.sql` adds its slots and
+read challenges. Slots aren't tied to the recovery generation: a Station
+restored from a backup serves the copies the backup holds until hosts put newer
+ones.
+
 ```sh
 station-relay-server admin delegated-recovery status
 station-relay-server admin delegated-recovery fence

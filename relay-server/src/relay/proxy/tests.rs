@@ -962,6 +962,45 @@ async fn unavailable_directory_never_selects_a_saved_relay_over_a_proxy() {
     ).await.is_ok(), "A failed directory read does not retire either proved route");
 }
 
+#[tokio::test]
+async fn custody_puts_are_answered_on_the_relay_and_proxy_paths() {
+    use atem_client::{control::CustodyPut, custody::Outcome};
+    let mut t = Test::new().await;
+    let copy = |epoch| {
+        let f = &t.fixture;
+        let copy = crate::remote_api::recovery::custody::tests::fixture_copy(&f.keys, &f.host_key, &f.log, "phone", epoch);
+        CustodyPut::new(Uuid::new_v4().to_string(), &copy)
+    };
+    let answer = |reply: serde_json::Value| {
+        let ToHost::CustodyPutResult(result) = ToHost::decode(reply.to_string().as_bytes()).unwrap() else {
+            panic!("{reply}")
+        };
+        result
+    };
+    let mut relay = connect_atem(&t.base, "phone", "host-a").await;
+    let _ = next_client_json(&mut t.native).await;
+    host_route_tests::prove(&mut relay, &t.fixture.keys, &t.fixture.host_key, &t.fixture.log, "host-a").await;
+    assert_eq!(next_client_json(&mut relay).await["op"], "heads");
+    let first = copy(1);
+    relay.send(ClientMessage::Text(first.to_text().unwrap())).await.unwrap();
+    let stored = answer(next_client_json(&mut relay).await);
+    assert!(stored.answers(&first));
+    assert_eq!((stored.outcome, stored.stored()), (Outcome::Stored, Some(first.object_bytes())));
+
+    let mut proxy = t.proxy(RouteKind::Proxy).await;
+    assert_eq!(next_client_json(&mut proxy).await["op"], "host_route_ok");
+    assert_eq!(next_client_json(&mut proxy).await["op"], "heads");
+    let second = copy(2);
+    proxy.send(ClientMessage::Text(second.to_text().unwrap())).await.unwrap();
+    let stored = answer(next_client_json(&mut proxy).await);
+    assert!(stored.answers(&second));
+    assert_eq!((stored.outcome, stored.stored()), (Outcome::Stored, Some(second.object_bytes())));
+    // One slot for both paths: the relay's older copy is now below it.
+    relay.send(ClientMessage::Text(first.to_text().unwrap())).await.unwrap();
+    let superseded = answer(next_client_json(&mut relay).await);
+    assert_eq!((superseded.outcome, superseded.stored()), (Outcome::CustodySuperseded, Some(second.object_bytes())));
+}
+
 struct DirectoryReadFails {
     inner: InMemoryRoomDirectory,
 }
