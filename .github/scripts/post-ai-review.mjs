@@ -3,6 +3,7 @@ import fs from "node:fs";
 import {
   ACTIONS_BOT_LOGIN,
   createGithubClient,
+  isReviewablePull,
   listPullRequestComments,
   requireEnv,
   reviewProviderMarker,
@@ -34,7 +35,7 @@ async function main() {
   }
 
   const pull = await client.request(`${client.root}/pulls/${output.pullRequest}`);
-  if (pull.state !== "open" || pull.head?.sha !== output.headSha) {
+  if (!isReviewablePull(pull, output.headSha)) {
     console.log(`Skipping stale review for pull request #${output.pullRequest}.`);
     return;
   }

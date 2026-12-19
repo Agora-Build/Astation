@@ -6,6 +6,7 @@ import {
   createGithubClient,
   hasCompletedReview,
   hasReviewRequest,
+  isReviewablePull,
   isStableSince,
   isWorkflowChange,
   listPullRequestComments,
@@ -181,8 +182,7 @@ async function findPullRequest(client, run) {
   );
   const match = associated.find(
     (pull) =>
-      pull.state === "open" &&
-      pull.head?.sha === run.head_sha &&
+      isReviewablePull(pull, run.head_sha) &&
       pull.base?.repo?.full_name === process.env.GITHUB_REPOSITORY,
   );
   return match?.number;
@@ -219,7 +219,7 @@ export async function validateTestedPullRequest(client, runId, dispatchContext =
   }
 
   const pull = await client.request(`${client.root}/pulls/${prNumber}`);
-  if (pull.state !== "open" || pull.head?.sha !== testedSha) {
+  if (!isReviewablePull(pull, testedSha)) {
     console.log(`Skipping stale CI result for pull request #${prNumber}.`);
     return null;
   }
