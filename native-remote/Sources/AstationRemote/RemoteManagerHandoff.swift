@@ -2,9 +2,9 @@ import AtemClient
 import CryptoKit
 import Foundation
 
-/// A current manager seals the account keys and its signed account state to another
-/// manager's enrolled X25519 key. Station checks the signer against the list and keeps
-/// only the latest copy per target; the target verifies everything again before use.
+/// A current manager seals the account keys, its signed account state and its custody copies (the bridge) to
+/// another manager's enrolled X25519 key. Station checks the signer against the list and keeps only the latest
+/// copy per target; the target verifies everything again before use.
 public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     struct Context: Codable, Equatable, Sendable {
         let version: Int
@@ -22,6 +22,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     struct Payload: Codable {
         let keys: [RemoteDeviceEnrollmentHandoff.Key]
         let state: State?
+        let custody: [RemoteCustodyBridge]
     }
 
     let context: Context
@@ -29,7 +30,14 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     let ciphertext: String
     let sig: String
 
-    static let label = "astation-manager-handoff-v1"
+    static let version = 2
+    static let label = "astation-manager-handoff-v2"
+    /// The list's limit on current hosts: one bridge each.
+    static let maximumHosts = 64
+    /// 32 keys with 128-byte kids, an 8 KiB state and 64 bridges at their largest come to about 148 KB.
+    public static let maximumPayloadBytes = 163_840
+    /// The wire object: the ciphertext's base64url and the context.
+    static let maximumBytes = 229_376
     public var target: String { context.target }
     public var signer: String { context.signer }
     public var seq: UInt64 { context.seq }
@@ -37,7 +45,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     public func json() throws -> String { try RemoteEnrollmentCoding.json(self) }
 
     public init(json: String) throws {
-        self = try RemoteEnrollmentCoding.parse(Self.self, json)
+        self = try RemoteEnrollmentCoding.parse(Self.self, json, maximum: Self.maximumBytes)
         try validateShape()
     }
 
@@ -45,30 +53,67 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         self.context = context; self.enc = enc; self.ciphertext = ciphertext; self.sig = sig
     }
 
-    /// `state` is the signer's current `atem-account-state-v1`; nil when it holds none to share.
+    /// `state` is the signer's current `atem-account-state-v1`; nil when it holds none to share. `custody` is
+    /// the bridge for `target` (`RemoteCustodyHandover.bridges`), already checked with the core and `fit`.
     @MainActor
     public static func seal(log: MembershipLog, signer: String, target: String, keys: [AccountKey],
-        state: AtemSignedWire?, sign: (Data) throws -> Data) throws -> Self {
+        state: AtemSignedWire?, custody: [RemoteCustodyBridge], sign: (Data) throws -> Data) throws -> Self {
         let head = log.head()
         guard signer != target, isManager(signer, in: log), isManager(target, in: log),
               let recipient = log.member(deviceId: target)?.encKey, recipient.alg == .x25519 else {
             throw RemoteRecoveryError.requiresReview
         }
         try checkKeys(keys)
-        let context = Context(version: 1, account: log.accountId(), genesis: log.genesisHash(), signer: signer,
+        try checkCustody(custody)
+        let context = Context(version: version, account: log.accountId(), genesis: log.genesisHash(), signer: signer,
             target: target, seq: head.seq, head: head.hash)
-        let payload = Payload(keys: keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) },
-            state: state.map { State(statement: RemoteEnrollmentCoding.text($0.statement),
-                signature: RemoteEnrollmentCoding.text($0.signature)) })
+        let plaintext = try payloadBytes(keys: keys, state: state, custody: custody)
+        guard plaintext.count <= maximumPayloadBytes else { throw RemoteDeviceEnrollmentError.invalidMessage }
         var sender = try HPKE.Sender(recipientKey: Curve25519.KeyAgreement.PublicKey(rawRepresentation: recipient.raw),
             ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info(context))
         let enc = RemoteEnrollmentCoding.text(sender.encapsulatedKey)
-        let ciphertext = RemoteEnrollmentCoding.text(try sender.seal(Data(try RemoteEnrollmentCoding.json(payload).utf8),
-            authenticating: aad(context)))
+        let ciphertext = RemoteEnrollmentCoding.text(try sender.seal(plaintext, authenticating: aad(context)))
         let signature = try RemoteP256Signature.normalize(sign(signingInput(context, enc, ciphertext)))
         let sealed = Self(context: context, enc: enc, ciphertext: ciphertext, sig: RemoteEnrollmentCoding.text(signature))
         try sealed.verify(in: log)
         return sealed
+    }
+
+    /// What of `custody` a handoff with `keys` and `state` can carry, in order: a bridge `checkCustody` would
+    /// refuse, or one that would take the sealed part past `maximum`, is left out with its code.
+    public static func fit(_ custody: [RemoteCustodyBridge], keys: [AccountKey], state: AtemSignedWire?,
+        maximum: Int = maximumPayloadBytes) throws -> RemoteCustodyBridging {
+        var size = try payloadBytes(keys: keys, state: state, custody: []).count
+        var hosts = Set<String>()
+        var kept: [RemoteCustodyBridge] = []
+        var leftOut: [RemoteCustodyRefusal] = []
+        for bridge in custody {
+            let host = (try? bridge.host()) ?? ""
+            if let problem = bridge.problem() {
+                leftOut.append(.init(host: host, code: problem))
+            } else if !hosts.insert(host).inserted {
+                leftOut.append(.init(host: host, code: "duplicate"))
+            } else if kept.count == maximumHosts {
+                leftOut.append(.init(host: host, code: "too_many"))
+            } else {
+                // Each element after the first adds a comma.
+                let added = try bridge.encodedBytes() + (kept.isEmpty ? 0 : 1)
+                guard size + added <= maximum else {
+                    leftOut.append(.init(host: host, code: "too_large"))
+                    continue
+                }
+                size += added
+                kept.append(bridge)
+            }
+        }
+        return .init(bridges: kept, leftOut: leftOut)
+    }
+
+    private static func payloadBytes(keys: [AccountKey], state: AtemSignedWire?, custody: [RemoteCustodyBridge]) throws -> Data {
+        let payload = Payload(keys: keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) },
+            state: state.map { State(statement: RemoteEnrollmentCoding.text($0.statement),
+                signature: RemoteEnrollmentCoding.text($0.signature)) }, custody: custody)
+        return Data(try RemoteEnrollmentCoding.json(payload).utf8)
     }
 
     /// Verifies the signer and the anchoring head against the target's own verified list,
@@ -84,14 +129,15 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         let plaintext = try decrypt(RemoteEnrollmentCoding.bytes(enc, count: 32), ciphertextBytes(),
             Self.info(context), Self.aad(context))
         guard let text = String(data: plaintext, encoding: .utf8) else { throw RemoteDeviceEnrollmentError.invalidMessage }
-        let payload = try RemoteEnrollmentCoding.parse(Payload.self, text)
+        let payload = try RemoteEnrollmentCoding.parse(Payload.self, text, maximum: Self.maximumPayloadBytes)
         let keys = try payload.keys.map { AccountKey(kid: $0.kid, k: try RemoteEnrollmentCoding.bytes($0.k, count: 32)) }
         try Self.checkKeys(keys)
+        try Self.checkCustody(payload.custody)
         let state = try payload.state.map {
             AtemSignedWire(statement: try RemoteEnrollmentCoding.bytes($0.statement, maximum: 8192),
                 signature: try RemoteEnrollmentCoding.bytes($0.signature, count: 64))
         }
-        return RemoteManagerAuthority(handoff: self, keys: payload.keys, state: state)
+        return RemoteManagerAuthority(handoff: self, keys: payload.keys, state: state, custody: payload.custody)
     }
 
     @MainActor
@@ -109,7 +155,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     }
 
     private func validateShape() throws {
-        guard context.version == 1, context.seq >= 1, context.seq <= 9_007_199_254_740_991,
+        guard context.version == Self.version, context.seq >= 1, context.seq <= 9_007_199_254_740_991,
               context.signer != context.target, RemoteRecoveryKit.validHash(context.genesis),
               RemoteRecoveryKit.validHash(context.head) else { throw RemoteDeviceEnrollmentError.invalidMessage }
         _ = try RemoteEnrollmentCoding.bytes(enc, count: 32)
@@ -124,7 +170,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     }
 
     private func ciphertextBytes() throws -> Data {
-        let bytes = try RemoteEnrollmentCoding.bytes(ciphertext, maximum: 9_000)
+        let bytes = try RemoteEnrollmentCoding.bytes(ciphertext, maximum: Self.maximumPayloadBytes + 16)
         guard bytes.count >= 16 else { throw RemoteDeviceEnrollmentError.invalidMessage }
         return bytes
     }
@@ -137,8 +183,16 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         }
     }
 
+    /// At most one bridge per current host, each a host's copy of a size an honest host writes, with a 32-byte key.
+    static func checkCustody(_ custody: [RemoteCustodyBridge]) throws {
+        var hosts = Set<String>()
+        guard custody.count <= maximumHosts, custody.allSatisfy({ bridge in
+            bridge.problem() == nil && (try? bridge.host()).map { hosts.insert($0).inserted } == true
+        }) else { throw RemoteDeviceEnrollmentError.invalidMessage }
+    }
+
     private static func info(_ context: Context) -> Data {
-        encodeFields(fields: ["astation-manager-handoff-hpke-v1", context.account, context.genesis, context.signer,
+        encodeFields(fields: ["astation-manager-handoff-hpke-v2", context.account, context.genesis, context.signer,
                               context.target].map { Data($0.utf8) })
     }
     private static func aad(_ context: Context) throws -> Data { Data(try RemoteEnrollmentCoding.json(context).utf8) }
@@ -182,6 +236,8 @@ struct RemoteManagerAuthority: Codable, Equatable {
     let handoff: RemoteManagerHandoff
     let keys: [RemoteDeviceEnrollmentHandoff.Key]
     let state: AtemSignedWire?
+    /// The signer's bridge: the copies this device holds as a custodian until hosts seal it its own.
+    let custody: [RemoteCustodyBridge]
 
     /// Atem's interim rule (Atem #120): with no `k_backup` the mode is `off`. Otherwise only a
     /// current manager's signed state for the newest `k_backup`'s first kid, in `enabling` or `on`.

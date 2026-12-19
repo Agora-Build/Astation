@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import AstationRemote
 
-private final class HandoffManagerKeys: AppKeyProvider, @unchecked Sendable {
+final class HandoffManagerKeys: AppKeyProvider, @unchecked Sendable {
     let key = P256.Signing.PrivateKey()
     var raw: Data { key.publicKey.x963Representation }
     func publicKey(keyId: String) throws -> PublicKeyData { PublicKeyData(alg: .p256, raw: raw) }
@@ -15,8 +15,9 @@ private final class HandoffManagerKeys: AppKeyProvider, @unchecked Sendable {
 }
 
 @MainActor
-private final class HandoffFixture {
+final class HandoffFixture {
     let manager = HandoffManagerKeys()
+    let managerEnc = Curve25519.KeyAgreement.PrivateKey()
     let now = HostClock(wallMs: 1_793_100_000_000, monoMs: 10, bootId: "handoff-test")
     let phoneAuth = P256.Signing.PrivateKey()
     let phoneEnc = Curve25519.KeyAgreement.PrivateKey()
@@ -31,7 +32,7 @@ private final class HandoffFixture {
     init(phoneRoles: [String] = ["control", "manage", "view"], member: RemoteDevicePublicIdentity? = nil) throws {
         let bootstrap = try RemoteRecoveryBootstrap(accountID: "account-a", managerID: "manager-a", keyID: "key-a",
             authKey: manager.publicKey(keyId: "key-a"),
-            encryptionKey: PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation),
+            encryptionKey: PublicKeyData(alg: .x25519, raw: managerEnc.publicKey.rawRepresentation),
             recoverySecret: Data(repeating: 7, count: 32), relayURL: "https://station.agora.build", signedAt: now.wallMs,
             persist: { _ in })
         _ = try bootstrap.sign(provider: manager, now: now)
@@ -67,9 +68,10 @@ private final class HandoffFixture {
         return AtemSignedWire(statement: statement, signature: try RemoteP256Signature.normalize(raw))
     }
 
-    func seal(keys: [AccountKey], state: AtemSignedWire? = nil, target: String = "phone-ios") throws -> RemoteManagerHandoff {
+    func seal(keys: [AccountKey], state: AtemSignedWire? = nil, target: String = "phone-ios",
+        custody: [RemoteCustodyBridge] = []) throws -> RemoteManagerHandoff {
         try RemoteManagerHandoff.seal(log: log, signer: "manager-a", target: target, keys: keys, state: state,
-            sign: manager.signRaw)
+            custody: custody, sign: manager.signRaw)
     }
 
     func open(_ handoff: RemoteManagerHandoff, identity: RemoteDevicePublicIdentity? = nil,

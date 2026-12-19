@@ -146,8 +146,16 @@ final class AstationRecoveryCoordinator {
     private var saved: Saved
     private var bootstrap: RemoteRecoveryBootstrap?
     private var publication: RemoteMembershipPublication?
-    /// What this process last handed off to each manager: list head, mode and kid.
-    private var sentManagerHandoffs: [String: String] = [:]
+    /// What this process last handed off to each manager. One that left custody copies out is tried again.
+    private struct SentHandoff {
+        /// List head, mode and kid.
+        let marker: String
+        /// The copies carried (`RemoteCustodyBridging.digest`).
+        let custody: String
+        /// Nothing this Mac could hand was left out.
+        let complete: Bool
+    }
+    private var sentManagerHandoffs: [String: SentHandoff] = [:]
     private var backup: RemoteRecoveryBackup?
     private var restoreOperation: RemoteRecoveryRestore?
     private var membershipLog: MembershipLog?
@@ -167,6 +175,9 @@ final class AstationRecoveryCoordinator {
     var onMembershipCommit: ((LogHead) -> Void)?
     var onControlCommit: (() -> Void)?
     var onLocalVerifierSlotChange: (() -> Void)?
+    /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
+    /// It throws only when nothing could be decided (a locked key store), and the handoff then waits.
+    var custodyHandover: ((MembershipLog) async throws -> RemoteCustodyHanding?)?
     private var pendingMembershipHead: LogHead?
     private var pendingControlCommit = false
     private var busy = false {
@@ -951,47 +962,75 @@ final class AstationRecoveryCoordinator {
             log = try await refreshedLog(genesis: kit.genesisHash)
             guard promoted(log) else { throw RemoteRecoveryError.requiresReview }
         }
-        try await publishManagerHandoff(to: promotion.target, log: log)
+        try await handOff(to: promotion.target, log: log, marker: handoffMarker(log), handover: custodyHandover?(log) ?? nil)
         try persist { $0.publication = nil; $0.managerPromotion = nil }
         publication = nil
     }
 
     /// Hands the current keys and state again to every other native manager whose copy may be
-    /// out of date, such as after turning on encryption or rotating the account key.
+    /// out of date, such as after turning on encryption or rotating the account key, and tries again
+    /// a handoff that left custody copies out.
     func refreshManagerHandoffs(current: () -> Bool) async throws {
         try begin(); defer { busy = false }
         let (_, log) = try await managerAccessContext(current: current)
-        let local = try identity.state(account: accountID)
-        let marker = "\(log.head().hash):\(local?.mode ?? "none"):\(local?.kid ?? "")"
+        let marker = try handoffMarker(log)
+        var handover: RemoteCustodyHanding?
+        var handoverRead = false
         for member in log.members() where member.deviceId != managerID && member.kind == "native" &&
             member.status == .active && member.roles.contains("manage") && member.authKey.alg == .p256 {
             guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-            guard sentManagerHandoffs[member.deviceId] != marker else { continue }
+            if let sent = sentManagerHandoffs[member.deviceId], sent.marker == marker, sent.complete { continue }
+            if !handoverRead {
+                // Read once for every target at this head.
+                handover = try await custodyHandover?(log) ?? nil
+                handoverRead = true
+                guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            }
             do {
-                try await publishManagerHandoff(to: member.deviceId, log: log)
-                sentManagerHandoffs[member.deviceId] = marker
+                try await handOff(to: member.deviceId, log: log, marker: marker, handover: handover)
             } catch RemoteDeviceEnrollmentTransportError.conflict {
                 // Another manager handed off at a newer head.
-                sentManagerHandoffs[member.deviceId] = marker
+                sentManagerHandoffs[member.deviceId] = .init(marker: marker, custody: "", complete: true)
             }
         }
     }
 
-    /// Seals every account key and this Mac's current Enabling or On state to another manager.
-    private func publishManagerHandoff(to target: String, log: MembershipLog) async throws {
+    private func handoffMarker(_ log: MembershipLog) throws -> String {
+        let local = try identity.state(account: accountID)
+        return "\(log.head().hash):\(local?.mode ?? "none"):\(local?.kid ?? "")"
+    }
+
+    /// Seals every account key, this Mac's current Enabling or On state and the custody copies it holds to
+    /// another manager, unless the last handoff this process sent it at `marker` carried the same copies.
+    /// A copy left out is logged.
+    private func handOff(to target: String, log: MembershipLog, marker: String, handover: RemoteCustodyHanding?) async throws {
         guard let station = http as? RemoteRecoveryHTTP else { throw RemoteRecoveryTransportError.unavailable }
         try requireManager(log)
-        let keys = try dataKeys.recoveryKeys(dataAccount: accountID)
+        let recovery = try dataKeys.recoveryKeys(dataAccount: accountID)
+        let keys = recovery.map { AccountKey(kid: $0.kid, k: $0.key) }
         var state: AtemSignedWire?
         if let local = try identity.state(account: accountID), ["enabling", "on"].contains(local.mode),
-           let kid = local.kid, log.kBackup()?.kids.first == kid, let key = keys.first(where: { $0.kid == kid }) {
+           let kid = local.kid, log.kBackup()?.kids.first == kid, let key = recovery.first(where: { $0.kid == kid }) {
             state = try identity.signedState(account: accountID, key: key)
         }
+        let checked = try handover?.bridges(to: target, log: log) ?? .none
+        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, state: state)
+        let custody = RemoteCustodyBridging(bridges: fitted.bridges, leftOut: checked.leftOut + fitted.leftOut)
+        let sent = SentHandoff(marker: marker, custody: custody.digest,
+            complete: custodyHandover == nil || (handover != nil && custody.leftOut.isEmpty))
+        if let last = sentManagerHandoffs[target], last.marker == marker, last.custody == sent.custody {
+            sentManagerHandoffs[target] = sent
+            return
+        }
+        for refusal in custody.leftOut {
+            Log.warn("[Custody] \(refusal.host)'s copy isn't handed to \(target): \(refusal.code)")
+        }
         let handoff = try RemoteManagerHandoff.seal(log: log, signer: managerID, target: target,
-            keys: keys.map { AccountKey(kid: $0.kid, k: $0.key) }, state: state) { input in
+            keys: keys, state: state, custody: custody.bridges) { input in
                 try self.identity.signManagerHandoff(input, log: log, managerID: self.managerID)
             }
         try await station.publishManagerHandoff(handoff, log: log)
+        sentManagerHandoffs[target] = sent
     }
 
     private func deviceSession(issuer: String, owner: String) throws -> RemoteDeviceEnrollmentSession {
@@ -1947,6 +1986,9 @@ final class AstationRecoveryCoordinator {
     }
 
     func refreshCustodyMembership() async throws -> MembershipLog {
+        // A manager handoff holds `busy` while it reads custody copies; an unlock's refresh waits its turn.
+        let deadline = Self.clock().monoMs + 30_000
+        while busy, Self.clock().monoMs < deadline { try await Task.sleep(nanoseconds: 100_000_000) }
         try begin(); defer { busy = false }
         guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
         return try await refreshedLog(genesis: kit.genesisHash).snapshot()

@@ -276,11 +276,12 @@ public final class RemoteUnlockCustodian {
 
     static func retryDelay(failures: Int) -> TimeInterval { min(2 * pow(2, Double(max(failures, 1) - 1)), 30) }
 
-    /// Reads the copy now, fetching the list once a minute per host when the copy is ahead of it.
+    /// Reads the copy now, fetching the list once a minute per host when the copy is ahead of it. With no copy of
+    /// its own at the Station, a promoted custodian answers from the copy a manager handoff bridged.
     private func read(host: String, log: MembershipLog) async throws -> (RemoteCustodyHeld?, MembershipLog) {
         var log = log
         for attempt in 0..<2 {
-            guard let copy = try await env.fetchCopy(host, log) else { return (nil, log) }
+            guard let copy = try await env.fetchCopy(host, log) else { return (custodian.bridged(host: host), log) }
             switch try custodian.read(copy, log: log) {
             case .held(let held, let alarm):
                 if let alarm { env.notify(.releaseAlarm(alarm)) }

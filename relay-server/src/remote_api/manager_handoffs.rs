@@ -1,7 +1,8 @@
 //! The latest sealed manager handoff for each native manager. A current manager
-//! seals account keys and its signed account state to another manager's
-//! `enc_key`. Station checks the signer and target against the signed list and
-//! carries only ciphertext; the target verifies everything again.
+//! seals account keys, its signed account state and its custody copies (the
+//! bridge) to another manager's `enc_key`. Station checks the signer and target
+//! against the signed list and carries only ciphertext; the target verifies
+//! everything again.
 use super::{error, subject, Operation, Reply, MAX_INTEGER};
 use crate::AppState;
 use atem_client::{
@@ -19,9 +20,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-const MAX_BODY: usize = 32 * 1024;
-const MAX_CIPHERTEXT: usize = 12_000;
-const LABEL: &[u8] = b"astation-manager-handoff-v1";
+/// The sealed part: 32 account keys, an 8 KiB account state and one bridged
+/// custody copy (at most 2,048 bytes as encoded) for each of the list's 64
+/// hosts come to about 148 KB (Astation's `RemoteManagerHandoff.maximumPayloadBytes`).
+const MAX_PAYLOAD: usize = 160 * 1024;
+const MAX_CIPHERTEXT: usize = MAX_PAYLOAD + 16;
+/// The largest ciphertext's base64url and its context.
+const MAX_BODY: usize = 224 * 1024;
+const VERSION: u64 = 2;
+const LABEL: &[u8] = b"astation-manager-handoff-v2";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,11 +71,12 @@ pub(super) fn native_manager(log: &Membership, id: &str) -> bool {
 
 /// A handoff stays readable only while its signer and target are current managers whose
 /// membership has not changed since `seq`. A device demoted and promoted again needs a new
-/// handoff.
+/// handoff. An earlier version's copy is never served.
 fn current(handoff: &Handoff, log: &Membership) -> bool {
     let c = &handoff.context;
     let parties = [c.signer.as_str(), c.target.as_str()];
-    native_manager(log, &c.signer)
+    c.version == VERSION
+        && native_manager(log, &c.signer)
         && native_manager(log, &c.target)
         && log.entry(c.seq).is_some_and(|e| e.hash().to_hex() == c.head)
         && !log.entries().iter().any(|e| e.seq > c.seq && changes(&e.action, &parties))
@@ -95,7 +103,7 @@ fn changes(action: &Action, parties: &[&str]) -> bool {
 
 fn check(handoff: &Handoff, target: &str, log: &Membership) -> Result<(), Reply> {
     let c = &handoff.context;
-    if c.version != 1
+    if c.version != VERSION
         || c.target != target
         || c.signer == c.target
         || c.account != log.account_id()
@@ -245,6 +253,15 @@ pub(crate) async fn get(
     perform(&state, &genesis, &headers, command).await
 }
 
+/// At most `MAX_BODY` bytes of strict JSON with exactly the handoff's fields.
+async fn read_handoff(body: Body) -> Result<Handoff, Reply> {
+    let bytes = to_bytes(body, MAX_BODY)
+        .await
+        .map_err(|_| error(StatusCode::PAYLOAD_TOO_LARGE, "manager_handoff_too_large"))?;
+    let value = StrictValue::parse(&bytes, MAX_BODY).map_err(|_| invalid())?;
+    serde_json::from_value(value.value().clone()).map_err(|_| invalid())
+}
+
 pub(crate) async fn put(
     State(state): State<AppState>,
     Path((genesis, target)): Path<(String, String)>,
@@ -255,12 +272,7 @@ pub(crate) async fn put(
         if !valid_target(&target) {
             return Err(invalid());
         }
-        let bytes = to_bytes(body, MAX_BODY)
-            .await
-            .map_err(|_| error(StatusCode::PAYLOAD_TOO_LARGE, "manager_handoff_too_large"))?;
-        let value = StrictValue::parse(&bytes, MAX_BODY).map_err(|_| invalid())?;
-        let handoff = serde_json::from_value(value.value().clone()).map_err(|_| invalid())?;
-        Ok(Command::Put(target, handoff))
+        Ok(Command::Put(target, read_handoff(body).await?))
     }
     .await;
     perform(&state, &genesis, &headers, command).await
@@ -322,7 +334,7 @@ pub(super) mod tests {
     /// Signs as `signer.0` using the fixture's P-256 secret `signer.1`.
     fn handoff(f: &Fixture, signer: (&str, [u8; 32]), target: &str, seq: u64) -> Handoff {
         let context = Context {
-            version: 1,
+            version: VERSION,
             account: f.log.account_id().into(),
             genesis: f.log.genesis_hash().to_hex(),
             signer: signer.0.into(),
@@ -334,8 +346,12 @@ pub(super) mod tests {
     }
 
     fn signed(context: Context, secret: [u8; 32]) -> Handoff {
+        sealed_with(context, secret, &[9; 48])
+    }
+
+    fn sealed_with(context: Context, secret: [u8; 32], sealed: &[u8]) -> Handoff {
         let enc_text = b64u(&[8; 32]);
-        let ciphertext = b64u(&[9; 48]);
+        let ciphertext = b64u(sealed);
         let canonical = jcs(&serde_json::to_value(&context).unwrap()).unwrap();
         let input = enc(&[LABEL, canonical.as_bytes(), enc_text.as_bytes(), ciphertext.as_bytes()]);
         let sig: Signature = SigningKey::from_slice(&secret).unwrap().sign(&input);
@@ -445,6 +461,85 @@ pub(super) mod tests {
         assert!(!changes(&Action::Remove { device_id: "laptop".into() }, &parties));
         assert!(!changes(&Action::SetRoles { device_id: "laptop".into(), change: RolesChange::Native([Role::View].into()) }, &parties));
         assert!(!changes(&Action::RemoveHost { host_id: "host-a".into() }, &parties));
+    }
+
+    /// Astation's limit on one bridge as the sealed part encodes it.
+    const MAX_BRIDGE: usize = 2_048;
+
+    /// The bridge's worst case, built as canonical JSON: 64 bridges at their encoded limit (their copies' quotes
+    /// escaped), 32 keys with 128-byte kids and an 8 KiB state.
+    #[test]
+    fn the_largest_sealed_part_fits_and_the_station_takes_its_ciphertext() {
+        let bridges: Vec<_> = (0..64)
+            .map(|i| {
+                let mut bridge = json!({ "custody": "", "storage_key": b64u(&[i as u8; 32]) });
+                let room = MAX_BRIDGE - jcs(&bridge).unwrap().len();
+                bridge["custody"] = json!(format!("{}{}", "\"".repeat(100), "a".repeat(room - 200)));
+                assert_eq!(jcs(&bridge).unwrap().len(), MAX_BRIDGE);
+                bridge
+            })
+            .collect();
+        let keys: Vec<_> =
+            (0..32).map(|i| json!({ "k": b64u(&[i as u8; 32]), "kid": format!("{i:02}{}", "k".repeat(126)) })).collect();
+        let state = json!({ "signature": b64u(&[1; 64]), "statement": b64u(&[0x5a; 8_192]) });
+        let payload = jcs(&json!({ "custody": bridges, "keys": keys, "state": state })).unwrap().len();
+        assert!(payload > 140_000 && payload <= MAX_PAYLOAD, "{payload}");
+        let f = promoted();
+        let sealed = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &vec![9; payload + 16]);
+        let mut store = BTreeMap::new();
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), sealed)).unwrap().0, StatusCode::OK);
+        let largest = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &vec![9; MAX_CIPHERTEXT]);
+        assert!(serde_json::to_vec(&largest).unwrap().len() <= MAX_BODY);
+        let mut store = BTreeMap::new();
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), largest)).unwrap().0, StatusCode::OK);
+        let over = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &vec![9; MAX_CIPHERTEXT + 1]);
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), over)).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    /// Twenty hosts' bridged copies (about 1,000 bytes each) with the keys and state: over v1's 12,000-byte cap.
+    #[test]
+    fn a_twenty_host_handoff_is_accepted() {
+        let f = promoted();
+        let sealed = vec![9; 20 * 1_000 + 2_000 + 16];
+        assert!(sealed.len() > 12_000);
+        let twenty = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &sealed);
+        let mut store = BTreeMap::new();
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), twenty.clone())).unwrap().0, StatusCode::OK);
+        assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap().1 .0, json!(twenty));
+    }
+
+    #[tokio::test]
+    async fn a_body_is_read_strictly_up_to_its_limit() {
+        let f = promoted();
+        let largest = sealed_with(handoff(&f, ("phone", PHONE), "tablet", f.log.head().seq).context, PHONE, &vec![9; MAX_CIPHERTEXT]);
+        let text = serde_json::to_vec(&largest).unwrap();
+        assert_eq!(read_handoff(Body::from(text.clone())).await.unwrap(), largest);
+        let mut padded = text.clone();
+        padded.resize(MAX_BODY, b' ');
+        assert_eq!(read_handoff(Body::from(padded.clone())).await.unwrap(), largest);
+        padded.push(b' ');
+        let refused = read_handoff(Body::from(padded)).await.unwrap_err();
+        assert_eq!((refused.0, refused.1 .0["error"]["code"].clone()), (StatusCode::PAYLOAD_TOO_LARGE, json!("manager_handoff_too_large")));
+        let mut extra = serde_json::to_value(&largest).unwrap();
+        extra["custody"] = json!([]);
+        assert_eq!(read_handoff(Body::from(serde_json::to_vec(&extra).unwrap())).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    /// v2 only: no earlier version is accepted, and a copy stored before the switch is never served.
+    #[test]
+    fn an_earlier_versions_handoff_is_refused_and_a_stored_one_is_dropped() {
+        let f = promoted();
+        let head = f.log.head().seq;
+        let mut context = handoff(&f, ("phone", PHONE), "tablet", head).context;
+        context.version = 1;
+        let v1 = signed(context, PHONE);
+        let mut store = BTreeMap::new();
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), v1.clone())).unwrap_err().0, StatusCode::BAD_REQUEST);
+        store.insert("tablet".to_owned(), v1);
+        assert_eq!(apply(&mut store, &f.log, Command::Get("tablet".into())).unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(store.is_empty());
+        let v2 = handoff(&f, ("phone", PHONE), "tablet", head);
+        assert_eq!(apply(&mut store, &f.log, Command::Put("tablet".into(), v2)).unwrap().0, StatusCode::OK);
     }
 
     #[test]

@@ -346,8 +346,8 @@ when it is signed within 25 seconds. Otherwise the Mac asks again. The
 manager saves the drafted entry before it submits the decision. If a reply is
 lost, reopening the window republishes the same entry and the handoff.
 
-The manager then seals the account keys to the target. Station keeps the
-latest copy for each target:
+The manager then seals the account keys and its custody copies (the bridge,
+below) to the target. Station keeps the latest copy for each target:
 
 - `GET /api/remote/v1/logs/{genesis}/manager-handoffs/{target}` returns it, or
   `404 manager_handoff_not_found`.
@@ -360,21 +360,47 @@ latest copy for each target:
 - Station stops serving a copy once a later entry adds, removes or changes the
   roles of its signer or target, or records a recovery decision. A device that
   is demoted and promoted again needs a new handoff.
+- Only `version: 2` is accepted or served. The ciphertext is at most 163,856
+  bytes (a 160 KiB plaintext and the tag), and the request body at most
+  224 KiB (`413 manager_handoff_too_large`).
 
 The wire object is `{context, enc, ciphertext, sig}`. `context` is
-`{version: 1, account, genesis, signer, target, seq, head}`. The signer signs
-`enc(["astation-manager-handoff-v1", JCS(context), enc, ciphertext])` with a
+`{version: 2, account, genesis, signer, target, seq, head}`. The signer signs
+`enc(["astation-manager-handoff-v2", JCS(context), enc, ciphertext])` with a
 low-S P-256 signature. HPKE uses X25519, HKDF-SHA256 and ChaCha20-Poly1305 to
 the target's enrolled `enc_key`, with:
 
-- info: `enc(["astation-manager-handoff-hpke-v1", account, genesis, signer, target])`
+- info: `enc(["astation-manager-handoff-hpke-v2", account, genesis, signer, target])`
 - AAD: `JCS(context)`
 
-The plaintext is `{keys: [{kid, k}], state?: {statement, signature}}`. It holds
-up to 32 distinct keys, the current key first. `state` is the signer's signed
-`atem-account-state-v1`. A Mac includes it only when its mode is `enabling` or
-`on` for the newest `k_backup`'s first kid. On opening the manager window, the
-Mac reseals to every other P-256 manager whose list head, mode or kid changed.
+The plaintext is `{keys: [{kid, k}], state?: {statement, signature},
+custody: [{custody, storage_key}]}`. It holds up to 32 distinct keys, the
+current key first. `state` is the signer's signed `atem-account-state-v1`. A
+Mac includes it only when its mode is `enabling` or `on` for the newest
+`k_backup`'s first kid. On opening the manager window, the Mac reseals to every
+other P-256 manager whose list head, mode or kid changed.
+
+`custody` is the bridge ([Atem's design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md),
+"The bridge while locked"), so a manager promoted while a host is locked can
+still unlock it. Per current host, at most one entry: `custody` is the signer's
+own custody object, the exact text the Station served it, and `storage_key`
+the 32-byte key it opened, base64url. An entry is at most 2,048 bytes as the
+plaintext encodes it, escapes included (an honest one is about 1 KB). One
+handoff carries every host: 64 hosts at that limit, 32 keys and an 8 KiB state
+come to about 148 KB, and 20 typical hosts to about 20 KB.
+
+Per handoff the Mac reads each current host's copy from the Station with a
+signed read and checks it with the core's `check_bridge` for the target. A
+copy that can't be fetched or read, is served for another host, fails that
+check or doesn't fit is left out and logged, never sent; the keys and state
+go ahead. After a failure that is the Station's (such as `503
+custody_unavailable`) the remaining hosts aren't fetched. Only a key store
+that fails twice makes the handoff wait for the next try. A handoff that left
+copies out is read again each time the manager window opens and resealed
+when it would carry different copies. The target checks each entry again
+with `check_bridge` against its own floor, raises any release alarm as a read
+would, and keeps the entry, with its key, as that host's floor until the host
+seals it a copy of its own.
 
 On the target, **Account → Finish Manager Setup** refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Before
@@ -395,10 +421,10 @@ before pairing a host:
 A promoted manager starts its own policy from that inherited mode. Accounts
 never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),
 so Astation no longer offers **Turn Off**. `credentialSync` is retired; hosts
-use `atem login`. Until
-[Atem #234](https://github.com/Agora-Build/Atem/issues/234) is built, pair a
-promoted manager only with new hosts. Today an existing host escrows its
-storage key only to its first verified Astation.
+use `atem login`. Under
+[Atem #234](https://github.com/Agora-Build/Atem/issues/234) custody, an
+unlocked host seals a promoted manager its own copy when its custodians
+change; a locked host is covered by the bridge until its next unlock.
 
 ## Current acceptance and remaining work
 

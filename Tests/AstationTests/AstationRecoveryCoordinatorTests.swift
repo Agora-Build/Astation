@@ -7608,6 +7608,21 @@ extension AstationRecoveryCoordinatorTests {
         return id
     }
 
+    private struct FixedHanding: RemoteCustodyHanding {
+        let bridging: RemoteCustodyBridging
+        func bridges(to receiver: String, log: MembershipLog) throws -> RemoteCustodyBridging { bridging }
+    }
+
+    /// A custody vector's object (native-remote's custody-v1.json) as a bridge: a host's copy of an honest shape.
+    private func custodyBridge(_ name: String) throws -> RemoteCustodyBridge {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/custody-v1.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let row = try XCTUnwrap((root["objects"] as? [[String: Any]])?.first { $0["name"] as? String == name })
+        let object = try JSONSerialization.data(withJSONObject: try XCTUnwrap(row["object"]), options: [.withoutEscapingSlashes])
+        return RemoteCustodyBridge(custody: String(decoding: object, as: UTF8.self), storageKey: Data(repeating: 0xb1, count: 32))
+    }
+
     private func review(_ coordinator: AstationRecoveryCoordinator, id: String) async throws -> RemoteManagerAccessReview {
         let inbox = try await coordinator.managerAccessInbox(current: { true })
         return try XCTUnwrap(inbox.requests.first { $0.id == id })
@@ -7663,7 +7678,104 @@ extension AstationRecoveryCoordinatorTests {
         }
         XCTAssertEqual(enabled.readiness(in: log, identity: phone.identity),
             .ready(mode: .enabling, key: AccountKey(kid: held[0].kid, k: held[0].key)))
+        XCTAssertEqual(enabled.custody, [], "this Mac read no custody copies")
         XCTAssertEqual(station.appendCount(), 1)
+
+        // While this Mac's key store is locked nothing is decided and the reseal waits; a later refresh sends it.
+        try h.identity.setState(account: "account-a", mode: "disabling", kid: held[0].kid)
+        coordinator.custodyHandover = { _ in throw RemoteCustodianError.keyStoreUnavailable }
+        do {
+            try await coordinator.refreshManagerHandoffs(current: { true })
+            XCTFail("the bridge wasn't read")
+        } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
+        XCTAssertEqual(try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self)), resealed)
+        coordinator.custodyHandover = { _ in nil }
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertNotEqual(try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self)), resealed)
+    }
+
+    /// A handoff that left custody copies out is read again at each refresh and resealed once more copies read;
+    /// one that carried everything isn't read again at the same head.
+    func testAHandoffThatLeftCustodyCopiesOutIsTriedAgain() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let hostA = try custodyBridge("e1-dev-mac"), hostB = try custodyBridge("hostb-e1-dev-mac")
+        var handing = FixedHanding(bridging: .init(bridges: [hostA], leftOut: [.init(host: "host-b", code: "list_behind")]))
+        var reads = 0
+
+        // A locked key store fails the promotion's handoff; the role is published and the promotion resumes.
+        coordinator.custodyHandover = { _ in throw RemoteCustodianError.keyStoreUnavailable }
+        let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
+        do {
+            _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+            XCTFail("the handoff waits for the key store")
+        } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
+        XCTAssertEqual(coordinator.pendingManagerPromotion, phone.id)
+        XCTAssertNil(station.handoff(phone.id))
+        coordinator.custodyHandover = { _ in reads += 1; return handing }
+        let resumed = try await coordinator.resumeManagerPromotion(current: { true })
+        XCTAssertEqual(resumed, phone.id)
+        XCTAssertEqual(reads, 1)
+        let log = try station.snapshot()
+        func carried() throws -> [RemoteCustodyBridge] {
+            let handoff = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+            return try handoff.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
+                var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                    info: info, encapsulatedKey: enc)
+                return try recipient.open(ciphertext, authenticating: aad)
+            }.custody
+        }
+        XCTAssertEqual(try carried(), [hostA])
+        let first = station.handoff(phone.id)
+
+        // host-b's copy is left out again: read again, nothing new to seal.
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(station.handoff(phone.id), first)
+
+        // It reads now: resealed with both, and complete.
+        handing = FixedHanding(bridging: .init(bridges: [hostA, hostB], leftOut: []))
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(try carried(), [hostA, hostB])
+        let second = station.handoff(phone.id)
+        try await coordinator.refreshManagerHandoffs(current: { true })
+        XCTAssertEqual(reads, 3, "a complete handoff isn't read again at the same head")
+        XCTAssertEqual(station.handoff(phone.id), second)
+    }
+
+    /// An unlock's list refresh waits while a handoff reads custody copies, rather than being refused as busy.
+    func testAnUnlocksListRefreshWaitsForAHandoffsCustodyReads() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
+        _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+        let held = try h.keys.recoveryKeys(dataAccount: "account-a")
+        try h.identity.setState(account: "account-a", mode: "enabling", kid: held[0].kid)
+        var reading = false, released = false
+        coordinator.custodyHandover = { _ in
+            reading = true
+            while !released { try await Task.sleep(nanoseconds: 2_000_000) }
+            return nil
+        }
+        let handoffs = Task { try await coordinator.refreshManagerHandoffs(current: { true }) }
+        for _ in 0..<500 where !reading { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertTrue(reading)
+        var refreshed = false
+        let list = Task { () -> MembershipLog in
+            defer { refreshed = true }
+            return try await coordinator.refreshCustodyMembership()
+        }
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertFalse(refreshed, "it waits for the handoff")
+        released = true
+        try await handoffs.value
+        let refreshedLog = try await list.value
+        XCTAssertEqual(refreshedLog.head(), try station.snapshot().head())
     }
 
     func testDeniedRequestPublishesNothingAndALostRoleReplyResumesWithoutAnotherPrompt() async throws {

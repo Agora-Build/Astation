@@ -34,11 +34,13 @@ final class AtemCustodyControllerTests: XCTestCase {
         var hints: [String] = []
         var reads: [(host: String, challenge: String, signature: Data)] = []
         var hintsError: Error?
+        var copyError: Error?
         func challenge(genesis: String, device: String) async throws -> String {
             String(repeating: "CQ", count: 21) + "CQ"
         }
         func copy(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws -> String? {
             reads.append((host, challenge, signature))
+            if let copyError { throw copyError }
             return copies[host]
         }
         func unlockHints(genesis: String, device: String) async throws -> [String] {
@@ -350,6 +352,50 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertEqual(Set(dismissed), [first, second])
         for prompt in prompts { prompt.decide(.approve([.fresh])) }
         XCTAssertTrue(linkSent.isEmpty)
+    }
+
+    /// A manager handoff's bridge: the Mac reads its own copy of each current host from the Station with a signed
+    /// read, and the core's bridge check decides what each new manager gets.
+    func testAHandoffCarriesTheMacsCopiesForANewManager() async throws {
+        head = 13
+        wall = 1_793_264_500_000
+        station.copies = ["host-b": try object("hostb-e1-dev-mac")]
+        let read = try await controller().handover(log: log())
+        let handover = try XCTUnwrap(read)
+        XCTAssertEqual(station.reads.map(\.host), ["host-b"], "only the hosts current at the head")
+        let bridging = try handover.bridges(to: "dev-newmac", log: log())
+        XCTAssertEqual(bridging.bridges.map(\.custody), [try object("hostb-e1-dev-mac")])
+        XCTAssertEqual(bridging.leftOut, [])
+        XCTAssertEqual(try handover.bridges(to: "dev-desk", log: log()).leftOut, [.init(host: "host-b", code: "not_a_custodian")])
+
+        // A locked key store decides nothing: the handoff waits.
+        flaky = FlakyKeys(keys)
+        flaky?.openFails = true
+        do {
+            _ = try await controller().handover(log: log())
+            XCTFail("the key store is locked")
+        } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
+        flaky = nil
+
+        // Without a custody session there are no copies to hand, and the handoff goes without them.
+        station.reads = []
+        let unscoped = try await controller(scoped: { false }).handover(log: log())
+        XCTAssertNil(unscoped)
+        XCTAssertTrue(station.reads.isEmpty)
+
+        // The Station's custody store is down (503): the copy is left out and the handoff goes ahead.
+        station.copyError = RemoteCustodyStationError.unavailable
+        let down = try await controller().handover(log: log())
+        XCTAssertEqual(try XCTUnwrap(down).bridges(to: "dev-newmac", log: log()),
+            .init(bridges: [], leftOut: [.init(host: "host-b", code: "station_unavailable")]))
+        station.copyError = nil
+
+        // At 10 host-a is removed and host-b not yet paired: nothing to read or hand on.
+        head = 10
+        station.reads = []
+        let none = try await controller().handover(log: log())
+        XCTAssertEqual(try XCTUnwrap(none).bridges(to: "dev-mac", log: log()), .none)
+        XCTAssertTrue(station.reads.isEmpty)
     }
 
     func testTheLinkMessagesMatchAtemsShapes() throws {
