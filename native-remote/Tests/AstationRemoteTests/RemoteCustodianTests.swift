@@ -307,6 +307,35 @@ final class RemoteCustodianTests: XCTestCase {
         XCTAssertEqual(provider.signed.count, 1, "the provider isn't asked for confirmations the verdict didn't ask")
     }
 
+    /// Every `grant_checks` row as the host checks it: an accepted grant opens with E to the storage key; every
+    /// other is refused with its code, whether parsing or checking refuses it.
+    func testEveryGrantCheckVector() throws {
+        let e = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation:
+            CustodyVectors.hex(try XCTUnwrap(try vectors.key("E")["secret"] as? String)))
+        let rows = try vectors.list("grant_checks")
+        XCTAssertEqual(rows.count, 16)
+        for row in rows {
+            let name = try XCTUnwrap(row["name"] as? String)
+            let expect = try XCTUnwrap(row["expect"] as? [String: Any])
+            let log = try vectors.log(head: try XCTUnwrap(row["host_head"] as? Int))
+            let request = try vectors.request(try XCTUnwrap(row["request"] as? String))
+            let wire = try CustodyVectors.json(try XCTUnwrap(vectors.named("grants", try XCTUnwrap(row["grant"] as? String))["wire"]))
+            do {
+                let checked = try unlockCheckGrant(log: log, grant: unlockGrantFromJson(json: wire), request: request.statement,
+                    accountId: vectors.account, deviceId: "host-a")
+                XCTAssertEqual(expect["outcome"] as? String, "accepted", name)
+                var recipient = try HPKE.Recipient(privateKey: e, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                    info: checked.info(), encapsulatedKey: checked.encappedKey())
+                XCTAssertEqual(try checked.finishOpen(opened: recipient.open(checked.ciphertext(), authenticating: Data())),
+                    CustodyVectors.hex(try XCTUnwrap(expect["storage_key"] as? String)), name)
+            } catch AtemError.Custody(let code, _, _) {
+                XCTAssertEqual(code, expect["outcome"] as? String, name)
+            } catch {
+                XCTFail("\(name): \(error)")
+            }
+        }
+    }
+
     @MainActor func testUnlockHintsVerifyOpenAndDeduplicate() throws {
         let hints = try vectors.list("unlock_hints").map { try CustodyVectors.json(XCTUnwrap($0["object"])) }
         let log = try vectors.log(head: 7, now: 1_793_264_160_000)

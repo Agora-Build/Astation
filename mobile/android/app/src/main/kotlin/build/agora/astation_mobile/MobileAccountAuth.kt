@@ -544,6 +544,16 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         return MobileMemberRelay(config.station, genesis, host, token)
     }
 
+    /** A Station access token for [owner]'s custodian routes. */
+    suspend fun custodyToken(owner: String): String {
+        val epoch = generation
+        require(subject == owner)
+        val token = accessToken()
+        checked(epoch)
+        require(subject == owner)
+        return token
+    }
+
     suspend fun registerManager(identity: MobileDeviceIdentity, owner: String, label: String, current: () -> Boolean,
         room: MobileStationRoom? = null, requireInitialEncryptionOff: Boolean = false): String {
         val epoch = generation

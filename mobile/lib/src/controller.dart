@@ -589,6 +589,109 @@ class WorkspaceController extends ChangeNotifier {
     return current() ? result : null;
   }
 
+  /// A custody answer for what [reviewed] showed, while it is still shown.
+  Future<void> _custody(
+    WorkspaceSnapshot reviewed,
+    bool Function(WorkspaceSnapshot) shown,
+    Future<void> Function(String context) answer,
+  ) async {
+    final current = snapshot;
+    if (!foreground ||
+        busy ||
+        current == null ||
+        current.context != reviewed.context ||
+        !shown(current)) {
+      return;
+    }
+    await _perform(() async {
+      await answer(current.context);
+      _accept(await gateway.readState());
+    });
+  }
+
+  bool _atFront(WorkspaceSnapshot state, UnlockRequest request) {
+    final front = state.unlockRequests.firstOrNull;
+    return front != null &&
+        front.id == request.id &&
+        front.stage == request.stage &&
+        !front.authenticating;
+  }
+
+  Future<void> approveUnlock(
+    WorkspaceSnapshot reviewed,
+    UnlockRequest request,
+  ) => _custody(
+    reviewed,
+    (state) => request.stage == UnlockStage.review && _atFront(state, request),
+    (context) => gateway.approveUnlock(context, request.id),
+  );
+
+  Future<void> releaseOldKey(
+    WorkspaceSnapshot reviewed,
+    UnlockRequest request,
+  ) => _custody(
+    reviewed,
+    (state) =>
+        request.stage == UnlockStage.releaseOldKey && _atFront(state, request),
+    (context) => gateway.releaseOldKey(context, request.id),
+  );
+
+  Future<void> denyUnlock(
+    WorkspaceSnapshot reviewed,
+    UnlockRequest request, {
+    bool revoke = false,
+  }) => _custody(
+    reviewed,
+    (state) => state.unlockRequests.any((row) => row.id == request.id),
+    (context) => gateway.denyUnlock(context, request.id, revoke: revoke),
+  );
+
+  bool _removalShown(WorkspaceSnapshot state, HostRemovalOffer removal) =>
+      state.hostRemovals.any(
+        (row) =>
+            row.host == removal.host && row.generation == removal.generation,
+      );
+
+  Future<void> retryHostRemoval(
+    WorkspaceSnapshot reviewed,
+    HostRemovalOffer removal,
+  ) => _custody(
+    reviewed,
+    (state) => _removalShown(state, removal),
+    (context) => gateway.retryHostRemoval(context, removal.host),
+  );
+
+  Future<void> cancelHostRemoval(
+    WorkspaceSnapshot reviewed,
+    HostRemovalOffer removal,
+  ) => _custody(
+    reviewed,
+    (state) =>
+        _removalShown(state, removal) &&
+        state.hostRemovals.any(
+          (row) => row.host == removal.host && row.canCancel,
+        ),
+    (context) => gateway.cancelHostRemoval(context, removal.host),
+  );
+
+  Future<void> dismissHostRemoval(
+    WorkspaceSnapshot reviewed,
+    HostRemovalOffer removal,
+  ) => _custody(
+    reviewed,
+    (state) => _removalShown(state, removal),
+    (context) => gateway.dismissHostRemoval(context, removal.host),
+  );
+
+  Future<void> dismissCustodyNotice(
+    WorkspaceSnapshot reviewed,
+    CustodyNotice notice,
+  ) => _custody(
+    reviewed,
+    (state) => state.custodyNotices.any((row) => row.id == notice.id),
+    (context) => gateway.dismissCustodyNotice(context, notice.id),
+  );
+
   Future<void> decideRecovery(
     WorkspaceSnapshot reviewed,
     DeviceRecoveryRequest request,

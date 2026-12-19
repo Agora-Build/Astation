@@ -172,6 +172,7 @@ public final class RemoteUnlockCustodian {
             guard unlocks.count < Self.maximumKept else { return }
         }
         let unlock = Unlock(id: unlockID, statement: statement, signature: signature, path: path)
+        unlock.host = (try? unlockRequestParse(statement: statement))?.deviceId
         unlocks[unlockID] = unlock
         env.after(Self.window) { [weak self, weak unlock] in
             guard let self, let unlock, self.unlocks[unlockID] === unlock else { return }
@@ -202,9 +203,9 @@ public final class RemoteUnlockCustodian {
         }
     }
 
-    /// The host's `unlock_result`.
-    public func result(unlockID: String, outcome: UnlockOutcome) {
-        guard let unlock = unlocks[unlockID] else { return }
+    /// The `unlock_result` on `host`'s channel: only that host's own unlock.
+    public func result(unlockID: String, outcome: UnlockOutcome, host: String) {
+        guard let unlock = unlocks[unlockID], unlock.host == host else { return }
         switch outcome {
         case .refused: env.notify(.grantRefused(host: unlock.host ?? ""))
         case .ended: close(unlock)
@@ -216,9 +217,7 @@ public final class RemoteUnlockCustodian {
         do {
             var log = try env.log()
             var held: RemoteCustodyHeld?
-            let host = (try? unlockRequestParse(statement: unlock.statement))?.deviceId
-            unlock.host = host
-            if let host, log.frozen() == nil, custodyStanding(log: log, deviceId: custodian.device) == .custodian {
+            if let host = unlock.host, log.frozen() == nil, custodyStanding(log: log, deviceId: custodian.device) == .custodian {
                 (held, log) = try await read(host: host, log: log)
             }
             guard isChecking(unlock) else { return }

@@ -32,6 +32,16 @@ protocol RemoteAppleIdentityCryptography {
     func signWithoutInteraction(_ input: Data, material: RemoteAppleIdentityMaterial) throws -> Data
     func sharedSecret(_ peer: Data, material: RemoteAppleIdentityMaterial) throws -> Data
     func open(enc: Data, ct: Data, info: Data, aad: Data, material: RemoteAppleIdentityMaterial) throws -> Data
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: RemoteAppleIdentityMaterial) throws -> Data
+}
+
+extension RemoteAppleIdentityCryptography {
+    /// A seal the AEAD refuses is `OpenFailed` (the core judges the object); anything else is the key store's.
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: RemoteAppleIdentityMaterial) throws -> Data {
+        do { return try open(enc: enc, ct: ct, info: info, aad: aad, material: material) }
+        catch is CryptoKitError { throw ProviderError.OpenFailed }
+        catch is HPKE.Errors { throw ProviderError.OpenFailed }
+    }
 }
 
 private struct EnclaveDeviceCryptography: RemoteAppleIdentityCryptography {
@@ -88,6 +98,15 @@ private struct EnclaveDeviceCryptography: RemoteAppleIdentityCryptography {
         var recipient = try HPKE.Recipient(privateKey: encryptionKey(material), ciphersuite: .Curve25519_SHA256_ChachaPoly,
             info: info, encapsulatedKey: enc)
         return try recipient.open(ct, authenticating: aad)
+    }
+
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: RemoteAppleIdentityMaterial) throws -> Data {
+        let key = try encryptionKey(material)
+        do {
+            var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ct, authenticating: aad)
+        } catch { throw ProviderError.OpenFailed }
     }
 
     private func encryptionKey(_ material: RemoteAppleIdentityMaterial, context: LAContext? = nil) throws -> Curve25519.KeyAgreement.PrivateKey {
@@ -449,6 +468,32 @@ public final class RemoteAppleDeviceIdentity {
             throw RemoteChannelError.invalidInput
         }
         return try crypto.open(enc: enc, ct: ciphertext, info: info, aad: aad, material: material)
+    }
+
+    /// Opens a custody object sealed to this phone's `enc_key`. Reading a copy is routine: no owner prompt.
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data) throws -> Data {
+        try checkStorage()
+        guard enc.count == 32, ct.count <= 262_144, info.count <= 65_536, aad.count <= 65_536 else { throw ProviderError.OpenFailed }
+        return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: material)
+    }
+
+    static let custodyReadPrefix: Data = {
+        let label = Data(custodyReadLabel().utf8)
+        return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
+    }()
+
+    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    func signCustodyRead(_ input: Data) throws -> Data {
+        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw RemoteChannelError.invalidInput }
+        try checkStorage()
+        return try crypto.sign(input, material: material)
+    }
+
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval) throws -> Data {
+        try approval.consume(request)
+        try checkStorage()
+        return try crypto.sign(request.input, material: material)
     }
 
     func receiveStorageKey(_ wire: AtemStorageRotateWire, signingKey: Data, keys: inout AtemDeviceStorageKeys,

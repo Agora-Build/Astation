@@ -817,6 +817,39 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return satisfied
     }
 
+    /** The custodian's list, stored or refreshed from the Station. The caller owns the snapshot. */
+    suspend fun custodyMembership(refresh: Boolean, current: () -> Boolean): MembershipLog =
+        withList(current, managerRequired = false, refresh = refresh) { _, log -> log.snapshot() }
+
+    /** Deny and Revoke: `remove_host` at [generation], after its own confirmation. True once the list no longer
+     * holds the host; false when it was paired again. */
+    suspend fun revokeHost(host: String, generation: ULong, current: () -> Boolean, confirm: suspend () -> Boolean): Boolean {
+        val listed = withList(current) { _, log -> log.host(host)?.hostTrustGen?.let { MobileHostRemoval(log.genesisHash(), log.head().hash, host, it.toLong()) } }
+            ?: return true
+        if (listed.trust.toULong() != generation) return false
+        decideMembership(listed, true, current, confirm = confirm)
+        return withList(current, refresh = false) { _, log -> log.host(host) == null }
+    }
+
+    /** A Deny and Revoke removal a failure left signed and saved, with the host's generation. */
+    suspend fun pendingHostRemoval(current: () -> Boolean): Pair<String, ULong>? = withList(current, refresh = false) { state, log ->
+        val saved = MobileDecisionJournal.saved(state, log, identity.deviceId)
+        val body = saved?.takeIf { it.expected == log.head() }?.let { JSONObject(signedObjectInfo(it.entryJson).bodyJcs) }
+        val host = body?.takeIf { it.opt("action") == "remove_host" }?.getString("host_id")
+        host?.let { log.host(it)?.hostTrustGen?.let { generation -> it to generation } }
+    }
+
+    /** The owner gave up on a signed `remove_host`. It is kept as evidence: the Station may hold it. */
+    suspend fun cancelHostRemoval(host: String, current: () -> Boolean) = withList(current, refresh = false) { state, log ->
+        val saved = MobileDecisionJournal.saved(state, log, identity.deviceId) ?: return@withList
+        val body = JSONObject(signedObjectInfo(saved.entryJson).bodyJcs)
+        if (body.opt("action") != "remove_host" || body.opt("host_id") != host) throw MobileDeviceIdentityFailure("decision_pending")
+        val archive = state.optJSONObject("superseded_host_decisions") ?: JSONObject()
+        state.put("superseded_host_decisions", archive.put(saved.entryHash, saved.entryJson))
+        state.remove("recovery_decision")
+        identity.homeCheckpoint(station, state)
+    }
+
     suspend fun hostStorageStatus(genesis: String, head: String, host: String, trust: Long, current: () -> Boolean): String =
         withList(current, refresh = false) { state, log ->
             require(trust >= 0 && log.genesisHash() == genesis && log.head().hash == head && log.host(host)?.hostTrustGen == trust.toULong())

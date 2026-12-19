@@ -17,6 +17,7 @@ import 'integrations.dart';
 import 'models.dart';
 import 'note.dart';
 import 'theme.dart';
+import 'unlock_custody.dart';
 import 'workspace_browser.dart';
 import 'reveal.dart';
 
@@ -194,11 +195,16 @@ class ChatsHome extends StatelessWidget {
               const SizedBox(height: 20),
               _EnrollmentCard(controller: controller),
             ],
+            if (state.unlockRequests.isNotEmpty ||
+                state.hostRemovals.isNotEmpty ||
+                state.custodyNotices.isNotEmpty)
+              UnlockCustody(controller: controller),
             if (controller.snapshot!.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
             if (controller.pendingApprovals.isNotEmpty)
               ApprovalDeck(controller: controller)
-            else if (controller.snapshot!.recoveryRequests.isEmpty)
+            else if (controller.snapshot!.recoveryRequests.isEmpty &&
+                state.unlockRequests.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 26, bottom: 8),
                 child: Row(

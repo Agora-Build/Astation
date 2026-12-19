@@ -181,6 +181,11 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return try open(host, observe)
     }
 
+    /// The Station's custodian routes, with this login.
+    func custodyStation() throws -> RemoteCustodyHTTP {
+        try RemoteCustodyHTTP(relayURL: stationOrigin, accessToken: accessToken)
+    }
+
     @MainActor func memberRelayFactory(genesis: String) async throws
         -> @MainActor (String, @escaping (RemoteAgentChannel.Event) -> Void) throws -> RemoteRelayClient {
         guard let origin = URL(string: stationOrigin) else { throw RemoteRecoveryTransportError.insecureURL }

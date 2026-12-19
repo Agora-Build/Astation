@@ -94,6 +94,15 @@ public final class RemoteRelayClient {
         return try channel.perform(operation)
     }
 
+    /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`.
+    public func sendUnlock(_ operation: RemoteAgentOperation) -> String? {
+        guard connected, let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return nil }
+        switch operation {
+        case .unlockGet, .unlockAnswer: return try? channel.perform(operation)
+        default: return nil
+        }
+    }
+
     func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
         guard connected else { return nil }
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)

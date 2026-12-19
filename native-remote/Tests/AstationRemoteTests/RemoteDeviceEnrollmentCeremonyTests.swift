@@ -70,9 +70,13 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
 
         var checkpoint: Data?
         var failWrite = false
+        var failRead = false
         func applicant() -> RemotePhoneEnrollment {
             RemotePhoneEnrollment(issuer: f.issuer, owner: f.owner, station: f.station, transport: http,
-                identity: f.identity, read: { checkpoint }, write: {
+                identity: f.identity, read: {
+                    if failRead { throw RemoteRecoveryError.storageUncertain }
+                    return checkpoint
+                }, write: {
                     if failWrite { throw RemoteRecoveryError.storageUncertain }
                     checkpoint = $0
                 }, now: { f.clock })
@@ -144,6 +148,12 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         XCTAssertEqual(device?.deviceID, signed.deviceID)
         XCTAssertEqual(try applicant().enrolledDevice()?.accountKeys, f.keys)
         XCTAssertNil(try applicant().pendingCode())
+
+        let scope = try XCTUnwrap(phone.custodyScope())
+        XCTAssertEqual(scope.genesis, log.genesisHash())
+        failRead = true
+        XCTAssertEqual(phone.custodyScope(), scope, "a list that doesn't read for a moment keeps custody where it is")
+        XCTAssertNil(applicant().custodyScope())
     }
 
     @MainActor

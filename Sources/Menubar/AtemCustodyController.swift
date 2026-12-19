@@ -153,7 +153,7 @@ final class AtemCustodyController {
             return true
         case "unlock_result":
             guard let session, let result = try? unlockResultRead(messageJson: json) else { return true }
-            session.flow.result(unlockID: result.unlockId, outcome: result.outcome)
+            session.flow.result(unlockID: result.unlockId, outcome: result.outcome, host: host)
             return true
         default:
             return false

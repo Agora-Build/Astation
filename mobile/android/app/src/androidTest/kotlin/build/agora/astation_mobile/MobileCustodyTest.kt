@@ -1,0 +1,1021 @@
+package build.agora.astation_mobile
+
+import android.content.Context
+import android.util.Base64
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.IOException
+import java.security.KeyStore
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.atem_client_ffi.AtemException
+import uniffi.atem_client_ffi.CustodyFloor
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.SigningPurpose
+import uniffi.atem_client_ffi.UnlockAnswerBody
+import uniffi.atem_client_ffi.UnlockConfirmation
+import uniffi.atem_client_ffi.UnlockDenied
+import uniffi.atem_client_ffi.UnlockDeniedCode
+import uniffi.atem_client_ffi.UnlockGrantRequest
+import uniffi.atem_client_ffi.UnlockGrantWire
+import uniffi.atem_client_ffi.UnlockHeldKid
+import uniffi.atem_client_ffi.UnlockOutcome
+import uniffi.atem_client_ffi.UnlockPlain
+import uniffi.atem_client_ffi.UnlockVerdict
+import uniffi.atem_client_ffi.custodyParse
+import uniffi.atem_client_ffi.signUnlockGrant
+import uniffi.atem_client_ffi.uniffiEnsureInitialized
+import uniffi.atem_client_ffi.unlockCheckGrant
+import uniffi.atem_client_ffi.unlockGrantFromJson
+import uniffi.atem_client_ffi.unlockGrantParse
+
+/** The phone as custodian, against Atem's vectors: the reader, request checks, release logs and grant (as native-remote's
+ * RemoteCustodianTests), then the flow through the app's own key provider and sealed store: one prompt per `unlock_id`
+ * shown one at a time, hints fetched on the phone's own channel, the request window, retries, polling backoff, a store
+ * that fails, and Deny and Revoke's Retry and Cancel. As native-remote's RemotePhoneCustodyTests. */
+@RunWith(AndroidJUnit4::class)
+class MobileCustodyTest {
+    private val context: Context = InstrumentationRegistry.getInstrumentation().context
+    private val target: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var vectors: CustodyVectors
+    private lateinit var keys: VectorKeys
+    private lateinit var identity: VectorIdentity
+    private lateinit var store: Store
+    private val station = Station()
+    private var checkpoint: ByteArray? = null
+    private var head = 7
+    private var now = 1_793_264_160_000L
+    private var scoped = true
+    private val linkSent = mutableListOf<Triple<String, String, UnlockAnswerBody>>()
+    private val channels = mutableMapOf<String, Channel>()
+    private val observers = mutableMapOf<String, (MobileCustody.ChannelEvent) -> Unit>()
+    private var connects = 0
+    private var connectError: Exception? = null
+    private val authentications = mutableListOf<String>()
+    private var authenticates = true
+    private val revoked = mutableListOf<Pair<String, ULong>>()
+    private val revokeErrors = ArrayDeque<Exception>()
+    private var pending: Pair<String, ULong>? = null
+    private val cancelled = mutableListOf<String>()
+    private val names = mapOf("host-a" to "Studio")
+    /** The app's identity lock; and the identity's own file lock, busy from the [busyFrom]th open. */
+    private val identityLock = Mutex()
+    private var opens = 0
+    private var busyFrom = Int.MAX_VALUE
+    private var elapsed = 0L
+    private val timers = mutableListOf<Pair<Long, () -> Unit>>()
+    private val delays = mutableListOf<Long>()
+    private val issuer = "https://auth.test-" + UUID.randomUUID() + ".invalid"
+    private val storeAlias = "build.agora.astation.custody.store.test-" + UUID.randomUUID()
+
+    private val first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
+    private val second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
+    private val third = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f"
+
+    private class Channel : MobileUnlockChannel {
+        val gets = mutableListOf<String>()
+        val answers = mutableListOf<Pair<String, UnlockAnswerBody>>()
+        var closed = false
+        override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain): String? =
+            if (closed) null else { gets += unlockId; "op-${gets.size}" }
+        override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean = !closed && answers.add(unlockId to body)
+        override fun close() { closed = true }
+    }
+
+    private class Station : MobileCustodyStationApi {
+        val copies = mutableMapOf<String, String>()
+        var copyError: Exception? = null
+        var hints = listOf<String>()
+        var hintsError: Exception? = null
+        var hintCalls = 0
+        val reads = mutableListOf<String>()
+        override suspend fun challenge(genesis: String, device: String) = "CQ".repeat(22)
+        override suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray): String? {
+            copyError?.let { throw it }
+            reads += host
+            return copies[host]
+        }
+        override suspend fun unlockHints(genesis: String, device: String): List<String> {
+            hintCalls += 1
+            hintsError?.let { throw it }
+            return hints
+        }
+    }
+
+    /** The app's sealed store, failing on demand. */
+    private class Store(val sealed: MobileCustodyStore) : MobileCustody.Store {
+        var failReads = false
+        var failWrites = false
+        var reads = 0
+        override fun read(): ByteArray? {
+            reads += 1
+            if (failReads) throw IOException("The store didn't read.")
+            return sealed.read()
+        }
+        override fun write(state: ByteArray) {
+            if (failWrites) throw IOException("The store didn't write.")
+            sealed.write(state)
+        }
+        fun saved() = sealed.read()?.let { JSONObject(String(it)) }
+    }
+
+    @Before fun setUp() {
+        uniffiEnsureInitialized()
+        vectors = CustodyVectors(context)
+        keys = vectors.keys("dev-phone")
+        identity = VectorIdentity(keys)
+        store = Store(MobileCustodyStore(target, MobileCustodyStore.slot(issuer, scope()), storeAlias))
+        station.copies["host-a"] = vectors.obj("e2-dev-phone")
+    }
+
+    @After fun removeTheTestStore() {
+        target.getSharedPreferences(MobileCustodyStore.PREFERENCES, Context.MODE_PRIVATE).edit()
+            .remove(MobileCustodyStore.slot(issuer, scope())).commit()
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(storeAlias)
+    }
+
+    private fun scope() = MobileCustody.Scope("owner", vectors.genesis, "dev-phone", "https://station.invalid")
+
+    /** Runs the timers due within [ms], in order. */
+    private fun advance(ms: Long) {
+        val until = elapsed + ms
+        while (true) {
+            val next = timers.filter { it.first <= until }.minByOrNull { it.first } ?: break
+            timers.remove(next)
+            elapsed = next.first
+            next.second()
+        }
+        elapsed = until
+    }
+
+    private fun CoroutineScope.subject(): MobileCustody {
+        val scope = scope()
+        return MobileCustody(object : MobileCustody.Environment {
+            override fun scope() = if (scoped) scope else null
+            override suspend fun log() = vectors.log(head, now)
+            override suspend fun refreshLog() = vectors.log(head, now)
+            override fun station(scope: MobileCustody.Scope) = station
+            override suspend fun keys(scope: MobileCustody.Scope) = vectors.provider("dev-phone") {
+                opens += 1
+                if (opens >= busyFrom) throw MobileDeviceIdentityFailure("busy")
+                identity
+            }
+            override fun store(scope: MobileCustody.Scope) = store
+            // As the app: its identity lock, then the provider attached to an identity opened on first use.
+            override suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T) =
+                identityLock.withLock { (keys as MobileCustodyKeyProvider).attach(block) }
+            override fun sendLink(link: String, unlockId: String, body: UnlockAnswerBody) = linkSent.add(Triple(link, unlockId, body))
+            override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+                connects += 1
+                connectError?.let { throw it }
+                return Channel().also { channels[host] = it; observers[host] = events }
+            }
+            override fun hostName(host: String) = names[host]
+            override suspend fun authenticate(reason: String): Boolean { authentications += reason; return authenticates }
+            override suspend fun revoke(host: String, generation: ULong): Boolean {
+                revoked += host to generation
+                // As the app: no scope, no removal.
+                if (!scoped) throw MobileDeviceIdentityFailure("context_changed")
+                revokeErrors.removeFirstOrNull()?.let { throw it }
+                return true
+            }
+            override suspend fun pendingRemoval() = pending
+            override suspend fun cancelRemoval(host: String) { cancelled += host; pending = null }
+            override fun changed() {}
+            override fun after(delayMs: Long, work: () -> Unit) {
+                delays += delayMs
+                timers += elapsed + delayMs to work
+            }
+            override fun wall() = now
+            override fun elapsed() = elapsed
+        }, this)
+    }
+
+    private suspend fun settle(done: () -> Boolean) {
+        repeat(5000) { if (done()) return; yield() }
+        assertTrue("the custodian didn't settle", done())
+    }
+
+    private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    private fun request(name: String, id: String): MobileCustodyLink.Request {
+        val row = vectors.request(name)
+        return requireNotNull(MobileCustodyLink.request(JSONObject().put("request", b64(row.statement))
+            .put("signature", b64(row.signature)).put("unlock_id", id)))
+    }
+
+    private fun hints() = vectors.list("unlock_hints").map { CustodyVectors.json(it.get("object")) }
+
+    private fun ready(features: List<String> = listOf("host.unlock")) = MobileCustody.ChannelEvent.Ready("Studio", features)
+
+    private fun session(op: String, fields: Map<String, Any>): MobileCustody.ChannelEvent {
+        val data = JSONObject().put("v", 1).put("op", op).put("id", "aaaaaaaa-0000-4000-8000-0000000000d4")
+        fields.forEach { (key, value) -> data.put(key, value) }
+        return MobileCustody.ChannelEvent.Update(op, JSONObject().put("type", "session").put("data", data).toString())
+    }
+
+    private fun pending(name: String) = vectors.request(name).let {
+        session("unlock_pending", mapOf("re" to "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id" to first,
+            "request" to b64(it.statement), "signature" to b64(it.signature)))
+    }
+
+    private fun denial(body: UnlockAnswerBody?) = (body as? UnlockAnswerBody.Denied)?.denied
+
+    private fun linkJSON(index: Int) = linkSent[index].let { MobileCustodyLink.answer(it.third, it.second).getJSONObject("data") }
+
+    // The reader, against the vectors
+
+    private fun floor(value: JSONObject?) = value?.let { CustodyFloor(it.getLong("host_trust_gen").toULong(), it.getLong("epoch").toULong(),
+        it.getString("body_hash")) }
+
+    /** A saved checkpoint for [device], as the custodian writes it. */
+    private fun saved(device: String, highWater: Long = 0, host: String? = null, floor: JSONObject? = null,
+        releases: JSONArray = JSONArray()): ByteArray {
+        val hosts = JSONObject()
+        if (host != null) hosts.put(host, JSONObject().also { row -> floor?.let { row.put("floor", it) } }.put("releases", releases)
+            .put("alarmed", JSONArray()))
+        return JSONObject().put("version", 1).put("account", vectors.account).put("genesis", vectors.genesis).put("device", device)
+            .put("high_water", highWater).put("hosts", hosts).toString().toByteArray()
+    }
+
+    private fun custodian(device: String, wall: Long, checkpoint: ByteArray? = null, provider: VectorKeys = vectors.keys(device),
+        persist: (ByteArray) -> Unit = {}) = MobileCustodian(vectors.account, vectors.genesis, device, MobileCustodyKeys.ENC, provider,
+            checkpoint, persist, { wall })
+
+    /** Every read vector with its own reader and starting floor: the outcome, the key, and the floor left behind. */
+    @Test fun everyReadVectorThroughTheReader() {
+        val rows = vectors.list("reads")
+        for (row in rows) {
+            val name = row.getString("name")
+            val reader = row.getString("reader")
+            val expect = row.getJSONObject("expect")
+            val objectJson = vectors.obj(row.getString("object"))
+            val host = try { custodyParse(objectJson).body.rotation.hostId } catch (_: Exception) { null }
+            val start = row.optJSONObject("floor")
+            val subject = custodian(reader, row.getLong("custodian_now"),
+                if (start != null && host != null) saved(reader, host = host, floor = start) else null)
+            val code = expect.optString("outcome")
+            when (val outcome = subject.read(objectJson, vectors.log(row.getInt("head")))) {
+                is MobileCustodian.Read.Held -> {
+                    assertEquals(name, "accepted", code)
+                    assertArrayEquals(name, CustodyVectors.hex(expect.getString("storage_key")), outcome.held.storageKey)
+                    assertEquals(name, host, outcome.held.body.rotation.hostId)
+                }
+                is MobileCustodian.Read.Fallback -> assertEquals(name, code, outcome.code)
+                MobileCustodian.Read.ListBehind -> assertEquals(name, "list_behind", code)
+                is MobileCustodian.Read.Refused -> assertEquals(name, code, outcome.code)
+            }
+            floor(expect.optJSONObject("floor_after"))?.let { assertEquals(name, it, subject.floor(requireNotNull(host))) }
+        }
+        assertEquals("every row, every reader", 50, rows.size)
+        assertEquals(setOf("dev-mac", "dev-phone", "dev-ipad", "dev-desk"), rows.map { it.getString("reader") }.toSet())
+    }
+
+    @Test fun aStaleReadAnswersFromTheFloorsCopyAndAFaultIsReported() {
+        var saved: ByteArray? = null
+        val wall = 1_793_264_500_000L
+        assertTrue(custodian("dev-mac", wall, persist = { saved = it }).read(vectors.obj("e2-dev-mac"), vectors.log(7)) is MobileCustodian.Read.Held)
+        val stale = custodian("dev-mac", wall, saved).read(vectors.obj("e1-dev-mac"), vectors.log(7)) as MobileCustodian.Read.Fallback
+        assertEquals("stale", stale.code)
+        assertFalse(stale.hostFault)
+        assertEquals("a lower copy falls back to the floor's", 2uL, stale.held?.body?.rotation?.epoch)
+        assertArrayEquals(ByteArray(32) { 0xf2.toByte() }, stale.held?.storageKey)
+        val fault = custodian("dev-mac", wall).read(vectors.obj("key-check-other"), vectors.log(6)) as MobileCustodian.Read.Fallback
+        assertEquals("key_check_mismatch", fault.code)
+        assertTrue("a signed copy that doesn't open is the host's fault", fault.hostFault)
+        assertNull(fault.held)
+    }
+
+    @Test fun aKeyStoreFailureDecidesNothing() {
+        val failing = vectors.keys("dev-mac").apply { openFails = true }
+        val subject = custodian("dev-mac", 1_793_264_500_000, provider = failing)
+        assertThrows(MobileCustodian.KeyStoreUnavailable::class.java) { subject.read(vectors.obj("e1-dev-mac"), vectors.log(6)) }
+        assertNull(subject.floor("host-a"))
+    }
+
+    @Test fun theHighWaterClockNeverGoesBackAndIsStoredFirst() {
+        var wall = 2_000L
+        val stored = mutableListOf<Long>()
+        val subject = MobileCustodian(vectors.account, vectors.genesis, "dev-mac", MobileCustodyKeys.ENC, vectors.keys("dev-mac"), null,
+            { stored += JSONObject(String(it)).getLong("high_water") }, { wall })
+        assertEquals(2_000uL, subject.now())
+        wall = 1_000
+        assertEquals(2_000uL, subject.nowMs())
+        wall = 3_000
+        assertEquals(3_000uL, subject.now())
+        assertEquals(listOf(2_000L, 3_000L), stored)
+        val failing = custodian("dev-mac", 5_000, persist = { throw IOException("full") })
+        assertEquals("a clock that can't be stored releases nothing", (1uL shl 53) - 1uL, failing.nowMs())
+        assertTrue(failing.storageUncertain)
+    }
+
+    @Test fun aCheckpointKeepsTheFloorAndTheClockAcrossLaunches() {
+        val clock = 1_793_264_500_000L
+        val reader = custodian("dev-phone", clock, persist = { checkpoint = it })
+        assertTrue(reader.read(vectors.obj("e2-dev-phone"), vectors.log(7)) is MobileCustodian.Read.Held)
+        val floor = requireNotNull(reader.floor("host-a"))
+        assertEquals(2uL, floor.epoch)
+        val reloaded = custodian("dev-phone", clock - 60_000, checkpoint, persist = { checkpoint = it })
+        assertEquals("the floor survives", floor, reloaded.floor("host-a"))
+        assertTrue("the clock never runs backwards", reloaded.now() >= clock.toULong())
+        assertEquals("a lower copy reads as stale under the saved floor", "stale",
+            (reloaded.read(vectors.obj("e1-dev-phone"), vectors.log(7)) as MobileCustodian.Read.Fallback).code)
+        assertThrows(MobileCustodian.StorageUncertain::class.java) {
+            MobileCustodian(vectors.account, "0".repeat(64), "dev-phone", MobileCustodyKeys.ENC, keys, checkpoint, {})
+        }
+    }
+
+    /** Every request check the app's modes reach, with the stale-key path beyond W. */
+    @Test fun requestChecksAndTheStaleKeyDecision() {
+        val rows = vectors.list("request_checks").filter { it.getString("mode") != "auto" }
+        for (row in rows) {
+            val name = row.getString("name")
+            val expect = row.getJSONObject("expect")
+            val device = row.getString("custodian")
+            val wall = row.getLong("custodian_wall")
+            val high = row.getLong("custodian_high_water")
+            val subject = custodian(device, wall, saved(device, high))
+            val heldJson = vectors.obj(row.getString("held"))
+            val held = MobileCustodian.Held(heldJson, ByteArray(32) { 0xf2.toByte() }, custodyParse(heldJson).body)
+            val request = vectors.request(row.getString("request"))
+            val log = vectors.log(row.getInt("head"), maxOf(wall, high))
+            val outcome = subject.check(request.statement, request.signature, held, log)
+            when (val code = expect.getString("outcome")) {
+                "prompt" -> assertEquals(name, listOf(UnlockConfirmation.FRESH), (outcome as MobileCustodian.Check.Prompt).checked.confirmations())
+                // Past W the app always takes the stale-key path: the owner is asked twice.
+                "stale_key_prompt", "copy_too_old" -> {
+                    val checked = (outcome as? MobileCustodian.Check.Prompt)?.checked ?: return fail("$name: $outcome")
+                    assertEquals(name, listOf(UnlockConfirmation.FRESH, UnlockConfirmation.STALE_KEY), checked.confirmations())
+                    val stale = (checked.verdict() as UnlockVerdict.StaleKeyPrompt).staleKey
+                    if (expect.has("days")) {
+                        assertEquals(name, expect.getLong("days").toULong(), stale.days)
+                        assertEquals(name, expect.getString("host"), stale.host)
+                        assertEquals(name, expect.getString("date"), stale.date)
+                    }
+                }
+                else -> {
+                    val denied = (outcome as? MobileCustodian.Check.Deny)?.denied ?: return fail("$name: $outcome")
+                    assertEquals(name, code, denied.code.name.lowercase())
+                    expect.optJSONObject("held")?.let {
+                        assertEquals(name, UnlockHeldKid(it.getString("storage_kid"), it.getLong("epoch").toULong()), denied.held)
+                    }
+                }
+            }
+        }
+        assertEquals(11, rows.size)
+    }
+
+    @Test fun releaseLogVectorsRaiseTheAlarmOnce() {
+        for (row in vectors.list("release_logs")) {
+            val name = row.getString("name")
+            val expect = row.getJSONObject("expect")
+            val subject = custodian("dev-mac", 1_793_264_500_000, saved("dev-mac", host = "host-a", releases = row.getJSONArray("log")))
+            val copy = vectors.obj(row.getString("read"))
+            val alarm = (subject.read(copy, vectors.log(7)) as MobileCustodian.Read.Held).alarm
+            assertEquals(name, expect.getBoolean("alarm"), alarm != null)
+            if (alarm == null) continue
+            assertEquals(name, expect.getString("released"), alarm.released)
+            assertEquals(name, expect.getString("text"), alarm.text)
+            assertNull("$name: the alarm is raised once", (subject.read(copy, vectors.log(7)) as MobileCustodian.Read.Held).alarm)
+        }
+    }
+
+    /** The grant built and signed by the custodian is the one the host accepts and opens. */
+    @Test fun theGrantBuilderAgainstTheVectors() {
+        val wall = 1_793_264_160_000L
+        val mac = vectors.keys("dev-mac")
+        val subject = custodian("dev-mac", wall, provider = mac)
+        val log = vectors.log(7, wall)
+        val held = (subject.read(vectors.obj("e2-dev-mac"), log) as MobileCustodian.Read.Held).held
+        val request = vectors.request("for-epoch-2")
+        val checked = (subject.check(request.statement, request.signature, held, log) as MobileCustodian.Check.Prompt).checked
+        val grant = UnlockGrantRequest(log, checked, held.storageKey, subject.now(), "dev-mac")
+        val signing = grant.signRequest()
+        assertEquals(SigningPurpose.UNLOCK_GRANT, signing.purpose)
+        assertTrue(signing.freshConfirmation)
+        assertEquals("atem-unlock-grant-v2", signing.label)
+        assertTrue(requireNotNull(signing.bodyJson).contains("\"confirmations\":[\"fresh\"]"))
+        mac.approval.approve(signing)
+        val wire = signUnlockGrant(mac, grant, listOf(UnlockConfirmation.FRESH), log, subject)
+        assertEquals(1, mac.grants)
+        val expected = unlockGrantParse(CustodyVectors.hex(vectors.named("grants", "by-dev-mac").getJSONObject("details").getString("statement")))
+        val got = unlockGrantParse(wire.statement)
+        assertEquals(listOf(expected.account, expected.signer, expected.deviceId, expected.storageKid, expected.requestHash),
+            listOf(got.account, got.signer, got.deviceId, got.storageKid, got.requestHash))
+        val opened = unlockCheckGrant(log, wire, request.statement, vectors.account, "host-a")
+        val e = CustodyVectors.hex(vectors.key("E").getString("secret"))
+        assertArrayEquals(ByteArray(32) { 0xf2.toByte() },
+            opened.finishOpen(MobileHpke.open(e, opened.encappedKey(), opened.ciphertext(), opened.info(), ByteArray(0))))
+        mac.approval.approve(signing)
+        val calls = mac.signCalls
+        assertThrows(Exception::class.java) {
+            signUnlockGrant(mac, grant, listOf(UnlockConfirmation.FRESH, UnlockConfirmation.STALE_KEY), log, subject)
+        }
+        assertEquals("the provider isn't asked for confirmations the verdict didn't ask", calls, mac.signCalls)
+        assertEquals(1, mac.grants)
+    }
+
+    /** Every grant check, as the host runs it: parse the wire, check it against the request, open it with E. */
+    @Test fun everyGrantCheckVector() {
+        val e = CustodyVectors.hex(vectors.key("E").getString("secret"))
+        val rows = vectors.list("grant_checks")
+        val wrong = mutableListOf<String>()
+        for (row in rows) {
+            val name = row.getString("name")
+            val expect = row.getJSONObject("expect")
+            val statement = vectors.request(row.getString("request")).statement
+            val got = try {
+                val wire = unlockGrantFromJson(CustodyVectors.json(vectors.named("grants", row.getString("grant")).get("wire")))
+                val checked = unlockCheckGrant(vectors.log(row.getInt("host_head")), wire, statement, vectors.account, "host-a")
+                val key = checked.finishOpen(MobileHpke.open(e, checked.encappedKey(), checked.ciphertext(), checked.info(), ByteArray(0)))
+                assertArrayEquals(name, CustodyVectors.hex(expect.getString("storage_key")), key)
+                "accepted"
+            } catch (error: AtemException.Custody) { error.code }
+            catch (error: AtemException) { "${error::class.simpleName}: ${error.message}" }
+            if (got != expect.getString("outcome")) wrong += "$name: expected ${expect.getString("outcome")}, got $got"
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+        assertEquals(16, rows.size)
+    }
+
+    // The home link
+
+    @Test fun linkRequestsQueueOneAtATimeAndEveryAnswerEchoesItsUnlockId() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        custody.linkRequest("host-a", "link-1", request("other-host", third))
+        settle { custody.requests.size == 2 && linkSent.size == 1 }
+        assertEquals(listOf(first, second), custody.requests.map { it.prompt.unlockId })
+        assertEquals("Studio", custody.requests[0].hostName)
+        assertEquals(third, linkSent[0].second)
+        assertEquals("an automatic refusal doesn't wait its turn", UnlockDeniedCode.NO_CUSTODY, denial(linkSent[0].third)?.code)
+
+        custody.approve(second)
+        assertTrue("only the prompt in front is answered", authentications.isEmpty())
+        authenticates = false
+        custody.approve(first)
+        assertEquals(MobileCustody.Stage.REVIEW, custody.requests.first().stage)
+        assertFalse(custody.requests.first().authenticating)
+        assertEquals("a refused screen lock releases nothing", 1, linkSent.size)
+        authenticates = true
+        custody.approve(first)
+        assertEquals(2, authentications.size)
+        assertEquals("Release \u2068Studio\u2069 (host-a)'s storage key.", authentications.last())
+        settle { linkSent.size == 2 }
+        assertEquals("link-1", linkSent[1].first)
+        val wire = (linkSent[1].third as UnlockAnswerBody.Grant).grant
+        unlockCheckGrant(vectors.log(7, now), wire, vectors.request("for-epoch-2").statement, vectors.account, "host-a")
+        assertEquals(setOf("grant", "encapped_key", "ciphertext", "unlock_id"), linkJSON(1).keys().asSequence().toSet())
+        assertEquals(first, linkJSON(1).getString("unlock_id"))
+        assertTrue("the grant was logged before it left", store.saved().toString().contains("released_at"))
+
+        assertEquals(listOf(second), custody.requests.map { it.prompt.unlockId })
+        custody.deny(second)
+        assertEquals(second, linkJSON(2).getString("unlock_id"))
+        assertEquals("owner_denied", linkJSON(2).getString("code"))
+        assertFalse(linkJSON(2).has("revoked"))
+        assertTrue(custody.requests.isEmpty())
+        assertTrue(revoked.isEmpty())
+        assertEquals(1, identity.grants)
+        assertTrue("the identity is closed after each use", identity.closed)
+    }
+
+    @Test fun anOldKeyAsksForReleaseOldKeyAfterTheScreenLock() = runBlocking<Unit> {
+        now = 1_794_128_100_000
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("ten-days", first))
+        settle { custody.requests.size == 1 }
+        assertEquals(10uL, custody.requests[0].prompt.staleKey?.days)
+        @Suppress("UNCHECKED_CAST")
+        val row = (custody.presentation()["unlockRequests"] as List<Map<String, Any>>).single()
+        assertNotNull(row["staleKey"])
+        custody.releaseOldKey(first)
+        assertTrue("Release Old Key comes after the fresh confirmation", linkSent.isEmpty())
+        custody.approve(first)
+        assertEquals(MobileCustody.Stage.RELEASE_OLD_KEY, custody.requests.first().stage)
+        assertEquals("releaseOldKey", (custody.presentation()["unlockRequests"] as List<*>).filterIsInstance<Map<*, *>>().single()["stage"])
+        assertTrue(linkSent.isEmpty())
+        custody.releaseOldKey(first)
+        settle { linkSent.isNotEmpty() }
+        assertTrue("a grant after both confirmations", linkSent.first().third is UnlockAnswerBody.Grant)
+        assertTrue(custody.requests.isEmpty())
+    }
+
+    @Test fun aLostLinkClosesItsPromptsUnanswered() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        custody.linkLost("host-a", "link-1")
+        assertTrue(custody.requests.isEmpty())
+        custody.deny(first)
+        assertTrue(linkSent.isEmpty())
+    }
+
+    // Deny and Revoke
+
+    @Test fun denyAndRevokeOffersRetryAndCancelWhenTheRemovalDoesntFinish() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        revokeErrors += listOf(MobileDeviceIdentityFailure("busy"), MobileDeviceIdentityFailure("confirmation_required"))
+        pending = "host-a" to 1uL
+        custody.deny(first, revoke = true)
+        assertTrue(linkJSON(0).getBoolean("revoked"))
+        assertEquals("owner_denied", linkJSON(0).getString("code"))
+        settle { custody.removals.size == 1 }
+        assertEquals(listOf(MobileCustody.Removal("host-a", 1uL, "Another account change is in progress.", true)), custody.removals)
+        @Suppress("UNCHECKED_CAST")
+        val shown = (custody.presentation()["hostRemovals"] as List<Map<String, Any>>).single()
+        assertEquals("Studio", shown["hostName"])
+        assertEquals(true, shown["canCancel"])
+        assertEquals(1L, shown["generation"])
+
+        custody.retryRemoval("host-a")
+        assertTrue(custody.removals.isEmpty())
+        settle { custody.removals.size == 1 }
+        assertEquals("The removal wasn't confirmed.", custody.removals.first().reason)
+        custody.cancelRemoval("host-a")
+        assertEquals(listOf("host-a"), cancelled)
+        assertTrue(custody.removals.isEmpty())
+
+        pending = null
+        revokeErrors += MobileDeviceIdentityFailure("busy")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        settle { custody.requests.size == 1 }
+        custody.deny(second, revoke = true)
+        settle { custody.removals.size == 1 }
+        assertFalse("nothing saved to cancel", custody.removals.first().canCancel)
+        custody.cancelRemoval("host-a")
+        assertEquals(listOf("host-a"), cancelled)
+        custody.retryRemoval("host-a")
+        settle { revoked.size == 4 && custody.removals.isEmpty() }
+        assertEquals(listOf(1uL, 1uL, 1uL, 1uL), revoked.map { it.second })
+    }
+
+    @Test fun aRemovalWhileTheScopeIsBrieflyGoneIsTriedAndStaysOfferedWithRetry() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        scoped = false
+        custody.deny(first, revoke = true)
+        assertTrue(linkJSON(0).getBoolean("revoked"))
+        settle { custody.removals.size == 1 }
+        assertEquals("the removal was tried", listOf("host-a" to 1uL), revoked)
+        assertEquals(MobileCustody.Removal("host-a", 1uL, "Removing the host didn't finish. Check the connection and retry.", false),
+            custody.removals.single())
+        scoped = true
+        custody.retryRemoval("host-a")
+        settle { revoked.size == 2 && custody.removals.isEmpty() }
+    }
+
+    @Test fun anEarlierSavedRemovalIsFinishedOrCancelledFirst() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        pending = "host-b" to 2uL
+        revokeErrors += MobileDeviceIdentityFailure("decision_pending")
+        custody.deny(first, revoke = true)
+        settle { custody.removals.size == 2 }
+        assertEquals(MobileCustody.Removal("host-b", 2uL, "Removing it didn't finish.", true), custody.removals.first())
+        assertEquals("host-a", custody.removals.last().host)
+        assertEquals("Removing host-b is still waiting: retry or cancel that first.", custody.removals.last().reason)
+        assertFalse(custody.removals.last().canCancel)
+    }
+
+    @Test fun aSavedRemovalIsOfferedWhenCustodyStartsAndLaterPutsItAside() = runBlocking<Unit> {
+        pending = "host-a" to 1uL
+        val custody = subject()
+        custody.poll()
+        assertEquals(listOf(MobileCustody.Removal("host-a", 1uL, "Removing it didn't finish.", true)), custody.removals)
+        custody.dismissRemoval("host-a")
+        assertTrue(custody.removals.isEmpty())
+        assertTrue("Later keeps the saved removal", cancelled.isEmpty())
+    }
+
+    // Hints and the phone's own channel
+
+    @Test fun aHintFetchesTheUnlockOnThePhonesChannelAndTheAnswerGoesBackThere() = runBlocking<Unit> {
+        val custody = subject()
+        val hints = hints()
+        station.hints = listOf(hints[0], hints[1])
+        custody.poll()
+        settle { connects == 1 && channels["host-a"] != null }
+        val channel = channels.getValue("host-a")
+        assertTrue("nothing goes out before the welcome", channel.gets.isEmpty())
+        observers.getValue("host-a")(ready())
+        assertEquals(listOf(first), channel.gets)
+        custody.poll()
+        assertEquals(1, connects)
+        assertEquals("a repeated hint is fetched once", 1, channel.gets.size)
+
+        observers.getValue("host-a")(pending("for-epoch-2"))
+        settle { custody.requests.size == 1 }
+        assertEquals("Studio", custody.requests[0].hostName)
+        assertEquals(listOf("host-a"), station.reads)
+        custody.approve(first)
+        settle { channel.answers.isNotEmpty() }
+        assertEquals(first, channel.answers.last().first)
+        assertTrue(channel.answers.last().second is UnlockAnswerBody.Grant)
+        assertTrue(linkSent.isEmpty())
+
+        observers.getValue("host-a")(session("unlock_result", mapOf("re" to "aaaaaaaa-0000-4000-8000-0000000000d3",
+            "unlock_id" to first, "outcome" to "accepted")))
+        assertTrue("the channel closes once nothing waits on it", channel.closed)
+        station.hints = listOf(hints[2])
+        custody.poll()
+        assertEquals(1, connects)
+    }
+
+    @Test fun aPendingRequestThatDoesntMatchItsHintIsIgnored() = runBlocking<Unit> {
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        observers.getValue("host-a")(ready())
+        observers.getValue("host-a")(pending("ten-days"))
+        repeat(50) { yield() }
+        assertTrue(custody.requests.isEmpty())
+        assertTrue(station.reads.isEmpty())
+    }
+
+    @Test fun aLinkedHostIsLeftToItsLinkAndAHostWithoutUnlockClosesTheChannel() = runBlocking<Unit> {
+        val linked = subject()
+        linked.linkUp("host-a", "link-1")
+        station.hints = listOf(hints()[1])
+        linked.poll()
+        repeat(50) { yield() }
+        assertEquals("its request comes on the link", 0, connects)
+
+        val other = subject()
+        other.poll()
+        settle { channels["host-a"] != null }
+        observers.getValue("host-a")(ready(emptyList()))
+        assertTrue(channels.getValue("host-a").closed)
+        assertTrue(channels.getValue("host-a").gets.isEmpty())
+    }
+
+    @Test fun decliningToOpenTheChannelLeavesTheUnlockToOthersAndAFailureWaitsItsTurn() = runBlocking<Unit> {
+        val declined = subject()
+        connectError = MobileCustody.Declined()
+        station.hints = listOf(hints()[1])
+        declined.poll()
+        settle { connects == 1 }
+        declined.poll()
+        repeat(50) { yield() }
+        assertEquals("the owner said no", 1, connects)
+
+        connects = 0
+        connectError = IOException("unavailable")
+        val failing = subject()
+        failing.poll()
+        settle { connects == 1 }
+        failing.poll()
+        repeat(50) { yield() }
+        assertEquals("tried again after its backoff", 1, connects)
+        now += 10_000
+        connectError = null
+        failing.poll()
+        settle { connects == 2 }
+    }
+
+    @Test fun leavingTheFrontClosesThePhonesChannelsAndTheirPrompts() = runBlocking<Unit> {
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        observers.getValue("host-a")(ready())
+        observers.getValue("host-a")(pending("for-epoch-2"))
+        settle { custody.requests.size == 1 }
+        custody.stopPolling()
+        assertTrue(channels.getValue("host-a").closed)
+        assertTrue(custody.requests.isEmpty())
+    }
+
+    @Test fun aClosedChannelClosesItsPromptsAndTheNextPollOpensAnother() = runBlocking<Unit> {
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        observers.getValue("host-a")(ready())
+        observers.getValue("host-a")(pending("for-epoch-2"))
+        settle { custody.requests.size == 1 }
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        assertTrue(custody.requests.isEmpty())
+        custody.poll()
+        settle { connects == 2 }
+    }
+
+    @Test fun aChannelThatClosesBeforeTheHostAnswersWaitsItsTurn() = runBlocking<Unit> {
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        // The Station refused the upgrade: closed before the welcome.
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        custody.poll()
+        repeat(50) { yield() }
+        assertEquals("backed off", 1, connects)
+        now += 10_000
+        custody.poll()
+        settle { connects == 2 }
+
+        // Closed after the welcome, before `unlock_pending`: twice as long.
+        observers.getValue("host-a")(ready())
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        now += 10_000
+        custody.poll()
+        repeat(50) { yield() }
+        assertEquals(2, connects)
+        now += 10_000
+        custody.poll()
+        settle { connects == 3 }
+
+        // Once the host answered, a close is only a lost path.
+        observers.getValue("host-a")(ready())
+        observers.getValue("host-a")(pending("for-epoch-2"))
+        settle { custody.requests.size == 1 }
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Closed)
+        assertTrue(custody.requests.isEmpty())
+        custody.poll()
+        settle { connects == 4 }
+    }
+
+    @Test fun anErrorAnswerToUnlockGetIsAskedAgainAfterABackoff() = runBlocking<Unit> {
+        val custody = subject()
+        station.hints = listOf(hints()[1])
+        custody.poll()
+        settle { channels["host-a"] != null }
+        val channel = channels.getValue("host-a")
+        observers.getValue("host-a")(ready())
+        assertEquals(1, channel.gets.size)
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Refused("op-9"))
+        custody.poll()
+        assertEquals("another operation's error changes nothing", 1, channel.gets.size)
+        observers.getValue("host-a")(MobileCustody.ChannelEvent.Refused("op-1"))
+        custody.poll()
+        assertEquals("asked again only after its backoff", 1, channel.gets.size)
+        now += 10_000
+        custody.poll()
+        assertEquals(listOf(first, first), channel.gets)
+        custody.poll()
+        assertEquals(2, channel.gets.size)
+    }
+
+    @Test fun pollingBacksOffWhileTheStationFailsAndOnlyForACustodian() = runBlocking<Unit> {
+        val custody = subject()
+        station.hintsError = IOException("unavailable")
+        assertEquals(listOf(10_000L, 20_000L, 40_000L, 60_000L, 60_000L, 60_000L), (1..6).map { custody.poll() })
+        station.hintsError = null
+        assertEquals(5_000L, custody.poll())
+        assertEquals(5_000L, custody.poll())
+
+        head = 8
+        val calls = station.hintCalls
+        assertEquals(5_000L, subject().poll())
+        assertEquals("a demoted phone doesn't ask", calls, station.hintCalls)
+    }
+
+    @Test fun aHintThatWontOpenIsShownOnceWithTheHostsIsolatedName() = runBlocking<Unit> {
+        val custody = subject()
+        keys.openFails = true
+        station.hints = listOf(hints()[1])
+        repeat(4) { custody.poll() }
+        assertEquals(1, custody.notices.size)
+        @Suppress("UNCHECKED_CAST")
+        val notice = (custody.presentation()["custodyNotices"] as List<Map<String, Any>>).single()
+        assertEquals("Can't Check \u2068Studio\u2069 (host-a)'s Unlock", notice["title"])
+        custody.dismissNotice(custody.notices[0].id)
+        assertTrue(custody.notices.isEmpty())
+        keys.openFails = false
+        custody.poll()
+        settle { connects == 1 }
+    }
+
+    @Test fun signingOutClosesEverything() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        scoped = false
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        assertTrue(custody.requests.isEmpty())
+        assertTrue("a prompt closed by sign-out answers nothing", linkSent.isEmpty())
+    }
+
+    // The identity, the store and the clock
+
+    @Test fun aWriteWhileTheIdentityIsBusyStillPersistsAndTheReadRetries() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        // The read's signature opens the identity; the copy's opening finds it busy.
+        busyFrom = opens + 2
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { 2_000L in delays }
+        assertEquals("the clock was stored without the identity", now, store.saved()?.getLong("high_water"))
+        assertTrue(custody.requests.isEmpty())
+        busyFrom = Int.MAX_VALUE
+        advance(2_000)
+        settle { custody.requests.size == 1 }
+        assertEquals("nothing was poisoned: the store was read once", 1, store.reads)
+    }
+
+    @Test fun aCheckThatUsesNoKeyDoesntWaitForTheIdentity() = runBlocking<Unit> {
+        head = 8
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        identityLock.lock()
+        try {
+            custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+            settle { linkSent.size == 1 }
+        } finally { identityLock.unlock() }
+        assertEquals("a demoted phone refuses at once", UnlockDeniedCode.NOT_A_CUSTODIAN, denial(linkSent[0].third)?.code)
+        assertEquals(now, store.saved()?.getLong("high_water"))
+        assertEquals("no key was used", 0, opens)
+    }
+
+    @Test fun aFailedWritePoisonsTheCustodianUntilTheNextCurrentRebuildsItFromTheStore() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        revokeErrors += MobileDeviceIdentityFailure("busy")
+        custody.deny(first, revoke = true)
+        settle { custody.removals.size == 1 }
+
+        now += 1_000
+        store.failWrites = true
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        settle { 2_000L in delays }
+        assertTrue(custody.requests.isEmpty())
+
+        store.failWrites = false
+        store.failReads = true
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        assertEquals("the poisoned custodian is read again", 2, store.reads)
+        assertTrue(custody.requests.isEmpty())
+
+        store.failReads = false
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", second))
+        settle { custody.requests.size == 1 }
+        assertEquals(3, store.reads)
+        assertEquals("the failed removal is still offered", listOf("host-a"), custody.removals.map { it.host })
+        custody.approve(second)
+        settle { linkSent.size == 2 }
+        assertTrue(linkSent[1].third is UnlockAnswerBody.Grant)
+        assertTrue("the release was stored", store.saved().toString().contains("released_at"))
+        custody.poll()
+        assertEquals("a healthy custodian isn't read again", 3, store.reads)
+
+        scoped = false
+        custody.poll()
+        assertTrue("signing out drops the offer", custody.removals.isEmpty())
+    }
+
+    @Test fun anUnlockThatEndsWhileTheIdentityIsBusyReleasesNothing() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        identityLock.lock()
+        custody.approve(first)
+        repeat(50) { yield() }
+        custody.linkLost("host-a", "link-1")
+        identityLock.unlock()
+        repeat(50) { yield() }
+        assertEquals(0, identity.grants)
+        assertFalse("nothing logged as released", store.saved().toString().contains("released_at"))
+        assertTrue(linkSent.isEmpty())
+    }
+
+    @Test fun aPromptClosesAtTheWindowAndAnAnswerIsKeptForTenMinutes() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        advance(MobileUnlockCustodian.WINDOW_MS - 1)
+        assertEquals(1, custody.requests.size)
+        advance(1)
+        assertTrue("the window closed it unanswered", custody.requests.isEmpty() && linkSent.isEmpty())
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        repeat(50) { yield() }
+        assertTrue("a closed unlock isn't asked again while it's remembered", custody.requests.isEmpty())
+        advance(MobileUnlockCustodian.MEMORY_MS)
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+
+        custody.deny(first)
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        assertEquals("a resend gets the same answer", listOf("owner_denied", "owner_denied"), (0..1).map { linkJSON(it).getString("code") })
+        advance(MobileUnlockCustodian.MEMORY_MS - 1)
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        assertEquals(3, linkSent.size)
+        advance(1)
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        settle { custody.requests.size == 1 }
+        assertEquals("forgotten after ten minutes: asked again", 3, linkSent.size)
+    }
+
+    @Test fun aFailingCheckRetriesWithBackoffAndIsShownOnce() = runBlocking<Unit> {
+        val custody = subject()
+        custody.linkUp("host-a", "link-1")
+        station.copyError = IOException("The Station is unavailable.")
+        custody.linkRequest("host-a", "link-1", request("for-epoch-2", first))
+        for ((delay, next) in listOf(2_000L to 4_000L, 4_000L to 8_000L, 8_000L to 16_000L, 16_000L to 30_000L)) {
+            settle { delay in delays }
+            if (delay == 4_000L) assertTrue(custody.notices.isEmpty())
+            advance(delay)
+            settle { next in delays }
+        }
+        assertEquals("shown once, from the third failure", 1, custody.notices.size)
+        assertTrue(custody.notices[0].title.startsWith("Can't Check"))
+        station.copyError = null
+        advance(30_000)
+        settle { custody.requests.size == 1 }
+        assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L), delays.filter { it < MobileUnlockCustodian.WINDOW_MS })
+    }
+
+    @Test fun aResultOnAnotherHostsChannelChangesNothing() = runBlocking<Unit> {
+        val custodian = custodian("dev-phone", now, provider = keys)
+        val notices = mutableListOf<MobileUnlockCustodian.Notice>()
+        var withdrawn = 0
+        val flow = MobileUnlockCustodian(custodian, object : MobileUnlockCustodian.Environment {
+            override suspend fun log() = vectors.log(head, now)
+            override suspend fun refreshLog() = vectors.log(head, now)
+            override suspend fun fetchCopy(host: String) = station.copies[host]
+            override val keyId = "dev-phone"
+            override suspend fun <T> withKeys(block: () -> T) = block()
+            override fun sign(request: UnlockGrantRequest, confirmed: List<UnlockConfirmation>, log: MembershipLog): UnlockGrantWire =
+                throw AssertionError("nothing is approved here")
+            override fun present(prompt: MobileUnlockCustodian.Prompt, decide: (MobileUnlockCustodian.Decision) -> Unit) = { withdrawn += 1 }
+            override fun send(path: MobileUnlockCustodian.Path, unlockId: String, body: UnlockAnswerBody) {}
+            override fun revoke(host: String, generation: ULong) {}
+            override fun notify(notice: MobileUnlockCustodian.Notice) { notices += notice }
+            override fun after(delayMs: Long, work: () -> Unit) {}
+            override fun elapsed() = 0L
+        }, this)
+        val row = vectors.request("for-epoch-2")
+        flow.request(first, row.statement, row.signature, MobileUnlockCustodian.Path.Channel("host-a"))
+        settle { flow.isPrompting(first) }
+        flow.result(first, UnlockOutcome.REFUSED, "host-b")
+        flow.result(first, UnlockOutcome.ENDED, "host-b")
+        assertTrue("another host's channel can't end it", flow.isPrompting(first))
+        assertTrue(notices.isEmpty())
+        assertEquals(0, withdrawn)
+        flow.result(first, UnlockOutcome.ENDED, "host-a")
+        assertFalse(flow.isPrompting(first))
+        assertEquals(1, withdrawn)
+    }
+
+    @Test fun flutterIsHandedAtMostSixtyFourRequestsInLineOrder() = runBlocking<Unit> {
+        val custody = subject()
+        // Eight open unlocks per link.
+        val ids = List(MobileCustody.MAXIMUM_PRESENTED + 1) { UUID.randomUUID().toString() }
+        ids.forEachIndexed { index, id ->
+            custody.linkUp("host-a", "link-${index / 8}")
+            custody.linkRequest("host-a", "link-${index / 8}", request("for-epoch-2", id))
+        }
+        settle { custody.requests.size == ids.size }
+        @Suppress("UNCHECKED_CAST")
+        val shown = custody.presentation()["unlockRequests"] as List<Map<String, Any>>
+        assertEquals(64, shown.size)
+        assertEquals(custody.requests.take(64).map { it.prompt.unlockId }, shown.map { it["id"] })
+    }
+
+    // The link's messages
+
+    @Test fun linkMessagesReadAndWriteTheirUnlockId() {
+        assertNull("v1 has no unlock_id", MobileCustodyLink.request(JSONObject("""{"request":"AA==","signature":"AA=="}""")))
+        val unreadable = requireNotNull(MobileCustodyLink.request(JSONObject("""{"request":"%%","signature":"AA==","unlock_id":"u"}""")))
+        assertEquals(0, unreadable.statement.size)
+        assertEquals("u", unreadable.unlockId)
+        val padded = requireNotNull(MobileCustodyLink.request(JSONObject("""{"request":"AA","signature":"AA==","unlock_id":"u"}""")))
+        assertEquals("only canonical base64 reads", 0, padded.statement.size)
+        val denied = UnlockDenied(UnlockDeniedCode.STORAGE_KID_NOT_CURRENT, "another kid", true, UnlockHeldKid("4e5f6a7b", 1uL))
+        val frame = MobileCustodyLink.answer(UnlockAnswerBody.Denied(denied), first)
+        assertEquals("unlockDenied", frame.getString("type"))
+        val data = frame.getJSONObject("data")
+        assertEquals("storage_kid_not_current", data.getString("code"))
+        assertTrue(data.getBoolean("revoked"))
+        assertEquals("4e5f6a7b", data.getJSONObject("held").getString("storage_kid"))
+        assertEquals(1, data.getJSONObject("held").getInt("epoch"))
+        assertEquals(first, data.getString("unlock_id"))
+    }
+}

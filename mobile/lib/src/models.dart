@@ -1538,6 +1538,110 @@ class TransportPolicyRequest {
       );
 }
 
+/// Where the owner is in one unlock: Approve (Face ID, Touch ID or the device
+/// credential) first, then Release Old Key when the copy is older than a week.
+enum UnlockStage { review, releaseOldKey }
+
+/// A host's checked name in a bidi isolate, beside its atem_id.
+String custodyHostLabel(String host, String? name) =>
+    name == null ? host : '\u2068$name\u2069 ($host)';
+
+/// A locked host asking this phone, one of its custodians, for its storage key.
+@immutable
+class UnlockRequest {
+  const UnlockRequest({
+    required this.id,
+    required this.host,
+    this.hostName,
+    required this.bootId,
+    required this.requested,
+    required this.keyMade,
+    this.lastRelease,
+    this.staleKey,
+    this.stage = UnlockStage.review,
+    this.authenticating = false,
+  });
+  final String id;
+  final String host;
+  final String? hostName;
+  final String bootId;
+  final DateTime requested;
+  final DateTime keyMade;
+  final DateTime? lastRelease;
+
+  /// Set when the copy is older than a week: Approve then asks Release Old Key.
+  final String? staleKey;
+  final UnlockStage stage;
+  final bool authenticating;
+  String get hostLabel => custodyHostLabel(host, hostName);
+
+  factory UnlockRequest.fromJson(Map<String, Object?> json) => UnlockRequest(
+    id: _string(json, 'id', maximum: 64),
+    host: _string(json, 'host', maximum: 128),
+    hostName: json['hostName'] == null
+        ? null
+        : _string(json, 'hostName', maximum: 256),
+    bootId: _string(json, 'bootId', empty: true, maximum: 200),
+    requested: _date(json['requested']),
+    keyMade: _date(json['keyMade']),
+    lastRelease: _optionalDate(json['lastRelease']),
+    staleKey: json['staleKey'] == null
+        ? null
+        : _string(json, 'staleKey', maximum: 1000),
+    stage: _enum(json, 'stage', UnlockStage.values),
+    authenticating: json['authenticating'] == true,
+  );
+}
+
+/// A Deny and Revoke whose host removal didn't finish.
+@immutable
+class HostRemovalOffer {
+  const HostRemovalOffer({
+    required this.host,
+    this.hostName,
+    required this.generation,
+    required this.reason,
+    this.canCancel = false,
+  });
+  final String host;
+  final String? hostName;
+  final int generation;
+  final String reason;
+
+  /// A signed removal is saved; Cancel Removal drops it.
+  final bool canCancel;
+  String get hostLabel => custodyHostLabel(host, hostName);
+
+  factory HostRemovalOffer.fromJson(Map<String, Object?> json) =>
+      HostRemovalOffer(
+        host: _string(json, 'host', maximum: 128),
+        hostName: json['hostName'] == null
+            ? null
+            : _string(json, 'hostName', maximum: 256),
+        generation: _integer(json, 'generation'),
+        reason: _string(json, 'reason', maximum: 1000),
+        canCancel: json['canCancel'] == true,
+      );
+}
+
+@immutable
+class CustodyNotice {
+  const CustodyNotice({
+    required this.id,
+    required this.title,
+    required this.text,
+  });
+  final String id;
+  final String title;
+  final String text;
+
+  factory CustodyNotice.fromJson(Map<String, Object?> json) => CustodyNotice(
+    id: _string(json, 'id', maximum: 64),
+    title: _string(json, 'title', maximum: 400),
+    text: _string(json, 'text', empty: true, maximum: 1000),
+  );
+}
+
 @immutable
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
@@ -1575,6 +1679,9 @@ class WorkspaceSnapshot {
     this.profiles = const [],
     this.conversations = const [],
     this.rules = const [],
+    this.unlockRequests = const [],
+    this.hostRemovals = const [],
+    this.custodyNotices = const [],
     this.notice,
     this.preview = false,
   });
@@ -1620,6 +1727,11 @@ class WorkspaceSnapshot {
   final List<LaunchProfile> profiles;
   final List<Conversation> conversations;
   final List<SessionRule> rules;
+
+  /// Unlocks waiting for the owner, in order: only the first is answered.
+  final List<UnlockRequest> unlockRequests;
+  final List<HostRemovalOffer> hostRemovals;
+  final List<CustodyNotice> custodyNotices;
   final String? notice;
   final bool preview;
 
@@ -1636,6 +1748,14 @@ class WorkspaceSnapshot {
       throw const FormatException('Update Astation to use this native bridge.');
     }
     final environment = _enum(json, 'environment', ServerEnvironment.values);
+    final access = _enum(json, 'access', DeviceAccess.values);
+    // Custody is shown only to an enrolled phone; while access is briefly
+    // unavailable its part is left out rather than failing the snapshot.
+    final custody = const {
+      DeviceAccess.enrolled,
+      DeviceAccess.view,
+      DeviceAccess.control,
+    }.contains(access);
     final result = WorkspaceSnapshot(
       context: _string(json, 'context'),
       hostPairingAvailable: json['hostPairingAvailable'] == true,
@@ -1677,7 +1797,7 @@ class WorkspaceSnapshot {
       account: json['account'] == null
           ? null
           : AccountSummary.fromJson(_object(json['account'])),
-      access: _enum(json, 'access', DeviceAccess.values),
+      access: access,
       deviceName: _string(json, 'deviceName'),
       deviceId: _string(json, 'deviceId', empty: true),
       deviceListGenesis: json['deviceListGenesis'] as String?,
@@ -1710,6 +1830,25 @@ class WorkspaceSnapshot {
         maximum: 8,
       ),
       rules: _list(json['rules'], SessionRule.fromJson, maximum: 1024 * 32),
+      unlockRequests: custody
+          ? _list(
+              json['unlockRequests'] ?? const [],
+              UnlockRequest.fromJson,
+              maximum: 64,
+            )
+          : const [],
+      hostRemovals: custody
+          ? _list(
+              json['hostRemovals'] ?? const [],
+              HostRemovalOffer.fromJson,
+              maximum: 64,
+            )
+          : const [],
+      custodyNotices: _list(
+        json['custodyNotices'] ?? const [],
+        CustodyNotice.fromJson,
+        maximum: 8,
+      ),
       notice: json['notice'] as String?,
     );
     final account = result.account?.id;
@@ -1776,6 +1915,14 @@ class WorkspaceSnapshot {
       throw const FormatException(
         'The workspace security context changed. Reconnect.',
       );
+    }
+    if (result.unlockRequests.map((row) => row.id).toSet().length !=
+            result.unlockRequests.length ||
+        result.hostRemovals.map((row) => row.host).toSet().length !=
+            result.hostRemovals.length ||
+        result.custodyNotices.map((row) => row.id).toSet().length !=
+            result.custodyNotices.length) {
+      throw const FormatException('Invalid unlock custody state.');
     }
     if (result.trustedDevices.map((row) => row.device).toSet().length !=
             result.trustedDevices.length ||

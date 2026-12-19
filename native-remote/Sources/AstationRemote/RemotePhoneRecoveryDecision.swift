@@ -367,6 +367,23 @@ struct RemotePhoneDecisionPublisher {
         return try await finishSigned(saved.request, decision: saved.decision, in: log, verified: verified, check: check)
     }
 
+    /// A signed `remove_host` still waiting at `log`'s head.
+    func pendingHostRemoval(in log: MembershipLog) throws -> String? {
+        guard let data = try read(), !data.isEmpty else { return nil }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard saved.request.expected == log.head(), case .removeHost(let host) = saved.decision else { return nil }
+        return host
+    }
+
+    /// The owner gave up on a signed `remove_host`. It is kept as evidence: the Station may hold it.
+    func cancelHostRemoval(_ host: String, in log: MembershipLog) throws {
+        guard let data = try read(), !data.isEmpty else { return }
+        let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
+        guard case .removeHost(host) = saved.decision else { throw RemoteRecoveryError.requiresReview }
+        try archiveSupersededHostEntry(Data(saved.request.entryJson.utf8))
+        try write(Data())
+    }
+
     func savedHostKey(host: String, head: String, in log: MembershipLog) throws -> RemotePairingHostKey? {
         guard let data = try read(), !data.isEmpty else { return nil }
         let saved = try RemoteSignedMemberDecision(data, in: log, managerID: identity.publicIdentity.deviceID)
