@@ -341,6 +341,7 @@ class AstationHubManager: ObservableObject {
     private var accountReadAfterUnlock = false
     /// Reads that fail just after unlock retry: the Keychain can lag the unlock notice, or a read can be in flight.
     private var accountReadRetries = 0
+    private var unlocksSeen = 0
     private var systemIsSleeping = false
     private var resumeRelayAfterSleep = false
     /// Installed once; relay sends resolve identityRelayTask when they execute.
@@ -1562,6 +1563,7 @@ class AstationHubManager: ObservableObject {
         let epoch = accountGeneration
         let settings = portalSettings
         let auth = portalAuth
+        let unlocks = unlocksSeen
         projectLoadTask = Task { @MainActor in
             do {
                 guard let settings, let auth else { throw AccountLoginError.configuration }
@@ -1574,6 +1576,8 @@ class AstationHubManager: ObservableObject {
                     projectLoadError = AccountLoginError.storage.localizedDescription
                     Log.info("[Account] Agora.Build session unreadable, likely while this Mac is locked; reading it again after unlock")
                     NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
+                    // An unlock during this read found none waiting; its retries start now.
+                    if unlocksSeen != unlocks { accountReadRetries = 5 }
                     if accountReadRetries > 0 {
                         accountReadRetries -= 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.readAccountAfterUnlock() }
@@ -3347,7 +3351,8 @@ class AstationHubManager: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.resendSkippedRelaySessions()
-            // Only an unlock that finds a read waiting grants retries.
+            // Only an unlock that finds a read waiting grants retries (or one in flight, when it fails).
+            self.unlocksSeen += 1
             self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
         }

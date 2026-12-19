@@ -486,7 +486,6 @@ public actor AccountOIDCClient {
     /// The token request spends the refresh credential. Load what sending it and checking its reply need first, so
     /// a failure before it leaves the credential unspent. The reply is checked against these keys however long the
     /// request takes; only a key Auth rotated in meanwhile needs a fetch after the spend.
-    @discardableResult
     fileprivate func prepareToSpend() async throws -> SpendPreparation {
         let tokenEndpoint = try endpoint(try await discovery(maximumAge: 30).token_endpoint)
         if let (keys, at) = keyCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < 30 {
@@ -496,11 +495,15 @@ public actor AccountOIDCClient {
         return SpendPreparation(tokenEndpoint: tokenEndpoint, keys: try await loadKeys(recordingAttempt: false))
     }
 
+    /// A caller that marks the token pending prepares first and passes the preparation, so nothing is fetched while
+    /// the token is marked.
     fileprivate func refresh(_ old: AccountLoginSession, for resource: AccountOIDCConfiguration,
-                             retryUnspentTarget: Bool = false) async throws -> AccountLoginSession {
+                             retryUnspentTarget: Bool = false, prepared given: SpendPreparation? = nil) async throws -> AccountLoginSession {
         if resource != configuration { try configuration.validateStationGrant(resource) }
         let prepared: SpendPreparation
-        do { prepared = try await prepareToSpend() } catch { throw AccountRefreshUnspent(error: error) }
+        if let given { prepared = given } else {
+            do { prepared = try await prepareToSpend() } catch { throw AccountRefreshUnspent(error: error) }
+        }
         let keys = prepared.keys
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
             "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget, spendingAt: prepared.tokenEndpoint)
@@ -822,7 +825,7 @@ public actor AccountTokenProvider {
     private func rotate(_ session: AccountLoginSession, epoch: UUID) async throws -> String {
         guard generation == epoch, let previous = try current(), !previous.refreshPending,
               previous.session.refreshToken == session.refreshToken else { throw AccountLoginError.changed }
-        try await client.prepareToSpend()
+        let prepared = try await client.prepareToSpend()
         guard generation == epoch else { throw AccountLoginError.changed }
         var pending = previous
         pending.refreshPending = true
@@ -831,7 +834,7 @@ public actor AccountTokenProvider {
         catch { uncertain = true; throw AccountLoginError.storage }
 
         let next: AccountLoginSession
-        do { next = try await client.refresh(session, for: session.configuration) }
+        do { next = try await client.refresh(session, for: session.configuration, prepared: prepared) }
         catch AccountLoginError.invalidTarget where previous.station == session.configuration {
             guard generation == epoch else { throw AccountLoginError.changed }
             // Auth refuses a removed Station before spending the credential. Portal remains authorized.

@@ -836,8 +836,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false, prepared: JSONObject? = null): JSONObject {
         val now = System.currentTimeMillis()
-        val known = prepared ?: keys?.takeIf { now - keysAt in 0..59_999 }
-        val current = known?.takeIf { MobileTokenValidator.hasKey(jwt, it) } ?: loadKeys()
+        // The cache holds keys a rotation fetched for an earlier token of the same reply.
+        val current = listOfNotNull(prepared, keys?.takeIf { now - keysAt in 0..59_999 })
+            .firstOrNull { MobileTokenValidator.hasKey(jwt, it) } ?: loadKeys()
         return MobileTokenValidator.verify(jwt, current, config, id, now / 1000, portal) { canonicalJson(it) }
     }
     private suspend fun loadKeys(): JSONObject {

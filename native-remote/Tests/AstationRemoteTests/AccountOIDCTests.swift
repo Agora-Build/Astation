@@ -16,9 +16,11 @@ private final class AccountTestStorage: AccountSessionStorage, @unchecked Sendab
     var failWrite: Int?
     var failWrites: Set<Int> = []
     var refreshOnly = false
+    var onWrite: (@Sendable (AccountSessionRecord?) -> Void)?
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
     func read() throws -> AccountSessionRecord? { lock.lock(); defer { lock.unlock() }; return persisted(record) }
     func write(_ record: AccountSessionRecord?) throws {
+        defer { onWrite?(record) }
         lock.lock(); defer { lock.unlock() }; writes += 1
         if writes == failWrite || failWrites.contains(writes) { throw AccountLoginError.storage }
         self.record = persisted(record)
@@ -827,6 +829,21 @@ final class AccountOIDCTests: XCTestCase {
             XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two", "\(inFlight)")
             XCTAssertEqual(try store.read()?.refreshPending, false, "\(inFlight)")
         }
+    }
+
+    func testNothingIsFetchedWhileTheTokenIsMarkedPending() async throws {
+        let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+        let store = AccountTestStorage(old), provider = f.provider(store)
+        f.clock.advance(850); try await f.response(refresh: "refresh-two")
+        // A pause after the mark outlasts the preparation's caches.
+        store.onWrite = { [clock = f.clock] record in if record?.refreshPending == true { clock.advance(31) } }
+        let discovery = await f.http.count("/.well-known/openid-configuration"), keys = await f.http.count("/keys")
+        let token = try await provider.validToken()
+        XCTAssertFalse(token.isEmpty)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two")
+        let discoveryAfter = await f.http.count("/.well-known/openid-configuration"), keysAfter = await f.http.count("/keys")
+        XCTAssertEqual(discoveryAfter - discovery, 1, "discovery is loaded once, before the mark")
+        XCTAssertEqual(keysAfter - keys, 1, "keys are loaded once, before the mark")
     }
 
     func testAKeyRotatedDuringARefreshIsFetchedRightAway() async throws {

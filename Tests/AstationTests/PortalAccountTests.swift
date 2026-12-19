@@ -8,11 +8,20 @@ private final class PortalAccountStorage: AccountSessionStorage, @unchecked Send
     private let lock = NSLock()
     private var record: AccountSessionRecord?
     var locked = false
-    private(set) var lockedReads = 0, reads = 0
+    private(set) var lockedReads = 0, reads = 0, heldReads = 0
+    var holdNextRead = false
+    private let release = DispatchSemaphore(value: 0)
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
+    func releaseHeldRead() { release.signal() }
     func read() throws -> AccountSessionRecord? {
+        lock.lock()
+        let wasLocked = locked, hold = holdNextRead
+        holdNextRead = false
+        if hold { heldReads += 1 }
+        lock.unlock()
+        if hold { release.wait() }
         lock.lock(); defer { lock.unlock() }
-        if locked { lockedReads += 1; throw AccountLoginError.storage }
+        if wasLocked { lockedReads += 1; throw AccountLoginError.storage }
         reads += 1
         return record
     }
@@ -325,6 +334,21 @@ final class AccountServiceSettingsTests: XCTestCase {
         await waitUntil { fixture.storage.reads > reads }
         try await Task.sleep(nanoseconds: 200_000_000)
         try await lockedReadWaitsForUnlock("retries outlived a successful read")
+    }
+
+    func testAnUnlockDuringALockedReadStillRetries() async throws {
+        let screen = NotificationCenter()
+        let fixture = try PortalHubFixture(config: settings(), http: await linkedHTTP(), screenNotifications: screen)
+        defer { fixture.cleanup() }
+        fixture.storage.locked = true
+        fixture.storage.holdNextRead = true
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.storage.heldReads == 1 }
+        screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        fixture.storage.locked = false
+        fixture.storage.releaseHeldRead()
+        await waitUntil { fixture.hub.signedInAccount == fixture.subject }
     }
 
     func testAccountLabelPrefersTheNameAndShortensItForTheMenu() {
