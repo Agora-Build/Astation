@@ -1,0 +1,784 @@
+package build.agora.astation_mobile
+
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.atem_client_ffi.ClientConnection
+import uniffi.atem_client_ffi.ClientEvent
+import uniffi.atem_client_ffi.CustodyStanding
+import uniffi.atem_client_ffi.KeyAlg
+import uniffi.atem_client_ffi.LogHead
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.Outgoing
+import uniffi.atem_client_ffi.ProviderException
+import uniffi.atem_client_ffi.PublicKeyData
+import uniffi.atem_client_ffi.SignRequest
+import uniffi.atem_client_ffi.UnlockAnswerBody
+import uniffi.atem_client_ffi.UnlockOutcome
+import uniffi.atem_client_ffi.UnlockPlain
+import uniffi.atem_client_ffi.custodyStanding
+import uniffi.atem_client_ffi.signUnlockGrant
+import uniffi.atem_client_ffi.unlockAllowed
+import uniffi.atem_client_ffi.unlockPendingMatches
+import uniffi.atem_client_ffi.unlockPendingRead
+import uniffi.atem_client_ffi.unlockResultRead
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+/** A channel the phone opened to fetch and answer an unlock (`host.unlock`). */
+internal interface MobileUnlockChannel {
+    /** The `unlock_get`'s operation id, or null when it wasn't sent. */
+    fun sendUnlockGet(unlockId: String, hinted: UnlockPlain): String?
+    fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody): Boolean
+    fun close()
+}
+
+/**
+ * The phone as an unlock custodian (e2e-encryption.md "Unlock custody (#234)"), as native-remote's
+ * RemotePhoneCustody. Requests arrive on a paired host's home link (`unlockRequest` with `unlock_id`) and,
+ * from the Station's hints polled while the app is in front, through `unlock_get` on a channel this phone
+ * opens to the host. Each `unlock_id` gets one prompt; prompts wait their turn, one shown at a time.
+ * Confined to the main thread.
+ */
+internal class MobileCustody(private val env: Environment, private val work: CoroutineScope) {
+    data class Scope(val owner: String, val genesis: String, val device: String, val station: String)
+
+    sealed class ChannelEvent {
+        class Ready(val name: String?, val features: List<String>) : ChannelEvent()
+        class Update(val op: String, val json: String) : ChannelEvent()
+        /** An `error` answering the operation [re]. */
+        class Refused(val re: String) : ChannelEvent()
+        object Closed : ChannelEvent()
+    }
+
+    /** The custodian's checkpoint, written without the identity. */
+    interface Store {
+        fun read(): ByteArray?
+        fun write(state: ByteArray)
+    }
+
+    /** The owner declined the confirmation that opens a channel: this phone leaves those unlocks to the others. */
+    class Declined : Exception("The owner declined.")
+
+    interface Environment {
+        fun scope(): Scope?
+        suspend fun log(): MembershipLog
+        suspend fun refreshLog(): MembershipLog
+        fun station(scope: Scope): MobileCustodyStationApi
+        /** This phone's custody keys; usable only inside [withKeys]. */
+        suspend fun keys(scope: Scope): MobileCustodyKeys
+        fun store(scope: Scope): Store
+        /** Runs [block] with [keys] usable (Android opens its identity per operation). */
+        suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T): T
+        /** Sends an answer on the home link it arrived on; false once that link is gone. */
+        fun sendLink(link: String, unlockId: String, body: UnlockAnswerBody): Boolean
+        /** Opens this phone's own channel to [host] (a routine owner confirmation signs it); [Declined] if the owner says no. */
+        suspend fun connect(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel
+        fun hostName(host: String): String?
+        /** The owner's screen lock for one release. */
+        suspend fun authenticate(reason: String): Boolean
+        /** Publishes `remove_host` after its own confirmation: true once the list no longer holds the host, false
+         * when it was paired again. */
+        suspend fun revoke(host: String, generation: ULong): Boolean
+        /** A removal a failure left signed and saved. */
+        suspend fun pendingRemoval(): Pair<String, ULong>?
+        suspend fun cancelRemoval(host: String)
+        fun changed()
+        fun after(delayMs: Long, work: () -> Unit)
+        fun wall(): Long
+        fun elapsed(): Long
+    }
+
+    enum class Stage(val wire: String) {
+        /** Approve with the screen lock; Deny; Deny and Revoke. */
+        REVIEW("review"),
+        /** The owner confirmed; a key older than W also needs Release Old Key. */
+        RELEASE_OLD_KEY("releaseOldKey"),
+    }
+
+    /** One unlock waiting for the owner. Only the first in line is shown. */
+    class Request(val prompt: MobileUnlockCustodian.Prompt, val hostName: String?, var stage: Stage = Stage.REVIEW,
+        var authenticating: Boolean = false)
+
+    data class Removal(val host: String, val generation: ULong, val reason: String, val canCancel: Boolean)
+
+    data class Notice(val id: String, val title: String, val text: String)
+
+    private class Entry(val request: Request, val decide: (MobileUnlockCustodian.Decision) -> Unit)
+
+    private class Waiting(val hinted: UnlockPlain, val expires: Long)
+
+    private class Channel {
+        var channel: MobileUnlockChannel? = null
+        var ready = false
+        var name: String? = null
+        var job: Job? = null
+        /** Unlocks already fetched on this channel, with their `unlock_get`'s id. */
+        val asked = mutableMapOf<String, String>()
+        /** The host answered an `unlock_get` here: a close after that isn't backed off. */
+        var answered = false
+        /** After an `error` answer: refused `unlock_get`s in a row, and when to ask again. */
+        var refusals = 0
+        var retryAt = 0L
+    }
+
+    private class Session(val scope: Scope, val keys: MobileCustodyKeys, val custodian: MobileCustodian, val station: MobileCustodyStationApi) {
+        val hints = MobileUnlockHints(scope.device, MobileCustodyKeys.ENC, keys)
+        lateinit var flow: MobileUnlockCustodian
+        /** Home links with an unlock on them, by link key. */
+        val links = mutableMapOf<String, String>()
+        val channels = mutableMapOf<String, Channel>()
+        /** When a host's channel may be tried again after it failed to open. */
+        val channelRetry = mutableMapOf<String, Pair<Int, Long>>()
+        /** Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires. */
+        val waiting = mutableMapOf<String, MutableMap<String, Waiting>>()
+        /** Hints for this phone whose sealed part didn't open, by `unlock_id`: failures in a row. */
+        val unopened = mutableMapOf<String, Int>()
+    }
+
+    private var session: Session? = null
+    /** The scope the listed removals and notices belong to. */
+    private var offered: Scope? = null
+    private val opening = Mutex()
+    /** Hosts with an authenticated home link: their requests arrive there, so no channel is opened for them. */
+    private val linked = mutableMapOf<String, MutableSet<String>>()
+    private var polling: Job? = null
+    private var pollFailures = 0
+    private val queue = mutableListOf<Entry>()
+    private val removalList = mutableListOf<Removal>()
+    private val noticeList = mutableListOf<Notice>()
+
+    val requests: List<Request> get() = queue.map { it.request }
+    val removals: List<Removal> get() = removalList.toList()
+    val notices: List<Notice> get() = noticeList.toList()
+
+    // The home link
+
+    /** An `unlockRequest` with `unlock_id` on [host]'s authenticated home link [link]. */
+    suspend fun linkRequest(host: String, link: String, request: MobileCustodyLink.Request) {
+        val session = current() ?: return
+        // The link may have closed while the session opened.
+        if (linked[host]?.contains(link) != true) return
+        session.links[link] = host
+        session.flow.request(request.unlockId, request.statement, request.signature, MobileUnlockCustodian.Path.Link(link))
+    }
+
+    /** [host] authenticated on [link]: its requests come there. */
+    fun linkUp(host: String, link: String) { linked.getOrPut(host) { mutableSetOf() } += link }
+
+    fun linkLost(host: String, link: String) {
+        linked[host]?.let { if (it.remove(link) && it.isEmpty()) linked.remove(host) }
+        val session = session ?: return
+        if (session.links.remove(link) == null) return
+        session.flow.pathLost(MobileUnlockCustodian.Path.Link(link))
+    }
+
+    // Hints
+
+    /** A signed `unlock_requested` hint from the Station's list. */
+    suspend fun receiveHint(json: String) {
+        val session = current() ?: return
+        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return }
+        receiveHint(json, session, log)
+    }
+
+    private suspend fun receiveHint(json: String, session: Session, log: MembershipLog) {
+        val event = try { env.withKeys(session.keys) { session.hints.receive(json, log, env.wall().toULong()) } }
+        catch (failed: MobileUnlockHints.OpenFailed) {
+            // Opened again on the hint's next copy; a lasting failure is shown once.
+            if (this.session !== session) return
+            val failures = (session.unopened[failed.unlock.unlockId] ?: 0) + 1
+            if (session.unopened.size >= 128) session.unopened.clear()
+            session.unopened[failed.unlock.unlockId] = failures
+            if (failures == MobileUnlockCustodian.FAILURES_BEFORE_NOTICE) {
+                notify(MobileUnlockCustodian.Notice.CheckFailing(failed.unlock.hostId, failed.message ?: "The hint didn't open."))
+            }
+            return
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return }
+        if (this.session !== session) return
+        when (event) {
+            is MobileUnlockHints.Event.Open -> {
+                session.unopened.remove(event.unlock.unlockId)
+                val expires = event.expiresAt.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                session.waiting.getOrPut(event.unlock.hostId) { mutableMapOf() }[event.unlock.unlockId] = Waiting(event.hinted, expires)
+                fetch(event.unlock.hostId, session)
+            }
+            is MobileUnlockHints.Event.Resolved -> {
+                session.unopened.remove(event.unlock.unlockId)
+                session.waiting[event.unlock.hostId]?.remove(event.unlock.unlockId)
+                session.flow.resolved(event.unlock.unlockId)
+                closeIdleChannel(event.unlock.hostId, session)
+            }
+            null -> {}
+        }
+    }
+
+    /** Polls the Station's hint list while the app is in front (designs/custody-station.md), backing off while it fails. */
+    fun startPolling() {
+        if (polling != null) return
+        pollFailures = 0
+        polling = work.launch {
+            while (isActive) delay(poll())
+        }
+    }
+
+    /** The app left the front: polling stops and the phone's channels close. Prompts stay until their unlock ends. */
+    fun stopPolling() {
+        polling?.cancel()
+        polling = null
+        val session = session ?: return
+        for ((host, entry) in session.channels.toList()) {
+            close(entry)
+            session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
+        }
+        session.channels.clear()
+    }
+
+    /** One poll; returns the delay before the next. Failures double it up to a minute. */
+    suspend fun poll(): Long {
+        val session = current() ?: return POLL_MS
+        val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
+        if (custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
+        return try {
+            val hints = session.station.unlockHints(session.scope.genesis, session.scope.device)
+            pollFailures = 0
+            if (this.session !== session) return POLL_MS
+            for (hint in hints) receiveHint(hint, session, log)
+            for (host in session.waiting.keys.toList()) fetch(host, session)
+            POLL_MS
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            pollFailures += 1
+            pollDelay(pollFailures)
+        }
+    }
+
+    /** The account, list or device changed, or the phone signed out: every prompt closes unanswered. */
+    fun reset() = end(keepOffers = false)
+
+    /** Ends the session. A rebuild in the same scope keeps the removals and notices it offered. */
+    private fun end(keepOffers: Boolean) {
+        val session = session
+        this.session = null
+        session?.flow?.closeAll()
+        session?.channels?.values?.forEach(::close)
+        session?.channels?.clear()
+        val dropped = !keepOffers && (removalList.isNotEmpty() || noticeList.isNotEmpty())
+        if (!keepOffers) offered = null
+        if (session == null && queue.isEmpty() && !dropped) return
+        queue.clear()
+        if (!keepOffers) {
+            removalList.clear()
+            noticeList.clear()
+        }
+        env.changed()
+    }
+
+    // The owner's answers
+
+    /** Approve with the owner's screen lock. A copy older than W then asks for Release Old Key. */
+    suspend fun approve(unlockId: String) {
+        val entry = queue.firstOrNull() ?: return
+        val request = entry.request
+        if (request.prompt.unlockId != unlockId || request.stage != Stage.REVIEW || request.authenticating) return
+        request.authenticating = true
+        env.changed()
+        val accepted = try { env.authenticate("Release " + label(request.prompt.hostId, request.hostName) + "'s storage key.") }
+            finally { request.authenticating = false }
+        if (entry !in queue) return
+        if (!accepted) { env.changed(); return }
+        if (request.prompt.staleKey != null) {
+            request.stage = Stage.RELEASE_OLD_KEY
+            env.changed()
+        } else finish(entry, MobileUnlockCustodian.Decision.Approve(request.prompt.confirmations))
+    }
+
+    /** The stale-key confirmation, after the fresh one. */
+    fun releaseOldKey(unlockId: String) {
+        val entry = queue.firstOrNull { it.request.prompt.unlockId == unlockId } ?: return
+        if (entry.request.stage != Stage.RELEASE_OLD_KEY) return
+        finish(entry, MobileUnlockCustodian.Decision.Approve(entry.request.prompt.confirmations))
+    }
+
+    fun deny(unlockId: String, revoke: Boolean = false) {
+        val entry = queue.firstOrNull { it.request.prompt.unlockId == unlockId } ?: return
+        finish(entry, if (revoke) MobileUnlockCustodian.Decision.DenyAndRevoke else MobileUnlockCustodian.Decision.Deny)
+    }
+
+    private fun finish(entry: Entry, decision: MobileUnlockCustodian.Decision) {
+        queue.remove(entry)
+        env.changed()
+        entry.decide(decision)
+    }
+
+    private fun present(prompt: MobileUnlockCustodian.Prompt, name: String?, decide: (MobileUnlockCustodian.Decision) -> Unit): () -> Unit {
+        val entry = Entry(Request(prompt, MobileHostName.read(name)), decide)
+        queue += entry
+        env.changed()
+        return {
+            if (queue.remove(entry)) env.changed()
+        }
+    }
+
+    // Deny and Revoke
+
+    /** The denial already went out; `remove_host` asks its own confirmation. A removal that doesn't finish leaves the
+     * host on the list, where other custodians still release its key: the owner retries it, or cancels the draft it saved. */
+    /** [scope] is the denied unlock's own. A scope that is briefly gone fails the removal, which stays offered; another
+     * account's or list's scope drops it. */
+    private fun removeHost(host: String, generation: ULong, scope: Scope) {
+        work.launch {
+            try {
+                if (env.scope().let { it != null && it != scope }) return@launch
+                val removed = env.revoke(host, generation)
+                if (offered != scope) return@launch
+                removalList.removeAll { it.host == host }
+                if (!removed) post("${label(host)} Stays", "It was paired again since you denied its unlock.")
+                env.changed()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (offered != scope) return@launch
+                offerRemoval(host, generation, removalReason(error))
+            }
+        }
+    }
+
+    private suspend fun offerRemoval(host: String, generation: ULong, reason: String) {
+        val saved = try { env.pendingRemoval() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        var shown = reason
+        if (saved != null && saved != (host to generation)) {
+            // One signed removal is saved at a time: that one is finished or cancelled first.
+            if (removalList.none { it.host == saved.first }) {
+                removalList += Removal(saved.first, saved.second, "Removing it didn't finish.", true)
+            }
+            shown = "Removing ${label(saved.first)} is still waiting: retry or cancel that first."
+        }
+        removalList.removeAll { it.host == host }
+        removalList += Removal(host, generation, shown, saved == (host to generation))
+        env.changed()
+    }
+
+    fun retryRemoval(host: String) {
+        val removal = removalList.firstOrNull { it.host == host } ?: return
+        val scope = offered ?: return
+        removalList.removeAll { it.host == host }
+        env.changed()
+        removeHost(host, removal.generation, scope)
+    }
+
+    suspend fun cancelRemoval(host: String) {
+        val removal = removalList.firstOrNull { it.host == host } ?: return
+        if (!removal.canCancel) return
+        try {
+            env.cancelRemoval(host)
+            removalList.removeAll { it.host == host }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { post("Couldn't Cancel the Removal", removalReason(error)) }
+        env.changed()
+    }
+
+    /** Later: the saved removal is offered again when custody next starts. */
+    fun dismissRemoval(host: String) {
+        removalList.removeAll { it.host == host }
+        env.changed()
+    }
+
+    // Notices
+
+    fun dismissNotice(id: String) {
+        noticeList.removeAll { it.id == id }
+        env.changed()
+    }
+
+    private fun post(title: String, text: String) {
+        if (noticeList.any { it.title == title }) return
+        noticeList += Notice(UUID.randomUUID().toString(), title, text)
+        while (noticeList.size > MAXIMUM_NOTICES) noticeList.removeAt(0)
+        env.changed()
+    }
+
+    private fun notify(notice: MobileUnlockCustodian.Notice) = when (notice) {
+        is MobileUnlockCustodian.Notice.ReleaseAlarm -> post("Reset ${label(notice.alarm.host)}", notice.alarm.text)
+        is MobileUnlockCustodian.Notice.HostCopyUnreadable -> post("${label(notice.host)}'s Key Copy Doesn't Open",
+            "The copy of this host's storage key kept for this phone doesn't open. Reset the host and rotate its key.")
+        is MobileUnlockCustodian.Notice.GrantRefused -> post("${label(notice.host)} Refused the Unlock",
+            "The host couldn't open its storage with the key this phone released. Its key may have changed; try the unlock again.")
+        is MobileUnlockCustodian.Notice.CheckFailing -> post("Can't Check ${label(notice.host)}'s Unlock",
+            notice.reason + " Astation keeps trying until the request expires.")
+        is MobileUnlockCustodian.Notice.Failed -> post("${label(notice.host)}'s Unlock Didn't Complete", notice.reason)
+    }
+
+    private fun label(host: String, name: String? = null): String {
+        if (host.isEmpty()) return "A Host"
+        return MobileHostName.label(name ?: hostName(host), host)
+    }
+
+    private fun hostName(host: String): String? =
+        MobileHostName.read(session?.channels?.get(host)?.name) ?: MobileHostName.read(env.hostName(host))
+
+    // Channels
+
+    private fun fetch(host: String, session: Session) {
+        val now = env.wall()
+        session.waiting[host]?.entries?.removeAll { it.value.expires <= now }
+        if (session.waiting[host]?.isEmpty() == true) session.waiting.remove(host)
+        val waiting = session.waiting[host] ?: return closeIdleChannel(host, session)
+        session.channels[host]?.let { entry ->
+            val channel = entry.channel
+            if (!entry.ready || channel == null || entry.retryAt > now) return
+            for ((unlockId, value) in waiting) {
+                if (session.flow.knows(unlockId) || unlockId in entry.asked) continue
+                channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
+            }
+            return
+        }
+        // A linked host sends its request on the link; a known unlock needs no fetch.
+        if (linked.containsKey(host) || waiting.keys.all(session.flow::knows)) return
+        session.channelRetry[host]?.let { if (it.second > now) return }
+        open(host, session)
+    }
+
+    private fun open(host: String, session: Session) {
+        val entry = Channel()
+        session.channels[host] = entry
+        entry.job = work.launch {
+            try {
+                val channel = env.connect(host) { event -> channelEvent(host, entry, event, session) }
+                if (this@MobileCustody.session !== session || session.channels[host] !== entry) { channel.close(); return@launch }
+                entry.channel = channel
+                if (entry.ready) channelReady(host, session)
+            } catch (cancelled: CancellationException) {
+                if (session.channels[host] === entry) session.channels.remove(host)
+                throw cancelled
+            } catch (error: Exception) {
+                if (session.channels[host] !== entry) return@launch
+                session.channels.remove(host)
+                if (error is Declined) {
+                    session.waiting.remove(host)
+                    return@launch
+                }
+                backOff(host, session)
+            }
+        }
+    }
+
+    private fun channelEvent(host: String, entry: Channel, event: ChannelEvent, session: Session) {
+        if (this.session !== session || session.channels[host] !== entry) return
+        when (event) {
+            is ChannelEvent.Ready -> {
+                entry.name = event.name
+                if (!unlockAllowed(event.features)) {
+                    close(entry)
+                    session.channels.remove(host)
+                    session.waiting.remove(host)
+                    return
+                }
+                entry.ready = true
+                if (entry.channel != null) channelReady(host, session)
+            }
+            is ChannelEvent.Update -> when (event.op) {
+                "unlock_pending" -> {
+                    val pending = try { unlockPendingRead(event.json) } catch (_: Exception) { return }
+                    val hinted = session.waiting[host]?.get(pending.unlockId)?.hinted ?: return
+                    if ((try { unlockPendingMatches(pending, hinted) } catch (_: Exception) { false }) != true) return
+                    entry.answered = true
+                    entry.refusals = 0
+                    session.channelRetry.remove(host)
+                    session.flow.request(pending.unlockId, pending.request, pending.signature, MobileUnlockCustodian.Path.Channel(host))
+                }
+                "unlock_result" -> {
+                    val result = try { unlockResultRead(event.json) } catch (_: Exception) { return }
+                    entry.answered = true
+                    session.flow.result(result.unlockId, result.outcome, host)
+                    if (result.outcome != UnlockOutcome.REFUSED) session.waiting[host]?.remove(result.unlockId)
+                    closeIdleChannel(host, session)
+                }
+            }
+            is ChannelEvent.Refused -> {
+                // A refused `unlock_get` (`busy`, say) is asked again after a backoff.
+                val unlockId = entry.asked.entries.firstOrNull { it.value == event.re }?.key ?: return
+                entry.asked.remove(unlockId)
+                entry.refusals += 1
+                entry.retryAt = env.wall() + pollDelay(entry.refusals)
+            }
+            ChannelEvent.Closed -> {
+                session.channels.remove(host)
+                session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
+                // Closed (or refused by the Station) before the host answered: the next try waits its turn.
+                if (!entry.answered && session.waiting[host]?.isEmpty() == false) backOff(host, session)
+            }
+        }
+    }
+
+    /** A ready channel fetches every hinted unlock again; a resend after the answer gets the same answer. */
+    private fun channelReady(host: String, session: Session) {
+        val entry = session.channels[host] ?: return
+        val channel = entry.channel ?: return
+        val now = env.wall()
+        for ((unlockId, value) in session.waiting[host].orEmpty()) {
+            if (value.expires > now) channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
+        }
+    }
+
+    /** The next try at [host]'s channel waits its turn, doubling up to a minute. */
+    private fun backOff(host: String, session: Session) {
+        val failures = (session.channelRetry[host]?.first ?: 0) + 1
+        session.channelRetry[host] = failures to env.wall() + pollDelay(failures)
+    }
+
+    private fun closeIdleChannel(host: String, session: Session) {
+        val entry = session.channels[host] ?: return
+        if (entry.channel == null || session.waiting[host]?.isEmpty() == false) return
+        session.channels.remove(host)
+        close(entry)
+    }
+
+    private fun close(entry: Channel) {
+        entry.channel?.close()
+        entry.job?.cancel()
+    }
+
+    // Session
+
+    private suspend fun current(): Session? {
+        val scope = env.scope() ?: run { reset(); return null }
+        session?.let { if (it.scope == scope && !it.custodian.storageUncertain) return it }
+        return opening.withLock {
+            session?.let { if (it.scope == scope && !it.custodian.storageUncertain) return@withLock it }
+            // A custodian whose write failed is read again from its store; its open unlocks close, and the hosts resend.
+            end(keepOffers = offered == scope)
+            try {
+                val log = env.log()
+                if (log.genesisHash() != scope.genesis) return@withLock null
+                val keys = env.keys(scope)
+                val store = env.store(scope)
+                val custodian = MobileCustodian(log.accountId(), scope.genesis, scope.device, MobileCustodyKeys.ENC, keys, store.read(),
+                    store::write, env::wall)
+                if (env.scope() != scope) return@withLock null
+                val made = Session(scope, keys, custodian, env.station(scope))
+                made.flow = MobileUnlockCustodian(custodian, flowEnvironment(made), work)
+                session = made
+                offered = scope
+                env.pendingRemoval()?.let { (host, generation) ->
+                    if (session === made) offerRemoval(host, generation, "Removing it didn't finish.")
+                }
+                made
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+    }
+
+    private fun flowEnvironment(session: Session) = object : MobileUnlockCustodian.Environment {
+        override suspend fun log() = env.log()
+        override suspend fun refreshLog() = env.refreshLog()
+        override suspend fun fetchCopy(host: String): String? {
+            val scope = session.scope
+            return MobileCustodyRead.copy(session.station, scope.genesis, host, scope.device) { input ->
+                env.withKeys(session.keys) { session.keys.signRead(input) }
+            }
+        }
+        override val keyId = session.keys.keyId
+        override suspend fun <T> withKeys(block: () -> T): T = env.withKeys(session.keys, block)
+        override fun sign(request: uniffi.atem_client_ffi.UnlockGrantRequest, confirmed: List<uniffi.atem_client_ffi.UnlockConfirmation>,
+            log: MembershipLog): uniffi.atem_client_ffi.UnlockGrantWire {
+            // The decision that calls this came from the prompt's authentication: approve exactly this grant.
+            session.keys.approval.approve(request.signRequest())
+            try { return signUnlockGrant(session.keys, request, confirmed, log, session.custodian) }
+            finally { session.keys.approval.withdraw() }
+        }
+        override fun present(prompt: MobileUnlockCustodian.Prompt, decide: (MobileUnlockCustodian.Decision) -> Unit): () -> Unit =
+            if (this@MobileCustody.session !== session) ({}) else present(prompt, hostName(prompt.hostId), decide)
+        override fun send(path: MobileUnlockCustodian.Path, unlockId: String, body: UnlockAnswerBody) {
+            if (this@MobileCustody.session !== session) return
+            when (path) {
+                is MobileUnlockCustodian.Path.Link -> env.sendLink(path.id, unlockId, body)
+                is MobileUnlockCustodian.Path.Channel -> session.channels[path.host]?.channel?.sendUnlockAnswer(unlockId, body)
+            }
+        }
+        override fun revoke(host: String, generation: ULong) = removeHost(host, generation, session.scope)
+        override fun notify(notice: MobileUnlockCustodian.Notice) {
+            if (this@MobileCustody.session === session) this@MobileCustody.notify(notice)
+        }
+        override fun after(delayMs: Long, work: () -> Unit) = env.after(delayMs, work)
+        override fun elapsed() = env.elapsed()
+    }
+
+    // Presentation
+
+    /** The custody part of the app's state, for the Flutter bridge. */
+    fun presentation(): Map<String, Any> {
+        // Flutter's model reads at most 64 of each; the first in line is the one shown.
+        val requests = queue.take(MAXIMUM_PRESENTED).map { entry ->
+            val request = entry.request
+            val prompt = request.prompt
+            val row = mutableMapOf<String, Any>("id" to prompt.unlockId, "host" to prompt.hostId, "bootId" to display(prompt.bootId),
+                "requested" to iso(prompt.requestTime.toLong() * 1000), "keyMade" to iso(prompt.copyCreatedAt.toLong()),
+                "stage" to request.stage.wire, "authenticating" to request.authenticating)
+            request.hostName?.let { row["hostName"] = it }
+            prompt.lastRelease?.let { row["lastRelease"] = iso(it.toLong()) }
+            prompt.staleKey?.let { row["staleKey"] = display(it.text, 1000) }
+            row
+        }
+        val removals = removalList.take(MAXIMUM_PRESENTED).map { removal ->
+            val row = mutableMapOf<String, Any>("host" to removal.host, "generation" to removal.generation.toLong(),
+                "reason" to removal.reason, "canCancel" to removal.canCancel)
+            hostName(removal.host)?.let { row["hostName"] = it }
+            row
+        }
+        // Titles hold only checked names (in their bidi isolates) and atem_ids.
+        val notices = noticeList.map { mapOf("id" to it.id, "title" to it.title, "text" to display(it.text, 1000)) }
+        return mapOf("unlockRequests" to requests, "hostRemovals" to removals, "custodyNotices" to notices)
+    }
+
+    companion object {
+        const val POLL_MS = 5_000L
+        const val MAXIMUM_POLL_MS = 60_000L
+        const val MAXIMUM_NOTICES = 8
+        const val MAXIMUM_PRESENTED = 64
+
+        fun pollDelay(failures: Int): Long = minOf(POLL_MS shl minOf(failures, 8), MAXIMUM_POLL_MS)
+
+        fun removalReason(error: Exception): String = when ((error as? MobileDeviceIdentityFailure)?.reason) {
+            "confirmation_required" -> "The removal wasn't confirmed."
+            "busy" -> "Another account change is in progress."
+            "decision_pending" -> "Another account change is waiting, or the account's list needs review."
+            else -> "Removing the host didn't finish. Check the connection and retry."
+        }
+
+        fun display(value: String, limit: Int = 200): String = buildString {
+            var count = 0
+            var index = 0
+            while (index < value.length && count < limit) {
+                val point = value.codePointAt(index)
+                index += Character.charCount(point)
+                val type = Character.getType(point)
+                if (type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt()) continue
+                appendCodePoint(point)
+                count += 1
+            }
+        }
+
+        fun iso(ms: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(ms))
+    }
+}
+
+/** What custody uses of this device's identity: [MobileDeviceIdentity] in the app. */
+internal interface MobileCustodyIdentity : java.io.Closeable {
+    val deviceId: String
+    fun signUnlockGrant(request: SignRequest, approval: MobileUnlockGrantApproval): ByteArray
+    fun signCustodyRead(input: ByteArray): ByteArray
+    fun openCustody(enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray
+}
+
+/** This phone's custody keys, attached to its identity only inside [attach]; the identity opens on first use. */
+internal class MobileCustodyKeyProvider(override val keyId: String, private val authPublic: ByteArray, private val encPublic: ByteArray,
+    private val openIdentity: () -> MobileCustodyIdentity) : MobileCustodyKeys {
+    override val approval = MobileUnlockGrantApproval()
+    private var attached = false
+    private var identity: MobileCustodyIdentity? = null
+
+    fun <T> attach(block: () -> T): T {
+        check(!attached)
+        attached = true
+        try { return block() }
+        finally {
+            attached = false
+            identity?.close()
+            identity = null
+        }
+    }
+
+    private fun identity(): MobileCustodyIdentity {
+        if (!attached) throw MobileDeviceIdentityFailure("context_changed")
+        return identity ?: openIdentity().also {
+            if (it.deviceId != keyId) { it.close(); throw MobileDeviceIdentityFailure("context_changed") }
+            identity = it
+        }
+    }
+
+    override fun publicKey(keyId: String): PublicKeyData = when (keyId) {
+        this.keyId -> PublicKeyData(KeyAlg.P256, authPublic.copyOf())
+        MobileCustodyKeys.ENC -> PublicKeyData(KeyAlg.X25519, encPublic.copyOf())
+        else -> throw ProviderException.UnknownKey()
+    }
+
+    override fun sign(request: SignRequest): ByteArray {
+        if (request.keyId != keyId) throw ProviderException.UnknownKey()
+        return provider { identity().signUnlockGrant(request, approval) }
+    }
+
+    override fun signRead(input: ByteArray): ByteArray = identity().signCustodyRead(input)
+
+    override fun x25519(keyId: String, peer: ByteArray): ByteArray = throw ProviderException.UnknownKey()
+
+    override fun hpkeOpen(keyId: String, enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray {
+        if (keyId != MobileCustodyKeys.ENC) throw ProviderException.UnknownKey()
+        return provider { identity().openCustody(enc, ct, info, aad) }
+    }
+
+    private fun provider(work: () -> ByteArray): ByteArray = try { work() }
+        catch (error: ProviderException) { throw error }
+        catch (error: Exception) { throw ProviderException.Failed(error.message ?: "The key store failed.") }
+}
+
+/** This phone's own channel to a host, used only for `unlock_get` and `unlock_answer`. */
+internal class MobileCustodyChannel(private val relay: MobileMemberRelay, private val client: ClientConnection,
+    private val head: LogHead, private val elapsed: () -> Long = SystemClock::elapsedRealtime) : MobileUnlockChannel {
+    private var closed = false
+
+    override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain) =
+        send { client.sendUnlockGet(unlockId, hinted, elapsed().toULong()) }
+
+    override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody) =
+        send { client.sendUnlockAnswer(unlockId, body, elapsed().toULong()) } != null
+
+    private fun send(operation: () -> Outgoing): String? {
+        if (closed || relay.ended) return null
+        return try { operation().let { relay.frame(it.frame); it.id } } catch (_: Exception) { null }
+    }
+
+    /** Reads frames until the channel ends or its authorization runs out; then [events] hears `Closed`. */
+    suspend fun serve(authorizedUntil: Long, events: (MobileCustody.ChannelEvent) -> Unit) {
+        try {
+            while (!closed) {
+                val frame = withTimeoutOrNull((authorizedUntil - elapsed()).coerceAtLeast(1)) { relay.receive() } ?: return
+                for (event in client.onFrame(frame, elapsed().toULong())) when (event) {
+                    is ClientEvent.Outgoing -> relay.frame(event.frame)
+                    is ClientEvent.Fenced -> return
+                    is ClientEvent.MembershipHead -> if (event.head != head) return
+                    is ClientEvent.Family -> {
+                        val op = event.op
+                        if (event.family == "session" && op != null) events(MobileCustody.ChannelEvent.Update(op, event.json))
+                    }
+                    is ClientEvent.Error -> event.re?.let { events(MobileCustody.ChannelEvent.Refused(it)) }
+                    else -> {}
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* The channel ended. */ }
+        finally {
+            val open = !closed
+            close()
+            if (open) events(MobileCustody.ChannelEvent.Closed)
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        try { client.disconnect() } catch (_: Exception) {}
+        relay.close()
+    }
+}

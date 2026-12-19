@@ -15,15 +15,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import uniffi.atem_client_ffi.UnlockAnswerBody
 import uniffi.atem_client_ffi.canonicalJson
 
 /** Foreground owner room. Every new host connection must prove its own saved session. */
 internal class MobileHomeRelay(private val context: Context, private val auth: MobileAccountAuth, private val owner: String,
     private val keyLock: Mutex, private val current: () -> Boolean, private val confirm: suspend (MobileHostStorage.Unlock) -> Boolean,
-    private val encryptionChanged: () -> Unit, private val policyChanged: (String) -> Unit, private val notice: (String) -> Unit) {
+    private val encryptionChanged: () -> Unit, private val policyChanged: (String) -> Unit, private val notice: (String) -> Unit,
+    private val custody: MobileCustody? = null) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
     private class HostFrame(val body: JSONObject, val routeWire: String?, val settled: CompletableDeferred<Unit>?)
+    /** Live links by connection id, for custody answers. */
+    private val live = mutableMapOf<String, Link>()
+
+    /** Answers an unlock on the home link it came on; false once that link is gone. */
+    fun sendCustody(link: String, unlockId: String, body: UnlockAnswerBody): Boolean =
+        live[link]?.answer(MobileCustodyLink.answer(body, unlockId)) == true
 
     private suspend fun <T> withManager(operation: suspend (MobileHomeManager, MobileDeviceIdentity) -> T): T = keyLock.withLock {
         currentCoroutineContext().ensureActive()
@@ -70,6 +78,8 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                 links[host]?.close()
                 val link = Link(host, id, session, room, connection.manager)
                 links[host] = link
+                live[id] = link
+                if (session != null) custody?.linkUp(host, id)
                 link.worker = launch {
                     for (frame in link.inbox) {
                         val body = frame.body
@@ -79,7 +89,9 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                         }
                         if (body.opt("type") == "unlockRequest" && link.session != null) {
                             val request = body.optJSONObject("data") ?: continue
-                            if (approval?.isActive == true) link.deny("Another unlock request is being reviewed.")
+                            val custodyRequest = MobileCustodyLink.request(request)
+                            if (custody != null && custodyRequest != null) custody.linkRequest(host, link.id, custodyRequest)
+                            else if (approval?.isActive == true) link.deny("Another unlock request is being reviewed.")
                             else {
                                 approval = launch { link.unlock(request) }
                                 link.approval = approval
@@ -173,7 +185,15 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
         private var nonce: String? = null
         private val routes = MobileStationRoute()
         private fun live() = active && current()
-        fun close() { active = false; approval?.cancel(); worker?.cancel(); inbox.cancel() }
+        fun close() {
+            if (active && live[id] === this) live.remove(id)
+            active = false; approval?.cancel(); worker?.cancel(); inbox.cancel()
+            custody?.linkLost(host, id)
+        }
+        fun answer(body: JSONObject): Boolean {
+            if (!live() || session == null) return false
+            return try { send(body); true } catch (_: java.io.IOException) { false }
+        }
         private fun send(body: JSONObject) {
             if (live()) room.send(MobileHostPairing.route(host, id, body))
         }
@@ -200,6 +220,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
             if (!live()) return
             if (valid) {
                 session = sessionID
+                custody?.linkUp(host, id)
                 send(MobileHostPairing.status("authenticated", JSONObject().put("session_id", sessionID)
                     .put("method", "session_proof").put("protocol", "2")))
                 sendEncryption()

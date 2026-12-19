@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -85,6 +86,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private val identityLock = Mutex()
     private var homeJob: Job? = null
     private var homeHosts = emptySet<String>()
+    private var homeRelay: MobileHomeRelay? = null
+    private val custody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
+    private var custodyApprovedAt: Long? = null
+    private var custodyLog: Pair<String, uniffi.atem_client_ffi.MembershipLog>? = null
+    /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
+    private var custodyKnown: MobileCustody.Scope? = null
     private var foreground = false
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
@@ -181,7 +188,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
         "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
-    )
+    ) + custody.presentation()
 
     private fun publish(reset: Boolean = false) {
         if (reset) contextId = UUID.randomUUID().toString()
@@ -199,6 +206,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             directoryJob?.cancel()
             homeJob?.cancel()
             homeHosts = emptySet()
+            custodyKnown = null
+            custody.reset()
+            custodyApprovedAt = null
+            custodyLog = null
             hostDirectory = emptyMap()
             deviceListGenesis = null
             deviceListHead = null
@@ -273,6 +284,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     deviceListGenesis = directory.genesis
                     deviceListHead = directory.head
                     localDeviceID = directory.localDevice
+                    custodyKnown = directory.localDevice.takeIf { it.isNotEmpty() }
+                        ?.let { MobileCustody.Scope(owner, directory.genesis, it, active.config.station) }
                     trustedDevices = directory.trustedDevices
                     recoveryRequests = directory.recoveryRequests
                     agentWorkspace?.let {
@@ -288,6 +301,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     if (notice == directoryUnavailable) notice = null
                     publish()
                     startHome(active, owner, directory.homeHosts)
+                    if (foreground) custody.startPolling()
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
@@ -329,7 +343,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
         }, { if (current()) refreshHosts() }, { host ->
             if (current()) agentWorkspace?.takeIf { it.host == host }?.refreshPolicy()
-        }, { message -> if (current()) { notice = message; publish() } })
+        }, { message -> if (current()) { notice = message; publish() } }, custody)
+        homeRelay = relay
         homeJob = accountScope.launch {
             previous?.join()
             var initial = paired
@@ -446,6 +461,31 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "inviteDevice" -> inviteDevice(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
+            "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
+                val id = call.argument<String>("id")
+                if (call.argument<String>("context") != contextId || custodyScope() == null || id == null || id.toByteArray().size > 64) {
+                    result.error("context_changed", "This request has ended.", null); return
+                }
+                when (call.method) {
+                    "approveUnlock" -> { accountScope.launch { custody.approve(id); result.success(null) }; return }
+                    "releaseOldKey" -> custody.releaseOldKey(id)
+                    "denyUnlock" -> custody.deny(id, call.argument<Boolean>("revoke") == true)
+                    else -> custody.dismissNotice(id)
+                }
+                result.success(null)
+            }
+            "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval" -> {
+                val host = call.argument<String>("host")
+                if (call.argument<String>("context") != contextId || custodyScope() == null || host == null || host.toByteArray().size > 128) {
+                    result.error("context_changed", "This removal has ended.", null); return
+                }
+                when (call.method) {
+                    "retryHostRemoval" -> custody.retryRemoval(host)
+                    "cancelHostRemoval" -> { accountScope.launch { custody.cancelRemoval(host); result.success(null) }; return }
+                    else -> custody.dismissRemoval(host)
+                }
+                result.success(null)
+            }
             "hostStorageStatus" -> {
                 val active = account
                 val owner = active?.subject
@@ -654,6 +694,173 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             else -> result.error("not_authenticated", "Sign in and verify this device before connecting to an Atem.", null)
         }
+    }
+
+    private fun custodyScope(): MobileCustody.Scope? {
+        val active = account ?: return null
+        val scope = custodyKnown ?: return null
+        if (!managerSetupAvailable || managerAccess != "enrolled" || isDestroyed || active.subject != scope.owner ||
+            active.config.station != scope.station) return null
+        return scope
+    }
+
+    private fun custodyEnvironment() = object : MobileCustody.Environment {
+        override fun scope() = custodyScope()
+
+        private fun scoped(): Pair<MobileCustody.Scope, MobileAccountAuth> =
+            (custodyScope() ?: throw MobileDeviceIdentityFailure("context_changed")) to requireNotNull(account)
+
+        private fun current(scope: MobileCustody.Scope, active: MobileAccountAuth) =
+            account === active && active.subject == scope.owner && custodyScope() == scope && !isFinishing && !isDestroyed
+
+        private suspend fun <T> withManager(scope: MobileCustody.Scope, active: MobileAccountAuth,
+            operation: suspend (MobileHomeManager, MobileDeviceIdentity) -> T): T = identityLock.withLock {
+            check(current(scope, active))
+            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, scope.owner, existingOnly = true).use { identity ->
+                require(identity.deviceId == scope.device)
+                operation(MobileHomeManager(this@MainActivity, active, scope.owner, identity), identity)
+            }
+        }
+
+        // The stored list, read again whenever the directory shows a new head.
+        private suspend fun membership(refresh: Boolean): uniffi.atem_client_ffi.MembershipLog {
+            val (scope, active) = scoped()
+            val head = deviceListHead
+            if (!refresh) custodyLog?.let { (saved, log) -> if (saved == head) return log }
+            val log = withManager(scope, active) { manager, _ -> manager.custodyMembership(refresh) { current(scope, active) } }
+            check(current(scope, active) && log.genesisHash() == scope.genesis)
+            if (head != null && deviceListHead == head) custodyLog = head to log
+            return log
+        }
+
+        override suspend fun log() = membership(false)
+        override suspend fun refreshLog() = membership(true)
+
+        override fun station(scope: MobileCustody.Scope): MobileCustodyStationApi {
+            val active = requireNotNull(account)
+            return MobileCustodyStation(scope.station) {
+                check(current(scope, active))
+                active.custodyToken(scope.owner)
+            }
+        }
+
+        override suspend fun keys(scope: MobileCustody.Scope): MobileCustodyKeys {
+            val active = requireNotNull(account)
+            val (auth, enc) = withManager(scope, active) { _, identity -> identity.authPublicKey to identity.encryptionPublicKey }
+            return MobileCustodyKeyProvider(scope.device, auth, enc) {
+                check(current(scope, active))
+                MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, scope.owner, existingOnly = true)
+            }
+        }
+
+        override fun store(scope: MobileCustody.Scope): MobileCustody.Store {
+            val active = account?.takeIf { it.subject == scope.owner } ?: throw MobileDeviceIdentityFailure("context_changed")
+            return MobileCustodyStore(this@MainActivity, MobileCustodyStore.slot(active.config.issuer, scope))
+        }
+
+        override suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T): T =
+            identityLock.withLock { (keys as MobileCustodyKeyProvider).attach(block) }
+
+        override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =
+            homeRelay?.sendCustody(link, unlockId, body) == true
+
+        override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+            val (scope, active) = scoped()
+            val trust = hostDirectory[host] ?: throw MobileDeviceIdentityFailure("context_changed")
+            fun current() = current(scope, active) && (foreground || credential != null)
+            fun approved() = custodyApprovedAt?.let { android.os.SystemClock.elapsedRealtime() - it in 0 until 300_000 } == true
+            if (!approved()) {
+                // Another prompt is up: try again later rather than reading it as the owner's no.
+                if (credential != null || !foreground) throw java.io.IOException("The phone is busy.")
+                if (!confirmOwner("Check unlock requests", "Allow this phone to read your hosts' unlock requests.")) throw MobileCustody.Declined()
+                custodyApprovedAt = android.os.SystemClock.elapsedRealtime()
+            }
+            check(current())
+            val log = withManager(scope, active) { manager, _ -> manager.agentMembership(host, trust, ::current) }
+            val relay = active.memberRelay(scope.owner, log.genesisHash(), host)
+            val client = uniffi.atem_client_ffi.ClientConnection(host,
+                uniffi.atem_client_ffi.ClientIdentity(uniffi.atem_client_ffi.PrincipalKind.NATIVE, scope.device, scope.device, null), null)
+            try {
+                val (info, receivedAt) = relay.authenticate(client, log, scope.device, host, trust.toULong(), ::current) { request ->
+                    withManager(scope, active) { _, identity ->
+                        val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { approved() }
+                        try { signer.sign(request, ::current) } finally { signer.invalidate() }
+                    }
+                }
+                check(current())
+                val channel = MobileCustodyChannel(relay, client, info.head)
+                events(MobileCustody.ChannelEvent.Ready(info.displayName, info.features))
+                accountScope.launch { channel.serve(receivedAt + info.authorizationMsLeft.toLong(), events) }
+                return channel
+            } catch (failure: Exception) {
+                try { client.disconnect() } catch (_: Exception) {}
+                relay.close()
+                throw failure
+            }
+        }
+
+        override fun hostName(host: String): String? =
+            agentWorkspace?.takeIf { it.host == host && it.welcomed }?.hostName ?: hostNames.get(host)
+
+        override suspend fun authenticate(reason: String) = foreground && confirmOwner("Approve unlock", reason)
+
+        override suspend fun revoke(host: String, generation: ULong): Boolean {
+            val (scope, active) = scoped()
+            if (managerJob != null) throw MobileDeviceIdentityFailure("busy")
+            fun current() = current(scope, active) && (foreground || credential != null)
+            val label = MobileHostName.label(hostName(host), host)
+            val job = accountScope.async {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                withManager(scope, active) { manager, _ ->
+                    manager.revokeHost(host, generation, ::current) {
+                        current() && foreground && confirmOwner("Review device access",
+                            "Remove $label from this device list and all its messaging projects?")
+                    }
+                }
+            }
+            managerJob = job
+            try {
+                val removed = try { job.await() } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    if (!job.isCancelled) throw cancelled
+                    throw MobileDeviceIdentityFailure("interrupted")
+                }
+                if (removed && current()) {
+                    if (agentWorkspace?.host == host) disconnectAgents()
+                    hostDirectory = hostDirectory - host
+                    homeHosts = homeHosts - host
+                    deviceListHead = null
+                }
+                return removed
+            } finally {
+                if (managerJob === job) managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+
+        override suspend fun pendingRemoval(): Pair<String, ULong>? {
+            val (scope, active) = scoped()
+            return withManager(scope, active) { manager, _ -> manager.pendingHostRemoval { current(scope, active) } }
+        }
+
+        override suspend fun cancelRemoval(host: String) {
+            val (scope, active) = scoped()
+            if (managerJob != null) throw MobileDeviceIdentityFailure("busy")
+            withManager(scope, active) { manager, _ -> manager.cancelHostRemoval(host) { current(scope, active) } }
+        }
+
+        override fun changed() {
+            revision++
+            events?.success(snapshot())
+        }
+
+        override fun after(delayMs: Long, work: () -> Unit) {
+            accountScope.launch { delay(delayMs); work() }
+        }
+
+        override fun wall() = System.currentTimeMillis()
+        override fun elapsed() = android.os.SystemClock.elapsedRealtime()
     }
 
     private fun disconnectAgents() {
@@ -1457,19 +1664,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         .setMessage("Waiting for Atem on the selected Station…")
                         .setNegativeButton("Cancel") { _, _ -> managerJob?.cancel() }
                         .setOnCancelListener { managerJob?.cancel() }.show()
-                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                        val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
-                        paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
-                            waiting.setMessage("Waiting for the host's safety code…")
-                            dialog("Pair with $name?", "Atem host: $id", "Continue")
-                        }, { name, id, code, grantsKey ->
-                            val policy = if (grantsKey) "Approving shares the account data key with this host."
-                                else "This pairing uses the account's encryption-off setting."
-                            dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
-                                current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
-                        })
-                        notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."
+                    // Held for the whole pairing: custody's keys wait here rather than finding the identity busy.
+                    identityLock.withLock {
+                        MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                            val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
+                            val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
+                            paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
+                                waiting.setMessage("Waiting for the host's safety code…")
+                                dialog("Pair with $name?", "Atem host: $id", "Continue")
+                            }, { name, id, code, grantsKey ->
+                                val policy = if (grantsKey) "Approving shares the account data key with this host."
+                                    else "This pairing uses the account's encryption-off setting."
+                                dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
+                                    current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
+                            })
+                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."
+                        }
                     }
                 }
                 result.success(null)
@@ -1698,6 +1908,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         directoryJob?.cancel()
         if (credential == null) {
             homeJob?.cancel()
+            custody.stopPolling()
+            // "Check unlock requests" is asked again after the app was in the background or locked.
+            custodyApprovedAt = null
             if (!managerActivity.waiting) managerJob?.cancel()
         }
         super.onStop()

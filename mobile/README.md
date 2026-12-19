@@ -293,6 +293,21 @@ key. On iPhone, tap **Done**. Android shows the confirmation on **Agents**.
 Choose the paired host and tap **New agent** to select a launch profile and
 workspace. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.
+
+While the app is open, the phone is an unlock custodian for its account's
+hosts. It checks the Station for unlock requests every 5 seconds, backing off
+to once a minute while the Station fails; there is no push yet, so a phone in
+the background doesn't answer. A host linked to the phone sends its request on
+that link. For any other host, the phone opens its own channel to fetch the
+request after one confirmation that covers its unlock channels for five
+minutes; declining leaves the unlock to the other custodians. Requests appear
+at the top of **Chats**, one at a time, with the host, request time, when the
+key was made, this phone's last release and the boot ID. **Approve** asks for
+Face ID, the passcode or the Android device credential for that exact grant;
+a copy older than 7 days then needs **Release Old Key**. **Deny** refuses.
+**Deny and Revoke** also removes the host from the account after its own
+confirmation, and a removal that doesn't finish offers **Retry** and **Cancel
+Removal**. Leaving the app closes open requests unanswered.
 While the app is open, a verified host can ask it for the selected Station,
 including a custom Station. The phone checks its saved pairing and signed
 device list, sends the endpoint on that connection, and verifies the host's

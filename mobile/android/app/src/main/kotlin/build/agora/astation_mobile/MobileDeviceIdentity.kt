@@ -43,6 +43,7 @@ import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.VerifierReportRequest
 import uniffi.atem_client_ffi.canonicalJson
+import uniffi.atem_client_ffi.custodyReadLabel
 import uniffi.atem_client_ffi.hashFields
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.RecoveryKitHandle
@@ -67,7 +68,7 @@ internal class MobileDeviceIdentity private constructor(
     private val context: Context, private val issuer: String, private val accountId: String,
     private val scope: String, private val file: AtomicFile, private val lockFile: RandomAccessFile,
     private val fileLock: FileLock,
-) : Closeable {
+) : Closeable, MobileCustodyIdentity {
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val authAlias = "build.agora.astation.device.auth.$scope"
     private val wrappingAlias = "build.agora.astation.device.wrap.$scope"
@@ -79,7 +80,7 @@ internal class MobileDeviceIdentity private constructor(
     private lateinit var authPublic: ByteArray
     private lateinit var encryptionPublic: ByteArray
 
-    val deviceId: String get() = id
+    override val deviceId: String get() = id
     val authPublicKey: ByteArray get() = authPublic.copyOf()
     val encryptionPublicKey: ByteArray get() = encryptionPublic.copyOf()
 
@@ -436,6 +437,39 @@ internal class MobileDeviceIdentity private constructor(
         cipher.updateAAD(slot.toByteArray(Charsets.UTF_8))
         val plain = cipher.doFinal(bytes, 12, bytes.size - 12)
         try { return JSONObject(MobileTokenValidator.utf8(plain)) } finally { plain.fill(0) }
+    }
+
+    /** A custody copy sealed to this device's `enc` key. A seal that doesn't open is `OpenFailed`: the core judges the object. */
+    @Synchronized
+    override fun openCustody(enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray {
+        if (enc.size != 32 || ct.size !in 16..262_144 || info.size > 65_536 || aad.size > 65_536) throw ProviderException.OpenFailed()
+        return withEncryptionKey { privateX ->
+            try { MobileHpke.open(privateX, enc, ct, info, aad) }
+            catch (_: java.security.GeneralSecurityException) { throw ProviderException.OpenFailed() }
+        }
+    }
+
+    /** The routine signature of a custody read (`astation-custody-read-v1` inputs only). */
+    @Synchronized
+    override fun signCustodyRead(input: ByteArray): ByteArray {
+        val prefix = custodyReadPrefix
+        if (input.size > 4096 || input.size < prefix.size || !input.copyOf(prefix.size).contentEquals(prefix))
+            throw MobileDeviceIdentityFailure("invalid_input")
+        checkStorage()
+        return sign(input)
+    }
+
+    /** An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here. */
+    @Synchronized
+    override fun signUnlockGrant(request: SignRequest, approval: MobileUnlockGrantApproval): ByteArray {
+        approval.consume(request)
+        checkStorage()
+        return sign(request.input)
+    }
+
+    private val custodyReadPrefix: ByteArray get() {
+        val label = custodyReadLabel().toByteArray(Charsets.UTF_8)
+        return java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
     }
 
     @Synchronized
