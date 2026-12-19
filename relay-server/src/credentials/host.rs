@@ -120,9 +120,7 @@ pub(super) async fn caller(state: &AppState, headers: &HeaderMap, uri: &Uri) -> 
             Refusal::unavailable()
         })?
         .ok_or_else(Refusal::unauthorized)?;
-    let Some(host) = bound.host else {
-        return Err(Refusal::forbidden("this session names no host yet"));
-    };
+    let host = bound.host;
     if host.host.as_bytes() != id.as_bytes() {
         return Err(Refusal::forbidden("?id= isn't this session's host"));
     }

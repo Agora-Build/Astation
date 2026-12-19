@@ -88,7 +88,7 @@ final class TestAtemCryptography: AtemIdentityCryptography {
         return try recipient.open(sealed.ciphertext, authenticating: Data())
     }
 
-    func openProjectReport(_ report: AtemProjectReportWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
+    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
             info: info, encapsulatedKey: report.encappedKey)
         return try recipient.open(report.ciphertext, authenticating: Data())
@@ -336,17 +336,6 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(untrusted.withEncryptionState(local).kid, key.kid)
     }
 
-    func testRecoverySecretIsDistinctFromKAndKitRetainsIt() throws {
-        let id = identity(TestAtemStorage(), TestAtemCryptography())
-        let text = try id.recoveryKit(astationId: "astation-00000000-0000-0000-0000-000000000001", relayURL: "https://station.agora.build")
-        let parsed = try XCTUnwrap(RecoveryKit.parse(text))
-        let expected = AtemE2ECrypto.base32(Data(repeating: 0x12, count: 32))
-        XCTAssertEqual(parsed.recoveryKey?.replacingOccurrences(of: "-", with: ""), expected)
-        XCTAssertNotEqual(expected, AtemE2ECrypto.base32(key.key))
-        XCTAssertNil(RecoveryKit.parse(text + "\nRecovery key: " + (parsed.recoveryKey ?? "")))
-        XCTAssertNil(RecoveryKit.parse(text.replacingOccurrences(of: parsed.recoveryKey ?? "", with: "AEK1-invalid")))
-    }
-
     func testEpochOverflowAndIdentityChangeFailClosed() throws {
         let storage = TestAtemStorage(), crypto = TestAtemCryptography()
         let id = identity(storage, crypto)
@@ -393,13 +382,11 @@ final class AtemE2EIdentityTests: XCTestCase {
         let keys: AtemVerifyKeys
         do { keys = try first.verificationKeys(nonce: Data(repeating: 8, count: 32)) }
         catch { try rethrowStorageError(error) }
-        let kit = try first.recoveryKit(astationId: astationId, relayURL: "http://127.0.0.1:1")
         try first.markRecoverySaved(signingPublicKey: keys.signPub)
         let response = try first.completeVerification(account: account, deviceId: deviceId,
             reveal: reveal, transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
         let second = AtemE2EIdentity(storage: storage)
         XCTAssertEqual(try second.verificationKeys(nonce: keys.nonce), keys)
-        XCTAssertEqual(try second.recoveryKit(astationId: astationId, relayURL: "http://127.0.0.1:1"), kit)
         XCTAssertTrue(try second.recoveryIsSaved())
         XCTAssertTrue(try second.isVerified(account: account, deviceId: deviceId))
         XCTAssertEqual(try second.state(account: account)?.mode, "enabling")

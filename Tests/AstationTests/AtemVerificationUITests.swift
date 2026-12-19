@@ -117,11 +117,14 @@ final class AtemVerificationUITests: XCTestCase {
 
     func testRecoveryKitAndSaveControlsAreVisibleBeforeConfirming() throws {
         _ = NSApplication.shared
-        let kit = RecoveryKit(
-            astationId: "astation-00000000-0000-0000-0000-000000000001",
-            relayURL: "https://station.agora.build",
-            recoveryKey: Array(repeating: "AAAA", count: 13).joined(separator: "-")
-        ).text(createdAt: Date(timeIntervalSince1970: 0))
+        let kit = """
+        Astation Recovery Kit v2
+        Account ID: acct-test-1
+        Relay: https://station.agora.build
+        Recovery Secret: 3nsHwXNgHbzZBT73Z5_NOmhkrwcQBTlxeRNGgqQ43MY
+        Genesis Fingerprint: 93501542f5f9f4a7ce3d08f79e267d4d80df3f8e35ae852f47216e3cc559cd89
+        Recovery Kit Integrity Check: ONWurrrQrwNrp7r9yGqyWQ
+        """
         var results: [Bool] = []
         let prompt = AtemRecoveryKitPrompt(text: kit) { results.append($0) }
         prompt.show()

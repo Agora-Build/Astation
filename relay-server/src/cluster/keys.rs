@@ -187,6 +187,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl IdentityStore for DownStore {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "down"
         }
@@ -202,13 +206,13 @@ mod tests {
         async fn list_keys(&self) -> Result<Vec<(String, String)>, IdentityError> {
             Err(IdentityError::Db("down".into()))
         }
-        async fn bind(&self, _: &str, _: &str, _: i64) -> Result<BindOutcome, IdentityError> {
+        async fn bind(&self, _: &str, _: &str, _: &crate::identity_store::SessionHost, _: i64) -> Result<BindOutcome, IdentityError> {
             Err(IdentityError::Db("down".into()))
         }
         async fn unbind(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
             Err(IdentityError::Db("down".into()))
         }
-        async fn replace_all(&self, _: &str, _: &[String], _: i64) -> Result<ReplaceOutcome, IdentityError> {
+        async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, IdentityError> {
             Err(IdentityError::Db("down".into()))
         }
         async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, IdentityError> {
@@ -308,6 +312,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl IdentityStore for SlowDown {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "slow-down"
         }
@@ -325,13 +333,13 @@ mod tests {
         async fn list_keys(&self) -> Result<Vec<(String, String)>, IdentityError> {
             unreachable!()
         }
-        async fn bind(&self, _: &str, _: &str, _: i64) -> Result<BindOutcome, IdentityError> {
+        async fn bind(&self, _: &str, _: &str, _: &crate::identity_store::SessionHost, _: i64) -> Result<BindOutcome, IdentityError> {
             unreachable!()
         }
         async fn unbind(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
             unreachable!()
         }
-        async fn replace_all(&self, _: &str, _: &[String], _: i64) -> Result<ReplaceOutcome, IdentityError> {
+        async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, IdentityError> {
             unreachable!()
         }
         async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, IdentityError> {
@@ -379,6 +387,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl IdentityStore for SlowStore {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "slow"
         }
@@ -398,13 +410,13 @@ mod tests {
             self.release.notified().await;
             Ok(self.answer.iter().map(|k| ("astation-a".to_string(), k.clone())).collect())
         }
-        async fn bind(&self, _: &str, _: &str, _: i64) -> Result<BindOutcome, IdentityError> {
+        async fn bind(&self, _: &str, _: &str, _: &crate::identity_store::SessionHost, _: i64) -> Result<BindOutcome, IdentityError> {
             unreachable!()
         }
         async fn unbind(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
             unreachable!()
         }
-        async fn replace_all(&self, _: &str, _: &[String], _: i64) -> Result<ReplaceOutcome, IdentityError> {
+        async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, IdentityError> {
             unreachable!()
         }
         async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, IdentityError> {
@@ -518,6 +530,10 @@ mod tests {
         struct Hang;
         #[async_trait::async_trait]
         impl IdentityStore for Hang {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
             fn backend_name(&self) -> &'static str {
                 "hang"
             }
@@ -533,13 +549,13 @@ mod tests {
             async fn list_keys(&self) -> Result<Vec<(String, String)>, IdentityError> {
                 unreachable!()
             }
-            async fn bind(&self, _: &str, _: &str, _: i64) -> Result<BindOutcome, IdentityError> {
+            async fn bind(&self, _: &str, _: &str, _: &crate::identity_store::SessionHost, _: i64) -> Result<BindOutcome, IdentityError> {
                 unreachable!()
             }
             async fn unbind(&self, _: &str, _: &str) -> Result<bool, IdentityError> {
                 unreachable!()
             }
-            async fn replace_all(&self, _: &str, _: &[String], _: i64) -> Result<ReplaceOutcome, IdentityError> {
+            async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, IdentityError> {
                 unreachable!()
             }
             async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, IdentityError> {

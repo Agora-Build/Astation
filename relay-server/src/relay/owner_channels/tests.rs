@@ -132,12 +132,11 @@ async fn re_authenticating_on_the_same_socket_closes_nothing() {
     let (base, server) = spawn_relay(state).await;
     let code = "astation-owner-reauth";
     let key = TestKey::generate();
-    // Keyless room: the socket owns it before proving a key.
     let (mut owner, challenge) = connect_astation(&base, code).await;
+    assert_eq!(authenticate(&mut owner, &key, code, &challenge).await["status"], "registered");
     let (mut host, host_id) = host(&mut owner, &base, code, "host").await;
     open_on(&mut owner, &mut host, "host", &host_id, "native_1").await;
 
-    assert_eq!(authenticate(&mut owner, &key, code, &challenge).await["status"], "registered");
     send_json(&mut owner, key.relay_auth(&challenge, code)).await;
     let link_auth = json!({"type":"statusUpdate","data":{"status":"auth_required","challenge":"c2"}});
     to_host(&mut owner, "host", &host_id, &link_auth).await;

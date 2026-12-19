@@ -2174,8 +2174,8 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO session_bindings (session_id, astation_id, created_at, last_used_at) \
-             VALUES ('session-b', 'b', 1, 1)",
+            "INSERT INTO session_bindings (session_id, astation_id, created_at, last_used_at, host, genesis) \
+             VALUES ('session-b', 'b', 1, 1, 'host-b', 'ab')",
         )
         .execute(&pool)
         .await

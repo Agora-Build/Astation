@@ -56,7 +56,7 @@ impl Test {
             .unwrap();
         state
             .identity
-            .bind("paired-session", "phone", chrono::Utc::now().timestamp())
+            .bind("paired-session", "phone", &crate::identity_store::tests::host("host-1"), chrono::Utc::now().timestamp())
             .await
             .unwrap();
         let key = TestKey::generate();
@@ -350,7 +350,7 @@ async fn native_proxy_requires_current_account_pairing_and_registered_native_key
     let last_used = now - crate::identity_store::BINDING_TOUCH_INTERVAL_SECS - 60;
     t.state
         .identity
-        .bind("paired-session", "phone", last_used)
+        .bind("paired-session", "phone", &crate::identity_store::tests::host("host-1"), last_used)
         .await
         .unwrap();
     for request in [
@@ -398,7 +398,7 @@ async fn proxy_proof_kind_is_mandatory_and_does_not_create_a_relay_route() {
     let t = Test::new().await;
     let last_used = chrono::Utc::now().timestamp() - crate::identity_store::BINDING_TOUCH_INTERVAL_SECS - 60;
     let expires = last_used + crate::identity_store::BINDING_TTL_SECS;
-    t.state.identity.bind("paired-session", "phone", last_used).await.unwrap();
+    t.state.identity.bind("paired-session", "phone", &crate::identity_store::tests::host("host-1"), last_used).await.unwrap();
     let mut wrong = t.proxy(RouteKind::Relay).await;
     assert_eq!(
         next_client_json(&mut wrong).await["op"],

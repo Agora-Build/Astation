@@ -80,17 +80,6 @@ fn needs_touch(last_used_at: i64, now: i64) -> bool {
 /// Listed sessions, deduplicated and sorted. `replace_all` upserts them in this
 /// order so two Astations resyncing overlapping sets always lock the rows in
 /// the same order (no Postgres deadlock between them).
-fn dedup_sessions(sessions: &[String]) -> Vec<String> {
-    let mut listed: Vec<String> = sessions
-        .iter()
-        .cloned()
-        .collect::<HashSet<String>>()
-        .into_iter()
-        .collect();
-    listed.sort();
-    listed
-}
-
 /// The host a manager says holds a session (Atem #236): its `atem_device_id`
 /// and the genesis of the device list that names it. The managers' claim only;
 /// the credentials routes check it against that list.
@@ -100,11 +89,11 @@ pub struct SessionHost {
     pub genesis: String,
 }
 
-/// A live binding: the Astation that owns it and, once claimed, its host.
+/// A live binding: the Astation that owns it and the host it claims.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundSession {
     pub astation_id: String,
-    pub host: Option<SessionHost>,
+    pub host: SessionHost,
 }
 
 #[derive(Clone, Copy)]
@@ -167,65 +156,38 @@ pub trait IdentityStore: Send + Sync {
         ))
     }
 
-    /// Bind `session_id` to `astation_id` (or refresh `last_used_at` if this
-    /// Astation already owns it). A session owned by another Astation is left
-    /// alone and `OwnedByOther` is returned — even if that binding has expired.
+    /// Bind `session_id` to `astation_id` and its `host` (or refresh the
+    /// binding if this Astation already owns it). A session owned by another
+    /// Astation is left alone and `OwnedByOther` is returned — even if that
+    /// binding has expired.
     async fn bind(
         &self,
         session_id: &str,
         astation_id: &str,
+        host: &SessionHost,
         now: i64,
     ) -> Result<BindOutcome, IdentityError>;
-
-    /// `bind`, also recording the session's host when given. Without one an
-    /// existing host is kept. Stores that keep no hosts ignore it.
-    async fn bind_host(
-        &self,
-        session_id: &str,
-        astation_id: &str,
-        _host: Option<&SessionHost>,
-        now: i64,
-    ) -> Result<BindOutcome, IdentityError> {
-        self.bind(session_id, astation_id, now).await
-    }
 
     /// Remove the binding only if `astation_id` owns it. Returns whether a
     /// binding was removed.
     async fn unbind(&self, session_id: &str, astation_id: &str) -> Result<bool, IdentityError>;
 
     /// Full resync, in one transaction: delete every binding of `astation_id`
-    /// not in `sessions`, then bind each listed session (sessions owned by
-    /// another Astation are skipped).
+    /// not in `hosts`, then bind each listed session to its host (sessions
+    /// owned by another Astation are skipped).
     async fn replace_all(
         &self,
         astation_id: &str,
-        sessions: &[String],
+        hosts: &BTreeMap<String, SessionHost>,
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError>;
 
-    /// `replace_all`, also recording the host of each listed session in
-    /// `hosts`. Listed sessions without one keep the host they had.
-    async fn replace_all_hosts(
-        &self,
-        astation_id: &str,
-        sessions: &[String],
-        _hosts: &BTreeMap<String, SessionHost>,
-        now: i64,
-    ) -> Result<ReplaceOutcome, IdentityError> {
-        self.replace_all(astation_id, sessions, now).await
-    }
-
-    /// `resolve`, with the session's host when a manager named one.
+    /// `resolve`, with the session's host.
     async fn resolve_session(
         &self,
         session_id: &str,
         now: i64,
-    ) -> Result<Option<BoundSession>, IdentityError> {
-        Ok(self.resolve(session_id, now).await?.map(|astation_id| BoundSession {
-            astation_id,
-            host: None,
-        }))
-    }
+    ) -> Result<Option<BoundSession>, IdentityError>;
 
     /// The owning Astation of a live binding. `None` if missing or expired.
     /// Refreshes `last_used_at` when it is at least an hour old.
@@ -259,7 +221,7 @@ struct BindingRec {
     #[allow(dead_code)]
     created_at: i64,
     last_used_at: i64,
-    host: Option<SessionHost>,
+    host: SessionHost,
 }
 
 #[derive(Default)]
@@ -273,16 +235,14 @@ impl IdentityState {
         &mut self,
         session_id: &str,
         astation_id: &str,
-        host: Option<&SessionHost>,
+        host: &SessionHost,
         now: i64,
     ) -> BindOutcome {
         match self.bindings.get_mut(session_id) {
             Some(b) if b.astation_id != astation_id => BindOutcome::OwnedByOther,
             Some(b) => {
                 b.last_used_at = now;
-                if let Some(host) = host {
-                    b.host = Some(host.clone());
-                }
+                b.host = host.clone();
                 BindOutcome::Bound
             }
             None => {
@@ -292,7 +252,7 @@ impl IdentityState {
                         astation_id: astation_id.to_string(),
                         created_at: now,
                         last_used_at: now,
-                        host: host.cloned(),
+                        host: host.clone(),
                     },
                 );
                 BindOutcome::Bound
@@ -404,16 +364,7 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         session_id: &str,
         astation_id: &str,
-        now: i64,
-    ) -> Result<BindOutcome, IdentityError> {
-        self.bind_host(session_id, astation_id, None, now).await
-    }
-
-    async fn bind_host(
-        &self,
-        session_id: &str,
-        astation_id: &str,
-        host: Option<&SessionHost>,
+        host: &SessionHost,
         now: i64,
     ) -> Result<BindOutcome, IdentityError> {
         let mut st = self.state.lock().await;
@@ -441,20 +392,10 @@ impl IdentityStore for InMemoryIdentityStore {
     async fn replace_all(
         &self,
         astation_id: &str,
-        sessions: &[String],
-        now: i64,
-    ) -> Result<ReplaceOutcome, IdentityError> {
-        self.replace_all_hosts(astation_id, sessions, &BTreeMap::new(), now).await
-    }
-
-    async fn replace_all_hosts(
-        &self,
-        astation_id: &str,
-        sessions: &[String],
         hosts: &BTreeMap<String, SessionHost>,
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError> {
-        let listed = dedup_sessions(sessions);
+        let listed: Vec<String> = hosts.keys().cloned().collect();
         let keep: HashSet<&str> = listed.iter().map(|s| s.as_str()).collect();
         let mut st = self.state.lock().await;
         if st
@@ -472,7 +413,7 @@ impl IdentityStore for InMemoryIdentityStore {
             ..Default::default()
         };
         for sid in &listed {
-            match st.bind(sid, astation_id, hosts.get(sid), now) {
+            match st.bind(sid, astation_id, &hosts[sid], now) {
                 BindOutcome::Bound => out.bound += 1,
                 BindOutcome::OwnedByOther => out.skipped += 1,
             }
@@ -576,23 +517,21 @@ async fn upsert_owned_binding(
     conn: &mut sqlx::PgConnection,
     session_id: &str,
     astation_id: &str,
-    host: Option<&SessionHost>,
+    host: &SessionHost,
     now: i64,
 ) -> Result<bool, IdentityError> {
-    // Host and genesis are written together, so each COALESCE keeps or replaces both.
     let res = sqlx::query(
         "INSERT INTO session_bindings (session_id, astation_id, created_at, last_used_at, host, genesis) \
          VALUES ($1, $2, $3, $3, $4, $5) \
          ON CONFLICT (session_id) DO UPDATE SET last_used_at = EXCLUDED.last_used_at, \
-           host = COALESCE(EXCLUDED.host, session_bindings.host), \
-           genesis = COALESCE(EXCLUDED.genesis, session_bindings.genesis) \
+           host = EXCLUDED.host, genesis = EXCLUDED.genesis \
          WHERE session_bindings.astation_id = EXCLUDED.astation_id",
     )
     .bind(session_id)
     .bind(astation_id)
     .bind(now)
-    .bind(host.map(|h| h.host.as_str()))
-    .bind(host.map(|h| h.genesis.as_str()))
+    .bind(&host.host)
+    .bind(&host.genesis)
     .execute(conn)
     .await
     .map_err(db_err)?;
@@ -703,16 +642,7 @@ impl IdentityStore for PgIdentityStore {
         &self,
         session_id: &str,
         astation_id: &str,
-        now: i64,
-    ) -> Result<BindOutcome, IdentityError> {
-        self.bind_host(session_id, astation_id, None, now).await
-    }
-
-    async fn bind_host(
-        &self,
-        session_id: &str,
-        astation_id: &str,
-        host: Option<&SessionHost>,
+        host: &SessionHost,
         now: i64,
     ) -> Result<BindOutcome, IdentityError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
@@ -747,20 +677,10 @@ impl IdentityStore for PgIdentityStore {
     async fn replace_all(
         &self,
         astation_id: &str,
-        sessions: &[String],
-        now: i64,
-    ) -> Result<ReplaceOutcome, IdentityError> {
-        self.replace_all_hosts(astation_id, sessions, &BTreeMap::new(), now).await
-    }
-
-    async fn replace_all_hosts(
-        &self,
-        astation_id: &str,
-        sessions: &[String],
         hosts: &BTreeMap<String, SessionHost>,
         now: i64,
     ) -> Result<ReplaceOutcome, IdentityError> {
-        let listed = dedup_sessions(sessions);
+        let listed: Vec<String> = hosts.keys().cloned().collect();
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         lock_astation(&mut tx, astation_id).await?;
         ensure_not_revoked(&mut tx, astation_id).await?;
@@ -779,8 +699,8 @@ impl IdentityStore for PgIdentityStore {
             ..Default::default()
         };
         let mut bound = Vec::new();
-        for sid in &listed {
-            if upsert_owned_binding(&mut tx, sid, astation_id, hosts.get(sid), now).await? {
+        for (sid, host) in hosts {
+            if upsert_owned_binding(&mut tx, sid, astation_id, host, now).await? {
                 bound.push(sid.as_str());
                 out.bound += 1;
             } else {
@@ -817,7 +737,7 @@ impl PgIdentityStore {
         now: i64,
         usage: BindingUse<'_>,
     ) -> Result<Option<BoundSession>, IdentityError> {
-        type Row = (String, i64, Option<String>, Option<String>);
+        type Row = (String, i64, String, String);
         let row: Option<Row> = sqlx::query_as(
             "SELECT astation_id, last_used_at, host, genesis FROM session_bindings WHERE session_id = $1",
         )
@@ -829,7 +749,7 @@ impl PgIdentityStore {
             None => return Ok(None),
             Some(r) => r,
         };
-        let host = host.zip(genesis).map(|(host, genesis)| SessionHost { host, genesis });
+        let host = SessionHost { host, genesis };
         if !usage.accepts(&astation_id) || is_expired(last_used_at, now) {
             return Ok(None);
         }
@@ -850,7 +770,7 @@ impl PgIdentityStore {
             if touched.rows_affected() == 0 {
                 // Another replica may have refreshed, removed or replaced this
                 // binding. Only a live row for the original owner still counts.
-                let live: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                let live: Option<(String, String, String)> = sqlx::query_as(
                     "SELECT astation_id, host, genesis FROM session_bindings
                      WHERE session_id=$1 AND astation_id=$2 AND last_used_at>$3",
                 )
@@ -862,7 +782,7 @@ impl PgIdentityStore {
                 .map_err(db_err)?;
                 return Ok(live.map(|(astation_id, host, genesis)| BoundSession {
                     astation_id,
-                    host: host.zip(genesis).map(|(host, genesis)| SessionHost { host, genesis }),
+                    host: SessionHost { host, genesis },
                 }));
             }
         }
@@ -873,6 +793,14 @@ impl PgIdentityStore {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn host(h: &str) -> SessionHost {
+        SessionHost { host: h.into(), genesis: "ab".repeat(32) }
+    }
+
+    fn hosts(sessions: &[&str]) -> BTreeMap<String, SessionHost> {
+        sessions.iter().map(|s| (s.to_string(), host("host-1"))).collect()
+    }
 
     const A: &str = "astation-a";
     const B: &str = "astation-b";
@@ -918,7 +846,7 @@ pub(crate) mod tests {
         pub async fn delete_key_removes_only_that_key(s: &dyn IdentityStore) {
             s.register_key_if_absent(A, KEY1, T0).await.unwrap();
             s.register_key_if_absent(B, KEY2, T0).await.unwrap();
-            s.bind("s1", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
             assert!(s.delete_key(A).await.unwrap());
             assert!(!s.delete_key(A).await.unwrap());
             assert_eq!(s.get_key(A).await.unwrap(), None);
@@ -934,9 +862,9 @@ pub(crate) mod tests {
 
         pub async fn revoke_removes_bindings_and_blocks_tofu(s: &dyn IdentityStore) {
             s.register_key_if_absent(A, KEY1, T0).await.unwrap();
-            s.bind("s1", A, T0).await.unwrap();
-            s.bind("s2", A, T0).await.unwrap();
-            s.bind("other", B, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
+            s.bind("s2", A, &host("host-1"), T0).await.unwrap();
+            s.bind("other", B, &host("host-1"), T0).await.unwrap();
 
             assert_eq!(s.revoke_astation(A, T0 + 1).await.unwrap(), 2);
             assert_eq!(
@@ -946,8 +874,8 @@ pub(crate) mod tests {
             assert_eq!(s.resolve("s1", T0 + 2).await.unwrap(), None);
             assert_eq!(s.resolve("s2", T0 + 2).await.unwrap(), None);
             assert_eq!(s.resolve("other", T0 + 2).await.unwrap().as_deref(), Some(B));
-            assert!(s.bind("late", A, T0 + 2).await.is_err());
-            assert!(s.replace_all(A, &["late".to_string()], T0 + 2).await.is_err());
+            assert!(s.bind("late", A, &host("host-1"), T0 + 2).await.is_err());
+            assert!(s.replace_all(A, &BTreeMap::from([("late".to_string(), host("host-1"))]), T0 + 2).await.is_err());
             assert_eq!(s.resolve("late", T0 + 2).await.unwrap(), None);
             assert_eq!(
                 s.register_key_if_absent(A, KEY1, T0 + 2).await.unwrap(),
@@ -1012,59 +940,59 @@ pub(crate) mod tests {
 
         pub async fn bind_and_resolve(s: &dyn IdentityStore) {
             assert_eq!(s.resolve("s1", T0).await.unwrap(), None);
-            assert_eq!(s.bind("s1", A, T0).await.unwrap(), BindOutcome::Bound);
+            assert_eq!(s.bind("s1", A, &host("host-1"), T0).await.unwrap(), BindOutcome::Bound);
             assert_eq!(s.resolve("s1", T0 + 1).await.unwrap().as_deref(), Some(A));
             assert_eq!(s.resolve("unknown", T0).await.unwrap(), None);
         }
 
         pub async fn bind_records_the_sessions_host(s: &dyn IdentityStore) {
-            let host = |h: &str| SessionHost { host: h.into(), genesis: "ab".repeat(32) };
-            let bound = |h: Option<&str>| Some(BoundSession { astation_id: A.into(), host: h.map(host) });
-            // An old client's bind names no host.
-            s.bind("s1", A, T0).await.unwrap();
-            assert_eq!(s.resolve_session("s1", T0).await.unwrap(), bound(None));
-            s.bind_host("s1", A, Some(&host("Genie-1")), T0 + 1).await.unwrap();
-            assert_eq!(s.resolve_session("s1", T0 + 2).await.unwrap(), bound(Some("Genie-1")));
-            // A bind without a host keeps it; another claim replaces it.
-            s.bind("s1", A, T0 + 3).await.unwrap();
-            assert_eq!(s.resolve_session("s1", T0 + 4).await.unwrap(), bound(Some("Genie-1")));
-            s.bind_host("s1", A, Some(&host("Truck-2")), T0 + 5).await.unwrap();
-            assert_eq!(s.resolve_session("s1", T0 + 6).await.unwrap(), bound(Some("Truck-2")));
+            let bound = |h: &str| Some(BoundSession { astation_id: A.into(), host: host(h) });
+            s.bind("s1", A, &host("Genie-1"), T0 + 1).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 2).await.unwrap(), bound("Genie-1"));
+            // Another claim by the owner replaces it.
+            s.bind("s1", A, &host("Truck-2"), T0 + 5).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 6).await.unwrap(), bound("Truck-2"));
             // Another Astation can't claim it.
             assert_eq!(
-                s.bind_host("s1", B, Some(&host("Evil")), T0 + 7).await.unwrap(),
+                s.bind("s1", B, &host("Evil"), T0 + 7).await.unwrap(),
                 BindOutcome::OwnedByOther
             );
-            assert_eq!(s.resolve_session("s1", T0 + 8).await.unwrap(), bound(Some("Truck-2")));
-            // A resync records the listed hosts and keeps the others'.
-            s.bind_host("s2", A, Some(&host("Old-3")), T0 + 9).await.unwrap();
-            let hosts = BTreeMap::from([("s3".to_string(), host("New-4"))]);
-            s.replace_all_hosts(A, &v(&["s1", "s2", "s3"]), &hosts, T0 + 10).await.unwrap();
-            assert_eq!(s.resolve_session("s1", T0 + 11).await.unwrap(), bound(Some("Truck-2")));
-            assert_eq!(s.resolve_session("s2", T0 + 11).await.unwrap(), bound(Some("Old-3")));
-            assert_eq!(s.resolve_session("s3", T0 + 11).await.unwrap(), bound(Some("New-4")));
+            assert_eq!(s.resolve_session("s1", T0 + 8).await.unwrap(), bound("Truck-2"));
+            // A resync records every listed host and drops the unlisted.
+            s.bind("s2", A, &host("Old-3"), T0 + 9).await.unwrap();
+            s.bind("s4", A, &host("Gone-5"), T0 + 9).await.unwrap();
+            let hosts = BTreeMap::from([
+                ("s1".to_string(), host("Truck-2")),
+                ("s2".to_string(), host("Old-6")),
+                ("s3".to_string(), host("New-4")),
+            ]);
+            s.replace_all(A, &hosts, T0 + 10).await.unwrap();
+            assert_eq!(s.resolve_session("s1", T0 + 11).await.unwrap(), bound("Truck-2"));
+            assert_eq!(s.resolve_session("s2", T0 + 11).await.unwrap(), bound("Old-6"));
+            assert_eq!(s.resolve_session("s3", T0 + 11).await.unwrap(), bound("New-4"));
+            assert_eq!(s.resolve_session("s4", T0 + 11).await.unwrap(), None);
             assert_eq!(s.resolve_session("s3", T0 + 8 * DAY).await.unwrap(), None);
         }
 
         pub async fn bind_owned_by_other_is_rejected(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
             assert_eq!(
-                s.bind("s1", B, T0 + 1).await.unwrap(),
+                s.bind("s1", B, &host("host-1"), T0 + 1).await.unwrap(),
                 BindOutcome::OwnedByOther
             );
             assert_eq!(s.resolve("s1", T0 + 2).await.unwrap().as_deref(), Some(A));
             // Even an expired binding stays with its owner.
             assert_eq!(
-                s.bind("s1", B, T0 + 8 * DAY).await.unwrap(),
+                s.bind("s1", B, &host("host-1"), T0 + 8 * DAY).await.unwrap(),
                 BindOutcome::OwnedByOther
             );
             assert_eq!(s.resolve("s1", T0 + 8 * DAY).await.unwrap(), None);
         }
 
         pub async fn rebind_by_owner_refreshes(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
             assert_eq!(
-                s.bind("s1", A, T0 + 6 * DAY).await.unwrap(),
+                s.bind("s1", A, &host("host-1"), T0 + 6 * DAY).await.unwrap(),
                 BindOutcome::Bound
             );
             // Would be expired from T0; alive from the refresh.
@@ -1075,7 +1003,7 @@ pub(crate) mod tests {
             // An expired binding is revived by its owner re-binding.
             assert_eq!(s.resolve("s1", T0 + 20 * DAY).await.unwrap(), None);
             assert_eq!(
-                s.bind("s1", A, T0 + 20 * DAY).await.unwrap(),
+                s.bind("s1", A, &host("host-1"), T0 + 20 * DAY).await.unwrap(),
                 BindOutcome::Bound
             );
             assert_eq!(
@@ -1085,7 +1013,7 @@ pub(crate) mod tests {
         }
 
         pub async fn unbind_requires_ownership(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
             assert!(!s.unbind("s1", B).await.unwrap());
             assert_eq!(s.resolve("s1", T0).await.unwrap().as_deref(), Some(A));
             assert!(s.unbind("s1", A).await.unwrap());
@@ -1093,18 +1021,18 @@ pub(crate) mod tests {
             assert!(!s.unbind("s1", A).await.unwrap());
             assert!(!s.unbind("never", A).await.unwrap());
             // Once unbound, another Astation may bind it.
-            assert_eq!(s.bind("s1", B, T0 + 1).await.unwrap(), BindOutcome::Bound);
+            assert_eq!(s.bind("s1", B, &host("host-1"), T0 + 1).await.unwrap(), BindOutcome::Bound);
             assert_eq!(s.resolve("s1", T0 + 1).await.unwrap().as_deref(), Some(B));
         }
 
         pub async fn replace_all_resyncs(s: &dyn IdentityStore) {
             for sid in ["s1", "s2", "s3"] {
-                s.bind(sid, A, T0).await.unwrap();
+                s.bind(sid, A, &host("host-1"), T0).await.unwrap();
             }
-            s.bind("s4", B, T0).await.unwrap();
-            s.bind("s6", B, T0).await.unwrap();
+            s.bind("s4", B, &host("host-1"), T0).await.unwrap();
+            s.bind("s6", B, &host("host-1"), T0).await.unwrap();
             let out = s
-                .replace_all(A, &v(&["s2", "s4", "s5", "s5"]), T0 + 10)
+                .replace_all(A, &hosts(&["s2", "s4", "s5"]), T0 + 10)
                 .await
                 .unwrap();
             assert_eq!(
@@ -1127,8 +1055,8 @@ pub(crate) mod tests {
         }
 
         pub async fn replace_all_refreshes_listed(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
-            s.replace_all(A, &v(&["s1"]), T0 + 6 * DAY).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
+            s.replace_all(A, &hosts(&["s1"]), T0 + 6 * DAY).await.unwrap();
             assert_eq!(
                 s.resolve("s1", T0 + 8 * DAY).await.unwrap().as_deref(),
                 Some(A)
@@ -1136,10 +1064,10 @@ pub(crate) mod tests {
         }
 
         pub async fn replace_all_empty_clears_own(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
-            s.bind("s2", A, T0).await.unwrap();
-            s.bind("s3", B, T0).await.unwrap();
-            let out = s.replace_all(A, &[], T0 + 1).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
+            s.bind("s2", A, &host("host-1"), T0).await.unwrap();
+            s.bind("s3", B, &host("host-1"), T0).await.unwrap();
+            let out = s.replace_all(A, &BTreeMap::new(), T0 + 1).await.unwrap();
             assert_eq!(
                 out,
                 ReplaceOutcome {
@@ -1154,8 +1082,8 @@ pub(crate) mod tests {
         }
 
         pub async fn sliding_expiry(s: &dyn IdentityStore) {
-            s.bind("s1", A, T0).await.unwrap();
-            s.bind("s2", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
+            s.bind("s2", A, &host("host-1"), T0).await.unwrap();
             assert_eq!(
                 s.resolve("s1", T0 + 7 * DAY - 1).await.unwrap().as_deref(),
                 Some(A)
@@ -1173,7 +1101,7 @@ pub(crate) mod tests {
 
         pub async fn resolve_touch_is_throttled(s: &dyn IdentityStore) {
             // Under an hour since last use: no touch, so expiry still counts from T0.
-            s.bind("s1", A, T0).await.unwrap();
+            s.bind("s1", A, &host("host-1"), T0).await.unwrap();
             assert_eq!(
                 s.resolve("s1", T0 + BINDING_TOUCH_INTERVAL_SECS - 1)
                     .await
@@ -1184,7 +1112,7 @@ pub(crate) mod tests {
             assert_eq!(s.resolve("s1", T0 + 7 * DAY).await.unwrap(), None);
 
             // An hour or more: touched, so expiry slides from that use.
-            s.bind("s2", A, T0).await.unwrap();
+            s.bind("s2", A, &host("host-1"), T0).await.unwrap();
             let used = T0 + BINDING_TOUCH_INTERVAL_SECS;
             assert_eq!(s.resolve("s2", used).await.unwrap().as_deref(), Some(A));
             assert_eq!(
@@ -1207,7 +1135,7 @@ pub(crate) mod tests {
                 ("other-room", BindingUse::UseByOwner(B), false, false),
                 ("admitted", BindingUse::UseByOwner(A), true, true),
             ] {
-                s.bind(session, A, T0).await.unwrap();
+                s.bind(session, A, &host("host-1"), T0).await.unwrap();
                 let observed = s.lookup_binding(session, used, usage).await.unwrap();
                 assert_eq!(observed.as_deref(), matched.then_some(A));
                 let at_expiry = s.resolve(session, T0 + BINDING_TTL_SECS).await.unwrap();
@@ -1250,15 +1178,6 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_tofu_has_one_winner() {
         scenarios::concurrent_tofu_has_one_winner(Arc::new(InMemoryIdentityStore::new())).await;
-    }
-
-    #[test]
-    fn dedup_sessions_sorts_for_a_stable_lock_order() {
-        assert_eq!(
-            dedup_sessions(&v(&["s3", "s1", "s3", "s2", "s1"])),
-            v(&["s1", "s2", "s3"])
-        );
-        assert!(dedup_sessions(&[]).is_empty());
     }
 
     #[tokio::test]
@@ -1328,7 +1247,7 @@ pub(crate) mod tests {
                 #[ignore]
                 async fn refresh_racing_reassignment_refuses_the_old_proxy_owner() {
                     let (database, store) = fresh_pg().await;
-                    store.bind("session", A, T0).await.unwrap();
+                    store.bind("session", A, &host("host-1"), T0).await.unwrap();
                     let replica = PgIdentityStore::new(database.reconnect(2).await);
                     let mut tx = database.pool.begin().await.unwrap();
                     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -1362,7 +1281,7 @@ pub(crate) mod tests {
                 async fn pg_state_survives_new_store() {
                     let (database, s) = fresh_pg().await;
                     s.register_key_if_absent(A, KEY1, T0).await.unwrap();
-                    s.bind("s1", A, T0).await.unwrap();
+                    s.bind("s1", A, &host("host-1"), T0).await.unwrap();
                     let pool = database.reconnect(2).await;
                     let s2 = PgIdentityStore::new(pool);
                     assert_eq!(s2.get_key(A).await.unwrap().as_deref(), Some(KEY1));

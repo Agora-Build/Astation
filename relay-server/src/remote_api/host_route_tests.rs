@@ -148,7 +148,7 @@ async fn reconnect_after_directory_restart(store: Arc<RecoveryStore>) {
     send_json(&mut host, atem_client::push::push_hint_message(&[f.open()])).await;
     assert_eq!(next_client_json(&mut host).await["op"], "push_ack");
     // An owner arriving later sees the proved host and can authenticate normally.
-    let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+    let mut owner = crate::relay::tests::verified_astation(&base, "phone", &crate::relay::tests::TestKey::generate(), "registered").await;
     let connected = next_client_json(&mut owner).await;
     assert_eq!(connected["atem_id"], "host-a");
     server.abort();
@@ -167,7 +167,7 @@ async fn queued_owner_present_reply_requires_the_room_owner_at_dispatch() {
     f.publish(&store).await;
     let app = state(store);
     let (base, server) = spawn_relay(app.clone()).await;
-    let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+    let mut owner = crate::relay::tests::verified_astation(&base, "phone", &crate::relay::tests::TestKey::generate(), "registered").await;
     let mut host = connect_atem(&base, "phone", "host-a").await;
     assert_eq!(next_client_json(&mut host).await["op"], "host_challenge");
     assert_eq!(next_client_json(&mut owner).await["relay_event"], "connected");
@@ -196,7 +196,7 @@ async fn queued_owner_present_reply_requires_the_room_owner_at_dispatch() {
 async fn owner_present_bootstrap_without_a_membership_pin_keeps_carrier_a() {
     let app = state(RecoveryStore::memory());
     let (base, server) = spawn_relay(app).await;
-    let (mut owner, _) = crate::relay::tests::connect_astation(&base, "new-account").await;
+    let mut owner = crate::relay::tests::verified_astation(&base, "new-account", &crate::relay::tests::TestKey::generate(), "registered").await;
     let mut host = connect_atem(&base, "new-account", "new-host").await;
     assert_eq!(next_client_json(&mut host).await["op"], "host_challenge");
     assert_eq!(
@@ -226,7 +226,7 @@ async fn postgres_owner_present_host_recovers_route_on_same_socket_after_store_r
     f.publish(&store).await;
     let app = state(store);
     let (base, server) = spawn_relay(app).await;
-    let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+    let mut owner = crate::relay::tests::verified_astation(&base, "phone", &crate::relay::tests::TestKey::generate(), "registered").await;
     let mut host = connect_atem(&base, "phone", "host-a").await;
     let initial =
         HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();
@@ -308,7 +308,7 @@ async fn owner_present_retry_requires_a_current_owner_and_host_socket() {
         f.publish(&store).await;
         let app = state(store);
         let (base, server) = spawn_relay(app.clone()).await;
-        let (mut owner, _) = crate::relay::tests::connect_astation(&base, "phone").await;
+        let mut owner = crate::relay::tests::verified_astation(&base, "phone", &crate::relay::tests::TestKey::generate(), "registered").await;
         let mut host = connect_atem(&base, "phone", "host-a").await;
         let initial =
             HostChallenge::parse(next_client_json(&mut host).await.to_string().as_bytes()).unwrap();

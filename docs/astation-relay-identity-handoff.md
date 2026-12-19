@@ -12,11 +12,12 @@ relay-side vault, memory, and skill access to pairing sessions. The verified
 Astation owns the pairing bindings; knowing its room code alone is insufficient
 to bind a session.
 
-An identity with a registered key stays pending until its proof verifies.
-A wrong proof or a missed authentication deadline is rejected and closed.
-A keyless identity can relay in legacy mode, but cannot bind sessions until
-its first valid proof registers a key by trust on first use (TOFU). Thus
-"legacy mode" is not a fallback guarantee after failure of a registered key.
+Every connecting Astation stays pending until its proof verifies against the
+registered key, or, for an identity with no key yet, registers one by trust on
+first use (TOFU). A wrong proof or a missed authentication deadline is rejected
+and closed; a pending connection owns nothing and receives no Atem traffic.
+The one exception is a short-lived pairing room created by `POST /api/pair`, whose
+code is the secret: its joiner owns the room without a key but cannot bind sessions.
 
 First-use and session-squatting risks are documented in the
 [relay security notes](../relay-server/SECURITY.md).

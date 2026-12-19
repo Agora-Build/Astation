@@ -3,16 +3,9 @@ import XCTest
 @testable import Menubar
 
 final class AtemCredentialProjectsTests: XCTestCase {
-    func testRustGeneratedSignedHPKEReportDecryptsInSwift() throws {
-        let value = try rustFixture("credential-project-report.json")
-        XCTAssertEqual(value.projects, ["github.com/org/current", "github.com/org/reported"])
-        XCTAssertFalse(value.hasLabels)
-    }
-
     func testRustGeneratedLabelsDecryptAndValidateInSwift() throws {
         let value = try rustFixture("credential-project-report-labels.json")
         XCTAssertEqual(value.projects, ["github.com/Org/Current", "github.com/Org/Reported"])
-        XCTAssertTrue(value.hasLabels)
     }
 
     private func rustFixture(_ name: String) throws -> AtemReportedProjects {
@@ -58,7 +51,7 @@ final class AtemCredentialProjectsTests: XCTestCase {
                     account reportAccount: String? = nil, device reportDevice: String? = nil,
                     recipient: Curve25519.KeyAgreement.PublicKey? = nil,
                     labels: [AtemProjectLabel]? = nil, labelTime: Date? = nil) throws -> AtemProjectReportWire {
-            func seal(_ payload: Data, domain: String, timestamp: Date) throws -> AtemProjectReportWire {
+            func seal(_ payload: Data, domain: String, timestamp: Date) throws -> AtemSealedWire {
                 let fields = [Data((reportAccount ?? account).utf8), Data((reportDevice ?? deviceId).utf8),
                     AtemStatements.number(1), AtemStatements.number(UInt64(timestamp.timeIntervalSince1970))]
                 let info = try AtemE2ECrypto.encode([Data("\(domain)-info-v1".utf8)] + fields)
@@ -67,39 +60,31 @@ final class AtemCredentialProjectsTests: XCTestCase {
                 let ciphertext = try sender.seal(payload, authenticating: Data())
                 let hash = Data(SHA256.hash(data: try AtemE2ECrypto.encode([sender.encapsulatedKey, ciphertext])))
                 let statement = try AtemE2ECrypto.encode([Data("\(domain)-v1".utf8)] + fields + [hash])
-                return AtemProjectReportWire(signed: AtemSignedWire(statement: statement, signature: try device.signature(for: statement)),
+                return AtemSealedWire(signed: AtemSignedWire(statement: statement, signature: try device.signature(for: statement)),
                     encappedKey: sender.encapsulatedKey, ciphertext: ciphertext)
             }
-            let legacy = try seal(JSONEncoder().encode(names), domain: "atem-credential-projects", timestamp: time ?? now)
-            let extensionReport = try labels.map { try seal(JSONEncoder().encode($0), domain: "atem-credential-project-labels", timestamp: labelTime ?? time ?? now) }
-            return AtemProjectReportWire(signed: legacy.signed, encappedKey: legacy.encappedKey, ciphertext: legacy.ciphertext,
-                labels: extensionReport.map { AtemProjectLabelsWire(signed: $0.signed, encappedKey: $0.encappedKey, ciphertext: $0.ciphertext) })
+            let names_ = try seal(JSONEncoder().encode(names), domain: "atem-credential-projects", timestamp: time ?? now)
+            let entries = labels ?? Array(Set(names)).sorted().map { AtemProjectLabel(key: $0, label: $0) }
+            let labelReport = try seal(JSONEncoder().encode(entries), domain: "atem-credential-project-labels", timestamp: labelTime ?? time ?? now)
+            return AtemProjectReportWire(signed: names_.signed, encappedKey: names_.encappedKey, ciphertext: names_.ciphertext,
+                labels: AtemProjectLabelsWire(signed: labelReport.signed, encappedKey: labelReport.encappedKey, ciphertext: labelReport.ciphertext))
         }
     }
 
-    func testEncryptedLabelsPreserveSpellingAndLegacyReportsStillWork() throws {
+    func testEncryptedLabelsPreserveSpellingAndAReportWithoutLabelsIsRefused() throws {
         let f = try Fixture()
         let report = try f.report(labels: [AtemProjectLabel(key: "github.com/org/repo", label: "github.com/Org/Repo")])
         let value = try f.identity.openCredentialProjects(report, account: f.account, deviceId: f.deviceId, now: f.now)
         XCTAssertEqual(value.projects, ["github.com/Org/Repo"])
-        XCTAssertTrue(value.hasLabels)
         let wire = try JSONEncoder().encode(AstationMessage.credentialProjectListResponse(report: report))
         XCTAssertFalse(String(decoding: wire, as: UTF8.self).contains("github.com"))
         XCTAssertFalse(String(decoding: wire, as: UTF8.self).contains("Org/Repo"))
         let decoded = try JSONDecoder().decode(AstationMessage.self, from: wire)
         guard case .credentialProjectListResponse(let received) = decoded else { return XCTFail("wrong message") }
         XCTAssertEqual(received, report)
-        let legacy = AtemProjectReportWire(signed: report.signed, encappedKey: report.encappedKey, ciphertext: report.ciphertext)
-        XCTAssertEqual(try f.identity.openCredentialProjects(legacy, account: f.account, deviceId: f.deviceId, now: f.now).projects, ["github.com/org/repo"])
-        struct LegacyReport: Decodable {
-            let signed: AtemSignedWire
-            let encapped_key: Data
-            let ciphertext: Data
-        }
-        let oldReader = try JSONDecoder().decode(LegacyReport.self, from: JSONEncoder().encode(report))
-        XCTAssertEqual(oldReader.signed, report.signed)
-        XCTAssertEqual(oldReader.encapped_key, report.encappedKey)
-        XCTAssertEqual(oldReader.ciphertext, report.ciphertext)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+        object.removeValue(forKey: "labels")
+        XCTAssertThrowsError(try JSONDecoder().decode(AtemProjectReportWire.self, from: JSONSerialization.data(withJSONObject: object)))
     }
 
     func testMismatchedDuplicateUnsanitizedAndTamperedLabelsAreRejected() throws {
@@ -110,7 +95,7 @@ final class AtemCredentialProjectsTests: XCTestCase {
             XCTAssertThrowsError(try f.identity.openCredentialProjects(f.report(labels: labels), account: f.account, deviceId: f.deviceId, now: f.now))
         }
         XCTAssertThrowsError(try f.identity.openCredentialProjects(f.report(labels: [valid], labelTime: f.now.addingTimeInterval(-1)), account: f.account, deviceId: f.deviceId, now: f.now))
-        let report = try f.report(labels: [valid]), labels = try XCTUnwrap(report.labels)
+        let report = try f.report(labels: [valid]), labels = report.labels
         let tampered = AtemProjectReportWire(signed: report.signed, encappedKey: report.encappedKey, ciphertext: report.ciphertext,
             labels: AtemProjectLabelsWire(signed: labels.signed, encappedKey: labels.encappedKey, ciphertext: labels.ciphertext + Data([0])))
         XCTAssertThrowsError(try f.identity.openCredentialProjects(tampered, account: f.account, deviceId: f.deviceId, now: f.now))
@@ -125,13 +110,13 @@ final class AtemCredentialProjectsTests: XCTestCase {
         XCTAssertThrowsError(try f.identity.openCredentialProjects(f.report(names, labels: longLabels), account: f.account, deviceId: f.deviceId, now: f.now))
     }
 
-    func testLabelsSurviveDisconnectionAndSameTimeLegacyRetries() throws {
+    func testLabelsSurviveDisconnectionAndRepeatedReports() throws {
         let f = try Fixture(), hub = AstationHubManager(skipProjectLoad: true, atemE2EIdentity: f.identity)
         let client = ConnectedClient(id: "project-client", clientType: "atem", connectedAt: Date(), atemId: f.deviceId)
         hub.connectedClients = [client]
-        let now = Date(), legacy = try f.report(time: now)
+        let now = Date()
         let labeled = try f.report(time: now, labels: [AtemProjectLabel(key: "github.com/org/repo", label: "github.com/Org/Repo")])
-        for report in [legacy, labeled, legacy, labeled] {
+        for report in [labeled, labeled] {
             _ = hub.handleMessage(.credentialProjectListResponse(report: report), from: client.id)
         }
         hub.connectedClients = []
@@ -166,7 +151,7 @@ final class AtemCredentialProjectsTests: XCTestCase {
         let valid = try f.report()
         var corrupt = valid.ciphertext; corrupt[corrupt.startIndex] ^= 1
         XCTAssertThrowsError(try f.identity.openCredentialProjects(AtemProjectReportWire(signed: valid.signed,
-            encappedKey: valid.encappedKey, ciphertext: corrupt), account: f.account, deviceId: f.deviceId, now: f.now))
+            encappedKey: valid.encappedKey, ciphertext: corrupt, labels: valid.labels), account: f.account, deviceId: f.deviceId, now: f.now))
     }
 
     func testRevokedPinCannotDecryptOrRemainAProjectSource() throws {

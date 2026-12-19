@@ -684,11 +684,9 @@ short as possible; see "First-use squatting" in `relay-server/SECURITY.md`):
 2. **Deploy the relay.** The restart drops every relay socket; updated
    Astations reconnect within seconds, answer the challenge, register their
    key (trust on first use), and push their active sessions, so vault and Atem
-   Memory keep working and bindings now survive relay restarts. Astations not
-   yet updated ignore the challenge and stay in legacy mode: chat and remote
-   control relay as before, but vault and memory return `401` for their Atems
-   (the relay no longer derives bindings from auth traffic) until they update.
-   Atems keep their changes queued meanwhile.
+   Memory keep working and bindings now survive relay restarts. An Astation that
+   does not answer the challenge owns nothing and is closed when the deadline
+   passes, so it must be updated first. Atems keep their changes queued meanwhile.
 
 Each relay replica loads all registered keys into memory at startup (logged
 as `Loaded N Astation relay key(s)`) and serves connects and verifications

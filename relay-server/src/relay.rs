@@ -1114,7 +1114,7 @@ impl RelayHub {
                     );
                 }
                 // Queued after the promotion, so an Atem frame may precede its
-                // `connected` event (as on the legacy-claim path; Astation copes).
+                // `connected` event (Astation copes).
                 for (atem_id, connection) in &atems {
                     self.inner.local.send(
                         connection_id,
@@ -1586,11 +1586,11 @@ fn sanitize_atem_id(raw: Option<&str>) -> String {
 //   then, from a verified connection only: relaySessions / relayBind /
 //   relayUnbind, each answered with a relayAck.
 //
-// No key registered for the room code: the socket owns the room at once
-// (legacy mode — relays as before but can't bind sessions); a valid proof
-// registers its key (trust on first use). Key registered: the socket is
-// pending — no room ownership, no Atem traffic — until it proves that key;
-// a wrong proof or none within the timeout is rejected and closed.
+// Every socket is pending — no room ownership, no Atem traffic — until a
+// valid proof registers the room's key (trust on first use) or proves the
+// registered one; a wrong proof or none within the timeout is rejected and
+// closed. The one exception is a short-lived API-created pairing room, whose
+// code is the secret: its joiner owns it at once but can't bind sessions.
 
 const RELAY_AUTH_PROTOCOL: &str = "relay-auth-1";
 const RELAY_AUTH_CONTEXT: &str = "station-relay-auth-v1";
@@ -1773,11 +1773,12 @@ fn valid_session_id(session_id: &str) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AuthState {
-    /// No key was registered at connect: owns the room like an old Astation,
-    /// but can't bind sessions unless it proves a key.
-    Legacy,
-    /// A key is registered: must prove it before it owns the room.
+    /// Connected: must register or prove the room's key before it owns the room.
     Pending,
+    /// Joined a short-lived API-created pairing room (the code is the secret,
+    /// not an identity): owns it without a key, but can't bind sessions
+    /// unless it proves one.
+    Pairing,
     /// Proved (or registered) the room's key.
     Verified,
 }
@@ -2421,7 +2422,7 @@ async fn apply_binding_message(
             if sessions.iter().any(|session| !hosts.contains_key(session)) {
                 return relay_ack_err(kind, "invalid host binding");
             }
-            match identity.replace_all_hosts(code, &sessions, &hosts, now).await {
+            match identity.replace_all(code, &hosts, now).await {
                 Ok(outcome) => {
                     if outcome.skipped > 0 {
                         tracing::warn!(
@@ -2453,7 +2454,7 @@ async fn apply_binding_message(
                 let Ok(host) = claimed_host(message.get("host"), message.get("genesis")) else {
                     return relay_ack_err(kind, "invalid host binding");
                 };
-                match identity.bind_host(session_id, code, Some(&host), now).await {
+                match identity.bind(session_id, code, &host, now).await {
                     Ok(BindOutcome::Bound) => {
                         tracing::info!(
                             "Astation {} bound session {}",
@@ -2678,12 +2679,10 @@ async fn register_connection(
     };
     // The challenge is always the first frame.
     hub.local().send(connection_id, relay_auth_challenge_frame(&auth.challenge));
-    // Decided from the key cache, with no I/O. A registration that lands
-    // after this is handled by promote_verified, which evicts an
-    // unverified owner. The cache can lack a key registered on another
-    // replica (a lost key-changed): then claim_owner below finds the
-    // verified owner and puts this socket in pending instead.
-    if hub.keys().contains(code) {
+    // Every Astation but a pairing-room joiner waits unowned until relayAuth
+    // registers or proves the key; promote_verified then takes the room. A
+    // key already cached for a pairing code also makes it wait.
+    if auth.state != AuthState::Pairing || hub.keys().contains(code) {
         auth.state = AuthState::Pending;
     }
     let now = chrono::Utc::now().timestamp();
@@ -2705,8 +2704,6 @@ async fn register_connection(
     {
         OwnerClaim::Claimed { replaced, atems } => (replaced, atems),
         OwnerClaim::Pending => {
-            // Verified owner: prove the key (verification re-reads it from
-            // the identity store, as this cache lacks it).
             auth.state = AuthState::Pending;
             hub.room_changed(code).await;
             return Ok(Registration::Registered);
@@ -2925,8 +2922,14 @@ async fn handle_ws(
     let mut astation_auth = (role == "astation").then(|| AstationAuth {
         challenge: new_relay_challenge(),
         deadline: Instant::now() + hub.auth_timeout(),
-        state: AuthState::Legacy,
+        state: AuthState::Pending,
     });
+    if let Some(auth) = astation_auth.as_mut() {
+        let now = chrono::Utc::now().timestamp();
+        if matches!(hub.room(&code).await, Ok(Some(room)) if room.pairing && !room.is_expired(now)) {
+            auth.state = AuthState::Pairing;
+        }
+    }
 
     // The writer runs from the start, so a refusal below still reaches the client.
     let channels = (role == "atem" && recovery.delegated_enabled())
@@ -4411,6 +4414,10 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl IdentityStore for FlakyList {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "flaky-list"
         }
@@ -4434,13 +4441,13 @@ pub(crate) mod tests {
                 _ => Ok(vec![("astation-k".to_string(), "04aa".to_string())]),
             }
         }
-        async fn bind(&self, _: &str, _: &str, _: i64) -> Result<StoreBindOutcome, StoreError> {
+        async fn bind(&self, _: &str, _: &str, _: &crate::identity_store::SessionHost, _: i64) -> Result<StoreBindOutcome, StoreError> {
             unreachable!()
         }
         async fn unbind(&self, _: &str, _: &str) -> Result<bool, StoreError> {
             unreachable!()
         }
-        async fn replace_all(&self, _: &str, _: &[String], _: i64) -> Result<ReplaceOutcome, StoreError> {
+        async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, StoreError> {
             unreachable!()
         }
         async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, StoreError> {
@@ -4810,14 +4817,8 @@ pub(crate) mod tests {
         let code = "practical-replacement";
         let atem_id = "atem-office";
 
-        let (mut astation, _) = tokio_tungstenite::connect_async(format!(
-            "{base_url}?role=astation&code={code}"
-        ))
-        .await
-        .expect("failed to connect Astation");
-        // A legacy Astation (no registered key) ignores the challenge and
-        // relays as before.
-        assert_eq!(next_client_json(&mut astation).await["type"], "relayAuthChallenge");
+        let mut astation =
+            verified_astation(&base_url, code, &TestKey::generate(), "registered").await;
         let (mut original, _) = tokio_tungstenite::connect_async(format!(
             "{base_url}?role=atem&code={code}&atem_id={atem_id}"
         ))
@@ -5528,65 +5529,66 @@ pub(crate) mod tests {
         server.abort();
     }
 
-    /// An old Astation ignores the challenge: it still relays both ways (also
-    /// after the challenge window), but it can never create a binding — not by
-    /// control messages and not by the auth traffic the relay passes along.
+    /// A fresh room (no key registered): an Astation owns nothing and sees no
+    /// Atem until its proof registers the key; then the room is its own.
     #[tokio::test]
-    async fn legacy_astation_relays_but_creates_no_bindings() {
+    async fn fresh_room_astation_owns_nothing_until_it_registers() {
         let state = memory_identity_state();
         let (base_url, server) = spawn_relay(state.clone()).await;
-        let code = "astation-legacy";
+        let code = "astation-fresh";
+        let key = TestKey::generate();
 
-        let (mut astation, _challenge) = connect_astation(&base_url, code).await;
-        tokio::time::sleep(TEST_AUTH_TIMEOUT * 2).await;
-
+        let (mut astation, challenge) = connect_astation(&base_url, code).await;
         let mut atem = connect_atem(&base_url, code, "atem-a").await;
-        let connected = next_client_json(&mut astation).await;
-        assert_eq!(connected["relay_event"], "connected");
-        let connection_id = connected["connection_id"].as_str().unwrap().to_string();
+        assert_silent(&mut astation, 150).await;
+        assert!(state.relay.room(code).await.unwrap().unwrap().owner.is_none());
 
-        // Atem asks to authenticate with a session; Astation grants it.
-        send_json(
-            &mut atem,
-            serde_json::json!({"type":"statusUpdate","data":{"status":"auth","data":{"session_id":"session-legacy"}}}),
-        )
-        .await;
-        let forwarded = next_client_json(&mut astation).await;
-        assert_eq!(forwarded["payload"]["data"]["data"]["session_id"], "session-legacy");
-        send_json(
-            &mut astation,
-            serde_json::json!({
-                "atem_id": "atem-a",
-                "connection_id": connection_id,
-                "payload": {"type":"statusUpdate","data":{"status":"authenticated","data":{}}},
-            }),
-        )
-        .await;
-        assert_eq!(next_client_json(&mut atem).await["data"]["status"], "authenticated");
-        send_json(
-            &mut astation,
-            serde_json::json!({
-                "atem_id": "atem-a",
-                "connection_id": connection_id,
-                "payload": {"type":"statusUpdate","data":{"status":"auth","data":{"status":"granted","session_id":"session-granted"}}},
-            }),
-        )
-        .await;
-        assert_eq!(next_client_json(&mut atem).await["data"]["data"]["status"], "granted");
-
-        // Binding control messages are refused without a verified key.
-        let ack = control(&mut astation, bind_msg("session-legacy")).await;
-        assert_eq!(ack["ok"], false);
-        let ack = control(&mut astation, sessions_msg(serde_json::json!(["session-legacy"]))).await;
+        // Its traffic and control messages go nowhere before the proof.
+        send_json(&mut astation, serde_json::json!({"probe":"early"})).await;
+        assert_silent(&mut atem, 150).await;
+        let ack = control(&mut astation, bind_msg("session-early")).await;
         assert_eq!(ack["ok"], false);
 
-        // Broadcast still reaches the Atem.
+        let result = authenticate(&mut astation, &key, code, &challenge).await;
+        assert_eq!(result["status"], "registered", "{result}");
+        assert_eq!(next_client_json(&mut astation).await["relay_event"], "connected");
+        assert!(state.relay.room(code).await.unwrap().unwrap().verified);
+        assert_eq!(state.identity.get_key(code).await.unwrap(), Some(key.public_hex()));
+
+        send_json(&mut atem, serde_json::json!({"probe":"to-owner"})).await;
+        assert_eq!(next_client_json(&mut astation).await["payload"]["probe"], "to-owner");
         send_json(&mut astation, serde_json::json!({"probe":"broadcast"})).await;
         assert_eq!(next_client_json(&mut atem).await["probe"], "broadcast");
+        server.abort();
+    }
 
-        assert_eq!(resolve(&state, "session-legacy").await, None);
-        assert_eq!(resolve(&state, "session-granted").await, None);
+    /// A fresh-room Astation that never proves a key is rejected and closed,
+    /// registers nothing and never owns the room.
+    #[tokio::test]
+    async fn fresh_room_astation_that_never_proves_times_out() {
+        let state = memory_identity_state();
+        let (base_url, server) = spawn_relay(state.clone()).await;
+        let code = "astation-fresh-timeout";
+        let (mut astation, challenge) = connect_astation(&base_url, code).await;
+        let mut atem = connect_atem(&base_url, code, "atem-a").await;
+        let result = tokio::time::timeout(TEST_AUTH_TIMEOUT * 5, next_client_json(&mut astation))
+            .await
+            .expect("no timeout result");
+        assert_eq!(result["type"], "relayAuthResult");
+        assert_eq!(result["status"], "rejected");
+        assert_closed(&mut astation).await;
+        assert_silent(&mut atem, 150).await;
         assert_eq!(state.identity.get_key(code).await.unwrap(), None);
+        assert!(state.relay.room(code).await.unwrap().is_none_or(|room| room.owner.is_none()));
+
+        // A proof after the deadline is rejected too.
+        let (mut late, late_challenge) = connect_astation(&base_url, code).await;
+        tokio::time::sleep(TEST_AUTH_TIMEOUT * 2).await;
+        let result = authenticate(&mut late, &TestKey::generate(), code, &late_challenge).await;
+        assert_eq!(result["status"], "rejected", "{result}");
+        assert_closed(&mut late).await;
+        assert_eq!(state.identity.get_key(code).await.unwrap(), None);
+        let _ = challenge;
         server.abort();
     }
 
@@ -5691,21 +5693,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn late_answer_from_legacy_connection_is_rejected() {
-        let state = memory_identity_state();
-        let (base_url, server) = spawn_relay(state.clone()).await;
-        let code = "astation-late";
-        let key = TestKey::generate();
-        let (mut astation, challenge) = connect_astation(&base_url, code).await;
-        tokio::time::sleep(TEST_AUTH_TIMEOUT * 2).await;
-        let result = authenticate(&mut astation, &key, code, &challenge).await;
-        assert_eq!(result["status"], "rejected", "{result}");
-        assert_closed(&mut astation).await;
-        assert_eq!(state.identity.get_key(code).await.unwrap(), None);
-        server.abort();
-    }
-
-    #[tokio::test]
     async fn proof_for_another_astation_id_is_rejected() {
         let state = memory_identity_state();
         let (base_url, server) = spawn_relay(state.clone()).await;
@@ -5805,8 +5792,7 @@ pub(crate) mod tests {
             let identity = identity.clone();
             async move {
                 let now = chrono::Utc::now().timestamp();
-                identity.resolve_session(session, now).await.unwrap().and_then(|b| b.host)
-                    .map(|h| (h.host, h.genesis))
+                identity.resolve_session(session, now).await.unwrap().map(|b| (b.host.host, b.host.genesis))
             }
         };
 
@@ -5870,7 +5856,7 @@ pub(crate) mod tests {
 
         // Another Astation's session: bind refused, resync skips it.
         let now = chrono::Utc::now().timestamp();
-        state.identity.bind("s-other", "astation-other", now).await.unwrap();
+        state.identity.bind("s-other", "astation-other", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
         let ack = control(&mut astation, bind_msg("s-other")).await;
         assert_eq!(ack["ok"], false);
         assert!(ack["message"].is_string());
@@ -6049,6 +6035,10 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl IdentityStore for FlakyIdentity {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "flaky"
         }
@@ -6073,9 +6063,9 @@ pub(crate) mod tests {
             self.check()?;
             self.inner.list_keys().await
         }
-        async fn bind(&self, s: &str, id: &str, now: i64) -> Result<StoreBindOutcome, StoreError> {
+        async fn bind(&self, s: &str, id: &str, host: &crate::identity_store::SessionHost, now: i64) -> Result<StoreBindOutcome, StoreError> {
             self.check()?;
-            self.inner.bind(s, id, now).await
+            self.inner.bind(s, id, host, now).await
         }
         async fn unbind(&self, s: &str, id: &str) -> Result<bool, StoreError> {
             self.check()?;
@@ -6084,11 +6074,11 @@ pub(crate) mod tests {
         async fn replace_all(
             &self,
             id: &str,
-            sessions: &[String],
+            hosts: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>,
             now: i64,
         ) -> Result<ReplaceOutcome, StoreError> {
             self.check()?;
-            self.inner.replace_all(id, sessions, now).await
+            self.inner.replace_all(id, hosts, now).await
         }
         async fn lookup_binding(&self, s: &str, now: i64, usage: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, StoreError> {
             self.check()?;
@@ -6968,7 +6958,7 @@ pub(crate) mod tests {
         let state = memory_identity_state();
         let (base_url, server) = spawn_relay(state.clone()).await;
         let code = "astation-drain";
-        let (mut astation, _challenge) = connect_astation(&base_url, code).await;
+        let mut astation = verified_astation(&base_url, code, &TestKey::generate(), "registered").await;
         let mut atem = connect_atem(&base_url, code, "atem-a").await;
         assert_eq!(next_client_json(&mut astation).await["relay_event"], "connected");
 
