@@ -21,6 +21,17 @@ import AtemClient
   }
 }
 
+/// Reads `--astation-open <target>` from a development launch. Flutter knows the target names.
+enum PhoneOpenTarget {
+  static func requested(in arguments: [String]) -> String? {
+    guard let flag = arguments.firstIndex(of: "--astation-open"), flag + 1 < arguments.count else { return nil }
+    let target = arguments[flag + 1]
+    let scalars = target.unicodeScalars
+    guard (1...40).contains(scalars.count), scalars.allSatisfy({ ("a"..."z").contains($0) || $0 == "-" }) else { return nil }
+    return target
+  }
+}
+
 @MainActor
 private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var contextID = UUID().uuidString
@@ -28,6 +39,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var sink: FlutterEventSink?
   private var environment: String
   private let developmentBuild: Bool
+  /// The development launch's `--astation-open` screen, handed to Flutter once.
+  private var openTarget: String?
   private var accountLogin: MobileAccountLogin?
   private var changingServer = false
   private var notice: String?
@@ -68,6 +81,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     #if DEBUG || ASTATION_DEV_PHONE_MANAGER
     developmentBuild = true
     environment = UserDefaults.standard.string(forKey: "mobile.environment") ?? "development"
+    openTarget = PhoneOpenTarget.requested(in: ProcessInfo.processInfo.arguments)
     #else
     developmentBuild = false
     environment = "production"
@@ -551,6 +565,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
+    if call.method == "takeOpenTarget" { reply(openTarget); openTarget = nil; return }
     let args = call.arguments as? [String: Any] ?? [:]
     if changingServer && call.method != "readState" {
       reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return

@@ -484,6 +484,46 @@ does not send a prompt, launch an agent, enroll a device or open real approvals.
 repository `.build/mobile-preview/` directory. The HTML prototype remains useful
 for design review through `atem serv files` and is separate from this runtime.
 
+## Open a screen at launch
+
+Development builds can open a screen at launch, so you can take a screenshot
+without tapping. These are iOS Debug and Profile builds
+(`ASTATION_DEV_PHONE_MANAGER`) and debuggable Android builds. Release builds
+ignore the request. After sign-in, it only navigates to where the same taps
+would go. It never starts setup, sends a request or answers an approval, and
+never opens over another screen or sheet. An unknown target is ignored.
+
+| Target | Opens |
+| --- | --- |
+| `chats`, `agents`, `account` | That tab |
+| `trusted-devices` | **Account → Trusted devices**, expanded |
+| `paired-hosts` | **Account → Paired hosts**, expanded |
+| `device-compatibility` | **Account**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
+| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, it scrolls to **Request Manager Access** or **Finish Manager Setup** |
+| `custody` | **Chats**, scrolled to the unlock requests |
+
+On Android the device list loads after sign-in, so a section waits for it, for
+up to 20 seconds. If the section is still missing once the list has loaded, the
+request is dropped. Picking a tab, signing out or switching account also drops
+it. Android ignores the extra when the activity is recreated or reopened from
+Recents.
+
+On an iPhone:
+
+```sh
+xcrun devicectl device process launch --terminate-existing --device <id> \
+  build.agora.astation.ios -- --astation-open account
+xcrun devicectl device capture screenshot --device <id> --destination <file.png>
+```
+
+On Android, `-S` stops the running app first:
+
+```sh
+adb shell am start -S -n build.agora.astation.android/build.agora.astation_mobile.MainActivity \
+  --es astation_open account
+adb exec-out screencap -p > <file.png>
+```
+
 ## Existing service contract
 
 Reuse Auth's discovery/PKCE/token/refresh APIs and Portal's existing browser

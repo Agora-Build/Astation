@@ -14,7 +14,7 @@ class DeviceAccessButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => OutlinedButton(
-    onPressed: () => _showDeviceAccess(context, controller),
+    onPressed: () => showDeviceAccess(context, controller),
     child: Text(
       controller.snapshot?.access == DeviceAccess.pending
           ? 'Continue setup'
@@ -25,7 +25,7 @@ class DeviceAccessButton extends StatelessWidget {
   );
 }
 
-Future<void> _showDeviceAccess(
+Future<void> showDeviceAccess(
   BuildContext context,
   WorkspaceController controller,
 ) {
