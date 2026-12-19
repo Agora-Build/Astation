@@ -24,6 +24,9 @@ final class AtemCustodyControllerTests: XCTestCase {
     private var station: FakeStation!
     private var flaky: FlakyKeys?
     private var notices: [RemoteUnlockCustodian.Notice] = []
+    private var storeFails = false
+    /// Custody starts: each one offers a saved host removal again.
+    private var starts = 0
 
     private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
     private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
@@ -122,7 +125,10 @@ final class AtemCustodyControllerTests: XCTestCase {
             refreshLog: { [unowned self] in try log() },
             station: { [unowned self] _ in station },
             keys: { [unowned self] _ in if let flaky { return flaky }; return keys },
-            store: { [unowned self] _ in ({ self.stored }, { self.stored = $0 }) },
+            store: { [unowned self] _ in ({ self.stored }, {
+                if self.storeFails { throw RemoteRecoveryError.storageUncertain }
+                self.stored = $0
+            }) },
             sendLink: { [unowned self] message, route in linkSent.append((message, route)) },
             sendChannel: { [unowned self] host, operation in channelSent.append((host, operation)); return true },
             present: { [unowned self] prompt, decide in
@@ -131,6 +137,7 @@ final class AtemCustodyControllerTests: XCTestCase {
             },
             revoke: { [unowned self] host, generation in revoked.append((host, generation)) },
             notify: { [unowned self] notice in notices.append(notice) },
+            started: { [unowned self] in starts += 1 },
             after: { _, _ in },
             wall: { [unowned self] in wall }))
     }
@@ -372,6 +379,40 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertEqual(Set(dismissed), [first, second])
         for prompt in prompts { prompt.decide(.approve([.fresh])) }
         XCTAssertTrue(linkSent.isEmpty)
+    }
+
+    /// A custodian whose write failed decides nothing more. The host's resend reads it again from its store and
+    /// prompts; the removal offered when custody started is neither dropped nor offered again.
+    func testAFailedCustodyWriteIsReadAgainFromTheStore() async throws {
+        var scoped = true
+        let custody = controller(scoped: { scoped })
+        let (statement, signature) = try request("for-epoch-2")
+        storeFails = true
+        custody.linkRequest(AtemCustodyUnlockRequest(request: statement, signature: signature, unlockID: first), route: route)
+        try await settle { station.reads.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(prompts.isEmpty, "a failed write decides nothing")
+        XCTAssertTrue(linkSent.isEmpty)
+        XCTAssertNil(stored)
+        XCTAssertEqual(starts, 1)
+
+        storeFails = false
+        custody.linkRequest(AtemCustodyUnlockRequest(request: statement, signature: signature, unlockID: first), route: route)
+        try await settle { prompts.count == 1 }
+        let shown = try XCTUnwrap(prompts.first)
+        XCTAssertEqual(station.reads.count, 2)
+        XCTAssertEqual(shown.prompt.unlockID, first)
+        XCTAssertNotNil(stored, "the rebuilt custodian writes")
+        XCTAssertEqual(starts, 1, "the pending removal's offer stays as it is")
+        shown.decide(.approve([.fresh]))
+        guard case .custodyUnlockGrant(let grant)? = linkSent.first?.0 else { return XCTFail("a grant") }
+        XCTAssertNoThrow(try unlockCheckGrant(log: log(), grant: grant.wire, request: statement, accountId: account, deviceId: "host-a"))
+
+        scoped = false
+        custody.receiveHint("{}")
+        scoped = true
+        custody.receiveHint("{}")
+        XCTAssertEqual(starts, 2, "a new scope offers it again")
     }
 
     /// A manager handoff's bridge: the Mac reads its own copy of each current host from the Station with a signed

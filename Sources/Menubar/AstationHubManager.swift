@@ -330,6 +330,11 @@ class AstationHubManager: ObservableObject {
     private let enableLocalStationProxy: Bool
     @MainActor private var localStationProxies: [String: (context: AtemTransportPolicyContext, proxy: StationLocalProxy)] = [:]
     private let workspaceNotifications: NotificationCenter
+    private let screenNotifications: NotificationCenter
+    /// The committed device list's genesis: nil without one, and throws while it can't be read.
+    private let readRelaySessionGenesis: (@MainActor () throws -> String?)?
+    /// The relay socket whose verification skipped `relaySessions` because the device list couldn't be read.
+    private var relaySessionsResyncSkipped: String?
     private var systemIsSleeping = false
     private var resumeRelayAfterSleep = false
     /// Installed once; relay sends resolve identityRelayTask when they execute.
@@ -861,6 +866,7 @@ class AstationHubManager: ObservableObject {
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
             self.refreshChannelsAfterMembershipCommit(head)
             self.updateVerifierPolling()
+            self.resendSkippedRelaySessions()
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }
@@ -879,6 +885,9 @@ class AstationHubManager: ObservableObject {
             }
         }
         accountRecovery = coordinator
+        if relaySessionsResyncSkipped != nil, account == e2eDataAccount, targetRelay == stationRelayUrl {
+            DispatchQueue.main.async { [weak self] in self?.resendSkippedRelaySessions() }
+        }
         if coordinator.delegatedControlsAvailable, let owner = signedInAccount, portalSettings != nil {
             let epoch = integrationAccountGeneration
             let portal = try controlPortal()
@@ -1113,6 +1122,8 @@ class AstationHubManager: ObservableObject {
         makeStationProxyTask: @escaping (URLRequest) -> IdentityRelaySocket = { StationLocalProxy.socket(request: $0) },
         enableLocalStationProxy: Bool = ProcessInfo.processInfo.environment["ASTATION_LOCAL_STATION_PROXY"] == "true",
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        screenNotifications: NotificationCenter = DistributedNotificationCenter.default(),
+        readRelaySessionGenesis: (@MainActor () throws -> String?)? = nil,
         portalSettings: AccountServiceSettings? = try? AccountServiceSettings.load(),
         portalAuth: AstationAccountAuth? = nil,
         stationAuth: AstationAccountAuth? = nil,
@@ -1147,6 +1158,8 @@ class AstationHubManager: ObservableObject {
         self.makeStationProxyTask = makeStationProxyTask
         self.enableLocalStationProxy = enableLocalStationProxy
         self.workspaceNotifications = workspaceNotifications
+        self.screenNotifications = screenNotifications
+        self.readRelaySessionGenesis = readRelaySessionGenesis
         self.relayIdentityKeyManager = relayIdentityKeyManager
         self.relayIdentityRepairDefaults = relayIdentityRepairDefaults
         self.atemE2EIdentity = atemE2EIdentity ?? AtemE2EIdentity(storage: AtemIdentityKeychainStorage(astationId: AstationIdentity.shared.id))
@@ -1185,6 +1198,8 @@ class AstationHubManager: ObservableObject {
             name: NSWorkspace.willSleepNotification, object: nil)
         workspaceNotifications.addObserver(self, selector: #selector(systemDidWake),
             name: NSWorkspace.didWakeNotification, object: nil)
+        screenNotifications.addObserver(self, selector: #selector(screenDidUnlock),
+            name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
         controlReviewTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshBackgroundControlReviews() }
         }
@@ -1209,6 +1224,7 @@ class AstationHubManager: ObservableObject {
     deinit {
         NotificationCenter.default.removeObserver(self)
         workspaceNotifications.removeObserver(self)
+        screenNotifications.removeObserver(self)
         sessionTimer?.invalidate()
         transportPolicyTimer?.invalidate()
         sessionExpiryTimer?.invalidate()
@@ -3300,6 +3316,11 @@ class AstationHubManager: ObservableObject {
         }
     }
 
+    /// The Recovery Kit's protected storage reads again once the screen unlocks.
+    @objc private func screenDidUnlock() {
+        DispatchQueue.main.async { [weak self] in self?.resendSkippedRelaySessions() }
+    }
+
     @objc private func systemDidWake() {
         dispatchPrecondition(condition: .onQueue(.main))
         guard systemIsSleeping else { return }
@@ -3919,9 +3940,19 @@ class AstationHubManager: ObservableObject {
     /// Full resync: the relay sets this Astation's bindings to exactly these sessions,
     /// with each one's host. A session without a host in the committed device list is left unbound.
     private func sendRelaySessionsResync() {
+        relaySessionsResyncSkipped = nil
         let sessions = deviceSessionStore.getAllActive()
-        // Without a device list no host can be named, and a resync would unbind every session.
-        guard let genesis = relaySessionGenesis() else { return }
+        let genesis: String
+        do {
+            // Without a device list no host can be named, and a resync would unbind every session.
+            guard let committed = try committedRelaySessionGenesis() else { return }
+            genesis = committed
+        } catch {
+            // A locked screen keeps the list unreadable: the resync goes once it can be read.
+            relaySessionsResyncSkipped = identityRelaySocketGeneration
+            Log.info("[RelayIdentity] The device list can't be read yet; relaySessions waits for it")
+            return
+        }
         var hosts: [String: RelaySessionHost] = [:]
         for session in sessions {
             if let host = relaySessionHost(session, genesis: genesis) { hosts[session.id] = host }
@@ -3930,10 +3961,25 @@ class AstationHubManager: ObservableObject {
         sendRelayIdentityControl(text, label: "relaySessions(\(hosts.count))")
     }
 
+    /// A resync skipped on this verified socket goes once the device list is readable, at most once.
+    private func resendSkippedRelaySessions() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard relaySessionsResyncSkipped == identityRelaySocketGeneration, identityRelayVerified,
+              identityRelayTask != nil else { return }
+        sendRelaySessionsResync()
+    }
+
     /// The device list the Station checks a session's host against (Atem #236).
     private func relaySessionGenesis() -> String? {
+        try? committedRelaySessionGenesis()
+    }
+
+    private func committedRelaySessionGenesis() throws -> String? {
         dispatchPrecondition(condition: .onQueue(.main))
-        return MainActor.assumeIsolated { try? recoveryCoordinator().committedGenesis }
+        return try MainActor.assumeIsolated {
+            if let readRelaySessionGenesis { return try readRelaySessionGenesis() }
+            return try recoveryCoordinator().committedGenesis
+        }
     }
 
     private func relaySessionHost(_ session: SessionInfo, genesis: String?) -> RelaySessionHost? {
