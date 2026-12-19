@@ -109,6 +109,8 @@ final class AtemCustodyController {
     static let maximumPollInterval: TimeInterval = 60
     private let env: Environment
     private var session: Session?
+    /// The scope custody last started in: a rebuild there leaves the removal it offered as it is.
+    private var offered: Scope?
     private var polling: Task<Void, Never>?
     private var pollFailures = 0
 
@@ -259,17 +261,23 @@ final class AtemCustodyController {
     }
 
     /// The account, list or device changed, or the Mac signed out: every prompt closes unanswered.
-    func reset() {
+    func reset() { end(keepOffers: false) }
+
+    /// Ends the session: its prompts close unanswered. A rebuild in the same scope keeps what custody offered.
+    private func end(keepOffers: Bool) {
         session?.flow.closeAll()
         session = nil
+        if !keepOffers { offered = nil }
     }
 
     // MARK: Session
 
     private func current() -> Session? {
         guard let scope = env.scope() else { reset(); return nil }
-        if let session, session.scope == scope { return session }
-        reset()
+        if let session, session.scope == scope, !session.custodian.storageUncertain { return session }
+        // A custodian whose write failed is read again from its store, so its floor and clock never go back.
+        // Its open unlocks close and hosts resend; a pending removal and the notices shown stay.
+        end(keepOffers: offered == scope)
         do {
             let keys = try env.keys(scope)
             let store = try env.store(scope)
@@ -279,7 +287,10 @@ final class AtemCustodyController {
             let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope))
             made.flow = RemoteUnlockCustodian(custodian: custodian, environment: flowEnvironment(made))
             session = made
-            env.started()
+            if offered != scope {
+                offered = scope
+                env.started()
+            }
             return made
         } catch {
             Log.error("[Custody] The custodian state is unavailable: \(error.localizedDescription)")

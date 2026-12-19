@@ -46,6 +46,9 @@ private final class RecoveryFixture {
     var reads: [Bool] = []
     var repairs = 0
     var recordWasSavedBeforeRepair = false
+    let screen = NotificationCenter()
+    /// The device list's genesis as the hub reads it: none by default, and throws while it can't be read.
+    var listGenesis: () throws -> String? = { nil }
 
     init(pending: Bool = false, loadFailure: RelayIdentityKeyError? = nil, unsavable: Bool = false,
          deferKeyLoad: Bool = false) throws {
@@ -83,7 +86,8 @@ private final class RecoveryFixture {
                 let socket = RecoverySocket()
                 self?.sockets.append(socket)
                 return socket
-            })
+            }, screenNotifications: screen,
+            readRelaySessionGenesis: { [weak self] in try self?.listGenesis() ?? nil })
     }
 
     deinit {
@@ -195,6 +199,58 @@ final class RelayIdentityRecoveryLifecycleTests: XCTestCase {
         // Without a device list the Station requires hosts that cannot be named, so no resync is sent.
         XCTAssertNil(frames.first { $0["type"] as? String == "relaySessions" })
         XCTAssertEqual(fixture.hub.deviceSessionStore.getAllActive().map(\.id), ["existing-pairing"])
+    }
+
+    /// Verified while the screen is locked, the device list can't be read and `relaySessions` waits. The next unlock
+    /// or list load that can read it sends it once.
+    func testASessionsResyncSkippedWhileTheListIsUnreadableGoesOnceItCanBeRead() async throws {
+        struct Locked: Error {}
+        let fixture = try RecoveryFixture()
+        fixture.listGenesis = { throw Locked() }
+        fixture.hub.startIdentityRelay()
+        let socket = try XCTUnwrap(fixture.sockets.first)
+        socket.emit("{\"type\":\"relayAuthResult\",\"status\":\"verified\"}")
+        await drainMainQueue()
+        XCTAssertTrue(fixture.hub.identityRelayVerified)
+        let resyncs = {
+            try socket.sent.compactMap { text -> [String: Any]? in
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+                return frame["type"] as? String == "relaySessions" ? frame : nil
+            }
+        }
+        XCTAssertTrue(try resyncs().isEmpty)
+
+        let unlocked = Notification.Name("com.apple.screenIsUnlocked")
+        fixture.screen.post(name: unlocked, object: nil)
+        await drainMainQueue()
+        XCTAssertTrue(try resyncs().isEmpty, "still unreadable")
+
+        let genesis = String(repeating: "ab", count: 32)
+        fixture.listGenesis = { genesis }
+        fixture.screen.post(name: unlocked, object: nil)
+        await drainMainQueue()
+        let frames = try resyncs()
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertEqual(frames.first?["sessions"] as? [String], ["existing-pairing"])
+        XCTAssertEqual((frames.first?["hosts"] as? [String: [String: String]])?["existing-pairing"],
+            ["host": "test-atem", "genesis": genesis])
+
+        fixture.screen.post(name: unlocked, object: nil)
+        await drainMainQueue()
+        XCTAssertEqual(try resyncs().count, 1, "once per skip")
+    }
+
+    /// With no device list there is nothing to resync, before or after an unlock.
+    func testWithoutADeviceListAnUnlockSendsNoSessionsResync() async throws {
+        let fixture = try RecoveryFixture()
+        fixture.hub.startIdentityRelay()
+        let socket = try XCTUnwrap(fixture.sockets.first)
+        socket.emit("{\"type\":\"relayAuthResult\",\"status\":\"verified\"}")
+        await drainMainQueue()
+        fixture.screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await drainMainQueue()
+        XCTAssertTrue(fixture.hub.identityRelayVerified)
+        XCTAssertFalse(socket.sent.contains { $0.contains("relaySessions") })
     }
 
     func testRejectionKeepsRecoveryPausedWithoutReconnectionLoops() async throws {
