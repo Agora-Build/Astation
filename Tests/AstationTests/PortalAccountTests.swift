@@ -8,10 +8,11 @@ private final class PortalAccountStorage: AccountSessionStorage, @unchecked Send
     private let lock = NSLock()
     private var record: AccountSessionRecord?
     var locked = false
+    private(set) var lockedReads = 0
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
     func read() throws -> AccountSessionRecord? {
         lock.lock(); defer { lock.unlock() }
-        if locked { throw AccountLoginError.storage }
+        if locked { lockedReads += 1; throw AccountLoginError.storage }
         return record
     }
     func write(_ value: AccountSessionRecord?) throws { lock.lock(); defer { lock.unlock() }; record = value }
@@ -302,6 +303,15 @@ final class AccountServiceSettingsTests: XCTestCase {
         await waitUntil { fixture.hub.signedInAccount == fixture.subject }
         XCTAssertTrue(fixture.hub.accountSignInRequired, "An interrupted refresh still asks to sign in again")
         XCTAssertTrue(fixture.hub.needsAccountSignIn)
+
+        // Once read, the retries end: a later locked read waits for the next unlock.
+        let before = fixture.storage.lockedReads
+        fixture.storage.locked = true
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.storage.lockedReads > before }
+        let reads = fixture.storage.lockedReads
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(fixture.storage.lockedReads, reads)
     }
 
     func testAccountLabelPrefersTheNameAndShortensItForTheMenu() {

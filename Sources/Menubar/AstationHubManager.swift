@@ -1582,6 +1582,7 @@ class AstationHubManager: ObservableObject {
                 }
                 guard epoch == accountGeneration, !Task.isCancelled else { return }
                 accountReadAfterUnlock = false
+                accountReadRetries = 0
                 Log.info("[Account] Agora.Build session " + (record == nil ? "absent"
                     : record?.refreshPending == true ? "needs sign-in again: the last token refresh was interrupted" : "loaded"))
                 signedInAccount = record?.session.subject

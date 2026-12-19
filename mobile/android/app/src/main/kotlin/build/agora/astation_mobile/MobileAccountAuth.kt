@@ -780,15 +780,15 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             val cached = if (portal) current.portalAccess else current.access
             val expires = if (portal) current.portalExpires else current.expires
             if (cached.isNotEmpty() && expires > System.currentTimeMillis() / 1000 + 60 && (!force || seen != cached)) return@withLock cached
-            // Checking the reply must not need the network once the token is spent.
-            prepareToSpend()
+            // Checking the reply must not need the network once the token is spent, however long the request takes.
+            val prepared = prepareToSpend()
             checked(epoch)
             // Persist before sending a one-use refresh token; never replay after a lost reply.
             uncertain = true
             storage.write(current, pending = true)
             try {
                 val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal, spending = true)
-                val next = rotated(result, current, portal)
+                val next = rotated(result, current, portal, prepared)
                 checked(epoch)
                 val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires)
                     else next.copy(portalGranted = current.portalGranted, portalAccess = current.portalAccess, portalExpires = current.portalExpires)
@@ -810,28 +810,30 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             }
         }
     }
-    private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean): MobileLoginSession {
+    private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean,
+        prepared: JSONObject? = null): MobileLoginSession {
         if (result.has("id_token")) {
-            val id = verified(result.getString("id_token"), id = true)
+            val id = verified(result.getString("id_token"), id = true, prepared = prepared)
             if (id.getString("sub") != previous.subject || MobileTokenValidator.integer(id, "auth_time") != previous.authTime)
                 throw MobileLoginFailure("invalid_response")
         }
-        val next = loginSession(result, previous.subject, portal)
+        val next = loginSession(result, previous.subject, portal, prepared)
         if (next.refresh == previous.refresh || next.authTime != previous.authTime) throw MobileLoginFailure("invalid_response")
         return next
     }
-    private suspend fun loginSession(result: JSONObject, subject: String, portal: Boolean = false): MobileLoginSession {
+    private suspend fun loginSession(result: JSONObject, subject: String, portal: Boolean = false,
+        prepared: JSONObject? = null): MobileLoginSession {
         if (!result.getString("token_type").equals("Bearer", ignoreCase = true)) throw MobileLoginFailure("invalid_response")
         val refresh = result.getString("refresh_token")
         if (refresh.isEmpty() || refresh.length > 16384) throw MobileLoginFailure("invalid_response")
         val access = result.getString("access_token")
-        val value = verified(access, portal = portal)
+        val value = verified(access, portal = portal, prepared = prepared)
         if (value.getString("sub") != subject) throw MobileLoginFailure("invalid_response")
         return MobileLoginSession(subject, refresh, MobileTokenValidator.integer(value, "auth_time"), access, MobileTokenValidator.integer(value, "exp"))
     }
-    private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false): JSONObject {
+    private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false, prepared: JSONObject? = null): JSONObject {
         val now = System.currentTimeMillis()
-        val current = keys?.takeIf { now - keysAt in 0..59_999 } ?: loadKeys()
+        val current = prepared ?: keys?.takeIf { now - keysAt in 0..59_999 } ?: loadKeys()
         return MobileTokenValidator.verify(jwt, current, config, id, now / 1000, portal) { canonicalJson(it) }
     }
     private suspend fun loadKeys(): JSONObject {
@@ -841,9 +843,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         keys = value; keysAt = now
         return value
     }
-    private suspend fun prepareToSpend() {
+    private suspend fun prepareToSpend(): JSONObject {
         discovery(maximumAgeMillis = 30_000)
-        if (keys == null || System.currentTimeMillis() - keysAt !in 0..29_999) loadKeys()
+        return keys?.takeIf { System.currentTimeMillis() - keysAt in 0..29_999 } ?: loadKeys()
     }
     suspend fun verifyLogin(): Map<String, Any> {
         val epoch = generation

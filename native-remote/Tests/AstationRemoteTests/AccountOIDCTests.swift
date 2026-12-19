@@ -62,8 +62,11 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
     private var spent = false
     func failSpendsBeforeDelivery(_ count: Int) { undeliveredSpends = count }
     func goOfflineAfterSpend() { offlineAfterSpend = true }
+    private var whileSpending: (@Sendable () -> Void)?
+    func duringSpend(_ action: @escaping @Sendable () -> Void) { whileSpending = action }
     func sendSpending(_ request: URLRequest) async throws -> (Data, Int) {
         if undeliveredSpends > 0 { undeliveredSpends -= 1; throw AccountRequestNotSent() }
+        whileSpending?()
         defer { spent = true }
         return try await send(request)
     }
@@ -806,14 +809,18 @@ final class AccountOIDCTests: XCTestCase {
     }
 
     func testRefreshLoadsKeysBeforeSpendingSoTheReplyNeedsNoFurtherRequest() async throws {
-        let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
-        let store = AccountTestStorage(old), provider = f.provider(store)
-        f.clock.advance(850); try await f.response(refresh: "refresh-two")
-        await f.http.goOfflineAfterSpend()
-        let token = try await provider.validToken()
-        XCTAssertFalse(token.isEmpty)
-        XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two")
-        XCTAssertEqual(try store.read()?.refreshPending, false)
+        // A slow request or a suspended app can outlast the key cache before the reply is checked.
+        for inFlight: TimeInterval in [0, 61] {
+            let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+            let store = AccountTestStorage(old), provider = f.provider(store)
+            f.clock.advance(850); try await f.response(refresh: "refresh-two")
+            await f.http.goOfflineAfterSpend()
+            await f.http.duringSpend { [clock = f.clock] in clock.advance(inFlight) }
+            let token = try await provider.validToken()
+            XCTAssertFalse(token.isEmpty, "\(inFlight)")
+            XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two", "\(inFlight)")
+            XCTAssertEqual(try store.read()?.refreshPending, false, "\(inFlight)")
+        }
     }
 
     func testOnlyARequestURLSessionNeverStartedSendingIsUnsent() {
