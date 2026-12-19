@@ -7,8 +7,13 @@ import XCTest
 private final class PortalAccountStorage: AccountSessionStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var record: AccountSessionRecord?
+    var locked = false
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
-    func read() throws -> AccountSessionRecord? { lock.lock(); defer { lock.unlock() }; return record }
+    func read() throws -> AccountSessionRecord? {
+        lock.lock(); defer { lock.unlock() }
+        if locked { throw AccountLoginError.storage }
+        return record
+    }
     func write(_ value: AccountSessionRecord?) throws { lock.lock(); defer { lock.unlock() }; record = value }
 }
 private actor PortalGate {
@@ -64,7 +69,7 @@ private final class PortalCacheStorage: AccountDataStorage {
     let cacheStorage: PortalCacheStorage
     let legacySession = SsoSession(accessToken: "agora-service", refreshToken: "agora-refresh", expiresAt: UInt64.max, loginId: "service")
     init(config: AccountServiceSettings, http: PortalHTTP, cacheStorage: PortalCacheStorage = PortalCacheStorage(),
-         subject: String = "ab01234567890123456789012345") throws {
+         subject: String = "ab01234567890123456789012345", screenNotifications: NotificationCenter = NotificationCenter()) throws {
         self.subject = subject; self.cacheStorage = cacheStorage
         defaults = UserDefaults(suiteName: suite)!
         let authConfig = try config.oidcConfiguration
@@ -83,7 +88,7 @@ private final class PortalCacheStorage: AccountDataStorage {
         hub = AstationHubManager(skipProjectLoad: true,
             deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")), sessionStore: legacy,
             atemE2EIdentity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()), sessionJournal: AtemSessionJournal(),
-            portalSettings: config, portalAuth: auth, stationAuth: stationAuth, portalAPI: PortalAPIClient(http: http),
+            screenNotifications: screenNotifications, portalSettings: config, portalAuth: auth, stationAuth: stationAuth, portalAPI: PortalAPIClient(http: http),
             projectCache: PortalProjectCache(storage: cacheStorage), accountDefaults: defaults)
         hub._testRelayUrlOverride = stationConfig.resource
     }
@@ -268,6 +273,43 @@ final class AccountServiceSettingsTests: XCTestCase {
         await http.set("/keys", try json(["keys":[["kid":"one", "kty":"EC", "crv":"P-256", "alg":"ES256",
             "x":encode(raw.subdata(in: 1..<33)), "y":encode(raw.subdata(in: 33..<65))]]]))
         await http.set("/token", try json(["token_type":"Bearer", "access_token":token, "refresh_token":"refresh-two"]))
+    }
+
+    func testALockedLaunchReadsTheAccountAfterUnlockAndKeepsSavedProjects() async throws {
+        let http = await linkedHTTP(), cache = PortalCacheStorage()
+        let first = try PortalHubFixture(config: settings(), http: http, cacheStorage: cache)
+        first.hub.refreshProjects()
+        await waitUntil { first.hub.selectedProject?.signKey == self.certificate }
+        let saved = try XCTUnwrap(cache.read())
+        first.cleanup()
+
+        let screen = NotificationCenter()
+        let fixture = try PortalHubFixture(config: settings(), http: http, cacheStorage: cache, screenNotifications: screen)
+        defer { fixture.cleanup() }
+        let record = try XCTUnwrap(fixture.storage.read())
+        try fixture.storage.write(AccountSessionRecord(session: record.session, refreshPending: true))
+        fixture.storage.locked = true
+        fixture.hub.refreshProjects()
+        await waitUntil { fixture.hub.projectLoadError == AccountLoginError.storage.localizedDescription }
+        XCTAssertNil(fixture.hub.signedInAccount)
+        XCTAssertEqual(try cache.read(), saved, "A locked Keychain must not clear the saved projects")
+
+        // The Keychain can still be locked when the unlock notice arrives; the read retries.
+        screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(fixture.hub.signedInAccount)
+        fixture.storage.locked = false
+        await waitUntil { fixture.hub.signedInAccount == fixture.subject }
+        XCTAssertTrue(fixture.hub.accountSignInRequired, "An interrupted refresh still asks to sign in again")
+        XCTAssertTrue(fixture.hub.needsAccountSignIn)
+    }
+
+    func testAccountLabelPrefersTheNameAndShortensItForTheMenu() {
+        let id = "ab01234567890123456789012345"
+        XCTAssertEqual(StatusBarController.accountLabel(name: nil, id: id), id)
+        XCTAssertEqual(StatusBarController.accountLabel(name: "Brent G", id: id), "Brent G")
+        XCTAssertEqual(StatusBarController.accountLabel(name: "Brent G", id: id, full: true), "Brent G (\(id))")
+        XCTAssertEqual(StatusBarController.accountLabel(name: String(repeating: "n", count: 60), id: id).count, 40)
     }
 
     func testEachPortalEndpointRefreshesOnceAndKeepsLocalTokenGeneration() async throws {

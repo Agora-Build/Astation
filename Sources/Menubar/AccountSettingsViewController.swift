@@ -68,7 +68,8 @@ final class AccountSettingsViewController: NSViewController {
                 let currentAuth = auth
                 let record = try await currentAuth?.current()
                 guard currentAuth === auth, !busy else { return }
-                identity.stringValue = record.map { $0.session.subject } ?? "Not signed in"
+                identity.stringValue = record.map { StatusBarController.accountLabel(name: $0.session.profile?.name, id: $0.session.subject, full: true) }
+                    ?? "Not signed in"
                 status.stringValue = record?.refreshPending == true
                     ? "The last token refresh was interrupted. Sign in again to continue safely."
                     : record == nil ? "Sign in using your browser."

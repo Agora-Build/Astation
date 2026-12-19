@@ -65,6 +65,8 @@ class AstationHubManager: ObservableObject {
     @MainActor private var integrationAuth: AstationAccountAuth?
     let portalAPI: PortalAPIClient
     @Published private(set) var signedInAccount: String?
+    /// The account's display name from its last verified sign-in, when Auth provides one.
+    @Published private(set) var signedInName: String?
     @Published private(set) var accountSignInRequired = true
     @Published private(set) var stationAccountSignInRequired = true
     @Published private(set) var accountSignInInProgress = false
@@ -210,6 +212,7 @@ class AstationHubManager: ObservableObject {
                   signedInAccount == nil || signedInAccount == owner,
                   recovered?.session.subject == owner else { throw AccountLoginError.changed }
             signedInAccount = owner
+            signedInName = recovered?.session.profile?.name
             accountSignInRequired = false
             repairedPortal = true
             NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
@@ -335,6 +338,9 @@ class AstationHubManager: ObservableObject {
     private let readRelaySessionGenesis: (@MainActor () throws -> String?)?
     /// The relay socket whose verification skipped `relaySessions` because the device list couldn't be read.
     private var relaySessionsResyncSkipped: String?
+    private var accountReadAfterUnlock = false
+    /// Reads that fail just after unlock retry: the Keychain can lag the unlock notice, or a read can be in flight.
+    private var accountReadRetries = 0
     private var systemIsSleeping = false
     private var resumeRelayAfterSleep = false
     /// Installed once; relay sends resolve identityRelayTask when they execute.
@@ -1469,6 +1475,7 @@ class AstationHubManager: ObservableObject {
             throw error
         }
         signedInAccount = primary.subject
+        signedInName = primary.profile?.name
         accountSignInRequired = false
         stationAccountSignInRequired = false
         accountSessionChanged()
@@ -1489,7 +1496,7 @@ class AstationHubManager: ObservableObject {
         if let integrationAuth { retainedAuthorizations.append(integrationAuth) }
         if !retainedAuthorizations.contains(where: { $0 === oldRelay }) { retainedAuthorizations.append(oldRelay) }
         projectLoadTask?.cancel()
-        signedInAccount = nil; agoraConnection = nil
+        signedInAccount = nil; signedInName = nil; agoraConnection = nil
         accountSignInRequired = true
         stationAccountSignInRequired = true
         projects = []; selectedProject = nil; portalProjects = [:]
@@ -1558,9 +1565,27 @@ class AstationHubManager: ObservableObject {
         projectLoadTask = Task { @MainActor in
             do {
                 guard let settings, let auth else { throw AccountLoginError.configuration }
-                let record = try await auth.current()
+                let record: AccountSessionRecord?
+                do { record = try await auth.current() }
+                catch AccountLoginError.storage {
+                    // The Keychain keeps the session readable only while this Mac is unlocked.
+                    guard epoch == accountGeneration, !Task.isCancelled else { return }
+                    accountReadAfterUnlock = true
+                    projectLoadError = AccountLoginError.storage.localizedDescription
+                    Log.info("[Account] Agora.Build session unreadable, likely while this Mac is locked; reading it again after unlock")
+                    NotificationCenter.default.post(name: .accountLoginChanged, object: nil)
+                    if accountReadRetries > 0 {
+                        accountReadRetries -= 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.readAccountAfterUnlock() }
+                    }
+                    return
+                }
                 guard epoch == accountGeneration, !Task.isCancelled else { return }
+                accountReadAfterUnlock = false
+                Log.info("[Account] Agora.Build session " + (record == nil ? "absent"
+                    : record?.refreshPending == true ? "needs sign-in again: the last token refresh was interrupted" : "loaded"))
                 signedInAccount = record?.session.subject
+                signedInName = record?.session.profile?.name
                 accountSignInRequired = record == nil || record?.refreshPending == true
                 if let station = try? await accountAuth.current() {
                     guard epoch == accountGeneration, !Task.isCancelled else { return }
@@ -3318,7 +3343,18 @@ class AstationHubManager: ObservableObject {
 
     /// The Recovery Kit's protected storage reads again once the screen unlocks.
     @objc private func screenDidUnlock() {
-        DispatchQueue.main.async { [weak self] in self?.resendSkippedRelaySessions() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.resendSkippedRelaySessions()
+            self.accountReadRetries = 5
+            self.readAccountAfterUnlock()
+        }
+    }
+
+    private func readAccountAfterUnlock() {
+        guard accountReadAfterUnlock else { return }
+        accountReadAfterUnlock = false
+        loadProjects()
     }
 
     @objc private func systemDidWake() {
