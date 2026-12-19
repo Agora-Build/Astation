@@ -1,3 +1,4 @@
+import AtemClient
 import CryptoKit
 import Security
 import XCTest
@@ -92,6 +93,14 @@ final class TestAtemCryptography: AtemIdentityCryptography {
         var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
             info: info, encapsulatedKey: report.encappedKey)
         return try recipient.open(report.ciphertext, authenticating: Data())
+    }
+
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data {
+        do {
+            var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ct, authenticating: aad)
+        } catch { throw ProviderError.OpenFailed }
     }
 }
 
@@ -196,6 +205,24 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertThrowsError(try id.keyGrant(account: "other", deviceId: deviceId, publicKey: device.publicKey.rawRepresentation, key: key))
         XCTAssertThrowsError(try id.keyGrant(account: account, deviceId: deviceId, publicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation, key: key))
         XCTAssertThrowsError(try id.keyGrant(account: account, deviceId: deviceId, publicKey: device.publicKey.rawRepresentation, key: AccountDataKey(kid: "aaaaaaaa", key: key.key)))
+    }
+
+    func testDenyAndRevokeDropsTheHostsVerificationAndItsKeyGrants() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let keys = try prepare(id)
+        _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
+        let before = storage.data
+        try id.revokeDevice(account: "other", deviceId: deviceId)
+        XCTAssertEqual(storage.data, before, "another account's revocation leaves the pin")
+        try id.revokeDevice(account: account, deviceId: deviceId)
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
+        XCTAssertThrowsError(try id.keyGrant(account: account, deviceId: deviceId, publicKey: device.publicKey.rawRepresentation, key: key))
+        XCTAssertFalse(try identity(storage, crypto).isVerified(account: account, deviceId: deviceId))
+        let after = storage.data
+        try id.revokeDevice(account: account, deviceId: deviceId)
+        XCTAssertEqual(storage.data, after)
     }
 
     func testReverificationReplacesAllDeviceKeysDurablyAndGrantsOnlyToTheNewKey() throws {

@@ -127,6 +127,51 @@ assurance; it does not require Astation to commit before the client exits.
 Unsigned legacy completions fail closed. Update both the client and its
 running key agent before live migration verification.
 
+## Unlock Custody
+
+A paired host's storage key reaches this Mac as a custody copy: the host
+seals each new key to every custodian on the signed device list and the
+Station keeps the copies. This Mac reads its own copy only when a host asks to
+unlock. It fetches a 60-second challenge, signs the read routinely with its
+account key (`astation-custody-read-v1`, no prompt), and checks the copy with
+the shared core (checks 1 to 15). It keeps, per host, the highest copy it has
+read (the floor), a release log and a clock that never goes back, in a
+protected record per account, list and device. A copy below the floor is
+answered from the floor's copy; a signed copy that doesn't open is reported
+as the host's fault.
+
+A request arrives in two ways. A host linked to this Mac sends `unlockRequest`
+with an `unlock_id`. Any other host is found through the Station's signed
+`unlock_requested` hints, which Astation polls every few seconds while it
+runs (backing off to once a minute while the Station fails) and checks when a
+push arrives. The request is then fetched with
+`unlock_get` on that host's encrypted channel. Astation can fetch only from
+hosts it has a channel to; a hint for another host waits until one opens.
+A host advertises this with `host.unlock`, which also opens the local
+Station proxy for it.
+
+Each `unlock_id` gets its own window, and several can be open at once; they
+are shown one at a time. The window shows the host, the request time, when
+the key was made, the last release by this Mac and the boot ID. Touch ID or
+**Use Mac Password...** is the owner's fresh confirmation for this exact
+grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
+than 7 days also needs **Release Old Key** after the warning text. The grant
+goes out only after the release is logged. **Deny** answers `owner_denied`.
+**Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
+host from the account (`remove_host`) after its own confirmation; the removal
+is the revocation, since other custodians release only to listed hosts. Once
+it commits, the host's verification pin on this Mac goes too. A removal that
+doesn't finish (declined, another account change in progress, the Station
+unreachable) is shown with **Retry**, and a saved draft also with **Cancel
+Removal**; it is offered again when Astation next starts custody. Automatic
+refusals (no copy, a stale key ID, clock skew, a bad request) are answered
+without a window and don't end the unlock. Checks that fail for a passing
+reason (the Station, the list or the key store) run again until the request
+expires, and are shown once they keep failing. Every answer on the link echoes the
+request's `unlock_id`. If a later copy shows that this Mac released an older
+key after a newer one was made, Astation warns to reset the host and rotate
+its key.
+
 ## Storage-Key Escrow And Unlock
 
 The authenticated connection also carries `unlockRequest`, `unlockGrant`,

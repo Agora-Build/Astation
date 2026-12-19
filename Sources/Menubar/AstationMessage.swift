@@ -85,6 +85,9 @@ enum AstationMessage: Codable {
     case unlockRequest(AtemUnlockRequestWire)
     case unlockGrant(AtemUnlockGrantWire)
     case unlockDenied(reason: String, revoked: Bool = false)
+    case custodyUnlockRequest(AtemCustodyUnlockRequest)
+    case custodyUnlockGrant(AtemCustodyLink.Grant)
+    case custodyUnlockDenied(AtemCustodyLink.Denied)
     case storageKeyRotate(AtemStorageRotateWire)
     case storageKeyAck(ack: AtemSignedWire)
     case storageKeyRejected(reason: String, pendingKid: String?)
@@ -402,6 +405,18 @@ enum AstationMessage: Codable {
             var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
             try dc.encode(reason, forKey: .reason)
             if revoked { try dc.encode(true, forKey: .revoked) }
+        case .custodyUnlockRequest(let value):
+            try container.encode(MessageType.unlockRequest, forKey: .type)
+            var dc = container.nestedContainer(keyedBy: AtemCustodyLink.AnyKey.self, forKey: .data)
+            try dc.encode(value.request, forKey: .init("request"))
+            try dc.encode(value.signature, forKey: .init("signature"))
+            try dc.encode(value.unlockID, forKey: .init("unlock_id"))
+        case .custodyUnlockGrant(let value):
+            try container.encode(MessageType.unlockGrant, forKey: .type)
+            try container.encode(value, forKey: .data)
+        case .custodyUnlockDenied(let value):
+            try container.encode(MessageType.unlockDenied, forKey: .type)
+            try container.encode(value, forKey: .data)
         case .storageKeyRotate(let value):
             try container.encode(MessageType.storageKeyRotate, forKey: .type)
             try container.encode(value, forKey: .data)
@@ -677,12 +692,24 @@ enum AstationMessage: Codable {
             self = .verifyAbort(reason: try dc.decode(String.self, forKey: .reason))
 
         case .unlockRequest:
+            if AtemCustodyLink.isCustody(container, key: .data) {
+                self = .custodyUnlockRequest(AtemCustodyLink.request(container, key: .data))
+                return
+            }
             // Invalid request bodies still reach the authenticated controller for a denial.
             self = .unlockRequest((try? container.decode(AtemUnlockRequestWire.self, forKey: .data)) ??
                                   AtemUnlockRequestWire(request: Data(), signature: Data()))
         case .unlockGrant:
+            if AtemCustodyLink.isCustody(container, key: .data) {
+                self = .custodyUnlockGrant(try container.decode(AtemCustodyLink.Grant.self, forKey: .data))
+                return
+            }
             self = .unlockGrant(try container.decode(AtemUnlockGrantWire.self, forKey: .data))
         case .unlockDenied:
+            if AtemCustodyLink.isCustody(container, key: .data) {
+                self = .custodyUnlockDenied(try container.decode(AtemCustodyLink.Denied.self, forKey: .data))
+                return
+            }
             let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
             self = .unlockDenied(reason: try dc.decode(String.self, forKey: .reason),
                                  revoked: try dc.decodeIfPresent(Bool.self, forKey: .revoked) ?? false)

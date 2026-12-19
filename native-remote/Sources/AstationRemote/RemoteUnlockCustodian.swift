@@ -34,6 +34,18 @@ public final class RemoteUnlockCustodian {
         /// The second, distinct confirmation's facts when the copy is older than W.
         public let staleKey: UnlockStaleKey?
         public let confirmations: [UnlockConfirmation]
+
+        public init(unlockID: String, hostID: String, bootID: String, requestTime: UInt64, copyCreatedAt: UInt64,
+                    lastRelease: UInt64?, staleKey: UnlockStaleKey?, confirmations: [UnlockConfirmation]) {
+            self.unlockID = unlockID
+            self.hostID = hostID
+            self.bootID = bootID
+            self.requestTime = requestTime
+            self.copyCreatedAt = copyCreatedAt
+            self.lastRelease = lastRelease
+            self.staleKey = staleKey
+            self.confirmations = confirmations
+        }
     }
 
     public enum Notice: Equatable, Sendable {

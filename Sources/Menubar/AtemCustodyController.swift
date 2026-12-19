@@ -1,0 +1,310 @@
+import AstationRemote
+import AtemClient
+import Foundation
+
+/// This Mac's custody keys: `enc` opens the copies sealed to it, and the auth key signs reads (routine)
+/// and grants (only with the owner's approval from the unlock prompt).
+protocol AstationCustodyKeys: AppKeyProvider {
+    var keyID: String { get }
+    var approval: RemoteUnlockGrantApproval { get }
+    func signRead(_ input: Data) throws -> Data
+}
+
+final class AstationCustodyKeyProvider: AstationCustodyKeys, @unchecked Sendable {
+    static let encKeyID = "enc"
+    let keyID: String
+    let approval = RemoteUnlockGrantApproval()
+    private let identity: AtemE2EIdentity
+    private let signing: Data
+    private let encryption: Data
+
+    init(identity: AtemE2EIdentity, keyID: String) throws {
+        let keys = try identity.remotePublicKeys(create: false)
+        self.identity = identity
+        self.keyID = keyID
+        signing = keys.signing
+        encryption = keys.encryption
+    }
+
+    func publicKey(keyId: String) throws -> PublicKeyData {
+        switch keyId {
+        case keyID: return PublicKeyData(alg: .p256, raw: signing)
+        case Self.encKeyID: return PublicKeyData(alg: .x25519, raw: encryption)
+        default: throw ProviderError.UnknownKey
+        }
+    }
+
+    func sign(request: SignRequest) throws -> Data {
+        guard request.keyId == keyID else { throw ProviderError.UnknownKey }
+        do {
+            return try identity.signUnlockGrant(request, approval: approval, expectedPublicKey: signing)
+        } catch { throw ProviderError.Failed(reason: error.localizedDescription) }
+    }
+
+    func signRead(_ input: Data) throws -> Data { try identity.signCustodyRead(input, expectedPublicKey: signing) }
+
+    func x25519(keyId: String, peer: Data) throws -> Data { throw ProviderError.UnknownKey }
+
+    func hpkeOpen(keyId: String, enc: Data, ct: Data, info: Data, aad: Data) throws -> Data {
+        guard keyId == Self.encKeyID else { throw ProviderError.UnknownKey }
+        do { return try identity.openCustody(enc: enc, ct: ct, info: info, aad: aad, expectedEncryptionKey: encryption) }
+        catch ProviderError.OpenFailed { throw ProviderError.OpenFailed }
+        catch { throw ProviderError.Failed(reason: error.localizedDescription) }
+    }
+}
+
+/// The Mac as an unlock custodian (e2e-encryption.md "Unlock custody (#234)"). Requests arrive on the
+/// Mac link (`unlockRequest` with `unlock_id`) and, from the Station's hints, through `unlock_get` on a
+/// host's r9 channel; each `unlock_id` gets one prompt, several at once. The Mac reaches only hosts
+/// it has a channel to: a hint for any other host waits for one.
+@MainActor
+final class AtemCustodyController {
+    struct Scope: Equatable {
+        let account: String
+        let genesis: String
+        let device: String
+        let station: String
+    }
+
+    struct Environment {
+        var scope: @MainActor () -> Scope?
+        var log: @MainActor () throws -> MembershipLog
+        var refreshLog: @MainActor () async throws -> MembershipLog
+        var station: @MainActor (Scope) throws -> RemoteCustodyStation
+        var keys: @MainActor (Scope) throws -> AstationCustodyKeys
+        var store: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
+        var sendLink: @MainActor (AstationMessage, AtemVerificationRoute) -> Void
+        var sendChannel: @MainActor (_ host: String, RemoteAgentOperation) -> Bool
+        var present: @MainActor (RemoteUnlockCustodian.Prompt, @escaping @MainActor (RemoteUnlockCustodian.Decision) -> Void) -> (() -> Void)
+        var revoke: @MainActor (_ host: String, _ generation: UInt64) -> Void
+        var notify: @MainActor (RemoteUnlockCustodian.Notice) -> Void
+        /// A custodian session began (sign-in, a list or account change, wake).
+        var started: @MainActor () -> Void = {}
+        var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
+        }
+        var wall: () -> UInt64 = AtemCustodyController.wallMs
+    }
+
+    @MainActor
+    private final class Session {
+        let scope: Scope
+        let keys: AstationCustodyKeys
+        let custodian: RemoteCustodian
+        let station: RemoteCustodyStation
+        let hints: RemoteUnlockHints
+        var flow: RemoteUnlockCustodian!
+        var routes: [String: AtemVerificationRoute] = [:]
+        /// Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires.
+        var waiting: [String: [String: (hinted: UnlockPlain, expires: UInt64)]] = [:]
+        /// Hints for this Mac whose sealed part didn't open, by `unlock_id`: failures in a row.
+        var unopened: [String: Int] = [:]
+
+        init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteCustodyStation) {
+            self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
+            hints = RemoteUnlockHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
+        }
+    }
+
+    static let pollInterval: TimeInterval = 5
+    static let maximumPollInterval: TimeInterval = 60
+    private let env: Environment
+    private var session: Session?
+    private var polling: Task<Void, Never>?
+    private var pollFailures = 0
+
+    init(environment: Environment) { env = environment }
+
+    nonisolated static func wallMs() -> UInt64 { UInt64(max(0, Date().timeIntervalSince1970 * 1000)) }
+
+    // MARK: Requests
+
+    func linkRequest(_ request: AtemCustodyUnlockRequest, route: AtemVerificationRoute) {
+        guard let session = current() else { return }
+        let path = Self.path(route)
+        session.routes[path] = route
+        session.flow.request(unlockID: request.unlockID, statement: request.request, signature: request.signature, via: .link(path))
+    }
+
+    func linkLost(clientId: String) {
+        guard let session else { return }
+        for (path, route) in session.routes where route.clientId == clientId {
+            session.routes[path] = nil
+            session.flow.pathLost(.link(path))
+        }
+    }
+
+    /// An r9 channel to `host` became ready: fetch its hinted unlocks again. The host answers by `unlock_id`
+    /// on any channel, so a reconnect keeps the prompt; a resend after the answer gets the same answer.
+    func channelReady(host: String) {
+        guard let session = current() else { return }
+        let now = env.wall()
+        session.waiting[host] = session.waiting[host]?.filter { $0.value.expires > now }
+        for (unlockID, entry) in session.waiting[host] ?? [:] {
+            _ = env.sendChannel(host, .unlockGet(unlockID: unlockID, hinted: entry.hinted))
+        }
+    }
+
+    /// `unlock_pending` and `unlock_result` from `host`'s channel. False for any other event.
+    func channelEvent(host: String, op: String, json: String) -> Bool {
+        switch op {
+        case "unlock_pending":
+            guard let session = current(), let pending = try? unlockPendingRead(messageJson: json) else { return true }
+            session.flow.request(unlockID: pending.unlockId, statement: pending.request, signature: pending.signature,
+                via: .channel(host))
+            return true
+        case "unlock_result":
+            guard let session, let result = try? unlockResultRead(messageJson: json) else { return true }
+            session.flow.result(unlockID: result.unlockId, outcome: result.outcome)
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Hints
+
+    /// A signed `unlock_requested` hint, from the Station's list or a push.
+    func receiveHint(_ json: String) {
+        guard let session = current(), let log = try? env.log() else { return }
+        let event: RemoteUnlockHints.Event?
+        do { event = try session.hints.receive(json, log: log, now: env.wall()) }
+        catch let failed as RemoteUnlockHints.OpenFailed {
+            // Opened again on the hint's next copy; a lasting failure is shown once.
+            let failures = (session.unopened[failed.unlock.unlockId] ?? 0) + 1
+            if session.unopened.count >= 128 { session.unopened.removeAll() }
+            session.unopened[failed.unlock.unlockId] = failures
+            if failures == RemoteUnlockCustodian.failuresBeforeNotice {
+                env.notify(.checkFailing(host: failed.unlock.hostId, reason: failed.underlying.localizedDescription))
+            }
+            return
+        } catch { Log.warn("[Custody] An unlock hint didn't verify; ignored"); return }
+        switch event {
+        case .open(let unlock, let hinted, let expires)?:
+            session.unopened[unlock.unlockId] = nil
+            session.waiting[unlock.hostId, default: [:]][unlock.unlockId] = (hinted, expires)
+            _ = env.sendChannel(unlock.hostId, .unlockGet(unlockID: unlock.unlockId, hinted: hinted))
+        case .resolved(let unlock)?:
+            session.unopened[unlock.unlockId] = nil
+            session.waiting[unlock.hostId]?[unlock.unlockId] = nil
+            session.flow.resolved(unlockID: unlock.unlockId)
+        case nil:
+            break
+        }
+    }
+
+    /// Polls the Station's hint list while running and awake (designs/custody-station.md), backing off
+    /// while it fails.
+    func startPolling() {
+        guard polling == nil else { return }
+        pollFailures = 0
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let delay = await self?.poll() else { return }
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+        }
+    }
+
+    func stopPolling() {
+        polling?.cancel()
+        polling = nil
+    }
+
+    /// One poll; returns the delay before the next. Failures double it up to a minute and are logged once a streak.
+    @discardableResult
+    func poll() async -> TimeInterval {
+        guard let session = current(), let log = try? env.log(),
+              custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return Self.pollInterval }
+        do {
+            let hints = try await session.station.unlockHints(genesis: session.scope.genesis, device: session.scope.device)
+            if pollFailures > 0 { Log.info("[Custody] Unlock hints are available again") }
+            pollFailures = 0
+            guard self.session === session else { return Self.pollInterval }
+            for hint in hints { receiveHint(hint) }
+            return Self.pollInterval
+        } catch {
+            pollFailures += 1
+            if pollFailures == 1 { Log.warn("[Custody] Unlock hints are unavailable: \(error.localizedDescription)") }
+            return min(Self.pollInterval * pow(2, Double(min(pollFailures, 8))), Self.maximumPollInterval)
+        }
+    }
+
+    /// The account, list or device changed, or the Mac signed out: every prompt closes unanswered.
+    func reset() {
+        session?.flow.closeAll()
+        session = nil
+    }
+
+    // MARK: Session
+
+    private func current() -> Session? {
+        guard let scope = env.scope() else { reset(); return nil }
+        if let session, session.scope == scope { return session }
+        reset()
+        do {
+            let keys = try env.keys(scope)
+            let store = try env.store(scope)
+            let custodian = try RemoteCustodian(account: scope.account, genesis: scope.genesis, device: scope.device,
+                encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys, checkpoint: store.read(),
+                persist: store.write, wall: env.wall)
+            let made = Session(scope: scope, keys: keys, custodian: custodian, station: try env.station(scope))
+            made.flow = RemoteUnlockCustodian(custodian: custodian, environment: flowEnvironment(made))
+            session = made
+            env.started()
+            return made
+        } catch {
+            Log.error("[Custody] The custodian state is unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func flowEnvironment(_ session: Session) -> RemoteUnlockCustodian.Environment {
+        let env = self.env
+        let scope = session.scope
+        return RemoteUnlockCustodian.Environment(
+            log: { try env.log() },
+            refreshLog: { try await env.refreshLog() },
+            fetchCopy: { [weak session] host, _ in
+                guard let session else { throw RemoteChannelError.staleLink }
+                return try await RemoteCustodyRead.copy(station: session.station, genesis: scope.genesis, host: host,
+                    device: scope.device, sign: session.keys.signRead)
+            },
+            keyID: session.keys.keyID,
+            sign: { [weak session] request, confirmed, log in
+                guard let session else { throw RemoteChannelError.staleLink }
+                // The decision that calls this came from the prompt's Touch ID: approve exactly this grant.
+                try session.keys.approval.approve(request.signRequest())
+                defer { session.keys.approval.withdraw() }
+                return try signUnlockGrant(provider: session.keys, request: request, confirmed: confirmed, log: log,
+                    clock: session.custodian)
+            },
+            present: env.present,
+            send: { [weak self, weak session] path, unlockID, body in
+                guard let self, let session, self.session === session else { return }
+                self.send(path, unlockID: unlockID, body: body, session: session)
+            },
+            revoke: env.revoke,
+            notify: env.notify,
+            after: env.after)
+    }
+
+    private func send(_ path: RemoteUnlockCustodian.Path, unlockID: String, body: UnlockAnswerBody, session: Session) {
+        switch path {
+        case .link(let key):
+            guard let route = session.routes[key] else { return }
+            switch body {
+            case .grant(let grant): env.sendLink(.custodyUnlockGrant(.init(grant, unlockID: unlockID)), route)
+            case .denied(let denied): env.sendLink(.custodyUnlockDenied(.init(denied, unlockID: unlockID)), route)
+            }
+        case .channel(let host):
+            if !env.sendChannel(host, .unlockAnswer(unlockID: unlockID, body: body)) {
+                Log.warn("[Custody] The answer to \(host)'s unlock couldn't be sent: its channel closed")
+            }
+        }
+    }
+
+    private static func path(_ route: AtemVerificationRoute) -> String {
+        route.clientId + "\u{0}" + route.connectionId
+    }
+}

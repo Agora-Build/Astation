@@ -28,7 +28,7 @@ final class AstationMembershipKeyProvider: AppKeyProvider, @unchecked Sendable {
 
     func sign(request: SignRequest) throws -> Data {
         guard request.keyId == keyID else { throw AtemIdentityError.identityChanged }
-        // Unlock grants are not signed until the custody prompt exists.
+        // Unlock grants are signed only by AstationCustodyKeyProvider, with the prompt's approval.
         guard request.purpose != .unlockGrant else { throw AtemIdentityError.invalidState }
         if request.purpose == .controlRecord {
             guard controlRecordsAllowed else { throw AtemIdentityError.invalidState }
