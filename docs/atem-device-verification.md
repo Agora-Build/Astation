@@ -172,6 +172,15 @@ request's `unlock_id`. If a later copy shows that this Mac released an older
 key after a newer one was made, Astation warns to reset the host and rotate
 its key.
 
+When this Mac hands manager access to another device, the handoff also
+carries this Mac's copy of each host and the key it opened (the bridge), so
+the new manager can unlock a host that stays locked until then. Each copy is
+read from the Station at that moment and checked for the new manager; one
+that can't be read or doesn't pass is left out and logged, and is tried again
+the next time the manager window opens. If this Mac's key store can't open a
+copy, the whole handoff waits and is tried again. The new manager answers
+from a bridged copy until the host seals it its own.
+
 ## Storage-Key Escrow And Unlock
 
 The authenticated connection also carries `unlockRequest`, `unlockGrant`,

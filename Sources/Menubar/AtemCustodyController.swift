@@ -230,6 +230,24 @@ final class AtemCustodyController {
         }
     }
 
+    // MARK: Manager handoffs
+
+    /// This Mac's custody copies for the manager handoffs at `log`'s head (the bridge), each current host's
+    /// read from the Station now. Nil when it has none to hand: it isn't a custodian there, or its custody isn't
+    /// running yet. The handoff then goes without them and is tried again. Throws only for a locked key store.
+    func handover(log: MembershipLog) async throws -> RemoteCustodyHandover? {
+        guard let session = current(), session.scope.genesis == log.genesisHash() else {
+            Log.info("[Custody] Custody isn't running: a manager handoff goes without this Mac's copies for now")
+            return nil
+        }
+        guard custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return nil }
+        let scope = session.scope
+        return try await session.custodian.handover(log: log, fetch: { host in
+            try await RemoteCustodyRead.copy(station: session.station, genesis: scope.genesis, host: host,
+                device: scope.device, sign: session.keys.signRead)
+        }, notify: env.notify)
+    }
+
     /// The account, list or device changed, or the Mac signed out: every prompt closes unanswered.
     func reset() {
         session?.flow.closeAll()

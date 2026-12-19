@@ -248,7 +248,7 @@ public final class RemotePhoneEnrollment {
 
     private func managerAuthorityStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
         let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
-        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-authority-v1")
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-authority-v2")
     }
 
     /// A device that became a manager after joining relies on another manager's sealed handoff.
@@ -263,6 +263,13 @@ public final class RemotePhoneEnrollment {
     private func promotedAuthority(in log: MembershipLog) throws -> RemoteManagerAuthority? {
         guard try promotedCheckpoint(), let bytes = try managerAuthorityStore(for: log).read() else { return nil }
         return try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: bytes)
+    }
+
+    /// The bridge in this device's saved handoff: its signer and the copies it handed on. The custodian takes them
+    /// (`RemoteCustodian.receive`) after `activateManager` and when it starts; taking them again changes nothing.
+    public func custodyBridge(in log: MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])? {
+        guard let authority = try promotedAuthority(in: log), !authority.custody.isEmpty else { return nil }
+        return (authority.handoff.signer, authority.custody)
     }
 
     private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {

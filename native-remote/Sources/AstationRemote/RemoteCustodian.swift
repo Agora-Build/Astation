@@ -38,6 +38,15 @@ public struct RemoteCustodyState: Codable, Equatable, Sendable {
         var releases: [Release] = []
         /// Released kids an alarm was already raised for.
         var alarmed: [String] = []
+        /// Set when `copy` came in a manager handoff: sealed to the handing manager, with the key it opened.
+        var bridged: Bridged?
+    }
+
+    /// A floor a manager handoff's bridge set (e2e-encryption.md "The bridge while locked").
+    public struct Bridged: Codable, Equatable, Sendable {
+        let handing: String
+        /// The handed storage key, checked against the copy's `key_check`. The checkpoint is protected storage.
+        let storageKey: Data
     }
 
     var version = 1
@@ -153,6 +162,7 @@ public final class RemoteCustodian: CustodianClock, @unchecked Sendable {
             if raised.moved {
                 entry.floor = .init(raised.floor)
                 entry.copy = objectJSON
+                entry.bridged = nil
             }
             // Reads hold the lock, so an accepted read that didn't move the floor is the floor's own body.
             if raised.moved || alarm != nil { try save { $0.hosts[opened.hostId] = entry } }
@@ -177,12 +187,139 @@ public final class RemoteCustodian: CustodianClock, @unchecked Sendable {
     /// The floor's own copy, read again: it passes check 13 only while it is still the floor.
     private func floorCopy(_ host: String, log: MembershipLog, now: UInt64) throws -> RemoteCustodyHeld? {
         guard let saved = state.hosts[host], let copy = saved.copy, let floor = saved.floor else { return nil }
+        if saved.bridged != nil { return Self.bridgedHeld(saved) }
         do {
             let opened = try open(copy, log: log, floor: floor, now: now)
             return .init(copy: copy, storageKey: opened.storageKey, body: opened.body)
         } catch AtemError.Custody(let code, _, _) where code == "unavailable" {
             throw RemoteCustodianError.keyStoreUnavailable
         } catch AtemError.Custody { return nil }
+    }
+
+    // MARK: The bridge
+
+    /// The bridged copy that is `host`'s floor, with its key: what this custodian holds while the Station has no
+    /// copy of its own. The core judges it again at each request (`no_custody` once its host is gone or paired
+    /// again), whoever it was sealed to; it isn't checked against the handing manager's standing again.
+    public func bridged(host: String) -> RemoteCustodyHeld? {
+        lock.lock(); defer { lock.unlock() }
+        return state.hosts[host].flatMap(Self.bridgedHeld)
+    }
+
+    private static func bridgedHeld(_ saved: RemoteCustodyState.Host) -> RemoteCustodyHeld? {
+        guard let copy = saved.copy, let bridged = saved.bridged,
+              let body = try? custodyParse(objectJson: copy).body else { return nil }
+        return .init(copy: copy, storageKey: bridged.storageKey, body: body)
+    }
+
+    /// The receiving manager's side: each bridged copy checked by the core's `check_bridge` at `log`'s head against
+    /// this custodian's floor, then kept as the host's floor with its key until a copy of its own replaces it.
+    /// A copy at the floor's order leaves the floor as it is. Nothing refused is kept.
+    public func receive(_ bridges: [RemoteCustodyBridge], from handing: String, log: MembershipLog) throws -> RemoteCustodyReceipt {
+        lock.lock(); defer { lock.unlock() }
+        let now = try advance()
+        var hosts = state.hosts
+        var refused: [RemoteCustodyRefusal] = []
+        var alarms: [UnlockReleaseAlarm] = []
+        for bridge in bridges {
+            let host = (try? custodyParse(objectJson: bridge.custody))?.body.rotation.hostId ?? ""
+            do {
+                let key = try bridge.key()
+                let read = try custodyCheckBridge(log: log, objectJson: bridge.custody, handing: handing, receiver: device,
+                    floor: hosts[host]?.floor?.core, nowMs: now, storageKey: key)
+                let raised = try custodyFloorRaise(current: hosts[host]?.floor?.core, read: read)
+                var entry = hosts[host] ?? .init()
+                var alarm: UnlockReleaseAlarm?
+                if let found = try unlockReleaseAlarm(log: entry.releases.map(\.core), newerJson: bridge.custody),
+                   !entry.alarmed.contains(found.released) {
+                    alarm = found
+                    entry.alarmed = Array((entry.alarmed + [found.released]).suffix(Self.maximumReleases))
+                }
+                guard raised.moved || alarm != nil else { continue }
+                if let alarm { alarms.append(alarm) }
+                if raised.moved {
+                    entry.floor = .init(raised.floor)
+                    entry.copy = bridge.custody
+                    entry.bridged = .init(handing: handing, storageKey: key)
+                }
+                hosts[host] = entry
+            } catch AtemError.Custody(let code, _, _) {
+                refused.append(.init(host: host, code: code))
+            } catch {
+                refused.append(.init(host: host, code: "malformed"))
+            }
+        }
+        if hosts != state.hosts { try save { $0.hosts = hosts } }
+        return .init(refused: refused, alarms: alarms)
+    }
+
+    /// The handing manager's side: each current host's copy for this custodian, fetched and read now at `log`'s
+    /// head (a lower copy answers from the floor's). Only a key store that fails (`unavailable`) twice throws:
+    /// nothing was decided, so the handoff waits for its next try. Any other copy that can't be fetched or read
+    /// is listed and left out; after a failure that isn't one host's, the rest aren't fetched.
+    @MainActor
+    public func handover(log: MembershipLog, fetch: (String) async throws -> String?,
+        notify: (RemoteUnlockCustodian.Notice) -> Void) async throws -> RemoteCustodyHandover {
+        var held: [RemoteCustodyHeld] = []
+        var unread: [RemoteCustodyRefusal] = []
+        var stopped: String?
+        for host in Self.hosts(in: log) {
+            if let stopped {
+                unread.append(.init(host: host, code: stopped))
+                continue
+            }
+            let fetched: String?
+            do { fetched = try await fetch(host) }
+            catch {
+                try Task.checkCancellation()
+                switch error {
+                case RemoteCustodyStationError.refused(_, _), RemoteCustodyStationError.invalidResponse:
+                    unread.append(.init(host: host, code: "fetch_failed"))
+                default:
+                    stopped = "station_unavailable"
+                    unread.append(.init(host: host, code: "station_unavailable"))
+                }
+                continue
+            }
+            guard let copy = fetched else { continue }
+            // Another host's copy in this slot would raise that host's floor and bridge it twice.
+            if let served = try? custodyParse(objectJson: copy).body.rotation.hostId, served != host {
+                unread.append(.init(host: host, code: "not_this_host"))
+                continue
+            }
+            let outcome: RemoteCustodyReadOutcome
+            do {
+                do { outcome = try read(copy, log: log) }
+                catch RemoteCustodianError.keyStoreUnavailable { outcome = try read(copy, log: log) }
+            } catch RemoteCustodianError.keyStoreUnavailable {
+                throw RemoteCustodianError.keyStoreUnavailable
+            } catch {
+                unread.append(.init(host: host, code: "read_failed"))
+                continue
+            }
+            switch outcome {
+            case .held(let copy, let alarm):
+                if let alarm { notify(.releaseAlarm(alarm)) }
+                held.append(copy)
+            case .fallback(let copy, let code, let fault):
+                if fault { notify(.hostCopyUnreadable(host: host, code: code)) }
+                if let copy { held.append(copy) } else { unread.append(.init(host: host, code: code)) }
+            case .listBehind: unread.append(.init(host: host, code: "list_behind"))
+            case .refused(let code): unread.append(.init(host: host, code: code))
+            }
+        }
+        return RemoteCustodyHandover(custodian: self, held: held, unread: unread)
+    }
+
+    /// The hosts current at `log`'s head, by their `add_host` entries.
+    static func hosts(in log: MembershipLog) -> [String] {
+        let ids = log.entries().compactMap { entry -> String? in
+            guard let info = try? signedObjectInfo(json: entry),
+                  let body = try? JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any],
+                  body["action"] as? String == "add_host" else { return nil }
+            return (body["host"] as? [String: Any])?["host_id"] as? String
+        }
+        return Set(ids).filter { log.host(hostId: $0) != nil }.sorted()
     }
 
     // MARK: Checking a request

@@ -825,6 +825,10 @@ class AstationHubManager: ObservableObject {
             self.refreshChannelsAfterMembershipCommit(head)
             self.updateVerifierPolling()
         }
+        coordinator.custodyHandover = { [weak self] log in
+            guard let self else { throw RemoteChannelError.staleLink }
+            return try await self.atemCustody.handover(log: log)
+        }
         coordinator.onLocalVerifierSlotChange = { [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator else { return }
             self.updateVerifierPolling()

@@ -25,8 +25,8 @@ enum RemoteEnrollmentCoding {
         try canonicalJson(json: String(decoding: JSONEncoder().encode(value), as: UTF8.self))
     }
 
-    static func parse<T: Codable>(_ type: T.Type, _ text: String) throws -> T {
-        guard text.utf8.count <= maximumMessageBytes else { throw RemoteDeviceEnrollmentError.invalidMessage }
+    static func parse<T: Codable>(_ type: T.Type, _ text: String, maximum: Int = maximumMessageBytes) throws -> T {
+        guard text.utf8.count <= maximum else { throw RemoteDeviceEnrollmentError.invalidMessage }
         let canonical = try canonicalJson(json: text)
         let value = try JSONDecoder().decode(type, from: Data(canonical.utf8))
         // Reject unknown fields as well as duplicate keys and noncanonical encodings.

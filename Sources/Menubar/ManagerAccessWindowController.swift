@@ -229,7 +229,9 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                 let coordinator = try hub.recoveryCoordinator()
                 if coordinator.pendingManagerPromotion != nil {
                     showMessage("Finishing manager setup...", detail: "Publishing manager access for the device you approved.")
-                    _ = try await coordinator.resumeManagerPromotion { self.active && self.generation == epoch }
+                    // Tried again at the next load; the requests still show.
+                    do { _ = try await coordinator.resumeManagerPromotion { self.active && self.generation == epoch } }
+                    catch { Log.warn("[Manager] Couldn't finish manager setup: \(error.localizedDescription)") }
                     guard active, generation == epoch else { return }
                 }
                 do { try await coordinator.refreshManagerHandoffs { self.active && self.generation == epoch } }
