@@ -77,6 +77,19 @@ final class PhoneCustodyStation: RemoteCustodyStation, @unchecked Sendable {
     }
 }
 
+/// A store backend whose writes fail until `failing` is cleared.
+private final class UnwritableCheckpoint: RecoveryCheckpointBackend {
+    var data: Data?
+    var failing = true
+    var writes = 0
+    func read() throws -> Data? { data }
+    func write(_ data: Data, creating: Bool) throws {
+        if failing { throw RemoteRecoveryStoreError.invalidFile }
+        writes += 1
+        self.data = data
+    }
+}
+
 private final class Wall: @unchecked Sendable { var now: UInt64 = 1_793_264_160_000 }
 
 /// The phone as custodian: its keys against the vectors, one prompt per `unlock_id` shown one at a time,
@@ -742,7 +755,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
     // MARK: The link's messages
 
     func testLinkMessagesReadAndWriteTheirUnlockID() throws {
-        XCTAssertNil(RemoteCustodyLink.request(Data(#"{"request":"AA==","signature":"AA=="}"#.utf8)), "v1 has no unlock_id")
+        XCTAssertNil(RemoteCustodyLink.request(Data(#"{"request":"AA==","signature":"AA=="}"#.utf8)), "no unlock_id: dropped")
         let unreadable = try XCTUnwrap(RemoteCustodyLink.request(Data(#"{"request":"%%","signature":"AA==","unlock_id":"u"}"#.utf8)))
         XCTAssertEqual(unreadable.statement, Data())
         XCTAssertEqual(unreadable.unlockID, "u")
@@ -756,5 +769,42 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(data["revoked"] as? Bool, true)
         XCTAssertEqual(data["held"] as? [String: AnyHashable], ["storage_kid": "4e5f6a7b", "epoch": 1])
         XCTAssertEqual(data["unlock_id"] as? String, first)
+    }
+
+    /// Escrow a build before custody left in the host journal is dropped when the journal loads and saved empty by its
+    /// next change. Loading writes nothing, so a store that can't write keeps the journal readable.
+    func testRetiredEscrowIsDroppedOnLoadAndSavedEmptyByTheNextChange() throws {
+        let held: [String: Any] = ["current": ["kid": "0a1b2c3d", "key": Data(repeating: 7, count: 32)]]
+        let pin: [String: Any] = ["generation": 1, "deviceKey": Data(repeating: 1, count: 32),
+            "signingKey": Data(repeating: 2, count: 32), "unlockKey": Data(repeating: 3, count: 32),
+            "channelKey": Data(repeating: 4, count: 32)]
+        let session: [String: Any] = ["host": "host-a", "id": "session-a", "token": "token-a", "lastUsed": 1_000]
+        let backend = UnwritableCheckpoint()
+        backend.data = try PropertyListSerialization.data(fromPropertyList: ["epoch": 3, "sessions": ["host-a": session],
+            "pins": ["host-a": pin], "storage": ["binding": held]], format: .binary, options: 0)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // The real store: a write that fails leaves it uncertain, and every later read throws.
+        let store = try RemoteRecoveryStore(name: "host-authority", directory: directory, backend: backend)
+        let authority = RemotePhoneHostAuthority(identity: identity, account: vectors.account, genesis: vectors.genesis,
+            append: { _, _ in throw RemoteChannelError.staleLink }, now: { HostClock(wallMs: 2_000, monoMs: 0, bootId: "test") },
+            read: store.read, write: store.write, accountKey: { _ in nil }, localMembership: { throw RemoteChannelError.staleLink },
+            refresh: { _ in throw RemoteChannelError.staleLink })
+        for _ in 0..<2 {
+            XCTAssertTrue(try authority.hasPin(host: "host-a"))
+            XCTAssertEqual(try authority.liveSessions().map(\.id), ["session-a"])
+        }
+        XCTAssertEqual(backend.writes, 0, "loading writes nothing")
+
+        backend.failing = false
+        _ = try authority.grant(host: "host-b")
+        XCTAssertEqual(backend.writes, 1)
+        let stored = try XCTUnwrap(PropertyListSerialization.propertyList(from: XCTUnwrap(backend.data), format: nil)
+            as? [String: Any])
+        XCTAssertEqual((stored["storage"] as? [String: Any])?.isEmpty, true, "the field stays for builds from before custody")
+        XCTAssertEqual(stored["epoch"] as? Int, 3)
+        XCTAssertEqual((stored["pins"] as? [String: Any])?.keys.sorted(), ["host-a"])
+        XCTAssertEqual(try authority.liveSessions().map(\.host), ["host-a", "host-b"])
+        XCTAssertTrue(try authority.hasPin(host: "host-a"))
     }
 }

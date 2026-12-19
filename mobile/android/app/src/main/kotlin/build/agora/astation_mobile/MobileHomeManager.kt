@@ -255,7 +255,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 require(next == null)
                 return@use null
             }
-            val verified = MobileHostStorage.verifiedPin(host, state, latest) != null
+            val verified = MobileHostPins.verifiedPin(host, state, latest) != null
             val receipts = if (saved.has("receipts")) saved.getJSONObject("receipts") else JSONObject()
             val prior = if (receipts.has(host)) MobileHostPolicySession.Progress.parse(receipts.getJSONObject(host)) else null
             val fences = saved.optJSONObject("direct_fences")
@@ -544,7 +544,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val policy = if (matches) identity.encryption(state, log).policy() else null
         val hasInvitationKeys = state.has("off_backup") || state.optBoolean("recovery_active") || state.optBoolean("joined")
         Directory(hosts, log.genesisHash(), log.head().hash,
-            matches, if (manages) hosts.keys.filter { MobileHostStorage.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
+            matches, if (manages) hosts.keys.filter { MobileHostPins.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && hasInvitationKeys, manages,
             if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
@@ -850,13 +850,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         identity.homeCheckpoint(station, state)
     }
 
-    suspend fun hostStorageStatus(genesis: String, head: String, host: String, trust: Long, current: () -> Boolean): String =
-        withList(current, refresh = false) { state, log ->
-            require(trust >= 0 && log.genesisHash() == genesis && log.head().hash == head && log.host(host)?.hostTrustGen == trust.toULong())
-            if (MobileHostStorage.verifiedPin(host, state, log) == null) "unpairedHere"
-            else identity.storage(station, host, log, state).status()
-        }
-
     suspend fun encryptionRecoveryKey(genesis: String, mode: String, current: () -> Boolean, confirm: suspend () -> Boolean): String {
         val (head, reviewed) = withList(current) { state, log ->
             require(log.genesisHash() == genesis)
@@ -1070,9 +1063,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())
     }
 
-    suspend fun <T> storage(host: String, current: () -> Boolean, action: (MobileHostStorage) -> T): T =
-        withList(current) { state, log -> action(identity.storage(station, host, log, state)) }
-
     private fun hostSession(state: JSONObject, host: String, sessionID: String): JSONObject? {
         val session = state.optJSONObject("host_sessions")?.optJSONObject(host) ?: return null
         val time = System.currentTimeMillis()
@@ -1083,7 +1073,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun stationRoute(host: String, sessionID: String, current: () -> Boolean,
         use: (MobileStationRoute.Scope, String) -> MobileStationRoute.Receipt?): Boolean =
         withList(current, refresh = false) { state, log ->
-            val pin = MobileHostStorage.verifiedPin(host, state, log) ?: return@withList false
+            val pin = MobileHostPins.verifiedPin(host, state, log) ?: return@withList false
             val session = hostSession(state, host, sessionID) ?: return@withList false
             val saved = identity.transportPolicy(log.genesisHash())?.takeIf { policyMatches(it, station, hosts(log)) }
             val conflict = saved?.optJSONObject("receipts")?.optJSONObject(host)?.getString("phase") == "conflict"
@@ -1101,7 +1091,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     suspend fun authenticateHost(host: String, sessionID: String, challenge: String, proof: String, current: () -> Boolean): Boolean =
         withList(current) { state, log ->
-            if (MobileHostStorage.verifiedPin(host, state, log) == null) return@withList false
+            if (MobileHostPins.verifiedPin(host, state, log) == null) return@withList false
             val session = hostSession(state, host, sessionID) ?: return@withList false
             if (!MobileDeviceEnrollment.hash(challenge) || !Regex("[0-9a-fA-F]{64}").matches(proof)) return@withList false
             val message = listOf("astation-auth-v2", challenge, identity.deviceId, host, sessionID).joinToString("\n")

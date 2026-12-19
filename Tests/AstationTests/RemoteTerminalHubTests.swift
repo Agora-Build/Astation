@@ -152,21 +152,7 @@ final class TerminalHubFixture {
 
 
     func revokeVerification() throws {
-        let account = AstationIdentity.shared.id
-        let keys = try identity.verificationKeys(nonce: Data(repeating: 4, count: 32))
-        let sealed = try AtemE2ECrypto.sealKey(Data(repeating: 5, count: 32), to: keys.encPub,
-            info: AtemStatements.storageKeyInfo(account: account, deviceId: deviceId, kid: "01020304"))
-        let rotate = try AtemStatements.storageRotate(account: account, deviceId: deviceId, oldKid: "", newKid: "01020304",
-            sealedHash: AtemE2ECrypto.sealedKeyDigest(sealed))
-        _ = try identity.rotateStorageKey(AtemStorageRotateWire(
-            rotate: AtemSignedWire(statement: rotate, signature: try deviceSigning.signature(for: rotate)),
-            encappedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext), account: account, deviceId: deviceId)
-        let request = try AtemStatements.unlockRequest(account: account, deviceId: deviceId, bootId: "test-boot", ticket: "",
-            ephemeralPublicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
-            nonce: Data(repeating: 6, count: 32), time: UInt64(Date().timeIntervalSince1970), storageKid: "01020304")
-        let authorization = try identity.prepareUnlock(AtemUnlockRequestWire(request: request,
-            signature: try unlockSigning.signature(for: request)), account: account, deviceId: deviceId, now: Date())
-        try identity.revokeDevice(authorization)
+        try identity.revokeDevice(account: AstationIdentity.shared.id, deviceId: deviceId)
     }
 
     deinit {

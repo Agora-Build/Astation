@@ -65,7 +65,7 @@ public struct AtemGrantWire: Codable, Equatable {
 
     public static func seal(account: String, device: String, recipient: Data, kid: String, key: Data,
         sign: (Data) throws -> AtemSignedWire) throws -> Self {
-        guard AtemStatementReader.validKid(kid) else { throw AtemStorageKeyError.invalidStatement }
+        guard AtemStatementReader.validKid(kid) else { throw AtemStatementError.invalidStatement }
         let sealed = try AtemE2ECrypto.sealKey(key, to: recipient, info: RemotePairingStatements.grantInfo(
             account: account, deviceId: device, devicePub: recipient, kid: kid))
         let statement = try RemotePairingStatements.grant(account: account, deviceId: device, devicePub: recipient,

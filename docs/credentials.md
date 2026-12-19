@@ -77,7 +77,7 @@ to add a credential for a project that is not listed; no connected Atem is neede
    in Atem; on the Mac click **Codes Match**, then use Touch ID in that window
    or click **Use Mac Password...** for macOS authentication.
    Either side can finish first. Save and confirm the complete recovery kit
-   if requested, and finish any key-escrow/unlock approval.
+   if requested, and approve the unlock when Atem first asks for its storage key.
 4. Check `atem status`: the device must be verified, and its key agent
    must be unlocked before reporting projects. **Connected** or **Paired with
    Astation** alone does not establish either state.

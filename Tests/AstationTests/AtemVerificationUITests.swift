@@ -46,10 +46,6 @@ final class AtemVerificationUITests: XCTestCase {
         override func invalidate() { invalidations += 1 }
     }
 
-    private var unlockRequest: AtemUnlockApproval {
-        AtemUnlockApproval(deviceName: "Test Device", bootId: "test-boot", requestTime: Date(), lastUnlock: nil)
-    }
-
     private typealias Decision = RemoteUnlockCustodian.Decision
 
     private func custodyRequest(bootID: String = "test-boot", requestTime: UInt64 = UInt64(Date().timeIntervalSince1970),
@@ -473,6 +469,7 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(context.invalidations, 1)
     }
 
+    @MainActor
     func testSafetyCodePromptGateSurvivesCancellationAndLatePreviousApproval() throws {
         _ = NSApplication.shared
         let context = AuthenticationContext()
@@ -501,221 +498,19 @@ final class AtemVerificationUITests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(results, [false])
         XCTAssertTrue(nextResults.isEmpty)
-        var unlock: [AtemUnlockDecision] = []
-        let cancelUnlock = AtemVerificationUI.unlock(unlockRequest, context: AuthenticationContext()) { unlock.append($0) }
+        // An unlock waits for the open prompt; closing it from the queue leaves no decision.
+        var unlock: [Decision] = []
+        let unlockContext = AuthenticationContext()
+        let cancelUnlock = AtemVerificationUI.custodyUnlock(custodyRequest(), hostName: "Test Host", context: unlockContext) {
+            unlock.append($0)
+        }
         cancelUnlock()
-        XCTAssertEqual(unlock, [.deny])
+        drainMainQueue()
+        XCTAssertTrue(unlock.isEmpty)
+        XCTAssertTrue(unlockContext.preflightPolicies.isEmpty)
         XCTAssertTrue(nextContext.policies.isEmpty)
         cancelNext()
         XCTAssertEqual(nextResults, [false])
-    }
-
-    func testUnlockPromptShowsMetadataAndStripsUntrustedFormatting() {
-        _ = NSApplication.shared
-        let request = AtemUnlockApproval(deviceName: "Mac\nForged", bootId: "boot\u{202e}\u{200b}\n-1",
-            requestTime: Date(timeIntervalSince1970: 1_760_000_000), lastUnlock: nil)
-        let prompt = AtemUnlockPrompt(request: request, context: AuthenticationContext()) { _ in }
-        defer { prompt.finish(.deny) }
-        let alert = prompt.alert
-        XCTAssertEqual(alert.buttons.map(\.title), ["Deny", "Deny and Revoke"])
-        let fields = textFields(in: alert.accessoryView!)
-        let values = fields.map(\.stringValue)
-        XCTAssertTrue(values.contains("MacForged"))
-        XCTAssertTrue(values.contains("boot-1"))
-        XCTAssertTrue(values.contains("Requested"))
-        XCTAssertTrue(values.contains("Last unlock"))
-        XCTAssertTrue(values.contains("Never"))
-        XCTAssertFalse(values.contains { $0.contains("\u{202e}") || $0.contains("\u{200b}") })
-        XCTAssertTrue(alert.buttons[1].hasDestructiveAction)
-    }
-
-    func testLongDeviceDetailsStayAlignedAndVisibleInLightAndDarkAppearance() throws {
-        _ = NSApplication.shared
-        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            let request = AtemUnlockApproval(deviceName: String(repeating: "Remote Mac ", count: 25),
-                bootId: String(repeating: "0123456789abcdef", count: 20), requestTime: Date(), lastUnlock: Date())
-            let prompt = AtemUnlockPrompt(request: request, context: AuthenticationContext()) { _ in }
-            defer { prompt.finish(.deny) }
-            prompt.alert.window.appearance = NSAppearance(named: appearance)
-            prompt.show()
-            let accessory = try XCTUnwrap(prompt.alert.accessoryView as? NSStackView)
-            let content = try XCTUnwrap(prompt.alert.window.contentView)
-            let fields = textFields(in: accessory)
-            for field in fields {
-                let frame = content.convert(field.bounds, from: field)
-                XCTAssertTrue(content.bounds.contains(frame), "Device detail is clipped: \(field.stringValue)")
-                let textSize = try XCTUnwrap(field.cell).cellSize(forBounds: field.bounds)
-                XCTAssertLessThanOrEqual(textSize.height, field.bounds.height + 1)
-            }
-            let values = fields.filter { ["Remote Mac", "0123456789abcdef"].contains(where: $0.stringValue.hasPrefix) }
-            XCTAssertEqual(values.count, 2)
-            let origins = values.map { content.convert($0.bounds, from: $0).minX }
-            XCTAssertEqual(origins.first, origins.last)
-            let cards = accessory.arrangedSubviews.dropLast()
-            XCTAssertEqual(Set(cards.map { $0.frame.minX }).count, 1)
-            XCTAssertEqual(Set(cards.map { $0.frame.width }).count, 1)
-        }
-    }
-
-    func testUnlockEmbedsTouchIDAndStartsWithoutAnApproveClick() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        context.localizedFallbackTitle = "Use Password"
-        context.touchIDAuthenticationAllowableReuseDuration = 60
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-        defer { prompt.finish(.deny) }
-        prompt.show()
-        prompt.show()
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        XCTAssertTrue(prompt.authenticationView.context === context)
-        XCTAssertTrue(prompt.authenticationView.window === prompt.alert.window)
-        XCTAssertEqual(context.localizedFallbackTitle, "")
-        XCTAssertEqual(context.touchIDAuthenticationAllowableReuseDuration, 0)
-        XCTAssertTrue(context.policies.isEmpty)
-        drainMainQueue()
-        XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertEqual(context.policies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertEqual(context.reasons, ["unlock this Atem's storage key"])
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        let content = try XCTUnwrap(prompt.alert.window.contentView)
-        for view in [prompt.authenticationView, prompt.status, prompt.passwordButton] + prompt.alert.buttons {
-            let frame = content.convert(view.bounds, from: view)
-            XCTAssertGreaterThan(frame.height, 0)
-            XCTAssertGreaterThan(frame.width, 0)
-            XCTAssertTrue(content.bounds.contains(frame), "Unlock control is clipped: \(type(of: view))")
-        }
-        let textSize = try XCTUnwrap(prompt.status.cell).cellSize(forBounds: prompt.status.bounds)
-        XCTAssertLessThanOrEqual(textSize.height, prompt.status.bounds.height)
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve])
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve])
-    }
-
-    func testUnlockDenyAndRevokeRemainExplicitAndIgnoreLateBiometrics() {
-        _ = NSApplication.shared
-        for (index, decision) in [AtemUnlockDecision.deny, .revoke].enumerated() {
-            let context = AuthenticationContext()
-            var decisions: [AtemUnlockDecision] = []
-            let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-            prompt.show()
-            drainMainQueue()
-            prompt.alert.buttons[index].performClick(nil)
-            XCTAssertEqual(decisions, [decision])
-            XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-            context.replies[0](true, nil)
-            drainMainQueue()
-            XCTAssertEqual(decisions, [decision])
-        }
-    }
-
-    func testUnlockCancellationBeforeDisplayCallbackNeverStartsBiometrics() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-        prompt.show()
-        prompt.finish(.deny)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertTrue(context.preflightPolicies.isEmpty)
-        XCTAssertTrue(context.policies.isEmpty)
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testUnlockWindowCloseDeniesOnceAndIgnoresLateBiometrics() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-        prompt.show()
-        drainMainQueue()
-        prompt.alert.window.close()
-        context.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testQueuedBiometricSuccessCannotOverrideCancellation() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-        prompt.show()
-        drainMainQueue()
-        context.replies[0](true, nil)
-        prompt.finish(.deny)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.deny])
-        XCTAssertEqual(context.invalidations, 1)
-    }
-
-    func testBackgroundBiometricReplyCompletesOnTheMainThread() {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        let completed = expectation(description: "biometric approval delivered on main")
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decision in
-            XCTAssertTrue(Thread.isMainThread)
-            XCTAssertEqual(decision, .approve)
-            completed.fulfill()
-        }
-        prompt.show()
-        drainMainQueue()
-        let reply = context.replies[0]
-        DispatchQueue.global().async { reply(true, nil) }
-        wait(for: [completed], timeout: 2)
-        XCTAssertEqual(context.invalidations, 1)
-        XCTAssertFalse(prompt.alert.window.isVisible)
-    }
-
-    func testUnavailableTouchIDShowsGuidanceWithoutEvaluatingAnotherPolicy() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        context.available = false
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-        prompt.show()
-        drainMainQueue()
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.alert.window.isVisible)
-        XCTAssertTrue(prompt.status.stringValue.contains("Touch ID is unavailable"))
-        XCTAssertEqual(context.preflightPolicies, [.deviceOwnerAuthenticationWithBiometrics])
-        XCTAssertTrue(context.policies.isEmpty)
-        let textSize = try XCTUnwrap(prompt.status.cell).cellSize(forBounds: prompt.status.bounds)
-        XCTAssertLessThanOrEqual(textSize.height, prompt.status.bounds.height)
-        prompt.alert.buttons[0].performClick(nil)
-        XCTAssertEqual(decisions, [.deny])
-    }
-
-    func testFailedOrCancelledBiometricsNeverApproveOrRevoke() {
-        _ = NSApplication.shared
-        for code in [LAError.Code.authenticationFailed, .userCancel, .systemCancel, .userFallback, .biometryLockout] {
-            let context = AuthenticationContext()
-            var decisions: [AtemUnlockDecision] = []
-            let prompt = AtemUnlockPrompt(request: unlockRequest, context: context) { decisions.append($0) }
-            prompt.show()
-            drainMainQueue()
-            context.replies[0](false, NSError(domain: LAError.errorDomain, code: code.rawValue))
-            drainMainQueue()
-            XCTAssertTrue(decisions.isEmpty)
-            XCTAssertTrue(prompt.isActive)
-            XCTAssertTrue(prompt.passwordButton.isEnabled)
-            XCTAssertTrue(prompt.status.stringValue.contains("Use Mac Password"))
-            prompt.alert.buttons[0].performClick(nil)
-            XCTAssertEqual(decisions, [.deny])
-            XCTAssertEqual(context.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-        }
     }
 
     func testCustodyChoiceAnswersOnceShowsOnceAndTreatsClosingAsItsLastButton() throws {
@@ -1102,69 +897,6 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertEqual(second.invalidations, 1)
     }
 
-    func testPasswordUnlockWorksWithUnavailableTouchID() {
-        _ = NSApplication.shared
-        let biometric = AuthenticationContext(), password = AuthenticationContext()
-        biometric.available = false
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: biometric,
-            makePasswordContext: { password }) { decisions.append($0) }
-        prompt.show()
-        drainMainQueue()
-        XCTAssertTrue(prompt.status.stringValue.contains("Touch ID is unavailable"))
-        prompt.passwordButton.performClick(nil)
-        XCTAssertEqual(password.preflightPolicies, [.deviceOwnerAuthentication])
-        XCTAssertEqual(password.policies, [.deviceOwnerAuthentication])
-        XCTAssertEqual(password.reasons, ["unlock this Atem's storage key"])
-        XCTAssertTrue(decisions.isEmpty)
-        password.replies[0](true, nil)
-        drainMainQueue()
-        XCTAssertEqual(decisions, [.approve])
-        XCTAssertEqual(biometric.invalidations, 1)
-        XCTAssertEqual(password.invalidations, 1)
-    }
-
-    func testPasswordUnlockDenyRevokeAndPeerCancellationIgnoreQueuedSuccess() {
-        _ = NSApplication.shared
-        for action in 0..<3 {
-            let biometric = AuthenticationContext(), password = AuthenticationContext()
-            var decisions: [AtemUnlockDecision] = []
-            let prompt = AtemUnlockPrompt(request: unlockRequest, context: biometric,
-                makePasswordContext: { password }) { decisions.append($0) }
-            prompt.show()
-            drainMainQueue()
-            prompt.passwordButton.performClick(nil)
-            password.replies[0](true, nil)
-            if action < 2 { prompt.alert.buttons[action].performClick(nil) }
-            else { prompt.finish(.deny) }
-            biometric.replies[0](true, nil)
-            drainMainQueue()
-            XCTAssertEqual(decisions, [action == 1 ? .revoke : .deny])
-            XCTAssertEqual(password.invalidations, 1)
-            XCTAssertEqual(biometric.invalidations, 1)
-            XCTAssertFalse(prompt.alert.window.isVisible)
-        }
-    }
-
-    func testUnavailablePasswordAuthenticationNeverApproves() {
-        _ = NSApplication.shared
-        let biometric = AuthenticationContext(), password = AuthenticationContext()
-        biometric.available = false
-        password.available = false
-        var decisions: [AtemUnlockDecision] = []
-        let prompt = AtemUnlockPrompt(request: unlockRequest, context: biometric,
-            makePasswordContext: { password }) { decisions.append($0) }
-        prompt.show()
-        prompt.passwordButton.performClick(nil)
-        drainMainQueue()
-        XCTAssertTrue(biometric.policies.isEmpty)
-        XCTAssertTrue(password.policies.isEmpty)
-        XCTAssertTrue(decisions.isEmpty)
-        XCTAssertTrue(prompt.passwordButton.isEnabled)
-        prompt.alert.window.close()
-        XCTAssertEqual(decisions, [.deny])
-    }
-
     func testCustodyPasswordWorksWithUnavailableTouchID() {
         _ = NSApplication.shared
         let biometric = AuthenticationContext(), password = AuthenticationContext()
@@ -1295,35 +1027,5 @@ final class AtemVerificationUITests: XCTestCase {
         XCTAssertTrue(next.isEmpty)
         XCTAssertEqual(nextContext.invalidations, 1)
         XCTAssertEqual(context.replies.count, 1)
-    }
-
-    func testUnlockRevokeButtonAndSinglePromptGate() throws {
-        _ = NSApplication.shared
-        let context = AuthenticationContext()
-        var decisions: [AtemUnlockDecision] = []
-        let cancel = AtemVerificationUI.unlock(unlockRequest, context: context) { decisions.append($0) }
-        defer { cancel() }
-        var verified: [Bool] = []
-        let cancelOther = AtemVerificationUI.approve(AtemVerificationApproval(deviceName: "Other", safetyCode: "000 000")) { verified.append($0) }
-        cancelOther()
-        XCTAssertEqual(verified, [false])
-        func revokeButton(in view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.title == "Deny and Revoke" { return button }
-            return view.subviews.compactMap { revokeButton(in: $0) }.first
-        }
-        let button = try XCTUnwrap(NSApp.windows.filter(\.isVisible).compactMap { window in
-            window.contentView.flatMap { revokeButton(in: $0) }
-        }.first)
-        button.performClick(nil)
-        XCTAssertEqual(decisions, [.revoke])
-        cancel()
-        XCTAssertEqual(decisions, [.revoke])
-        let nextContext = AuthenticationContext()
-        let cancelNext = AtemVerificationUI.unlock(unlockRequest, context: nextContext) { decisions.append($0) }
-        cancelNext()
-        XCTAssertEqual(decisions, [.revoke, .deny])
-        drainMainQueue()
-        XCTAssertTrue(context.policies.isEmpty)
-        XCTAssertTrue(nextContext.policies.isEmpty)
     }
 }

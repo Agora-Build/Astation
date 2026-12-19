@@ -73,18 +73,13 @@ enum AtemCustodyLink {
         }
     }
 
-    /// Whether `data` names an `unlock_id`: the request is custody's.
-    static func isCustody<K: CodingKey>(_ container: KeyedDecodingContainer<K>, key: K) -> Bool {
-        (try? container.nestedContainer(keyedBy: AnyKey.self, forKey: key))?.contains(AnyKey("unlock_id")) == true
-    }
-
-    /// A request that doesn't read still reaches the custodian: under a valid id it is refused (`bad_request`).
-    static func request<K: CodingKey>(_ container: KeyedDecodingContainer<K>, key: K) -> AtemCustodyUnlockRequest {
+    /// A request must name its `unlock_id`. One whose body doesn't read still reaches the custodian, which
+    /// refuses it under that id (`bad_request`).
+    static func request<K: CodingKey>(_ container: KeyedDecodingContainer<K>, key: K) throws -> AtemCustodyUnlockRequest {
         if let value = try? container.decode(Request.self, forKey: key) {
             return AtemCustodyUnlockRequest(request: value.request, signature: value.signature, unlockID: value.unlockID)
         }
-        let raw = try? container.nestedContainer(keyedBy: AnyKey.self, forKey: key)
-        let id = (try? raw?.decode(String.self, forKey: AnyKey("unlock_id"))) ?? ""
+        let id = try container.nestedContainer(keyedBy: AnyKey.self, forKey: key).decode(String.self, forKey: AnyKey("unlock_id"))
         return AtemCustodyUnlockRequest(request: Data(), signature: Data(), unlockID: id)
     }
 

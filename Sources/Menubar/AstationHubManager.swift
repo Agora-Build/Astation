@@ -1028,18 +1028,6 @@ class AstationHubManager: ObservableObject {
                 report.account == self.e2eDataAccount && report.projects.contains { $0.lowercased() == project }
             }.map(\.deviceId)
         })
-    private lazy var atemStorageKeys = AtemStorageKeyController(
-        identity: atemE2EIdentity,
-        account: { [weak self] in self?.e2eDataAccount ?? "" },
-        isCurrent: { [weak self] route in
-            self?.verificationRoute(clientId: route.clientId, relayConnectionId: self?.identityRelayAuthentication.connectionId(for: route.clientId)) == route
-        },
-        send: { [weak self] message, route in
-            self?.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
-            if case .unlockDenied(_, let revoked) = message, revoked { self?.remoteTrustDidChange() }
-        },
-        approve: AtemVerificationUI.unlock
-    )
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
 
     /// Station relay URL. Priority: test override > ASTATION_RELAY_URL env var > UserDefaults > default.
@@ -1915,12 +1903,11 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// A link re-authenticating keeps its registration and channels; host verification and storage-key
-    /// exchanges started under the earlier proof end, as they do at a disconnect.
+    /// A link re-authenticating keeps its registration and channels; host verification and unlock
+    /// requests started under the earlier proof end, as they do at a disconnect.
     func endProofBoundOperations(clientId: String) {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
-            self.atemStorageKeys.disconnect(clientId: clientId)
             MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
         }
     }
@@ -1928,7 +1915,6 @@ class AstationHubManager: ObservableObject {
     func removeClient(withId clientId: String) {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
-            self.atemStorageKeys.disconnect(clientId: clientId)
             MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
             self.transportPolicy.disconnected(clientID: clientId)
             MainActor.assumeIsolated { self.stationRoutes?.disconnected(client: clientId) }
@@ -2108,38 +2094,10 @@ class AstationHubManager: ObservableObject {
             }
             return nil
 
-        case .unlockRequest(let wire):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemStorageKeys.unlock(wire, route: route)
-            }
-            return nil
-
         case .custodyUnlockRequest(let request):
             DispatchQueue.main.async { [weak self] in
                 guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
                 MainActor.assumeIsolated { self.atemCustody.linkRequest(request, route: route) }
-            }
-            return nil
-
-        case .storageKeyRotate(let wire):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemStorageKeys.rotate(wire, route: route)
-            }
-            return nil
-
-        case .storageKeyConfirm(let signed):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemStorageKeys.settle(signed, abandoning: false, route: route)
-            }
-            return nil
-
-        case .storageKeyAbandon(let signed):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemStorageKeys.settle(signed, abandoning: true, route: route)
             }
             return nil
 

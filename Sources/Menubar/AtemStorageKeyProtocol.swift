@@ -1,10 +1,3 @@
 import AstationRemote
 
-typealias AtemUnlockRequestWire = AstationRemote.AtemUnlockRequestWire
-typealias AtemUnlockGrantWire = AstationRemote.AtemUnlockGrantWire
-typealias AtemStorageRotateWire = AstationRemote.AtemStorageRotateWire
-typealias AtemStorageKeyError = AstationRemote.AtemStorageKeyError
 typealias AtemStatementReader = AstationRemote.AtemStatementReader
-typealias AtemUnlockRequest = AstationRemote.AtemUnlockRequest
-typealias AtemStorageRotate = AstationRemote.AtemStorageRotate
-typealias AtemStorageSettlement = AstationRemote.AtemStorageSettlement

@@ -156,15 +156,10 @@ To revoke the device's access entirely, choose **Remove device** under its
 ID and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.
 
-Under **Account → Paired hosts**, open the menu beside a host and choose
-**Storage key status** to check the handoff after pairing or reopening the app.
-The phone reads its saved verification and key records, including whether a
-replacement key still needs confirmation from Atem. The host can be offline.
-
-To remove a paired Atem, choose **Remove host** from that menu and confirm on
-the phone. The signed removal ends that host's current
-membership in every messaging project. Pairing it again requires a fresh
-verification and new project grants.
+To remove a paired Atem, open the menu beside it under **Account → Paired
+hosts**, choose **Remove host** and confirm on the phone. The signed removal
+ends that host's current membership in every messaging project. Pairing it
+again requires a fresh verification and new project grants.
 
 To check a host's connection policy, open **Account → Paired hosts** and tap
 the host. Approve the connection on the phone. The row shows whether its
@@ -287,9 +282,8 @@ a different Station, run the `atem config set astation_relay_url` command
 shown on the phone. It includes the selected Station's exact URL, including
 any custom port. Run `atem pair` on the host and enter its pairing code on
 the phone. Compare the separate safety code on both devices and confirm on
-each. Agents reads paired hosts from the verified device list. Keep the
-managing phone's app open until Atem confirms that the phone holds its storage
-key. On iPhone, tap **Done**. Android shows the confirmation on **Agents**.
+each, then finish confirmation in Atem; on iPhone, tap **Done**. Agents reads
+paired hosts from the verified device list.
 Choose the paired host and tap **New agent** to select a launch profile and
 workspace. Later, run `atem cred unlock` on the host and approve its request on the
 phone. Reopening the app reconnects the home manager to its Station.

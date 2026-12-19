@@ -82,17 +82,9 @@ enum AstationMessage: Codable {
     case verifyReveal(AtemVerifyReveal)
     case deviceVerified(AtemDeviceVerified)
     case verifyAbort(reason: String)
-    case unlockRequest(AtemUnlockRequestWire)
-    case unlockGrant(AtemUnlockGrantWire)
-    case unlockDenied(reason: String, revoked: Bool = false)
     case custodyUnlockRequest(AtemCustodyUnlockRequest)
     case custodyUnlockGrant(AtemCustodyLink.Grant)
     case custodyUnlockDenied(AtemCustodyLink.Denied)
-    case storageKeyRotate(AtemStorageRotateWire)
-    case storageKeyAck(ack: AtemSignedWire)
-    case storageKeyRejected(reason: String, pendingKid: String?)
-    case storageKeyConfirm(confirm: AtemSignedWire)
-    case storageKeyAbandon(abandon: AtemSignedWire)
     case encryptionMigrationComplete(mode: String, kid: String, completion: AtemSignedWire? = nil)
 
     var isPrivateAgentTraffic: Bool {
@@ -165,7 +157,6 @@ enum AstationMessage: Codable {
         case keyGrant
         case verifyCommit, verifyKeys, verifyReveal, deviceVerified, verifyAbort
         case unlockRequest, unlockGrant, unlockDenied
-        case storageKeyRotate, storageKeyAck, storageKeyRejected, storageKeyConfirm, storageKeyAbandon
         case encryptionMigrationComplete
     }
     
@@ -394,17 +385,6 @@ enum AstationMessage: Codable {
             var dc = container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
             try dc.encode(reason, forKey: .reason)
 
-        case .unlockRequest(let value):
-            try container.encode(MessageType.unlockRequest, forKey: .type)
-            try container.encode(value, forKey: .data)
-        case .unlockGrant(let value):
-            try container.encode(MessageType.unlockGrant, forKey: .type)
-            try container.encode(value, forKey: .data)
-        case .unlockDenied(let reason, let revoked):
-            try container.encode(MessageType.unlockDenied, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            try dc.encode(reason, forKey: .reason)
-            if revoked { try dc.encode(true, forKey: .revoked) }
         case .custodyUnlockRequest(let value):
             try container.encode(MessageType.unlockRequest, forKey: .type)
             var dc = container.nestedContainer(keyedBy: AtemCustodyLink.AnyKey.self, forKey: .data)
@@ -417,26 +397,6 @@ enum AstationMessage: Codable {
         case .custodyUnlockDenied(let value):
             try container.encode(MessageType.unlockDenied, forKey: .type)
             try container.encode(value, forKey: .data)
-        case .storageKeyRotate(let value):
-            try container.encode(MessageType.storageKeyRotate, forKey: .type)
-            try container.encode(value, forKey: .data)
-        case .storageKeyAck(let ack):
-            try container.encode(MessageType.storageKeyAck, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            try dc.encode(ack, forKey: .ack)
-        case .storageKeyRejected(let reason, let pendingKid):
-            try container.encode(MessageType.storageKeyRejected, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            try dc.encode(reason, forKey: .reason)
-            try dc.encodeIfPresent(pendingKid, forKey: .pendingKid)
-        case .storageKeyConfirm(let confirm):
-            try container.encode(MessageType.storageKeyConfirm, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            try dc.encode(confirm, forKey: .confirm)
-        case .storageKeyAbandon(let abandon):
-            try container.encode(MessageType.storageKeyAbandon, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            try dc.encode(abandon, forKey: .abandon)
 
         case .encryptionMigrationComplete(let mode, let kid, let completion):
             try container.encode(MessageType.encryptionMigrationComplete, forKey: .type)
@@ -692,44 +652,11 @@ enum AstationMessage: Codable {
             self = .verifyAbort(reason: try dc.decode(String.self, forKey: .reason))
 
         case .unlockRequest:
-            if AtemCustodyLink.isCustody(container, key: .data) {
-                self = .custodyUnlockRequest(AtemCustodyLink.request(container, key: .data))
-                return
-            }
-            // Invalid request bodies still reach the authenticated controller for a denial.
-            self = .unlockRequest((try? container.decode(AtemUnlockRequestWire.self, forKey: .data)) ??
-                                  AtemUnlockRequestWire(request: Data(), signature: Data()))
+            self = .custodyUnlockRequest(try AtemCustodyLink.request(container, key: .data))
         case .unlockGrant:
-            if AtemCustodyLink.isCustody(container, key: .data) {
-                self = .custodyUnlockGrant(try container.decode(AtemCustodyLink.Grant.self, forKey: .data))
-                return
-            }
-            self = .unlockGrant(try container.decode(AtemUnlockGrantWire.self, forKey: .data))
+            self = .custodyUnlockGrant(try container.decode(AtemCustodyLink.Grant.self, forKey: .data))
         case .unlockDenied:
-            if AtemCustodyLink.isCustody(container, key: .data) {
-                self = .custodyUnlockDenied(try container.decode(AtemCustodyLink.Denied.self, forKey: .data))
-                return
-            }
-            let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            self = .unlockDenied(reason: try dc.decode(String.self, forKey: .reason),
-                                 revoked: try dc.decodeIfPresent(Bool.self, forKey: .revoked) ?? false)
-        case .storageKeyRotate:
-            self = .storageKeyRotate((try? container.decode(AtemStorageRotateWire.self, forKey: .data)) ??
-                                     AtemStorageRotateWire(rotate: AtemSignedWire(statement: Data(), signature: Data()),
-                                                          encappedKey: Data(), ciphertext: Data()))
-        case .storageKeyAck:
-            let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            self = .storageKeyAck(ack: try dc.decode(AtemSignedWire.self, forKey: .ack))
-        case .storageKeyRejected:
-            let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            self = .storageKeyRejected(reason: try dc.decode(String.self, forKey: .reason),
-                                       pendingKid: try dc.decodeIfPresent(String.self, forKey: .pendingKid))
-        case .storageKeyConfirm:
-            let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            self = .storageKeyConfirm(confirm: try dc.decode(AtemSignedWire.self, forKey: .confirm))
-        case .storageKeyAbandon:
-            let dc = try container.nestedContainer(keyedBy: StorageKeyCodingKeys.self, forKey: .data)
-            self = .storageKeyAbandon(abandon: try dc.decode(AtemSignedWire.self, forKey: .abandon))
+            self = .custodyUnlockDenied(try container.decode(AtemCustodyLink.Denied.self, forKey: .data))
 
         case .encryptionMigrationComplete:
             let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
@@ -743,11 +670,6 @@ enum AstationMessage: Codable {
 }
 
 // MARK: - Nested CodingKeys for different message types
-
-private enum StorageKeyCodingKeys: String, CodingKey {
-    case reason, revoked, ack, confirm, abandon
-    case pendingKid = "pending_kid"
-}
 
 private enum ProjectListKeys: String, CodingKey {
     case projects

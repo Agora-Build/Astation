@@ -336,10 +336,6 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    fun storage(station: String, host: String, log: MembershipLog, state: JSONObject) =
-        MobileHostStorage(host, log, state, { homeCheckpoint(station, it) }, { enc, ct, info -> open(enc, ct, info, byteArrayOf()) },
-            { statement -> checkStorage(); sign(statement) }, authPublicKey)
-
     fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long): MobilePromptJournal {
         checkStorage()
         require(log.host(host)?.hostTrustGen == trust.toULong())
@@ -389,9 +385,15 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
+    /** Storage-key escrow left in `host_storage` by builds before custody is dropped when read and saved empty by the
+     * next write: reading never writes, so a failed write can't leave the identity uncertain. */
     @Synchronized
     fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
-        return checkpoint(homeSlot(station), next)
+        val slot = homeSlot(station)
+        if (next != null) return checkpoint(slot, next)
+        val saved = checkpoint(slot, null) ?: return null
+        if ((saved.optJSONObject("host_storage")?.length() ?: 0) > 0) saved.put("host_storage", JSONObject())
+        return saved
     }
 
     @Synchronized

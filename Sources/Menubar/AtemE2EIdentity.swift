@@ -94,7 +94,6 @@ protocol AtemIdentityCryptography {
     func sign(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
-    func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data
 }
@@ -173,17 +172,6 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
         return encryption
     }
 
-    func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        _ = try AtemE2ECrypto.sealedKeyDigest(sealed)
-        var recipient = try HPKE.Recipient(
-            privateKey: encryptionKey(material), ciphersuite: .Curve25519_SHA256_ChachaPoly,
-            info: info, encapsulatedKey: sealed.encapsulatedKey
-        )
-        let key = try recipient.open(sealed.ciphertext, authenticating: Data())
-        guard key.count == 32 else { throw AtemStorageKeyError.invalidStatement }
-        return key
-    }
-
     func sign(_ message: Data, material: AtemIdentityMaterial) throws -> Data {
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: material.signingKey)
         return try AtemE2ECrypto.normalizedP256Signature(key.signature(for: message).rawRepresentation)
@@ -254,14 +242,22 @@ final class AtemE2EIdentity {
         var epoch: UInt64 = 0
         var accounts: [String: AtemAccountState] = [:]
         var devices: [String: AtemDevicePin] = [:]
-        var storageKeys: [String: AtemDeviceStorageKeys] = [:]
         var deviceVerificationEpochs: [String: UInt64] = [:]
         var migrations: [String: AtemEncryptionMigration] = [:]
+        /// The record still holds retired v1 escrow, which `read` clears.
+        var leftoverEscrow = false
 
         init(material: AtemIdentityMaterial) { self.material = material }
 
         enum CodingKeys: String, CodingKey {
             case version, material, recoverySaved, epoch, accounts, devices, storageKeys, deviceVerificationEpochs, migrations
+        }
+
+        private struct EscrowKey: CodingKey {
+            let stringValue: String
+            init?(stringValue: String) { self.stringValue = stringValue }
+            var intValue: Int? { nil }
+            init?(intValue: Int) { nil }
         }
 
         init(from decoder: Decoder) throws {
@@ -275,11 +271,8 @@ final class AtemE2EIdentity {
             epoch = try values.decode(UInt64.self, forKey: .epoch)
             accounts = try values.decode([String: AtemAccountState].self, forKey: .accounts)
             devices = try values.decode([String: AtemDevicePin].self, forKey: .devices)
-            // Step-1 identities remain readable without replacing any key material.
-            if version == 1 {
-                storageKeys = try values.decodeIfPresent([String: AtemDeviceStorageKeys].self, forKey: .storageKeys) ?? [:]
-            } else {
-                storageKeys = try values.decode([String: AtemDeviceStorageKeys].self, forKey: .storageKeys)
+            if values.contains(.storageKeys) {
+                leftoverEscrow = !(try values.nestedContainer(keyedBy: EscrowKey.self, forKey: .storageKeys).allKeys.isEmpty)
             }
             if version < 3 {
                 deviceVerificationEpochs = [:]
@@ -288,6 +281,20 @@ final class AtemE2EIdentity {
                 deviceVerificationEpochs = try values.decode([String: UInt64].self, forKey: .deviceVerificationEpochs)
                 migrations = try values.decode([String: AtemEncryptionMigration].self, forKey: .migrations)
             }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(version, forKey: .version)
+            try values.encode(material, forKey: .material)
+            try values.encode(recoverySaved, forKey: .recoverySaved)
+            try values.encode(epoch, forKey: .epoch)
+            try values.encode(accounts, forKey: .accounts)
+            try values.encode(devices, forKey: .devices)
+            // Always empty: builds from before custody need the field to load the record after a rollback.
+            try values.encode([String: String](), forKey: .storageKeys)
+            try values.encode(deviceVerificationEpochs, forKey: .deviceVerificationEpochs)
+            try values.encode(migrations, forKey: .migrations)
         }
 
         mutating func advance() throws -> UInt64 {
@@ -321,15 +328,6 @@ final class AtemE2EIdentity {
                   record.devices.values.allSatisfy({ $0.devicePub.count == 32 && $0.deviceSignPub.count == 32 && $0.unlockAuthPub.count == 32 }) else {
                 throw AtemIdentityError.invalidStoredIdentity
             }
-            if !record.storageKeys.isEmpty {
-                let signingPublicKey = try noninteractive ? crypto.signingPublicKeyWithoutInteraction(record.material) : crypto.signingPublicKey(record.material)
-                for (binding, keys) in record.storageKeys {
-                    guard try binding == AtemDeviceStorageKeys.binding(deviceId: keys.deviceId, devicePub: keys.devicePub) else {
-                        throw AtemIdentityError.invalidStoredIdentity
-                    }
-                    try keys.validate(signingPublicKey: signingPublicKey)
-                }
-            }
             guard record.deviceVerificationEpochs.values.allSatisfy({ $0 <= record.epoch }) else {
                 throw AtemIdentityError.invalidStoredIdentity
             }
@@ -339,6 +337,10 @@ final class AtemE2EIdentity {
                     guard let state = record.accounts[account] else { throw AtemIdentityError.invalidStoredIdentity }
                     try migration.validate(account: account, state: state, signingPublicKey: publicKey)
                 }
+            }
+            if record.leftoverEscrow {
+                // Retired storage keys leave the Keychain on first load; a failed write tries again next load.
+                do { try save(record) } catch { Log.warn("[E2E] Clearing the retired storage-key escrow didn't complete: \(error.localizedDescription)") }
             }
             return record
         }
@@ -350,7 +352,7 @@ final class AtemE2EIdentity {
 
     private func save(_ record: Stored) throws {
         var upgraded = record
-        // Older builds refuse this format instead of erasing escrow or migration journals.
+        // Older builds refuse this format instead of erasing its migration journals.
         upgraded.version = Self.storedVersion
         try storage.write(JSONEncoder().encode(upgraded), creating: false)
     }
@@ -767,91 +769,6 @@ final class AtemE2EIdentity {
         return AtemMigrationCommit(account: account, target: migration.target, kid: migration.kid, signedState: signed)
     }
 
-    func prepareUnlock(_ wire: AtemUnlockRequestWire, account: String, deviceId: String, now: Date) throws -> AtemUnlockAuthorization {
-        lock.lock(); defer { lock.unlock() }
-        guard let record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
-            throw AtemStorageKeyError.unverifiedDevice
-        }
-        try AtemStatementReader.verify(wire.signed, publicKey: pin.unlockAuthPub)
-        let request = try AtemUnlockRequest(statement: wire.request)
-        guard request.account == account, request.deviceId == deviceId else { throw AtemStorageKeyError.wrongDevice }
-        guard abs(TimeInterval(request.time) - now.timeIntervalSince1970) <= 300 else { throw AtemStorageKeyError.staleRequest }
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: deviceId, devicePub: pin.devicePub)
-        guard let keys = record.storageKeys[binding], keys.account == account, keys.held(kid: request.storageKid) != nil else {
-            throw AtemStorageKeyError.unavailableKey
-        }
-        // Reject unusable X25519 points before asking the user to approve.
-        let ephemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: request.ephemeralPublicKey)
-        _ = try Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: ephemeral)
-        return AtemUnlockAuthorization(
-            wire: wire, request: request, pin: pin,
-            signingPublicKey: try crypto.signingPublicKey(record.material), lastUnlock: keys.lastUnlock
-        )
-    }
-
-    func unlockGrant(_ authorization: AtemUnlockAuthorization, now: Date) throws -> AtemUnlockGrantWire {
-        lock.lock(); defer { lock.unlock() }
-        guard var record = try read(create: false), let pin = record.devices[authorization.request.deviceId],
-              pin.account == authorization.request.account else { throw AtemStorageKeyError.unverifiedDevice }
-        guard pin == authorization.pin, try crypto.signingPublicKey(record.material) == authorization.signingPublicKey else {
-            throw AtemStorageKeyError.identityChanged
-        }
-        let request = authorization.request
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: request.deviceId, devicePub: authorization.pin.devicePub)
-        guard var keys = record.storageKeys[binding], keys.account == request.account else { throw AtemStorageKeyError.unavailableKey }
-        guard now.timeIntervalSince1970.isFinite, now.timeIntervalSince1970 >= 0,
-              let timestamp = UInt64(exactly: now.timeIntervalSince1970.rounded(.down)) else { throw AtemStorageKeyError.invalidStatement }
-        return try keys.unlock(request, signedRequest: authorization.wire.request, at: timestamp,
-            sign: { try sign($0, record: record) }, persist: { updated in
-                record.storageKeys[binding] = updated
-                try save(record)
-            })
-    }
-
-    func rotateStorageKey(_ wire: AtemStorageRotateWire, account: String, deviceId: String) throws -> AtemSignedWire {
-        lock.lock(); defer { lock.unlock() }
-        guard var record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
-            throw AtemStorageKeyError.wrongDevice
-        }
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: deviceId, devicePub: pin.devicePub)
-        var keys = record.storageKeys[binding] ?? AtemDeviceStorageKeys(account: account, deviceId: deviceId, devicePub: pin.devicePub)
-        guard keys.account == account else { throw AtemStorageKeyError.wrongDevice }
-        return try keys.rotate(wire, signingKey: pin.deviceSignPub, open: { sealed, info in
-            try crypto.openStorageKey(sealed, info: info, material: record.material)
-        }, sign: { try sign($0, record: record) }, persist: { updated in
-            record.storageKeys[binding] = updated
-            try save(record)
-        })
-    }
-
-    func settleStorageKey(_ signed: AtemSignedWire, account: String, deviceId: String, abandoning: Bool) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard var record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
-            throw AtemStorageKeyError.wrongDevice
-        }
-        try AtemStatementReader.verify(signed, publicKey: pin.deviceSignPub)
-        let settlement = try AtemStorageSettlement(statement: signed.statement, abandoning: abandoning)
-        guard settlement.account == account, settlement.deviceId == deviceId else { throw AtemStorageKeyError.wrongDevice }
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: deviceId, devicePub: pin.devicePub)
-        guard var keys = record.storageKeys[binding], keys.account == account, keys.pending?.held.kid == settlement.kid else { return }
-        if abandoning { keys.pending = nil } else { keys.promotePending() }
-        record.storageKeys[binding] = keys
-        try save(record)
-    }
-
-    func revokeDevice(_ authorization: AtemUnlockAuthorization) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard var record = try read(create: false), let pin = record.devices[authorization.request.deviceId],
-              pin.account == authorization.request.account else { throw AtemStorageKeyError.unverifiedDevice }
-        guard pin == authorization.pin, try crypto.signingPublicKey(record.material) == authorization.signingPublicKey else {
-            throw AtemStorageKeyError.identityChanged
-        }
-        record.devices.removeValue(forKey: authorization.request.deviceId)
-        record.deviceVerificationEpochs.removeValue(forKey: authorization.request.deviceId)
-        _ = try record.advance()
-        try save(record)
-    }
-
     /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody
     /// the revocation is the list's `remove_host`; this follows it.
     func revokeDevice(account: String, deviceId: String) throws {
@@ -861,14 +778,6 @@ final class AtemE2EIdentity {
         record.deviceVerificationEpochs.removeValue(forKey: deviceId)
         _ = try record.advance()
         try save(record)
-    }
-
-    func storageKeyStatus(account: String, deviceId: String) throws -> AtemStorageKeyStatus? {
-        lock.lock(); defer { lock.unlock() }
-        guard let record = try read(create: false), let pin = record.devices[deviceId], pin.account == account,
-              let keys = try record.storageKeys[AtemDeviceStorageKeys.binding(deviceId: deviceId, devicePub: pin.devicePub)],
-              keys.account == account else { return nil }
-        return AtemStorageKeyStatus(currentKid: keys.current?.kid, pendingKid: keys.pending?.held.kid, lastUnlock: keys.lastUnlock)
     }
 
     private func sign(_ statement: Data, record: Stored) throws -> AtemSignedWire {
