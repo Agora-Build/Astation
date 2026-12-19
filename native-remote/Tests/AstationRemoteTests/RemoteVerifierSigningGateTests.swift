@@ -74,7 +74,7 @@ private final class VerifierFixture {
             revision: 9, features: [], accountId: log.accountId(), atemDeviceId: "host", hostTrustGen: 1,
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime", authorizationMsLeft: 1000,
             serverTime: clock.wallMs, head: log.head(), pendingRecovery: [], channelId: "channel", scopeJson: nil,
-            verifier: inventory, json: "")
+            verifier: inventory, displayName: nil, json: "")
     }
 }
 

@@ -203,6 +203,7 @@ class HostSummary {
     this.confirmedPolicyID,
     this.lastLaunch,
     this.attachment,
+    this.hostName,
   });
   final String id;
   final String name;
@@ -220,6 +221,9 @@ class HostSummary {
   final String? confirmedPolicyID;
   final LaunchReceipt? lastLaunch;
   final String? attachment;
+
+  /// What a person calls the host (checked by the SDK), never its identity.
+  final String? hostName;
   String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
 
   /// The machine this Atem runs on, read from its ID. Atem names a host
@@ -240,8 +244,14 @@ class HostSummary {
         : part;
   }
 
-  String get displayName =>
-      id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $shortId';
+  String get displayName {
+    final named = hostName;
+    if (named != null) return '\u2068$named\u2069 · $shortId';
+    return id.toLowerCase().startsWith(name.toLowerCase())
+        ? id
+        : '$name · $shortId';
+  }
+
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
     id: _string(json, 'id'),
     name: _string(json, 'name'),
@@ -263,6 +273,7 @@ class HostSummary {
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
     connecting: json['connecting'] == true,
+    hostName: json['hostName'] as String?,
   );
 }
 

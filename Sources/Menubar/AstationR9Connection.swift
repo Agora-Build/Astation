@@ -298,6 +298,10 @@ final class AstationR9Connection {
         if let error = error as? AtemError, case .Channel(let code, _) = error, code == "stale_target" {
             return "Check that this is the paired Atem host. Run atem status on that host. If it has no pinned device list, run atem pair verify, then retry the connection."
         }
+        if let error = error as? AtemError, case .Custody(let code, let detail, _) = error {
+            return code == "cancelled" ? "The unlock was cancelled."
+                : detail.isEmpty ? "The host's key custody refused this (\(code))." : "The host's key custody refused this: \(detail)"
+        }
         if let error = error as? RemoteOwnerAuthenticationError {
             switch error {
             case .notForeground:

@@ -80,6 +80,32 @@ void main() {
     }
   });
 
+  test(
+    'a host name shows in a bidi isolate beside the ID, never in its place',
+    () {
+      HostSummary host(String name) => HostSummary.fromJson({
+        'id': 'Genie-0fed43X-b744b8c3',
+        'name': 'Genie-0fed43X-b744b8c3',
+        'platform': 'Atem host',
+        'hostName': name,
+      });
+      expect(host('私のパソコン').displayName, '\u2068私のパソコン\u2069 · 43X-b744b8c3');
+      expect(
+        host('اللابتوب').displayName,
+        startsWith('\u2068اللابتوب\u2069 · '),
+      );
+      expect(host('اللابتوب').id, 'Genie-0fed43X-b744b8c3');
+      expect(
+        HostSummary.fromJson({
+          'id': 'Genie-0fed43X-b744b8c3',
+          'name': 'Genie-0fed43X-b744b8c3',
+          'platform': 'Atem host',
+        }).displayName,
+        'Genie-0fed43X-b744b8c3',
+      );
+    },
+  );
+
   test('an account keeps only a real name and an https picture', () {
     final full = AccountSummary.fromJson({
       'id': 'ab1',

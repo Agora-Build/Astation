@@ -1,3 +1,4 @@
+import AstationRemote
 import AtemClient
 import Foundation
 
@@ -17,7 +18,7 @@ enum AtemSessionWire {
         return value.flatMap { codes.contains($0) ? $0 : nil } ?? "unknown_error"
     }
     static func validHostID(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 255 && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        atemIdOk(id: value)
     }
 
     static func uuid(_ value: String) -> Bool {
@@ -198,6 +199,7 @@ struct AtemSessionMessage: Codable, Equatable {
     var controller_session: String?
     var attachment_gen: String?
     var client_kind: String?
+    var display_name: String?
     var permissions: [String]?
     var authorization_ms_left: UInt64?
     var server_time: UInt64?
@@ -251,6 +253,7 @@ struct AtemSessionMessage: Codable, Equatable {
                 && ["native", "browser"].contains(client_kind ?? "") && permissions != nil
                 && permissions!.allSatisfy { ["view", "control"].contains($0) }
                 && authorization_ms_left != nil && server_time != nil
+                && (display_name == nil || HostDisplayName.read(display_name) != nil)
                 && features.map { $0.count <= 32 && $0.allSatisfy { !$0.isEmpty && $0.utf8.count <= 128 }
                     && Set($0).count == $0.count } != false && (host_error?.utf8.count ?? 0) <= 512)
         case "sessions", "session_changed":
@@ -329,7 +332,7 @@ extension AtemSessionMessage {
         welcome.account_id = info.accountId; welcome.atem_device_id = info.atemDeviceId
         welcome.host_trust_gen = info.hostTrustGen; welcome.runtime_gen = info.runtimeGen
         welcome.controller_session = info.controllerSession; welcome.attachment_gen = info.attachmentGen
-        welcome.client_kind = info.clientKind; welcome.permissions = info.permissions
+        welcome.client_kind = info.clientKind; welcome.display_name = info.displayName; welcome.permissions = info.permissions
         welcome.authorization_ms_left = info.authorizationMsLeft; welcome.server_time = info.serverTime
         return welcome
     }

@@ -1539,10 +1539,10 @@ pub async fn ws_handler(
         }
     }
 
-    // Sanitize atem_id. atem percent-encodes ids that may contain non-ASCII
-    // (CJK hostnames), so decode first, then keep non-ASCII while restricting
-    // ASCII to [A-Za-z0-9-] (matches atem's own identity rule).
-    let atem_id = sanitize_atem_id(params.atem_id.as_deref());
+    let atem_id = match atem_id_from_query(params.atem_id.as_deref()) {
+        Some(id) => id,
+        None => return (StatusCode::BAD_REQUEST, "Invalid atem_id").into_response(),
+    };
 
     let identity = state.identity.clone();
     let accounts = state.accounts.clone();
@@ -1553,20 +1553,12 @@ pub async fn ws_handler(
         .into_response()
 }
 
-/// Percent-decode an incoming atem_id and filter to a safe id, preserving
-/// non-ASCII characters. Falls back to a random id when empty/missing.
-fn sanitize_atem_id(raw: Option<&str>) -> String {
-    let decoded = urlencoding::decode(raw.unwrap_or(""))
-        .map(|c| c.into_owned())
-        .unwrap_or_default();
-    let filtered: String = decoded
-        .chars()
-        .filter(|c| !c.is_ascii() || c.is_ascii_alphanumeric() || *c == '-')
-        .collect();
-    if filtered.is_empty() {
-        format!("atem-{:x}", rand::thread_rng().gen::<u32>())
-    } else {
-        filtered
+/// A present `atem_id` must be the core's `[A-Za-z0-9-]` rule; an absent one
+/// (non-atem roles) gets a random id.
+fn atem_id_from_query(raw: Option<&str>) -> Option<String> {
+    match raw.filter(|id| !id.is_empty()) {
+        Some(id) => atem_client::identity::atem_id_ok(id).then(|| id.to_string()),
+        None => Some(format!("atem-{:x}", rand::thread_rng().gen::<u32>())),
     }
 }
 
@@ -3967,24 +3959,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sanitize_atem_id_preserves_decoded_cjk() {
-        // "团队-mac" percent-encoded; non-ASCII preserved, ASCII restricted to [A-Za-z0-9-].
-        let encoded = "%E5%9B%A2%E9%98%9F-mac";
-        assert_eq!(sanitize_atem_id(Some(encoded)), "团队-mac");
+    fn atem_id_must_be_the_core_rule() {
+        assert_eq!(atem_id_from_query(Some("keep-this-123")).as_deref(), Some("keep-this-123"));
+        for bad in ["a_b.c", "a b", "a!e", "%E5%9B%A2", "团队-mac", &"a".repeat(129)] {
+            assert_eq!(atem_id_from_query(Some(bad)), None, "{bad}");
+        }
     }
 
     #[test]
-    fn sanitize_atem_id_strips_unsafe_ascii() {
-        assert_eq!(sanitize_atem_id(Some("a_b.c d!e")), "abcde");
-        assert_eq!(sanitize_atem_id(Some("keep-this-123")), "keep-this-123");
-    }
-
-    #[test]
-    fn sanitize_atem_id_falls_back_when_empty() {
-        let id = sanitize_atem_id(None);
-        assert!(id.starts_with("atem-"));
-        let id2 = sanitize_atem_id(Some(""));
-        assert!(id2.starts_with("atem-"));
+    fn missing_atem_id_gets_a_random_one() {
+        assert!(atem_id_from_query(None).unwrap().starts_with("atem-"));
+        assert!(atem_id_from_query(Some("")).unwrap().starts_with("atem-"));
     }
 
     #[test]

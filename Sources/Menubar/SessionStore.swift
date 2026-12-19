@@ -10,6 +10,8 @@ struct SessionInfo: Codable {
     var lastActivity: Date
     let token: String
     let createdAt: Date
+    /// The host's last name for people, from its pairing auth or welcome.
+    var displayName: String?
 
     /// Check if session is still valid (not expired).
     /// Expires after 7 days of inactivity.
@@ -93,7 +95,7 @@ class SessionStore {
     }
 
     /// Create a new session after pairing approval.
-    func create(hostname: String, atemId: String) -> SessionInfo {
+    func create(hostname: String, atemId: String, displayName: String? = nil) -> SessionInfo {
         let created = queue.sync(flags: .barrier) { () -> SessionInfo in
             let session = SessionInfo(
                 id: UUID().uuidString,
@@ -101,7 +103,8 @@ class SessionStore {
                 atemId: atemId,
                 lastActivity: Date(),
                 token: generateToken(),
-                createdAt: Date()
+                createdAt: Date(),
+                displayName: displayName
             )
 
             sessions[session.id] = session
@@ -153,10 +156,11 @@ class SessionStore {
     }
 
     /// Return one stable device session for a locally authenticated Atem.
-    func createOrRefreshLocal(hostname: String, atemId: String) -> SessionInfo {
+    func createOrRefreshLocal(hostname: String, atemId: String, displayName: String? = nil) -> SessionInfo {
         let local = queue.sync(flags: .barrier) { () -> SessionInfo in
             if var session = sessions.values.first(where: { $0.atemId == atemId && $0.isValid }) {
                 session.lastActivity = Date()
+                if let displayName { session.displayName = displayName }
                 sessions[session.id] = session
                 saveToDisk()
                 return session
@@ -168,7 +172,8 @@ class SessionStore {
                 atemId: atemId,
                 lastActivity: Date(),
                 token: generateToken(),
-                createdAt: Date()
+                createdAt: Date(),
+                displayName: displayName
             )
             sessions[session.id] = session
             saveToDisk()
@@ -176,6 +181,19 @@ class SessionStore {
         }
         notifyGranted(local.id)
         return local
+    }
+
+    /// Remember a host's welcomed name for every session of that host.
+    func setDisplayName(_ name: String, atemId: String) {
+        queue.async(flags: .barrier) {
+            var changed = false
+            for (id, var session) in self.sessions where session.atemId == atemId && session.displayName != name {
+                session.displayName = name
+                self.sessions[id] = session
+                changed = true
+            }
+            if changed { self.saveToDisk() }
+        }
     }
 
     /// Delete a specific session.

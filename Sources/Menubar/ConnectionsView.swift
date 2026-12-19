@@ -1,7 +1,11 @@
+import AstationRemote
 import SwiftUI
 
 enum AtemClientListModel {
-    static func displayName(hostname: String, atemId: String?, fallbackId: String) -> String {
+    static func displayName(hostname: String, displayName: String? = nil, atemId: String?, fallbackId: String) -> String {
+        if let displayName = HostDisplayName.read(displayName), let atemId, !atemId.isEmpty {
+            return HostDisplayName.label(name: displayName, atemID: atemId)
+        }
         let hostname = hostname.hasPrefix("relay:") ? String(hostname.dropFirst("relay:".count)) : hostname
         guard let atemId, !atemId.isEmpty else {
             return hostname == "unknown" ? String(fallbackId.prefix(8)) + "…" : hostname
@@ -272,6 +276,7 @@ private struct OnlineClientRow: View {
     private var displayName: String {
         AtemClientListModel.displayName(
             hostname: client.hostname,
+            displayName: client.displayName,
             atemId: client.atemId,
             fallbackId: client.id
         )
@@ -347,6 +352,7 @@ private struct OfflineClientRow: View {
     private var displayName: String {
         AtemClientListModel.displayName(
             hostname: session.hostname,
+            displayName: session.displayName,
             atemId: session.atemId,
             fallbackId: session.id
         )
@@ -416,6 +422,7 @@ private struct AgentListPanel: View {
         }
         return AtemClientListModel.displayName(
             hostname: c.hostname,
+            displayName: c.displayName,
             atemId: c.atemId,
             fallbackId: c.id
         )

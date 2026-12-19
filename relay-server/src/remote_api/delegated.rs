@@ -349,6 +349,8 @@ impl Stored {
                 page.to_json().map(Some).map_err(|_| Fault::Unavailable)
             }
             ToStation::ControlAck(_) => Ok(None),
+            // The relay answers a custody put before it reaches the delegated store.
+            ToStation::CustodyPut(_) => Err(Fault::Invalid),
         }
     }
 

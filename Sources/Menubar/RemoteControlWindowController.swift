@@ -92,7 +92,7 @@ final class RemoteControlWindowController: NSObject, NSWindowDelegate {
         targetClientId = clientId
         targetAtemId = hubManager.connectedClients.first(where: { $0.id == clientId })?.atemId
         terminal.sessionClient = sessions
-        targetLabel.stringValue = hubManager.connectedClients.first(where: { $0.id == clientId })?.hostname ?? "Atem"
+        targetLabel.stringValue = hubManager.connectedClients.first(where: { $0.id == clientId })?.label ?? "Atem"
         if window == nil { createWindow() }
         sessions.start()
         terminal.open(preferredTerminalId: nil, preferredAgentId: agent?.id)

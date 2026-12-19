@@ -144,7 +144,7 @@ final class AstationR9NativeChannelTests: XCTestCase {
             revision: 9, features: [], accountId: "account-a", atemDeviceId: "host-a", hostTrustGen: 3,
             attachmentGen: "attachment", controllerSession: "controller", runtimeGen: "runtime",
             authorizationMsLeft: 1_000, serverTime: 1_792_400_000_000, head: f.log.head(),
-            pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifierInventory(), json: "")
+            pendingRecovery: [], channelId: "channel", scopeJson: nil, verifier: verifierInventory(), displayName: nil, json: "")
         for verifier in [RemoteVerifierID.host("host-a"), .member("manager-a"), .stationReplica("test-replica")] {
             let token = try gate.connect(verifier)
             if case .host = verifier { try gate.observeHostWelcome(welcome, on: token) }

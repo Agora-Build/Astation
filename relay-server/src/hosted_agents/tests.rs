@@ -323,6 +323,7 @@ async fn controlled_host_scenario(
         let runtime_gen = new_id();
         let welcome = Welcome {
             verifier: None,
+            display_name: None,
             id: new_id(),
             re: hello.id,
             account_id: log.account_id().into(),

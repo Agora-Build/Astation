@@ -42,7 +42,7 @@ internal data class MobileHostMessagingKey(val host: String, val generation: ULo
             val host = value.get("host_id") as String
             val generation = MobileTokenValidator.integer(value, "host_trust_gen")
             val key = value.getJSONObject("enc_key")
-            require(MobileDeviceEnrollment.id(host) && generation in 1..9_007_199_254_740_991L &&
+            require(MobileDeviceEnrollment.atemId(host) && generation in 1..9_007_199_254_740_991L &&
                 key.keys().asSequence().toSet() == setOf("alg", "pub") && key.get("alg") == "x25519")
             return MobileHostMessagingKey(host, generation.toULong(), key.get("pub") as String, value.get("enc_sig") as String).also {
                 checkPublicKey(it.publicKey)

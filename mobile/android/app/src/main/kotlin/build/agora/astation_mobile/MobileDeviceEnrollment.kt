@@ -84,6 +84,8 @@ internal class MobileEnrollmentInvitation private constructor(private val wire: 
 /** Matches the Apple application ceremony; the Atem membership wire is unchanged. */
 internal object MobileDeviceEnrollment {
     fun id(value: String) = Regex("[A-Za-z0-9._:-]{1,128}").matches(value)
+    /** A host's `atem_id`, the core's `atem_id_ok` rule; kept native-free so JVM unit tests run (the device test checks both agree). */
+    fun atemId(value: String) = Regex("[A-Za-z0-9-]{1,128}").matches(value)
     fun hash(value: String) = Regex("[0-9a-f]{64}").matches(value)
     fun text(value: ByteArray): String = Base64.encodeToString(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     fun bytes(value: String, count: Int): ByteArray = Base64.decode(value, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING).also {

@@ -65,7 +65,7 @@ internal class MobileProcessReview(val member: String, private val manager: Stri
             require(rows.size in 1..4096)
             val names = rows.map { line ->
                 val parts = line.split(' ')
-                require(parts.size == 2 && MobileDeviceEnrollment.id(parts[0]) && parts[1].length == 22)
+                require(parts.size == 2 && MobileDeviceEnrollment.atemId(parts[0]) && parts[1].length == 22)
                 MobileDeviceEnrollment.bytes(parts[1], 16)
                 parts[0]
             }

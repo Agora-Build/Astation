@@ -24,7 +24,7 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
     val generation: ULong
 
     init {
-        require(rawCommit.toByteArray().size <= 65_536 && MobileDeviceEnrollment.id(host) &&
+        require(rawCommit.toByteArray().size <= 65_536 && MobileDeviceEnrollment.atemId(host) &&
             MobileDeviceEnrollment.id(account) && MobileDeviceEnrollment.hash(genesis) && nonce.size == 32)
         // The SDK must see original numeric tokens (3.0 and 3e0 are invalid generations).
         generation = verifyCommitHostTrustGen(rawCommit)

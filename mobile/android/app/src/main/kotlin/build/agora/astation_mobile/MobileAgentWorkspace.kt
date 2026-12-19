@@ -92,6 +92,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     val profileReconnectRequired get() = launchProfiles?.needsReconnect == true || launches?.notice != null
     val online get() = current() && ready && !finished && now() < authorizedUntil
     val attachment get() = welcome?.attachmentGen?.takeIf { online }
+    val hostName get() = welcome?.displayName
     val connecting get() = !finished && !ready
     val access get() = welcome?.let { if ("control" in it.permissions) "control" else "view" }
     private fun now() = SystemClock.elapsedRealtime()

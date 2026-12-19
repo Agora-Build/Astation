@@ -17,6 +17,7 @@ public final class RemoteConfirmedSigner: AppKeyProvider, @unchecked Sendable {
         guard request.freshConfirmation, let body = request.bodyJson,
               confirmedAt <= UInt64.max - 30_000, now() >= confirmedAt,
               now() < confirmedAt + 30_000 else { throw RemoteRecoveryError.confirmationRequired }
+        guard request.purpose != .unlockGrant else { throw RemoteChannelError.invalidInput }
         let checked = try request.purpose == .controlRecord
             ? Self.controlRequest(bodyJSON: body, keyID: request.keyId)
             : Self.membershipRequest(bodyJSON: body, keyID: request.keyId)

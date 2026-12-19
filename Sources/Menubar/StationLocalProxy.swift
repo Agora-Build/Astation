@@ -177,7 +177,7 @@ final class StationLocalProxy {
             case .controlSyncRefused:
                 guard let pending, !pending.membership, pending.deadline > now() else { return }
                 self.pending = nil
-            case .controlAckRefused: break
+            case .controlAckRefused, .custodyPutResult: break
             }
             forwardLocal(bytes)
         } else if phase == .ready, fields["type"]?.string == "channel",
@@ -233,7 +233,7 @@ final class StationLocalProxy {
                 guard !Task.isCancelled, let self, self.attempt == generation, self.pending != nil else { return }
                 self.failed()
             }
-        case .controlAck: break
+        case .controlAck, .custodyPut: break
         }
         enqueue(bytes); return true
     }

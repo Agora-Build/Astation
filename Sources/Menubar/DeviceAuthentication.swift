@@ -1,3 +1,4 @@
+import AstationRemote
 import CryptoKit
 import Darwin
 import Foundation
@@ -74,6 +75,12 @@ enum DeviceAuthentication {
             sessionId: sessionId
         )
         return constantTimeEqual(candidate.lowercased(), expected)
+    }
+
+    /// How a pairing prompt names a host: its name for people when it has a valid one, else the
+    /// reported hostname, always followed by the atem_id (names are not unique).
+    static func deviceTitle(hostname: String, displayName: String?, atemId: String) -> String {
+        "\(displayName.map(HostDisplayName.isolated) ?? hostname) (\(atemId))"
     }
 
     static func isValidAtemId(_ value: String) -> Bool {

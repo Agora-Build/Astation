@@ -142,7 +142,7 @@ The Flutter method/event channels are local platform interfaces, not HTTP APIs.
 | Portal integration APIs | Retain the existing third-party/service path. Native Astation uses its own enrolled member identity. |
 
 Both native platforms consume the published Stage 2 workspace SDK from Atem
-revision `6703746d9c7892038fe48735e8b6534f8f27196f`.
+revision `c2fe62f2a747ecd5455d8a1ac43a354c84158552`.
 `Config/atem-client-apple.json` pins the iOS device/simulator/macOS XCFramework;
 `Config/atem-client-android.json` pins the matching Kotlin source and ARM64,
 ARMv7 and x86-64 native libraries. The Android installer verifies source, payload
@@ -166,7 +166,7 @@ SDK-verified device list. A desktop client can use the same Station manager
 room, signed log, recovery storage and encrypted R9 host channel as a phone.
 The workspace operations are host features. Paths are relative to a configured
 root on the **Atem host**, even when the manager runs a different OS.
-[Workspace wire contract](https://github.com/Agora-Build/Atem/blob/6703746d9c7892038fe48735e8b6534f8f27196f/designs/agent-workspaces.md)
+[Workspace wire contract](https://github.com/Agora-Build/Atem/blob/c2fe62f2a747ecd5455d8a1ac43a354c84158552/designs/agent-workspaces.md)
 
 Each new platform needs its own registered OAuth client and callback, native
 browser sign-in, protected keys and checkpoints, an owner-confirmation prompt
