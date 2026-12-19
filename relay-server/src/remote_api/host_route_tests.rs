@@ -362,10 +362,10 @@ async fn pairing_host_waits_without_route_proof_for_later_owner() {
     assert_eq!(status["atem_connected"], true, "{status}");
     assert_eq!(status["astation_connected"], false);
 
-    let mut owner = crate::relay::tests::verified_astation(&base, code, &crate::relay::tests::TestKey::generate(), "registered").await;
+    let (mut owner, _) = crate::relay::tests::connect_astation(&base, code).await;
     let connected = next_client_json(&mut owner).await;
     assert_eq!(connected["atem_id"], "new-host");
-    assert!(app.relay.room(code).await.unwrap().unwrap().verified);
+    assert!(!app.relay.room(code).await.unwrap().unwrap().verified);
     send_json(&mut owner, json!({"type":"auth_required","nonce":"owner"})).await;
     // A pairing link must receive the ceremony, not a host-route challenge.
     assert_eq!(next_client_json(&mut host).await["nonce"], "owner");

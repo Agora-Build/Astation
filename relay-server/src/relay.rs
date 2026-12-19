@@ -22,7 +22,7 @@ use validator::Validate;
 
 use crate::cluster::bus::{apply_inbox, BroadcastMessage, BusEvent, InboxMessage, LoopbackBus, ReplicaBus};
 use crate::cluster::directory::{
-    AtemJoin, InMemoryRoomDirectory, PendingCaps, Promotion, RoomDirectory, RoomInfo,
+    AtemJoin, InMemoryRoomDirectory, OwnerClaim, PendingCaps, Promotion, RoomDirectory, RoomInfo,
     IDENTITY_HOSTNAME,
 };
 use crate::cluster::health::{ClusterHealth, SingleInstance};
@@ -1589,7 +1589,8 @@ fn sanitize_atem_id(raw: Option<&str>) -> String {
 // Every socket is pending — no room ownership, no Atem traffic — until a
 // valid proof registers the room's key (trust on first use) or proves the
 // registered one; a wrong proof or none within the timeout is rejected and
-// closed.
+// closed. The one exception is a short-lived API-created pairing room, whose
+// code is the secret: its joiner owns it at once but can't bind sessions.
 
 const RELAY_AUTH_PROTOCOL: &str = "relay-auth-1";
 const RELAY_AUTH_CONTEXT: &str = "station-relay-auth-v1";
@@ -1774,6 +1775,10 @@ fn valid_session_id(session_id: &str) -> bool {
 enum AuthState {
     /// Connected: must register or prove the room's key before it owns the room.
     Pending,
+    /// Joined a short-lived API-created pairing room (the code is the secret,
+    /// not an identity): owns it without a key, but can't bind sessions
+    /// unless it proves one.
+    Pairing,
     /// Proved (or registered) the room's key.
     Verified,
 }
@@ -2674,17 +2679,47 @@ async fn register_connection(
     };
     // The challenge is always the first frame.
     hub.local().send(connection_id, relay_auth_challenge_frame(&auth.challenge));
-    // Every Astation waits unowned until relayAuth registers or proves the
-    // key; promote_verified then takes the room.
-    let now = chrono::Utc::now().timestamp();
-    let admitted = hub
-        .directory()
-        .add_pending(code, &me, client_ip, now, PENDING_CAPS)
-        .await?;
-    if !admitted {
-        return Ok(Registration::TooManyPending);
+    // Every Astation but a pairing-room joiner waits unowned until relayAuth
+    // registers or proves the key; promote_verified then takes the room. A
+    // key already cached for a pairing code also makes it wait.
+    if auth.state != AuthState::Pairing || hub.keys().contains(code) {
+        auth.state = AuthState::Pending;
     }
+    let now = chrono::Utc::now().timestamp();
+    if auth.state == AuthState::Pending {
+        let admitted = hub
+            .directory()
+            .add_pending(code, &me, client_ip, now, PENDING_CAPS)
+            .await?;
+        if !admitted {
+            return Ok(Registration::TooManyPending);
+        }
+        hub.room_changed(code).await;
+        return Ok(Registration::Registered);
+    }
+    let (replaced, atems) = match hub
+        .directory()
+        .claim_owner(code, &me, client_ip, now, PENDING_CAPS)
+        .await?
+    {
+        OwnerClaim::Claimed { replaced, atems } => (replaced, atems),
+        OwnerClaim::Pending => {
+            auth.state = AuthState::Pending;
+            hub.room_changed(code).await;
+            return Ok(Registration::Registered);
+        }
+        OwnerClaim::TooManyPending => return Ok(Registration::TooManyPending),
+    };
     hub.room_changed(code).await;
+    if let Some(replaced) = replaced {
+        hub.close_connection(&replaced, None).await;
+    }
+    for (atem, connection) in &atems {
+        hub.local().send(
+            connection_id,
+            relay_connection_event(atem, &connection.conn, "connected"),
+        );
+    }
     Ok(Registration::Registered)
 }
 
@@ -2889,6 +2924,12 @@ async fn handle_ws(
         deadline: Instant::now() + hub.auth_timeout(),
         state: AuthState::Pending,
     });
+    if let Some(auth) = astation_auth.as_mut() {
+        let now = chrono::Utc::now().timestamp();
+        if matches!(hub.room(&code).await, Ok(Some(room)) if room.pairing && !room.is_expired(now)) {
+            auth.state = AuthState::Pairing;
+        }
+    }
 
     // The writer runs from the start, so a refusal below still reaches the client.
     let channels = (role == "atem" && recovery.delegated_enabled())
