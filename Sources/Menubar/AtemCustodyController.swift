@@ -95,8 +95,7 @@ final class AtemCustodyController {
         let hints: RemoteUnlockHints
         var flow: RemoteUnlockCustodian!
         var routes: [String: AtemVerificationRoute] = [:]
-        /// Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires.
-        var waiting: [String: [String: (hinted: UnlockPlain, expires: UInt64)]] = [:]
+        var waiting = HintedUnlocks()
         /// Hints for this Mac whose sealed part didn't open, by `unlock_id`: failures in a row.
         var unopened: [String: Int] = [:]
 
@@ -138,9 +137,8 @@ final class AtemCustodyController {
     /// on any channel, so a reconnect keeps the prompt; a resend after the answer gets the same answer.
     func channelReady(host: String) {
         guard let session = current() else { return }
-        let now = env.wall()
-        session.waiting[host] = session.waiting[host]?.filter { $0.value.expires > now }
-        for (unlockID, entry) in session.waiting[host] ?? [:] {
+        session.waiting.prune(now: env.wall())
+        for (unlockID, entry) in session.waiting[host] {
             _ = env.sendChannel(host, .unlockGet(unlockID: unlockID, hinted: entry.hinted))
         }
     }
@@ -164,11 +162,15 @@ final class AtemCustodyController {
 
     // MARK: Hints
 
-    /// A signed `unlock_requested` hint, from the Station's list or a push.
-    func receiveHint(_ json: String) {
-        guard let session = current(), let log = try? env.log() else { return }
+    /// A signed `unlock_requested` hint, from the Station's list or a push. True only for a new open
+    /// unlock this Mac accepted.
+    @discardableResult
+    func receiveHint(_ json: String) -> Bool {
+        guard let session = current(), let log = try? env.log() else { return false }
+        let now = env.wall()
+        session.waiting.prune(now: now)
         let event: RemoteUnlockHints.Event?
-        do { event = try session.hints.receive(json, log: log, now: env.wall()) }
+        do { event = try session.hints.receive(json, log: log, now: now) }
         catch let failed as RemoteUnlockHints.OpenFailed {
             // Opened again on the hint's next copy; a lasting failure is shown once.
             let failures = (session.unopened[failed.unlock.unlockId] ?? 0) + 1
@@ -177,21 +179,26 @@ final class AtemCustodyController {
             if failures == RemoteUnlockCustodian.failuresBeforeNotice {
                 env.notify(.checkFailing(host: failed.unlock.hostId, reason: failed.underlying.localizedDescription))
             }
-            return
-        } catch { Log.warn("[Custody] An unlock hint didn't verify; ignored"); return }
+            return false
+        } catch { Log.warn("[Custody] An unlock hint didn't verify; ignored"); return false }
         switch event {
         case .open(let unlock, let hinted, let expires)?:
             session.unopened[unlock.unlockId] = nil
-            session.waiting[unlock.hostId, default: [:]][unlock.unlockId] = (hinted, expires)
+            session.waiting.add(host: unlock.hostId, unlockID: unlock.unlockId, hinted: hinted, expires: expires, now: now)
             _ = env.sendChannel(unlock.hostId, .unlockGet(unlockID: unlock.unlockId, hinted: hinted))
+            return true
         case .resolved(let unlock)?:
             session.unopened[unlock.unlockId] = nil
-            session.waiting[unlock.hostId]?[unlock.unlockId] = nil
+            session.waiting.remove(host: unlock.hostId, unlockID: unlock.unlockId)
             session.flow.resolved(unlockID: unlock.unlockId)
+            return false
         case nil:
-            break
+            return false
         }
     }
+
+    /// Hinted unlocks still waiting to be fetched, by host.
+    var hintedUnlocks: HintedUnlocks { session?.waiting ?? HintedUnlocks() }
 
     /// Polls the Station's hint list while running and awake (designs/custody-station.md), backing off
     /// while it fails.
@@ -214,8 +221,11 @@ final class AtemCustodyController {
     /// One poll; returns the delay before the next. Failures double it up to a minute and are logged once a streak.
     @discardableResult
     func poll() async -> TimeInterval {
-        guard let session = current(), let log = try? env.log(),
-              custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return Self.pollInterval }
+        guard let session = current() else { return Self.pollInterval }
+        session.waiting.prune(now: env.wall())
+        guard let log = try? env.log(), custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
+            return Self.pollInterval
+        }
         do {
             let hints = try await session.station.unlockHints(genesis: session.scope.genesis, device: session.scope.device)
             if pollFailures > 0 { Log.info("[Custody] Unlock hints are available again") }
@@ -306,5 +316,46 @@ final class AtemCustodyController {
 
     private static func path(_ route: AtemVerificationRoute) -> String {
         route.clientId + "\u{0}" + route.connectionId
+    }
+}
+
+extension AtemCustodyController {
+    /// Hinted unlocks to fetch with `unlock_get`, by host, until their hint expires. A host keeps at most
+    /// `RemoteUnlockCustodian.maximumOpenPerPath`, the ones expiring last: its newest request is the one
+    /// its owner is waiting on, and the flow opens no more for one path.
+    @MainActor
+    struct HintedUnlocks {
+        struct Entry: Equatable {
+            let hinted: UnlockPlain
+            let expires: UInt64
+        }
+
+        private(set) var hosts: [String: [String: Entry]] = [:]
+
+        subscript(host: String) -> [String: Entry] { hosts[host] ?? [:] }
+
+        mutating func prune(now: UInt64) {
+            hosts = hosts.compactMapValues { entries in
+                let live = entries.filter { $0.value.expires > now }
+                return live.isEmpty ? nil : live
+            }
+        }
+
+        mutating func add(host: String, unlockID: String, hinted: UnlockPlain, expires: UInt64, now: UInt64) {
+            prune(now: now)
+            guard expires > now else { return }
+            var entries = hosts[host] ?? [:]
+            entries[unlockID] = Entry(hinted: hinted, expires: expires)
+            while entries.count > RemoteUnlockCustodian.maximumOpenPerPath,
+                  let soonest = entries.min(by: { ($0.value.expires, $0.key) < ($1.value.expires, $1.key) })?.key {
+                entries[soonest] = nil
+            }
+            hosts[host] = entries
+        }
+
+        mutating func remove(host: String, unlockID: String) {
+            hosts[host]?[unlockID] = nil
+            if hosts[host]?.isEmpty == true { hosts[host] = nil }
+        }
     }
 }

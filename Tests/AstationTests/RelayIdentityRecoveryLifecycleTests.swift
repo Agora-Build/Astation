@@ -313,4 +313,22 @@ final class RelayIdentityRecoveryLifecycleTests: XCTestCase {
         XCTAssertTrue(fixture.sockets.isEmpty)
         XCTAssertTrue(fixture.hub.relayIdentityKeyCanReconnectAfterRepair)
     }
+
+    func testAnUnlockPushForAnotherAccountOrThatDoesntVerifyStartsNothing() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("native-remote/Tests/AstationRemoteTests/Fixtures/custody-v1.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var object = try XCTUnwrap((root["unlock_hints"] as? [[String: Any]])?.first?["object"] as? [String: Any])
+        let foreign = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        var body = try XCTUnwrap(object["body"] as? [String: Any])
+        body["account_id"] = AstationIdentity.shared.id
+        object["body"] = body
+        let unverified = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+
+        let fixture = try RecoveryFixture()
+        XCTAssertTrue(fixture.hub.handleUnlockPush(["r9_hint": foreign]), "an unlock hint, for another account")
+        XCTAssertTrue(fixture.hub.handleUnlockPush(["r9_hint": unverified]), "this account's, but no custodian accepts it")
+        XCTAssertFalse(fixture.hub.handleUnlockPush(["r9_hint": "{}"]))
+        XCTAssertTrue(fixture.sockets.isEmpty, "the relay starts only for an accepted hint")
+    }
 }

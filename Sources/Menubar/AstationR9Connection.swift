@@ -60,7 +60,7 @@ final class AstationR9Connection {
     private let policyEvent: (ClientEvent, Bool) -> Void
     private let hostWorkEvent: (String) -> Bool
     private let unlockEvent: (UnlockEvent) -> Bool
-    private var unlockOperations: Set<String> = []
+    private var unlockOperations = UnlockOperations()
     private let verifierGate: RemoteVerifierSigningGate?
     private let signedHostControls: ((MembershipLog) throws -> [String])?
 
@@ -173,7 +173,7 @@ final class AstationR9Connection {
         switch operation {
         case .unlockGet, .unlockAnswer:
             guard let id = try? channel.perform(operation) else { return false }
-            unlockOperations.insert(id)
+            unlockOperations.insert(id, now: ProcessInfo.processInfo.systemUptime)
             return true
         default: return false
         }
@@ -279,10 +279,10 @@ final class AstationR9Connection {
                 _ = hostWorkEvent(json)
             case .family("session", let op?, let json) where op == "unlock_pending" || op == "unlock_result":
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-                   let re = (root["data"] as? [String: Any])?["re"] as? String { unlockOperations.remove(re) }
+                   let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
             case .error(let code, let re?, _, _) where unlockOperations.contains(re):
-                unlockOperations.remove(re)
+                _ = unlockOperations.remove(re)
                 Log.warn("[Custody] \(context.device) refused an unlock operation (\(code))")
             case let .hostSendersStatus(re, state):
                 if messagingQuery.finish(id: re, state: state) {
@@ -372,5 +372,32 @@ final class AstationR9Connection {
         guard !closed else { return }
         disconnect(sendClose: sendClose)
         failed(message, unsupported)
+    }
+}
+
+extension AstationR9Connection {
+    /// Sent `unlock_get` and `unlock_answer` ids awaiting their reply, so a refusal is read as custody's.
+    /// A host answers at once; ids it never answers leave after the custodian's answer memory, and at
+    /// most `limit` are kept, the oldest leaving first.
+    @MainActor
+    struct UnlockOperations {
+        static let limit = 64
+        static let lifetime = RemoteUnlockCustodian.memory
+        private var sent: [String: TimeInterval] = [:]
+
+        var count: Int { sent.count }
+
+        func contains(_ id: String) -> Bool { sent[id] != nil }
+
+        mutating func insert(_ id: String, now: TimeInterval) {
+            sent = sent.filter { now - $0.value < Self.lifetime }
+            if sent[id] == nil, sent.count >= Self.limit,
+               let oldest = sent.min(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key {
+                sent[oldest] = nil
+            }
+            sent[id] = now
+        }
+
+        mutating func remove(_ id: String) -> Bool { sent.removeValue(forKey: id) != nil }
     }
 }

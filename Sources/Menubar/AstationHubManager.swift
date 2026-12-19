@@ -645,14 +645,15 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// A pushed `unlock_requested` hint (`r9_hint`). The custodian verifies it against the list.
+    /// A pushed `unlock_requested` hint (`r9_hint`). The custodian verifies it against the list, and only
+    /// a hint it accepts for this account starts the relay.
     @MainActor func handleUnlockPush(_ userInfo: [AnyHashable: Any]) -> Bool {
         guard let json = userInfo["r9_hint"] as? String, json.utf8.count <= 16_384,
               let parsed = try? signedObjectInfo(json: json), parsed.bodyType == "atem-push-hint",
               let body = try? JSONSerialization.jsonObject(with: Data(parsed.bodyJcs.utf8)) as? [String: Any],
               body["kind"] as? String == "unlock_requested" else { return false }
+        guard body["account_id"] as? String == e2eDataAccount, atemCustody.receiveHint(json) else { return true }
         startIdentityRelay()
-        atemCustody.receiveHint(json)
         return true
     }
 
@@ -732,6 +733,35 @@ class AstationHubManager: ObservableObject {
         }
     }
 
+    /// A removal alert's own scope. The alert is modeless, so by the time a button is chosen the account,
+    /// Station or saved draft may have changed: its buttons then do nothing.
+    struct HostRemovalOffer {
+        let account: String
+        let station: String
+        let epoch: UUID
+        let host: String
+        let generation: UInt64
+        /// The alert showed this removal's saved draft, so it offers Cancel Removal.
+        let saved: Bool
+
+        init(account: String, station: String, epoch: UUID, host: String, generation: UInt64,
+             pending: (hostID: String, generation: UInt64)?) {
+            self.account = account; self.station = station; self.epoch = epoch
+            self.host = host; self.generation = generation
+            saved = pending?.hostID == host && pending?.generation == generation
+        }
+
+        /// A saved draft must still be pending; an unsaved removal starts over, which the coordinator
+        /// refuses while another host's draft waits. `pending` is read only within this scope.
+        func allows(account: String, station: String, epoch: UUID,
+                    pending: () -> (hostID: String, generation: UInt64)?) -> Bool {
+            guard account == self.account, station == self.station, epoch == self.epoch else { return false }
+            guard saved else { return true }
+            let draft = pending()
+            return draft?.hostID == host && draft?.generation == generation
+        }
+    }
+
     /// A removal that didn't finish leaves the host on the list, where other custodians still release its
     /// key: the owner retries it, or cancels the draft it saved.
     @MainActor private func offerHostRemoval(_ host: String, generation: UInt64, reason: String) {
@@ -741,18 +771,25 @@ class AstationHubManager: ObservableObject {
             offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
             reason = "Removing \(custodyHostName(pending.hostID)) is still waiting: retry or cancel that first."
         }
-        let saved = pending?.hostID == host && pending?.generation == generation
-        let buttons = saved ? ["Retry", "Cancel Removal", "Later"] : ["Retry", "Later"]
+        let offer = HostRemovalOffer(account: e2eDataAccount, station: stationRelayUrl, epoch: accountGeneration,
+            host: host, generation: generation, pending: pending)
+        let buttons = offer.saved ? ["Retry", "Cancel Removal", "Later"] : ["Retry", "Later"]
         AtemVerificationUI.custodyChoice(title: "Removing \(custodyHostName(host)) Didn't Finish",
             text: reason + " Until it's removed from your account, other devices can still unlock it.",
             buttons: buttons) { [weak self] choice in
-            guard let self else { return }
+            guard let self, buttons[choice] != "Later" else { return }
+            guard offer.allows(account: self.e2eDataAccount, station: self.stationRelayUrl, epoch: self.accountGeneration,
+                               pending: { try? self.recoveryCoordinator().pendingHostRemoval() }) else {
+                Log.info("[Custody] The alert for removing \(host) is out of date; nothing changed")
+                return
+            }
             switch buttons[choice] {
             case "Retry": self.removeHostAfterDenial(host, generation: generation)
             case "Cancel Removal":
                 do {
-                    try self.recoveryCoordinator().cancelHostRemoval()
-                    Log.info("[Custody] The owner cancelled removing \(host)")
+                    if try self.recoveryCoordinator().cancelHostRemoval(host, generation: generation) {
+                        Log.info("[Custody] The owner cancelled removing \(host)")
+                    }
                 } catch {
                     AtemVerificationUI.custodyNotice(title: "Couldn't Cancel the Removal", text: error.localizedDescription)
                 }

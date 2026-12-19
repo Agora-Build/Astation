@@ -266,6 +266,61 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertEqual(channelSent.count, 1, "and is fetched once")
     }
 
+    func testOnlyANewOpenHintForThisMacIsAccepted() throws {
+        let custody = controller()
+        let hints = try XCTUnwrap(root["unlock_hints"] as? [[String: Any]]).map { try Self.json(XCTUnwrap($0["object"])) }
+        XCTAssertTrue(custody.receiveHint(hints[0]))
+        XCTAssertEqual(Array(custody.hintedUnlocks["host-a"].keys), [first])
+        XCTAssertFalse(custody.receiveHint(hints[0]), "a repeat")
+        XCTAssertFalse(custody.receiveHint(hints[1]), "another device's")
+        XCTAssertFalse(custody.receiveHint("{}"))
+        XCTAssertFalse(custody.receiveHint(hints[2]), "resolved")
+        XCTAssertTrue(custody.hintedUnlocks.hosts.isEmpty, "a resolved hint stops waiting")
+    }
+
+    func testExpiredHintsStopWaitingOnTheNextPollOrHintWithoutAChannel() async throws {
+        let custody = controller()
+        let hints = try XCTUnwrap(root["unlock_hints"] as? [[String: Any]]).map { try Self.json(XCTUnwrap($0["object"])) }
+        station.hints = [hints[0]]
+        await custody.poll()
+        XCTAssertEqual(Array(custody.hintedUnlocks.hosts.keys), ["host-a"])
+        station.hints = []
+        wall = 1_793_264_450_000
+        await custody.poll()
+        XCTAssertTrue(custody.hintedUnlocks.hosts.isEmpty, "host-a never got a channel; its hint expired")
+
+        let other = controller()
+        wall = 1_793_264_160_000
+        XCTAssertTrue(other.receiveHint(hints[0]))
+        wall = 1_793_264_450_000
+        XCTAssertFalse(other.receiveHint("{}"))
+        XCTAssertTrue(other.hintedUnlocks.hosts.isEmpty, "any hint prunes, even one that doesn't verify")
+        other.channelReady(host: "host-a")
+        XCTAssertEqual(channelSent.count, 2, "nothing expired is fetched")
+    }
+
+    func testEachHostKeepsTheEightHintsExpiringLast() {
+        var book = AtemCustodyController.HintedUnlocks()
+        let plain = UnlockPlain(requestHash: "hash")
+        for index in 0..<10 {
+            book.add(host: "host-a", unlockID: "a\(index)", hinted: plain, expires: 1_000 + UInt64(index), now: 0)
+        }
+        book.add(host: "host-b", unlockID: "b0", hinted: plain, expires: 1_000, now: 0)
+        XCTAssertEqual(book["host-a"].count, RemoteUnlockCustodian.maximumOpenPerPath)
+        XCTAssertEqual(Set(book["host-a"].keys), Set((2..<10).map { "a\($0)" }), "the soonest to expire make room")
+        XCTAssertEqual(Array(book["host-b"].keys), ["b0"], "one host can't crowd out another")
+        book.add(host: "host-a", unlockID: "a9", hinted: plain, expires: 1_009, now: 0)
+        XCTAssertEqual(book["host-a"].count, 8, "a repeat takes no room")
+
+        book.prune(now: 1_005)
+        XCTAssertEqual(Set(book["host-a"].keys), ["a6", "a7", "a8", "a9"])
+        XCTAssertNil(book.hosts["host-b"])
+        book.add(host: "host-a", unlockID: "stale", hinted: plain, expires: 1_005, now: 1_005)
+        XCTAssertNil(book["host-a"]["stale"], "an expired hint never waits")
+        for unlockID in ["a6", "a7", "a8", "a9"] { book.remove(host: "host-a", unlockID: unlockID) }
+        XCTAssertTrue(book.hosts.isEmpty)
+    }
+
     func testHintPollingBacksOffWhileTheStationFailsAndStartsOverOnSuccess() async throws {
         let custody = controller()
         station.hintsError = RemoteRecoveryTransportError.unavailable
