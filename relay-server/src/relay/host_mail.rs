@@ -148,6 +148,9 @@ mod tests {
         // A repeated announcement is still ignored.
         assert_eq!(hub.host_mail_frame("host", features).await, Ok(true));
         assert!(outbox.frames.try_recv().is_err());
+        // A suspension retires the announcement, and the echo with it.
+        hub.retire_mailbox_announcement(&binding);
+        assert!(!hub.mailbox_echo(&binding));
         // A new route proof on the link waits for its own announcement.
         hub.track_host_route(binding.clone());
         assert!(!hub.mailbox_echo(&binding));
@@ -272,6 +275,8 @@ impl RelayHub {
             .filter(|route| route.binding == *binding)
         {
             route.host_senders = Announcement::Retired;
+            // A retired announcement no longer asks for the echo either.
+            route.native_mail = false;
         }
     }
 
