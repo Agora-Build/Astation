@@ -37,8 +37,8 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
             started in 1..epoch && epoch <= state.getLong("host_epoch"))
         val signed = stored.getJSONObject("signed")
         val bytes = stateStatement(mode, kid, epoch)
-        require(MobileHostStorage.bytes(signed, "statement").contentEquals(bytes))
-        MobileDeviceEnrollment.verifyP256(managerKey, MobileHostStorage.bytes(signed, "signature", 64), bytes)
+        require(MobileHostPins.bytes(signed, "statement").contentEquals(bytes))
+        MobileDeviceEnrollment.verifyP256(managerKey, MobileHostPins.bytes(signed, "signature", 64), bytes)
         return Policy(mode, kid, started, epoch, canonicalJson(signed.toString()))
     }
 
@@ -91,21 +91,21 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     }
 
     fun hostState(host: String): JSONObject? {
-        requireNotNull(MobileHostStorage.verifiedPin(host, state, log))
+        requireNotNull(MobileHostPins.verifiedPin(host, state, log))
         return policy().signed?.let(::JSONObject)
     }
 
     fun hostGrant(host: String, data: JSONObject): JSONObject {
-        val pin = requireNotNull(MobileHostStorage.verifiedPin(host, state, log))
-        val recipient = MobileHostStorage.bytes(pin, "device", 32)
-        require(recipient.contentEquals(MobileHostStorage.bytes(data, "public_key", 32)))
+        val pin = requireNotNull(MobileHostPins.verifiedPin(host, state, log))
+        val recipient = MobileHostPins.bytes(pin, "device", 32)
+        require(recipient.contentEquals(MobileHostPins.bytes(data, "public_key", 32)))
         return grant(policy(), host, recipient)
     }
 
     private fun verifiedCompletion(host: String, data: JSONObject, pin: JSONObject, policy: Policy): String {
         val signed = data.getJSONObject("completion")
-        val statement = MobileHostStorage.bytes(signed, "statement")
-        Ed25519Verify(MobileHostStorage.bytes(pin, "signing", 32)).verify(MobileHostStorage.bytes(signed, "signature", 64), statement)
+        val statement = MobileHostPins.bytes(signed, "statement")
+        Ed25519Verify(MobileHostPins.bytes(pin, "signing", 32)).verify(MobileHostPins.bytes(signed, "signature", 64), statement)
         val buffer = ByteBuffer.wrap(statement)
         val fields = List(10) {
             require(buffer.remaining() >= 4)
@@ -139,7 +139,7 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     }
 
     fun accept(host: String, data: JSONObject): Boolean {
-        val pin = requireNotNull(MobileHostStorage.verifiedPin(host, state, log))
+        val pin = requireNotNull(MobileHostPins.verifiedPin(host, state, log))
         val approved = policy()
         val target = verifiedCompletion(host, data, pin, approved)
         if (approved.mode == target) return false
@@ -151,7 +151,7 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     fun finishAccepted(): Boolean {
         val accepted = state.getJSONObject("encryption_completion")
         val host = accepted.getString("host")
-        val pin = MobileHostStorage.verifiedPin(host, state, log)
+        val pin = MobileHostPins.verifiedPin(host, state, log)
         if (pin == null || canonicalJson(pin.toString()) != accepted.getString("pin")) {
             state.remove("encryption_completion")
             return false

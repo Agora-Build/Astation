@@ -215,10 +215,6 @@ abstract class AstationGateway {
     AgentTarget target,
     String taskId,
   );
-  Future<HostStorageStatus> hostStorageStatus(
-    WorkspaceSnapshot reviewed,
-    HostSummary host,
-  );
   Future<HostSendingAccess> hostSenders(String context, String account);
   Future<bool> resumeHostChange(
     String context,
@@ -692,22 +688,6 @@ class NativeGateway implements AstationGateway {
       );
     }
     return result;
-  }
-
-  @override
-  Future<HostStorageStatus> hostStorageStatus(
-    WorkspaceSnapshot reviewed,
-    HostSummary host,
-  ) async {
-    final status = await _invoke<String>('hostStorageStatus', {
-      'context': reviewed.context,
-      'account': reviewed.account!.id,
-      'genesis': reviewed.deviceListGenesis,
-      'head': reviewed.deviceListHead,
-      'host': host.id,
-      'trustGeneration': host.trustGeneration,
-    });
-    return HostStorageStatus.values.byName(status!);
   }
 
   @override

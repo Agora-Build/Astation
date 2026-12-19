@@ -129,6 +129,34 @@ class MobileDeviceIdentityTest {
         }
     }
 
+    @Test fun retiredStorageKeyEscrowIsDroppedWhenReadAndSavedEmptyByTheNextWrite() {
+        val station = "https://station.example"
+        val first = open()
+        val slot = hashFields(listOf("astation-phone-manager-v1", scope, first.deviceId, station).map { it.toByteArray() })
+        val saved = context.getSharedPreferences("mobile.home-manager.v1", Context.MODE_PRIVATE)
+        try {
+            val escrow = JSONObject().put("current", JSONObject().put("kid", "0a1b2c3d").put("key", "B".repeat(43) + "="))
+            first.homeCheckpoint(station, JSONObject().put("account", account).put("host_storage", JSONObject().put("binding", escrow)))
+            first.close()
+            val later = open()
+            val sealed = saved.getString(slot, null)
+            val state = requireNotNull(later.homeCheckpoint(station))
+            assertEquals(account, state.getString("account"))
+            assertEquals(0, state.getJSONObject("host_storage").length())
+            assertEquals("reading writes nothing", sealed, saved.getString(slot, null))
+            later.homeCheckpoint(station, state.put("committed", true))
+            val cleared = saved.getString(slot, null)
+            assertNotEquals(sealed, cleared)
+            later.close()
+            val reopened = open()
+            val next = requireNotNull(reopened.homeCheckpoint(station))
+            assertEquals(0, next.getJSONObject("host_storage").length())
+            assertTrue(next.getBoolean("committed"))
+            assertEquals(cleared, saved.getString(slot, null))
+            reopened.close()
+        } finally { saved.edit().remove(slot).commit() }
+    }
+
     @Test fun keystoreIdentitySurvivesReloadAndItsPrivateSigningKeyCannotBeExported() {
         val first = open()
         val id = first.deviceId

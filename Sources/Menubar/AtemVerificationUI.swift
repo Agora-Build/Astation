@@ -154,32 +154,6 @@ enum AtemVerificationUI {
         return { prompt.cancel() }
     }
 
-    static func unlock(_ request: AtemUnlockApproval, completion: @escaping (AtemUnlockDecision) -> Void) -> (() -> Void) {
-        unlock(request, context: LAContext(), completion: completion)
-    }
-
-    static func unlock(_ request: AtemUnlockApproval, context: LAContext,
-                       completion: @escaping (AtemUnlockDecision) -> Void) -> (() -> Void) {
-        guard activePrompt == nil else { completion(.deny); return {} }
-        let id = UUID()
-        let prompt = AtemUnlockPrompt(request: request, context: context) { decision in
-            release(id)
-            completion(decision)
-        }
-        activePrompt = (id, prompt)
-        prompt.show()
-        return { prompt.finish(.deny) }
-    }
-
-    static func unlockAlert() -> NSAlert {
-        let alert = authenticationAlert(title: "Unlock Atem Storage Key",
-            message: "Approve access to encrypted data for this verified device.")
-        alert.addButton(withTitle: "Deny")
-        alert.addButton(withTitle: "Deny and Revoke")
-        alert.buttons[1].hasDestructiveAction = true
-        return alert
-    }
-
     private static func authenticationAlert(title: String, message: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = title

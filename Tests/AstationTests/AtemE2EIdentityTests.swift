@@ -83,12 +83,6 @@ final class TestAtemCryptography: AtemIdentityCryptography {
         return try encryption.sharedSecretFromKeyAgreement(with: publicKey).withUnsafeBytes { Data($0) }
     }
 
-    func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data {
-        var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
-                                          info: info, encapsulatedKey: sealed.encapsulatedKey)
-        return try recipient.open(sealed.ciphertext, authenticating: Data())
-    }
-
     func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
             info: info, encapsulatedKey: report.encappedKey)
@@ -223,6 +217,63 @@ final class AtemE2EIdentityTests: XCTestCase {
         let after = storage.data
         try id.revokeDevice(account: account, deviceId: deviceId)
         XCTAssertEqual(storage.data, after)
+    }
+
+    func testRetiredEscrowLeavesOnFirstLoadAndTheRecordStaysReadableToOlderBuilds() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let keys = try prepare(id)
+        _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
+        let current = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
+        XCTAssertEqual(current["version"] as? Int, 3)
+        XCTAssertEqual(current["storageKeys"] as? NSDictionary, [:], "a build from before custody requires the field")
+        var stepOne = current
+        stepOne["version"] = 1
+        stepOne.removeValue(forKey: "deviceVerificationEpochs")
+        stepOne.removeValue(forKey: "migrations")
+        stepOne.removeValue(forKey: "storageKeys")
+        var escrowed = current
+        escrowed["storageKeys"] = ["retired": ["acked": [], "unreadable": true]]
+
+        storage.data = try JSONSerialization.data(withJSONObject: escrowed)
+        let writes = storage.writes
+        let cleared = identity(storage, crypto)
+        XCTAssertTrue(try cleared.isVerified(account: account, deviceId: deviceId))
+        let loaded = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
+        XCTAssertEqual(loaded["storageKeys"] as? NSDictionary, [:], "the escrow left on first load")
+        XCTAssertEqual(loaded["version"] as? Int, 3)
+        XCTAssertEqual(storage.writes, writes + 1)
+        XCTAssertEqual(try cleared.verificationKeys(nonce: keys.nonce), keys)
+        XCTAssertEqual(storage.writes, writes + 1, "once")
+
+        storage.data = try JSONSerialization.data(withJSONObject: stepOne)
+        let reloaded = identity(storage, crypto)
+        XCTAssertEqual(try reloaded.verificationKeys(nonce: keys.nonce), keys)
+        XCTAssertTrue(try reloaded.isVerified(account: account, deviceId: deviceId))
+        _ = try reloaded.signedState(account: account, key: key)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
+        XCTAssertEqual(saved["version"] as? Int, 3)
+        XCTAssertEqual(saved["storageKeys"] as? NSDictionary, [:])
+        XCTAssertEqual(crypto.creates, 1)
+    }
+
+    func testNewerIdentityFormatReportsAnUpgradeBeforeReadingItsUnknownSchema() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        // Future versions need not have the material layout this build expects.
+        storage.data = Data("{\"version\":\(AtemE2EIdentity.storedVersion + 1),\"future_schema\":{}}".utf8)
+        let retained = storage.data
+        let identity = AtemE2EIdentity(storage: storage, crypto: crypto)
+        XCTAssertThrowsError(try identity.verificationKeys(nonce: Data(repeating: 1, count: 32))) { error in
+            guard case .newerStoredIdentity(let version)? = error as? AtemIdentityError else {
+                return XCTFail("Expected a format upgrade error, received \(error)")
+            }
+            XCTAssertEqual(version, AtemE2EIdentity.storedVersion + 1)
+            XCTAssertTrue(error.localizedDescription.contains("Update Astation"))
+        }
+        XCTAssertEqual(storage.data, retained)
+        XCTAssertEqual(storage.writes, 0)
+        XCTAssertEqual(crypto.creates, 0)
     }
 
     func testReverificationReplacesAllDeviceKeysDurablyAndGrantsOnlyToTheNewKey() throws {
@@ -491,54 +542,5 @@ final class AtemE2EIdentityTests: XCTestCase {
             account: account, route: route, key: key))
         XCTAssertEqual(duplicate.signedState, committed.signedState)
         XCTAssertEqual(try storage.read(), before)
-    }
-
-    func testRealProtectedStorageKeyEscrowRestartUnlockAndReplayRejection() throws {
-        guard SecureEnclave.isAvailable else { throw XCTSkip("Secure Enclave unavailable") }
-        let astationId = "atem-storage-test-" + UUID().uuidString
-        let storage = AtemIdentityKeychainStorage(astationId: astationId)
-        defer {
-            SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "build.agora.astation.atem-e2e-v1",
-                kSecAttrAccount as String: astationId, kSecUseDataProtectionKeychain as String: true] as CFDictionary)
-        }
-        let first = AtemE2EIdentity(storage: storage)
-        let keys: AtemVerifyKeys
-        do { keys = try first.verificationKeys(nonce: Data(repeating: 8, count: 32)) }
-        catch { try rethrowStorageError(error) }
-        try first.markRecoverySaved(signingPublicKey: keys.signPub)
-        let deviceSigning = Curve25519.Signing.PrivateKey(), unlockSigning = Curve25519.Signing.PrivateKey()
-        _ = try first.completeVerification(account: account, deviceId: deviceId, reveal: AtemVerifyReveal(
-            devicePub: device.publicKey.rawRepresentation, deviceSignPub: deviceSigning.publicKey.rawRepresentation,
-            unlockAuthPub: unlockSigning.publicKey.rawRepresentation, nonce: Data(repeating: 4, count: 32)
-        ), transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: nil)
-        let storageKey = Data(repeating: 0xee, count: 32), kid = "0a1b2c3d"
-        let sealed = try AtemE2ECrypto.sealKey(storageKey, to: keys.encPub,
-            info: AtemStatements.storageKeyInfo(account: account, deviceId: deviceId, kid: kid))
-        let statement = try AtemStatements.storageRotate(account: account, deviceId: deviceId, oldKid: "", newKid: kid,
-            sealedHash: AtemE2ECrypto.sealedKeyDigest(sealed))
-        let wire = AtemStorageRotateWire(rotate: AtemSignedWire(statement: statement, signature: try deviceSigning.signature(for: statement)),
-            encappedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext)
-        let ack = try first.rotateStorageKey(wire, account: account, deviceId: deviceId)
-        let second = AtemE2EIdentity(storage: storage)
-        XCTAssertEqual(try second.rotateStorageKey(wire, account: account, deviceId: deviceId), ack)
-        XCTAssertEqual(try second.storageKeyStatus(account: account, deviceId: deviceId)?.pendingKid, kid)
-        let ephemeral = Curve25519.KeyAgreement.PrivateKey()
-        let time = Date()
-        let request = try AtemStatements.unlockRequest(account: account, deviceId: deviceId, bootId: "signed-test",
-            ephemeralPublicKey: ephemeral.publicKey.rawRepresentation, nonce: Data(repeating: 0xbb, count: 32),
-            time: UInt64(time.timeIntervalSince1970), storageKid: kid)
-        let authorization = try second.prepareUnlock(AtemUnlockRequestWire(request: request, signature: unlockSigning.signature(for: request)),
-            account: account, deviceId: deviceId, now: time)
-        let grant = try second.unlockGrant(authorization, now: time)
-        XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(grant.grant.signature, message: grant.grant.statement, publicKey: keys.signPub))
-        var recipient = try HPKE.Recipient(privateKey: ephemeral, ciphersuite: .Curve25519_SHA256_ChachaPoly,
-            info: AtemStatements.unlockInfo(account: account, deviceId: deviceId, kid: kid, requestHash: Data(SHA256.hash(data: request))),
-            encapsulatedKey: grant.encappedKey)
-        XCTAssertEqual(try recipient.open(grant.ciphertext, authenticating: Data()), storageKey)
-        let third = AtemE2EIdentity(storage: storage)
-        XCTAssertEqual(try third.storageKeyStatus(account: account, deviceId: deviceId)?.currentKid, kid)
-        XCTAssertNil(try third.storageKeyStatus(account: account, deviceId: deviceId)?.pendingKid)
-        XCTAssertThrowsError(try third.rotateStorageKey(wire, account: account, deviceId: deviceId))
     }
 }

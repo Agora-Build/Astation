@@ -337,13 +337,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
         if (!current() || (hosts.isEmpty() && encryptionMode == null)) { paired?.room?.close(); return }
-        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { request ->
-            val last = request.previous?.let { "\nLast approved unlock: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) }.orEmpty()
-            val boot = request.boot.filterNot(Char::isISOControl).takeIf(String::isNotBlank)?.let { "\nHost boot ID: $it" }.orEmpty()
-            foreground && current() && confirmOwner("Unlock this Atem?", request.host + boot + last)
-        }, { if (current()) refreshHosts() }, { host ->
+        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { if (current()) refreshHosts() }, { host ->
             if (current()) agentWorkspace?.takeIf { it.host == host }?.refreshPolicy()
-        }, { message -> if (current()) { notice = message; publish() } }, custody)
+        }, custody)
         homeRelay = relay
         homeJob = accountScope.launch {
             previous?.join()
@@ -485,33 +481,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     else -> custody.dismissRemoval(host)
                 }
                 result.success(null)
-            }
-            "hostStorageStatus" -> {
-                val active = account
-                val owner = active?.subject
-                val context = call.argument<String>("context")
-                val trust = call.argument<Number>("trustGeneration")
-                fun current() = foreground && !isDestroyed && !isFinishing && managerSetupAvailable && managesList &&
-                    contextId == context && account === active && active?.subject == owner && call.argument<String>("account") == owner
-                if (active == null || owner == null || !current() || managerJob != null || (trust !is Long && trust !is Int)) {
-                    result.error("context_changed", "Reopen the paired host to check its storage key.", null); return
-                }
-                accountScope.launch {
-                    try {
-                        val status = identityLock.withLock {
-                            require(current())
-                            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                                MobileHomeManager(this@MainActivity, active, owner, identity).hostStorageStatus(
-                                    requireNotNull(call.argument<String>("genesis")), requireNotNull(call.argument<String>("head")),
-                                    requireNotNull(call.argument<String>("host")), trust.toLong(), ::current)
-                            }
-                        }
-                        require(current())
-                        result.success(status)
-                    } catch (_: Exception) {
-                        result.error("storage_status_unavailable", "Refresh the device list and check the storage key again.", null)
-                    }
-                }
             }
             "readIntegrationRevocation" -> accountScope.launch {
                 try {
@@ -1678,7 +1647,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
-                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Keep Astation open for storage key setup. Check its status under Account → Paired hosts."
+                            notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem."
                         }
                     }
                 }
