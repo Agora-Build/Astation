@@ -1,23 +1,31 @@
 import CryptoKit
 import Foundation
 
+/// A signed, HPKE-sealed payload.
+struct AtemSealedWire: Codable, Equatable {
+    let signed: AtemSignedWire
+    let encappedKey: Data
+    let ciphertext: Data
+
+    enum CodingKeys: String, CodingKey {
+        case signed, ciphertext
+        case encappedKey = "encapped_key"
+    }
+}
+
+/// The project names and their labels; a report without labels is malformed.
 struct AtemProjectReportWire: Codable, Equatable {
     let signed: AtemSignedWire
     let encappedKey: Data
     let ciphertext: Data
-    let labels: AtemProjectLabelsWire?
-
-    init(signed: AtemSignedWire, encappedKey: Data, ciphertext: Data, labels: AtemProjectLabelsWire? = nil) {
-        self.signed = signed
-        self.encappedKey = encappedKey
-        self.ciphertext = ciphertext
-        self.labels = labels
-    }
+    let labels: AtemProjectLabelsWire
 
     enum CodingKeys: String, CodingKey {
         case signed, ciphertext, labels
         case encappedKey = "encapped_key"
     }
+
+    var sealed: AtemSealedWire { AtemSealedWire(signed: signed, encappedKey: encappedKey, ciphertext: ciphertext) }
 }
 
 struct AtemProjectLabelsWire: Codable, Equatable {
@@ -30,9 +38,7 @@ struct AtemProjectLabelsWire: Codable, Equatable {
         case encappedKey = "encapped_key"
     }
 
-    var report: AtemProjectReportWire {
-        AtemProjectReportWire(signed: signed, encappedKey: encappedKey, ciphertext: ciphertext)
-    }
+    var sealed: AtemSealedWire { AtemSealedWire(signed: signed, encappedKey: encappedKey, ciphertext: ciphertext) }
 }
 
 struct AtemProjectLabel: Codable {
@@ -46,13 +52,12 @@ struct AtemReportedProjects {
     let pin: AtemDevicePin
     let time: UInt64
     let projects: [String]
-    let hasLabels: Bool
 }
 
 enum AtemCredentialProjects {
     static let maximumBytes = 65_536
 
-    static func checkedFields(_ report: AtemProjectReportWire, account: String, deviceId: String,
+    static func checkedFields(_ report: AtemSealedWire, account: String, deviceId: String,
                               pin: AtemDevicePin, now: Date,
                               domain: String = "atem-credential-projects") throws -> (time: UInt64, info: Data) {
         guard report.signed.statement.count <= 2048, report.signed.signature.count == 64,

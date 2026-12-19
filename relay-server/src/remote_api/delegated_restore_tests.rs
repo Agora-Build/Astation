@@ -877,7 +877,7 @@ async fn postgres_delegated_inspection_resolves_session_rooms_without_extending_
     let now = chrono::Utc::now().timestamp();
     let last_used = now - BINDING_TOUCH_INTERVAL_SECS - 30;
     identity
-        .bind(&session.id, "phone", last_used)
+        .bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), last_used)
         .await
         .unwrap();
     let unmapped = session_route().await;
@@ -904,7 +904,7 @@ async fn postgres_delegated_inspection_resolves_session_rooms_without_extending_
         (last_used, "current", "portal_binding"),
     ] {
         identity
-            .bind(&session.id, "phone", timestamp)
+            .bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), timestamp)
             .await
             .unwrap();
         let row = session_route().await;
@@ -977,7 +977,7 @@ async fn postgres_delegated_proved_session_owner_survives_expiry_and_refuses_rea
     let session = crate::auth::create_session("local-test-host");
     let identity = PgIdentityStore::new(database.pool.clone());
     let now = chrono::Utc::now().timestamp();
-    identity.bind(&session.id, "phone", now).await.unwrap();
+    identity.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
     let room = format!("session-{}", session.id);
     let challenge = HostChallenge::new(&room);
     let message = proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a").to_string();
@@ -1052,7 +1052,7 @@ async fn postgres_delegated_proved_session_owner_survives_expiry_and_refuses_rea
             .clone()
     };
     identity
-        .bind(&session.id, "phone", now - BINDING_TTL_SECS)
+        .bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now - BINDING_TTL_SECS)
         .await
         .unwrap();
     let expired = route().await;
@@ -1069,7 +1069,7 @@ async fn postgres_delegated_proved_session_owner_survives_expiry_and_refuses_rea
         .execute(&replica)
         .await
         .unwrap();
-    identity.bind(&session.id, "phone", now).await.unwrap();
+    identity.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
     assert_eq!(route().await["owner_source"], "unresolved");
     let restarted = built_in(replica.clone());
     let challenge = HostChallenge::new(&room);
@@ -1128,7 +1128,7 @@ async fn postgres_registration_preserves_previously_proved_session_room() {
     let room = format!("session-{}", session.id);
     let identity = PgIdentityStore::new(database.pool.clone());
     let now = chrono::Utc::now().timestamp();
-    identity.bind(&session.id, "phone", now).await.unwrap();
+    identity.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
     let challenge = HostChallenge::new(&room);
     let message = proof(&f.keys, &f.host_key, &f.log, &challenge, "host-a").to_string();
     store
@@ -1265,19 +1265,19 @@ async fn postgres_session_bind_and_resync_capture_only_current_scoped_proofs() {
             Some(("https://station.agora.build".into(), portal.issuer.clone())),
         ] {
             let other = PgIdentityStore::for_station(replica.clone(), scope);
-            other.bind(&session.id, "phone", now).await.unwrap();
+            other.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
             assert_eq!(count().await.unwrap(), current_count);
             other.unbind(&session.id, "phone").await.unwrap();
         }
 
         identity
-            .bind(&session.id, "phone", now - BINDING_TTL_SECS)
+            .bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now - BINDING_TTL_SECS)
             .await
             .unwrap();
         assert_eq!(count().await.unwrap(), current_count);
         sqlx::query("UPDATE remote_recovery_roots SET state=jsonb_set(state,'{routes,host-a,host_trust_gen}','0') WHERE genesis_hash=$1")
             .bind(&genesis).execute(&replica).await.unwrap();
-        identity.bind(&session.id, "phone", now).await.unwrap();
+        identity.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
         assert_eq!(count().await.unwrap(), current_count);
         sqlx::query("UPDATE remote_recovery_roots SET state=$1 WHERE genesis_hash=$2")
             .bind(&saved)
@@ -1287,10 +1287,10 @@ async fn postgres_session_bind_and_resync_capture_only_current_scoped_proofs() {
             .unwrap();
 
         if index == 0 {
-            identity.bind(&session.id, "phone", now).await.unwrap();
+            identity.bind(&session.id, "phone", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
         } else {
             identity
-                .replace_all("phone", std::slice::from_ref(&session.id), now)
+                .replace_all("phone", &std::collections::BTreeMap::from([(session.id.clone(), crate::identity_store::tests::host("host-1"))]), now)
                 .await
                 .unwrap();
         }

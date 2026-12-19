@@ -1,15 +1,24 @@
+import AstationRemote
 import XCTest
 @testable import Menubar
 
 final class RecoveryKitTests: XCTestCase {
     private let id = "astation-46307CB4-1707-433C-855D-8B6B27279625"
 
-    func testV2AndNewerKitsCannotDowngradeIntoABareIDRestore() {
+    func testV2AndNewerKitsAreNeverReadAsAnOlderKit() {
         for marker in ["Astation Recovery Kit v2", "Astation Recovery Kit v3", "Recovery Secret: damaged",
             "Genesis Fingerprint: damaged", "Recovery Kit Integrity Check: damaged"] {
             let text = marker + "\nAstation ID: " + id + "\nRelay: https://station.agora.build"
-            XCTAssertNil(RecoveryKit.parse(text))
-            XCTAssertThrowsError(try RecoveryKitInput.parse(text))
+            XCTAssertThrowsError(try RemoteRecoveryKit(text: text))
+        }
+    }
+
+    func testAnOldFormatKitOrABareIDIsAnInvalidKit() {
+        let old = "Astation recovery kit\nAstation ID: \(id)\nRelay: https://station.agora.build\nCreated: 2026-09-21"
+        for text in [old, id, ""] {
+            XCTAssertThrowsError(try RemoteRecoveryKit(text: text)) {
+                XCTAssertEqual($0 as? RemoteRecoveryError, .invalidKit)
+            }
         }
     }
 
@@ -22,10 +31,9 @@ final class RecoveryKitTests: XCTestCase {
         Genesis Fingerprint: 93501542f5f9f4a7ce3d08f79e267d4d80df3f8e35ae852f47216e3cc559cd89
         Recovery Kit Integrity Check: ONWurrrQrwNrp7r9yGqyWQ
         """
-        guard case .v2(let kit) = try RecoveryKitInput.parse(text) else { return XCTFail("v2 kit used the legacy flow") }
+        let kit = try RemoteRecoveryKit(text: text)
         XCTAssertEqual(kit.accountID, "acct-test-1")
-        XCTAssertNil(RecoveryKit.parse(text))
-        XCTAssertThrowsError(try RecoveryKitInput.parse(text.replacingOccurrences(of: "acct-test-1", with: "acct-test-2")))
+        XCTAssertThrowsError(try RemoteRecoveryKit(text: text.replacingOccurrences(of: "acct-test-1", with: "acct-test-2")))
     }
 
     func testValidatesTheGeneratedIdForm() {
@@ -35,51 +43,6 @@ final class RecoveryKitTests: XCTestCase {
         XCTAssertFalse(RecoveryKit.isValidAstationId("astation-not-a-uuid"))
         XCTAssertFalse(RecoveryKit.isValidAstationId("astation-"))
         XCTAssertFalse(RecoveryKit.isValidAstationId(""))
-    }
-
-    func testTextRoundTrips() throws {
-        let kit = RecoveryKit(astationId: id, relayURL: "https://station.agora.build")
-        let text = kit.text(createdAt: Date(timeIntervalSince1970: 1_790_000_000))
-        XCTAssertTrue(text.contains("Astation ID: \(id)"))
-        XCTAssertTrue(text.contains("Relay: https://station.agora.build"))
-        XCTAssertTrue(text.contains("Created: 2026-09-21"))
-        XCTAssertEqual(RecoveryKit.parse(text), kit)
-    }
-
-    func testParsesABareIdAndCanonicalizesItsCase() throws {
-        let kit = try XCTUnwrap(RecoveryKit.parse("  \(id.lowercased())\n"))
-        XCTAssertEqual(kit.astationId, id)
-        XCTAssertEqual(kit.relayURL, "")
-        XCTAssertTrue(RecoveryKit.identifiesSameAstation(id, id.lowercased()))
-        XCTAssertFalse(RecoveryKit.identifiesSameAstation(id, "astation-00000000-0000-0000-0000-000000000000"))
-    }
-
-    func testParsesTextWithExtraIndentation() throws {
-        let pasted = "    Astation ID:   \(id)  \n    Relay: https://example.test\n"
-        let kit = try XCTUnwrap(RecoveryKit.parse(pasted))
-        XCTAssertEqual(kit.astationId, id)
-        XCTAssertEqual(kit.relayURL, "https://example.test")
-    }
-
-    func testRejectsTextWithoutAValidId() {
-        XCTAssertNil(RecoveryKit.parse(""))
-        XCTAssertNil(RecoveryKit.parse("hello"))
-        XCTAssertNil(RecoveryKit.parse("Astation ID: astation-garbage\nRelay: x"))
-    }
-
-    func testRejectsMalformedOrAmbiguousRelayValues() {
-        XCTAssertNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: station.agora.build"))
-        XCTAssertNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: file:///tmp/relay"))
-        XCTAssertNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: https://user@example.test"))
-        XCTAssertNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: https://example.test?other=1"))
-        XCTAssertNil(RecoveryKit.parse("Astation ID: \(id)\nAstation ID: \(id)"))
-    }
-
-    func testAcceptsSupportedRelayURLsAndNormalizesTrailingSlashes() throws {
-        let kit = try XCTUnwrap(RecoveryKit.parse("Astation ID: \(id)\nRelay: https://example.test/base///"))
-        XCTAssertEqual(kit.relayURL, "https://example.test/base")
-        XCTAssertNotNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: http://127.0.0.1:3100"))
-        XCTAssertNotNil(RecoveryKit.parse("Astation ID: \(id)\nRelay: wss://example.test"))
     }
 
     func testSavesRecoveryKitWithOwnerOnlyPermissions() throws {
@@ -119,27 +82,6 @@ final class RecoveryKitTests: XCTestCase {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         XCTAssertThrowsError(try RecoveryKit.save("secret", to: destination))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["existing-directory"])
-    }
-
-    func testRestoresCanonicalIdentityWithOwnerOnlyPermissions() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("identity.txt")
-
-        try AstationIdentity.restore(id.lowercased(), at: url)
-
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), id)
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
-    }
-
-    func testRestoreRejectsInvalidIdentityWithoutWriting() {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathComponent("identity.txt")
-        XCTAssertThrowsError(try AstationIdentity.restore("astation-invalid", at: url))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testDeleteAllSessionsPersistsAnEmptyStore() throws {

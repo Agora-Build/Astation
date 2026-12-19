@@ -95,7 +95,7 @@ protocol AtemIdentityCryptography {
     func signWithoutInteraction(_ message: Data, material: AtemIdentityMaterial) throws -> Data
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
     func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data
-    func openProjectReport(_ report: AtemProjectReportWire, info: Data, material: AtemIdentityMaterial) throws -> Data
+    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data
 }
 
 extension AtemIdentityCryptography {
@@ -107,7 +107,7 @@ extension AtemIdentityCryptography {
         throw AtemIdentityError.invalidState
     }
 
-    func openProjectReport(_ report: AtemProjectReportWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
+    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         throw AtemIdentityError.invalidState
     }
 }
@@ -192,7 +192,7 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
         return try AtemE2ECrypto.normalizedP256Signature(key.signature(for: message).rawRepresentation)
     }
 
-    func openProjectReport(_ report: AtemProjectReportWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
+    func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
         var recipient = try HPKE.Recipient(privateKey: encryptionKey(material),
             ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: report.encappedKey)
         return try recipient.open(report.ciphertext, authenticating: Data())
@@ -503,16 +503,6 @@ final class AtemE2EIdentity {
         return try request.finish(signature: signature)
     }
 
-    func recoveryKit(astationId: String, relayURL: String) throws -> String {
-        lock.lock(); defer { lock.unlock() }
-        guard let record = try read() else { throw AtemIdentityError.invalidStoredIdentity }
-        let code = Array(AtemE2ECrypto.base32(record.material.recoverySecret))
-        let recovery = stride(from: 0, to: code.count, by: 4).map {
-            String(code[$0..<min($0 + 4, code.count)])
-        }.joined(separator: "-")
-        return RecoveryKit(astationId: astationId, relayURL: relayURL, recoveryKey: recovery).text()
-    }
-
     func recoveryIsSaved() throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         return try read()?.recoverySaved ?? false
@@ -621,19 +611,16 @@ final class AtemE2EIdentity {
         guard let record = try read(create: false), let pin = record.devices[deviceId], pin.account == account else {
             throw AtemIdentityError.unverifiedDevice
         }
-        let fields = try AtemCredentialProjects.checkedFields(report, account: account, deviceId: deviceId, pin: pin, now: now)
-        let plain = try crypto.openProjectReport(report, info: fields.info, material: record.material)
-        var projects = try AtemCredentialProjects.projects(plain)
-        if let labels = report.labels {
-            let labelFields = try AtemCredentialProjects.checkedFields(labels.report, account: account, deviceId: deviceId,
-                pin: pin, now: now, domain: "atem-credential-project-labels")
-            guard labelFields.time == fields.time else { throw AtemIdentityError.invalidState }
-            let labelPlain = try crypto.openProjectReport(labels.report, info: labelFields.info, material: record.material)
-            guard plain.count + labelPlain.count <= AtemCredentialProjects.maximumBytes else { throw AtemIdentityError.invalidState }
-            projects = try AtemCredentialProjects.labels(labelPlain, projects: projects)
-        }
-        return AtemReportedProjects(account: account, deviceId: deviceId, pin: pin, time: fields.time,
-            projects: projects, hasLabels: report.labels != nil)
+        let fields = try AtemCredentialProjects.checkedFields(report.sealed, account: account, deviceId: deviceId, pin: pin, now: now)
+        let plain = try crypto.openProjectReport(report.sealed, info: fields.info, material: record.material)
+        let keys = try AtemCredentialProjects.projects(plain)
+        let labelFields = try AtemCredentialProjects.checkedFields(report.labels.sealed, account: account, deviceId: deviceId,
+            pin: pin, now: now, domain: "atem-credential-project-labels")
+        guard labelFields.time == fields.time else { throw AtemIdentityError.invalidState }
+        let labelPlain = try crypto.openProjectReport(report.labels.sealed, info: labelFields.info, material: record.material)
+        guard plain.count + labelPlain.count <= AtemCredentialProjects.maximumBytes else { throw AtemIdentityError.invalidState }
+        let projects = try AtemCredentialProjects.labels(labelPlain, projects: keys)
+        return AtemReportedProjects(account: account, deviceId: deviceId, pin: pin, time: fields.time, projects: projects)
     }
 
     /// Authenticates and journals the message while its transport identity is still available.

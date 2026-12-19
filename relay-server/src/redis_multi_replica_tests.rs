@@ -448,7 +448,7 @@ async fn redis_stale_connection_ids_are_dropped_across_replicas() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
     let code = "astation-stale";
-    let (mut astation, _challenge) = connect_astation(&one.ws, code).await; // legacy owner
+    let mut astation = verified_astation(&one.ws, code, &TestKey::generate(), "registered").await;
     let mut original = connect_atem(&two.ws, code, "atem-office").await;
     let original_id = next_client_json(&mut astation).await["connection_id"]
         .as_str()
@@ -901,7 +901,7 @@ async fn redis_down_means_503s_but_vault_and_memory_keep_working() {
     let _guard = REDIS_LOCK.lock().await;
     let (shared, one, two) = two_replicas().await;
     let now = chrono::Utc::now().timestamp();
-    shared.identity.bind("sess-down", "astation-down", now).await.unwrap();
+    shared.identity.bind("sess-down", "astation-down", &crate::identity_store::tests::host("host-1"), now).await.unwrap();
 
     one.proxy.cut();
 
@@ -1001,7 +1001,7 @@ async fn redis_outage_closes_with_1013_and_the_replica_recovers_when_redis_retur
     let code = "astation-outage";
     let key = TestKey::generate();
     let now = chrono::Utc::now().timestamp();
-    shared.identity.bind("sess-outage", code, now).await.unwrap();
+    shared.identity.bind("sess-outage", code, &crate::identity_store::tests::host("host-1"), now).await.unwrap();
     let auth = [("authorization", "session sess-outage")];
     let (status, created) =
         http(&one.state, "POST", "/api/vault?id=atem-a", r#"{"summary":"before"}"#, &auth).await;
@@ -1073,7 +1073,7 @@ async fn redis_drain_closes_with_1012_and_removes_entries_and_presence() {
     let _guard = REDIS_LOCK.lock().await;
     let (_shared, one, two) = two_replicas().await;
     let code = "astation-drain";
-    let (mut astation, _challenge) = connect_astation(&two.ws, code).await;
+    let mut astation = verified_astation(&two.ws, code, &TestKey::generate(), "registered").await;
     let mut atem = connect_atem(&one.ws, code, "atem-a").await;
     let atem_id = next_client_json(&mut astation).await["connection_id"]
         .as_str()

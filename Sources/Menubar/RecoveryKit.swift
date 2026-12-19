@@ -3,25 +3,10 @@ import Foundation
 import LocalAuthentication
 import Darwin
 
-/// What a user saves off this Mac to get the Astation account back on another
-/// one: the Astation ID (the account the relay files memory, skills and vaults
-/// under) and the relay it was used with. The ID isn't a secret on its own,
-/// since signing in to the relay also needs this Mac's device key, but
-/// recovery isn't possible without it.
-struct RecoveryKit: Equatable {
-    let astationId: String
-    let relayURL: String
-    let recoveryKey: String?
-
-    init(astationId: String, relayURL: String, recoveryKey: String? = nil) {
-        self.astationId = astationId
-        self.relayURL = relayURL
-        self.recoveryKey = recoveryKey
-    }
-
+/// Astation ID helpers and the restricted-file writer shared by the recovery
+/// and journal files. The recovery kit itself is `RemoteRecoveryKit`.
+enum RecoveryKit {
     static let idPrefix = "astation-"
-    private static let idLabel = "Astation ID:"
-    private static let relayLabel = "Relay:"
 
     /// `astation-` followed by a UUID, the form `AstationIdentity` generates.
     static func canonicalAstationId(_ id: String) -> String? {
@@ -32,67 +17,6 @@ struct RecoveryKit: Equatable {
 
     static func isValidAstationId(_ id: String) -> Bool {
         canonicalAstationId(id) != nil
-    }
-
-    static func identifiesSameAstation(_ lhs: String, _ rhs: String) -> Bool {
-        guard let left = canonicalAstationId(lhs),
-              let right = canonicalAstationId(rhs) else { return false }
-        return left == right
-    }
-
-    /// The text the user saves (password manager, file, paper).
-    func text(createdAt: Date = Date()) -> String {
-        let date = ISO8601DateFormatter.string(from: createdAt, timeZone: TimeZone(identifier: "UTC")!, formatOptions: [.withFullDate])
-        let text = """
-        Astation recovery kit
-        Keep this somewhere off this Mac, for example in a password manager.
-        On a new Mac: Astation Settings → Security → Restore Account…
-
-        \(Self.idLabel) \(astationId)
-        \(Self.relayLabel) \(relayURL)
-        Created: \(date)
-        """
-        return recoveryKey.map { text + "\nRecovery key: " + $0 } ?? text
-    }
-
-    /// Reads a kit back from its saved text, or from the bare ID pasted on its
-    /// own. Returns nil when no valid Astation ID is found.
-    static func parse(_ text: String) -> RecoveryKit? {
-        // A damaged/extended v2 kit must never downgrade into an ID-only restore.
-        guard !RecoveryKitInput.requiresV2Reader(text) else { return nil }
-        var id: String?
-        var relay: String?
-        var recovery: String?
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix(idLabel) {
-                guard id == nil else { return nil }
-                id = line.dropFirst(idLabel.count).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix(relayLabel) {
-                guard relay == nil else { return nil }
-                relay = line.dropFirst(relayLabel.count).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix("Recovery key:") {
-                guard recovery == nil else { return nil }
-                let value = line.dropFirst("Recovery key:".count).trimmingCharacters(in: .whitespaces)
-                let compact = value.filter { $0 != "-" }
-                guard compact.count == 52, compact.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains($0) }),
-                      compact.last == "A" || compact.last == "Q" else { return nil }
-                recovery = value
-            }
-        }
-        if id == nil {
-            let bare = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isValidAstationId(bare) { id = bare }
-        }
-        guard let id, let canonicalId = canonicalAstationId(id) else { return nil }
-        let normalizedRelay: String
-        if let relay {
-            guard let validated = StationRelayURL.validatedBase(relay) else { return nil }
-            normalizedRelay = validated
-        } else {
-            normalizedRelay = ""
-        }
-        return RecoveryKit(astationId: canonicalId, relayURL: normalizedRelay, recoveryKey: recovery)
     }
 
     /// Writes sensitive recovery material and fails closed if the resulting
@@ -127,25 +51,6 @@ struct RecoveryKit: Equatable {
         let rest = id.hasPrefix(idPrefix) ? String(id.dropFirst(idPrefix.count)) : id
         guard rest.count > 11 else { return id }
         return "\(idPrefix)\(rest.prefix(4))…\(rest.suffix(7))"
-    }
-}
-
-enum RecoveryKitInput {
-    case legacy(RecoveryKit)
-    case v2(RemoteRecoveryKit)
-
-    static func requiresV2Reader(_ text: String) -> Bool {
-        text.split(whereSeparator: \.isNewline).contains { line in
-            let value = line.trimmingCharacters(in: .whitespaces).lowercased()
-            return value.hasPrefix("astation recovery kit v") || value.hasPrefix("recovery secret:") ||
-                value.hasPrefix("genesis fingerprint:") || value.hasPrefix("recovery kit integrity check:")
-        }
-    }
-
-    static func parse(_ text: String) throws -> Self {
-        if requiresV2Reader(text) { return .v2(try RemoteRecoveryKit(text: text)) }
-        guard let legacy = RecoveryKit.parse(text) else { throw RemoteRecoveryError.invalidKit }
-        return .legacy(legacy)
     }
 }
 

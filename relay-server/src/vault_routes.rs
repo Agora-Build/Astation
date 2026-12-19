@@ -388,7 +388,7 @@ pub(crate) mod tests {
         let session_id = uuid::Uuid::new_v4().to_string();
         state
             .identity
-            .bind(&session_id, astation_id, chrono::Utc::now().timestamp())
+            .bind(&session_id, astation_id, &crate::identity_store::tests::host("host-1"), chrono::Utc::now().timestamp())
             .await
             .unwrap();
         session_id
@@ -635,6 +635,10 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl crate::identity_store::IdentityStore for FailingIdentity {
+
+        async fn resolve_session(&self, _: &str, _: i64) -> Result<Option<crate::identity_store::BoundSession>, crate::identity_store::IdentityError> {
+        Ok(None)
+    }
         fn backend_name(&self) -> &'static str {
             "failing"
         }
@@ -659,6 +663,7 @@ pub(crate) mod tests {
             &self,
             _: &str,
             _: &str,
+            _: &crate::identity_store::SessionHost,
             _: i64,
         ) -> Result<crate::identity_store::BindOutcome, IdentityError> {
             Err(IdentityError::Db("down".into()))
@@ -669,7 +674,7 @@ pub(crate) mod tests {
         async fn replace_all(
             &self,
             _: &str,
-            _: &[String],
+            _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>,
             _: i64,
         ) -> Result<crate::identity_store::ReplaceOutcome, IdentityError> {
             Err(IdentityError::Db("down".into()))

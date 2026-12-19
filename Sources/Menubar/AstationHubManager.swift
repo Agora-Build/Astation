@@ -1811,8 +1811,7 @@ class AstationHubManager: ObservableObject {
                     let value = try self.atemE2EIdentity.openCredentialProjects(report, account: context.account, deviceId: context.route.deviceId)
                     guard self.e2eDataAccount == value.account else { return }
                     let key = value.account + "\0" + value.deviceId
-                    if let old = self.credentialProjectReports[key], old.pin == value.pin,
-                       old.time > value.time || (old.time == value.time && old.hasLabels && !value.hasLabels) { return }
+                    if let old = self.credentialProjectReports[key], old.pin == value.pin, old.time > value.time { return }
                     self.credentialProjectReports[key] = value
                     self.refreshCredentialProjectSuggestions()
                 } catch {

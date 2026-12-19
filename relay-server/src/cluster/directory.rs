@@ -185,7 +185,7 @@ pub trait RoomDirectory: Send + Sync {
     async fn ensure_pairing_room(&self, code: &str, hostname: &str, now: i64) -> Result<bool, StoreError>;
     async fn get(&self, code: &str) -> Result<Option<RoomInfo>, StoreError>;
     async fn join_atem(&self, code: &str, atem_id: &str, conn: &ConnRef) -> Result<AtemJoin, StoreError>;
-    /// A legacy (keyless) Astation takes the room, creating it if missing,
+    /// An Astation takes the room, creating it if missing,
     /// and replaces an unverified owner. A verified owner is never replaced
     /// here: the caller joins pending instead (under `caps`, as
     /// `add_pending`).

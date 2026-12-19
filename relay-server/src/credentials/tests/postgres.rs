@@ -21,7 +21,6 @@ use tower::ServiceExt;
 
 const ENV: &str = "RECOVERY_TEST_DATABASE_URL";
 const HOST: &str = "6f0c2a9e-3b1d-4c8e-9a7f-2d5e1b3c4a6f";
-const OLD_CLIENT: &str = "0b5d1c3e-7a9f-4e2b-8c6d-1f3a5b7c9d0e";
 const REMOVED: &str = "2c4e6a8b-0d1f-4a3c-9e5b-7d9f1b3d5f7a";
 const MANAGER: &str = "3d5f7b9c-1e2a-4b4d-8f6c-8e0a2c4e6a8b";
 const SERVICE: &str = "4e6a8c0d-2f3b-4c5e-9a7d-9f1b3d5f7b9c";
@@ -100,15 +99,14 @@ async fn setup(database: &TestDatabase) -> String {
     let identity = PgIdentityStore::new(database.pool.clone());
     let now = chrono::Utc::now().timestamp();
     for (session, astation, host) in [
-        (HOST, "acct-1", Some("dev-1")),
-        (OLD_CLIENT, "acct-1", None),
-        (REMOVED, "acct-1", Some("host-old")),
-        (MANAGER, "acct-1", Some("mgr-1")),
-        (SERVICE, "acct-1", Some("svc-1")),
-        (OTHER_ACCOUNT, "acct-2", Some("dev-1")),
+        (HOST, "acct-1", "dev-1"),
+        (REMOVED, "acct-1", "host-old"),
+        (MANAGER, "acct-1", "mgr-1"),
+        (SERVICE, "acct-1", "svc-1"),
+        (OTHER_ACCOUNT, "acct-2", "dev-1"),
     ] {
-        let host = host.map(|h| SessionHost { host: h.into(), genesis: genesis.clone() });
-        identity.bind_host(session, astation, host.as_ref(), now).await.unwrap();
+        let host = SessionHost { host: host.into(), genesis: genesis.clone() };
+        identity.bind(session, astation, &host, now).await.unwrap();
     }
     genesis
 }
@@ -329,8 +327,6 @@ async fn postgres_a_host_reads_what_a_manager_commits_on_another_replica() {
     let none = call(&host, Method::GET, "/api/cred/v1/device?id=dev-1", None, None, vec![]).await;
     assert_eq!(refusal(&none).0, StatusCode::UNAUTHORIZED);
     assert_eq!(refusal(&device(&host, "a8f1c2d3-0000-4000-8000-000000000000", "dev-1").await).1, "unauthorized");
-    let unbound = refusal(&device(&host, OLD_CLIENT, "dev-1").await);
-    assert_eq!((unbound.0, unbound.2.as_str()), (StatusCode::FORBIDDEN, "this session names no host yet"));
     assert_eq!(refusal(&device(&host, HOST, "dev-2").await).0, StatusCode::FORBIDDEN);
     assert_eq!(refusal(&device(&host, HOST, "dev%2D1").await).0, StatusCode::OK);
     let missing = call(&host, Method::GET, "/api/cred/v1/device", Some(&format!("session {HOST}")), None, vec![]).await;

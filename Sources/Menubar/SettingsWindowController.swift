@@ -1315,7 +1315,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             }
             let input = NSAlert()
             input.messageText = "Restore Account"
-            input.informativeText = "Paste your complete Recovery Kit v2. Legacy Astation-ID kits can also be read."
+            input.informativeText = "Paste your complete Recovery Kit v2."
             let (box, textView) = Self.textBox("", editable: true)
             input.accessoryView = box
             input.addButton(withTitle: "Continue")
@@ -1323,63 +1323,20 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             input.window.initialFirstResponder = textView
             guard input.runModal() == .alertFirstButtonReturn else { return }
 
-            let parsed: RecoveryKitInput
-            do { parsed = try RecoveryKitInput.parse(textView.string) }
+            let recovery: RemoteRecoveryKit
+            do { recovery = try RemoteRecoveryKit(text: textView.string) }
             catch {
                 self.setRecoveryStatus(error.localizedDescription, isError: true)
                 return
             }
-            let kit: RecoveryKit
-            switch parsed {
-            case .v2(let recovery):
-                self.setRecoveryStatus("Checking the signed device list and contacting a trusted Atem host...", isError: false)
-                Task { @MainActor in
-                    do {
-                        // An imported URL is a hint, never authority to receive our account token.
-                        let coordinator = try self.hubManager.recoveryCoordinator(account: recovery.accountID)
-                        self.setRecoveryStatus(try await coordinator.restoreAccount(kit: recovery), isError: false)
-                    } catch { self.setRecoveryStatus(error.localizedDescription, isError: true) }
-                }
-                return
-            case .legacy(let legacy): kit = legacy
+            self.setRecoveryStatus("Checking the signed device list and contacting a trusted Atem host...", isError: false)
+            Task { @MainActor in
+                do {
+                    // An imported URL is a hint, never authority to receive our account token.
+                    let coordinator = try self.hubManager.recoveryCoordinator(account: recovery.accountID)
+                    self.setRecoveryStatus(try await coordinator.restoreAccount(kit: recovery), isError: false)
+                } catch { self.setRecoveryStatus(error.localizedDescription, isError: true) }
             }
-            guard kit.recoveryKey == nil else {
-                self.setRecoveryStatus("This kit contains an E2E recovery key. This version cannot restore the verification identity. Keep the complete kit; the account was not changed.", isError: true)
-                return
-            }
-            let current = AstationIdentity.shared.id
-            guard !RecoveryKit.identifiesSameAstation(kit.astationId, current) else {
-                self.setRecoveryStatus("This Mac already uses that Astation ID.", isError: false)
-                return
-            }
-
-            let confirm = NSAlert()
-            confirm.alertStyle = .warning
-            confirm.messageText = "Replace this Astation's ID?"
-            confirm.informativeText = """
-            Current: \(current)
-            New: \(kit.astationId)
-
-            Astation will quit; open it again to finish. Atems paired with the current ID will need to pair again.
-
-            The relay still trusts the old Mac's device key for this ID. Once, on the relay server, run:
-            station-relay-server admin forget-key \(kit.astationId)
-            """
-            confirm.addButton(withTitle: "Replace and Quit")
-            confirm.addButton(withTitle: "Cancel")
-            guard confirm.runModal() == .alertFirstButtonReturn else { return }
-
-            do {
-                try self.hubManager.deviceSessionStore.deleteAll()
-                try AstationIdentity.restore(kit.astationId)
-            } catch {
-                self.setRecoveryStatus(error.localizedDescription, isError: true)
-                return
-            }
-            if !kit.relayURL.isEmpty {
-                UserDefaults.standard.set(kit.relayURL, forKey: SettingsWindowController.astationRelayUrlKey)
-            }
-            NSApp.terminate(nil)
         }
     }
 
