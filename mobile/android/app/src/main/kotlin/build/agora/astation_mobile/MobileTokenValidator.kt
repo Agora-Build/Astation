@@ -23,6 +23,12 @@ internal object MobileTokenValidator {
             !raw.toDouble().isFinite() || raw.toDouble() != raw.toLong().toDouble()) fail()
         return raw.toLong()
     }
+    /** Whether [jwks] lists the key [jwt] names; a token signed by a key rotated in since needs a fetch. */
+    fun hasKey(jwt: String, jwks: JSONObject): Boolean = try {
+        val kid = JSONObject(utf8(decode(jwt.substringBefore('.')))).getString("kid")
+        val entries = jwks.getJSONArray("keys")
+        (0 until entries.length()).any { entries.getJSONObject(it).optString("kid") == kid }
+    } catch (_: Exception) { false }
     fun verify(jwt: String, jwks: JSONObject, config: MobileOAuthConfig, id: Boolean, now: Long,
                portal: Boolean = false, canonical: (String) -> String): JSONObject {
         try {

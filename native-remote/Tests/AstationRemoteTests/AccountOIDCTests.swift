@@ -16,9 +16,11 @@ private final class AccountTestStorage: AccountSessionStorage, @unchecked Sendab
     var failWrite: Int?
     var failWrites: Set<Int> = []
     var refreshOnly = false
+    var onWrite: (@Sendable (AccountSessionRecord?) -> Void)?
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
     func read() throws -> AccountSessionRecord? { lock.lock(); defer { lock.unlock() }; return persisted(record) }
     func write(_ record: AccountSessionRecord?) throws {
+        defer { onWrite?(record) }
         lock.lock(); defer { lock.unlock() }; writes += 1
         if writes == failWrite || failWrites.contains(writes) { throw AccountLoginError.storage }
         self.record = persisted(record)
@@ -56,10 +58,29 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
     func set(_ path: String, _ object: [String: Any], status: Int = 200) throws {
         responses[path] = (try JSONSerialization.data(withJSONObject: object), status)
     }
+    private var afterSpend: [String: (Data, Int)] = [:]
+    func setAfterSpend(_ path: String, _ object: [String: Any]) throws {
+        afterSpend[path] = (try JSONSerialization.data(withJSONObject: object), 200)
+    }
     func blockTokens(_ gate: AccountHTTPGate) { tokenGate = gate }
+    private var undeliveredSpends = 0
+    private var offlineAfterSpend = false
+    private var spent = false
+    func failSpendsBeforeDelivery(_ count: Int) { undeliveredSpends = count }
+    func goOfflineAfterSpend() { offlineAfterSpend = true }
+    private var whileSpending: (@Sendable () -> Void)?
+    func duringSpend(_ action: @escaping @Sendable () -> Void) { whileSpending = action }
+    func sendSpending(_ request: URLRequest) async throws -> (Data, Int) {
+        if undeliveredSpends > 0 { undeliveredSpends -= 1; throw AccountRequestNotSent() }
+        whileSpending?()
+        defer { spent = true }
+        return try await send(request)
+    }
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         requests.append(request)
         let path = request.url!.path
+        if offlineAfterSpend, spent { throw AccountLoginError.unavailable }
+        if spent, let response = afterSpend[path] { return response }
         if path == "/token", let gate = tokenGate { await gate.wait() }
         if path == "/token", let token = Self.form(request)["refresh_token"], let refusal = refusals.removeValue(forKey: token) {
             return refusal
@@ -75,6 +96,18 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
     func last(_ path: String) -> URLRequest? { requests.last { $0.url?.path == path } }
 }
 private enum AccountAPIFailure: Error, Equatable { case unauthorized, forbidden }
+/// A loopback port with nothing listening, so a connection is refused before any request is sent.
+private func refusedLoopbackPort() -> Int {
+    let fd = socket(AF_INET, SOCK_STREAM, 0); defer { close(fd) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+        bind(fd, pointer, length) == 0 ? getsockname(fd, pointer, &length) : -1
+    } }
+    return Int(UInt16(bigEndian: address.sin_port))
+}
 private actor AccountProtectedResource {
     private let rejectedToken: String
     private let alwaysReject: Bool
@@ -117,10 +150,11 @@ private struct AccountFixture {
         try await keys(kid: "one")
         try await response()
     }
-    func keys(kid: String) async throws {
+    func keys(kid: String, afterSpend: Bool = false) async throws {
         let raw = key.publicKey.x963Representation
-        try await http.set("/keys", ["keys": [["kid": kid, "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
-            "x": AccountOIDCClient.encode(raw.subdata(in: 1..<33)), "y": AccountOIDCClient.encode(raw.subdata(in: 33..<65))]]])
+        let set: [String: Any] = ["keys": [["kid": kid, "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
+            "x": AccountOIDCClient.encode(raw.subdata(in: 1..<33)), "y": AccountOIDCClient.encode(raw.subdata(in: 33..<65))]]]
+        if afterSpend { try await http.setAfterSpend("/keys", set) } else { try await http.set("/keys", set) }
     }
     func jwt(_ overrides: [String: Any] = [:], id: Bool = false, header: [String: Any] = [:], signer: P256.Signing.PrivateKey? = nil) throws -> String {
         let now = Int64(clock.now().timeIntervalSince1970)
@@ -755,6 +789,99 @@ final class AccountOIDCTests: XCTestCase {
         let attempt = try await provider.beginLogin(); try await provider.signOut()
         do { try await provider.finishLogin(old,attempt:attempt); XCTFail("late login resurrected session") } catch {}
         XCTAssertNil(try store.read())
+    }
+
+    func testRefreshThatNeverReachedAuthLeavesTheCredentialUsable() async throws {
+        for failure in ["discovery", "keys", "token request"] {
+            let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+            let store = AccountTestStorage(old), provider = f.provider(store)
+            f.clock.advance(850); try await f.response(refresh: "refresh-two", includeID: false)
+            switch failure {
+            case "discovery": try await f.http.set("/.well-known/openid-configuration", [:], status: 503)
+            case "keys": try await f.http.set("/keys", [:], status: 503)
+            default: await f.http.failSpendsBeforeDelivery(1)
+            }
+            do { _ = try await provider.validToken(); XCTFail("\(failure): refreshed while offline") }
+            catch { XCTAssertEqual(error as? AccountLoginError, .unavailable, failure) }
+            XCTAssertEqual(try store.read()?.refreshPending, false, failure)
+            XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-one", failure)
+            var tokens = await f.http.count("/token"); XCTAssertEqual(tokens, 1, failure)
+
+            if failure != "token request" { try await f.prepare(); try await f.response(refresh: "refresh-two", includeID: false) }
+            let token = try await provider.validToken()
+            XCTAssertFalse(token.isEmpty, failure)
+            XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two", failure)
+            XCTAssertEqual(try store.read()?.refreshPending, false, failure)
+            tokens = await f.http.count("/token"); XCTAssertEqual(tokens, 2, failure)
+        }
+    }
+
+    func testRefreshLoadsKeysBeforeSpendingSoTheReplyNeedsNoFurtherRequest() async throws {
+        // A slow request or a suspended app can outlast the key cache before the reply is checked.
+        for inFlight: TimeInterval in [0, 61] {
+            let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+            let store = AccountTestStorage(old), provider = f.provider(store)
+            f.clock.advance(850); try await f.response(refresh: "refresh-two")
+            await f.http.goOfflineAfterSpend()
+            await f.http.duringSpend { [clock = f.clock] in clock.advance(inFlight) }
+            let token = try await provider.validToken()
+            XCTAssertFalse(token.isEmpty, "\(inFlight)")
+            XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two", "\(inFlight)")
+            XCTAssertEqual(try store.read()?.refreshPending, false, "\(inFlight)")
+        }
+    }
+
+    func testNothingIsFetchedWhileTheTokenIsMarkedPending() async throws {
+        let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+        let store = AccountTestStorage(old), provider = f.provider(store)
+        f.clock.advance(850); try await f.response(refresh: "refresh-two")
+        // A pause after the mark outlasts the preparation's caches.
+        store.onWrite = { [clock = f.clock] record in if record?.refreshPending == true { clock.advance(31) } }
+        let discovery = await f.http.count("/.well-known/openid-configuration"), keys = await f.http.count("/keys")
+        let token = try await provider.validToken()
+        XCTAssertFalse(token.isEmpty)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two")
+        let discoveryAfter = await f.http.count("/.well-known/openid-configuration"), keysAfter = await f.http.count("/keys")
+        XCTAssertEqual(discoveryAfter - discovery, 1, "discovery is loaded once, before the mark")
+        XCTAssertEqual(keysAfter - keys, 1, "keys are loaded once, before the mark")
+    }
+
+    func testAKeyRotatedDuringARefreshIsFetchedRightAway() async throws {
+        let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+        let store = AccountTestStorage(old), provider = f.provider(store)
+        f.clock.advance(850)
+        try await f.response(header: ["kid": "two"], refresh: "refresh-two")
+        try await f.keys(kid: "two", afterSpend: true)
+        let before = await f.http.count("/keys")
+        let token = try await provider.validToken()
+        XCTAssertFalse(token.isEmpty)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two")
+        XCTAssertEqual(try store.read()?.refreshPending, false)
+        let fetched = await f.http.count("/keys")
+        XCTAssertEqual(fetched - before, 2, "one fetch before the spend, one for the rotated key")
+    }
+
+    func testOnlyARequestURLSessionNeverStartedSendingIsUnsent() {
+        let sent = Date()
+        XCTAssertTrue(AccountURLSessionHTTP.neverSent(.cannotConnectToHost, requestStarts: [nil]))
+        XCTAssertTrue(AccountURLSessionHTTP.neverSent(.notConnectedToInternet, requestStarts: []))
+        // A lost network path also fails a request already written.
+        XCTAssertFalse(AccountURLSessionHTTP.neverSent(.notConnectedToInternet, requestStarts: [sent]))
+        XCTAssertFalse(AccountURLSessionHTTP.neverSent(.cannotConnectToHost, requestStarts: [sent, nil]))
+        XCTAssertFalse(AccountURLSessionHTTP.neverSent(.notConnectedToInternet, requestStarts: nil))
+        for code: URLError.Code in [.timedOut, .networkConnectionLost, .secureConnectionFailed, .cancelled, .badServerResponse] {
+            XCTAssertFalse(AccountURLSessionHTTP.neverSent(code, requestStarts: [nil]), "\(code)")
+        }
+    }
+
+    func testARefusedConnectionReportsAnUnsentSpend() async throws {
+        let http = AccountURLSessionHTTP()
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(refusedLoopbackPort())/token")!)
+        request.httpMethod = "POST"; request.httpBody = Data("refresh_token=one-use".utf8)
+        do { _ = try await http.sendSpending(request); XCTFail("refused connection succeeded") }
+        catch { XCTAssertEqual(error as? AccountRequestNotSent, AccountRequestNotSent()) }
+        do { _ = try await http.send(request); XCTFail("refused connection succeeded") }
+        catch { XCTAssertEqual(error as? AccountLoginError, .unavailable) }
     }
 
     func testFailedRefreshSaveAndDeletionRetainTheNoReplayMarkerAfterRestart() async throws {

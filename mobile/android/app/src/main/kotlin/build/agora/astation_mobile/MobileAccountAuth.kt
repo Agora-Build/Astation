@@ -121,6 +121,14 @@ internal data class MobileOAuthConfig(val development: Boolean, val station: Str
     }
 }
 
+/** The connection never opened, so the request carrying a one-use credential never reached the server. */
+internal class MobileRequestNotSent : Exception()
+
+/** The credential travels in the form body, written only after connect(), so a failed connect sent nothing. */
+internal fun connectBeforeSpending(connection: HttpURLConnection) {
+    try { connection.connect() } catch (_: java.io.IOException) { throw MobileRequestNotSent() }
+}
+
 private data class MobileLoginSession(
     val subject: String, val refresh: String, val authTime: Long,
     val access: String = "", val expires: Long = 0,
@@ -220,7 +228,8 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun http(url: String, fields: Map<String, String>? = null, token: String? = null,
         jsonBody: JSONObject? = null, method: String? = null, maximumBytes: Int = 65_536,
-        backupEntry: String? = null, checkResponse: (Int) -> Unit = {}): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
+        backupEntry: String? = null, spending: Boolean = false,
+        checkResponse: (Int) -> Unit = {}): Pair<Int, JSONObject> = withContext(Dispatchers.IO) {
         try {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
@@ -241,8 +250,11 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                     connection.doOutput = true
                     connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                     val body = fields.entries.joinToString("&") { (key, value) ->
-                        URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8") }
-                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                        URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8") }.toByteArray(Charsets.UTF_8)
+                    // Streamed rather than buffered, so the HTTP stack can't replay it on another connection.
+                    connection.setFixedLengthStreamingMode(body.size)
+                    if (spending) connectBeforeSpending(connection)
+                    connection.outputStream.use { it.write(body) }
                 }
                 val status = connection.responseCode
                 checkResponse(status)
@@ -261,11 +273,12 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
                 status to JSONObject(canonicalJson(MobileTokenValidator.utf8(bytes)))
             } finally { connection.disconnect() }
         } catch (e: MobileLoginFailure) { throw e }
+        catch (e: MobileRequestNotSent) { throw e }
         catch (_: Exception) { throw MobileLoginFailure("unavailable") }
     }
-    private suspend fun discovery(): JSONObject {
+    private suspend fun discovery(maximumAgeMillis: Long = 60_000): JSONObject {
         val now = System.currentTimeMillis()
-        metadata?.let { if (now - metadataAt in 0..59_999) return it }
+        metadata?.let { if (now - metadataAt in 0 until maximumAgeMillis) return it }
         val (status, value) = http(config.issuer + "/.well-known/openid-configuration")
         if (status != 200 || value.optString("issuer") != config.issuer) throw MobileLoginFailure("unavailable")
         for (field in listOf("authorization_endpoint", "token_endpoint", "jwks_uri")) endpoint(value.getString(field))
@@ -745,9 +758,11 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             row["state"] == "provisioning" && MobilePortalIntegrations.expiryMillis(row.getValue("expiresAt") as String) > System.currentTimeMillis())
     }
 
-    private suspend fun token(fields: Map<String, String>, portal: Boolean = false): JSONObject {
-        val (status, value) = http(endpoint(discovery().getString("token_endpoint")),
-            fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station))
+    /** A spending request posts to the endpoint prepared before the spend, so nothing between them needs the network. */
+    private suspend fun token(fields: Map<String, String>, portal: Boolean = false, spendingAt: String? = null): JSONObject {
+        val (status, value) = http(spendingAt ?: endpoint(discovery().getString("token_endpoint")),
+            fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station),
+            spending = spendingAt != null)
         if (status != 200) throw MobileLoginFailure(when {
             status >= 500 -> "unavailable"
             status == 400 && value.optString("error") == "invalid_target" -> "invalid_target"
@@ -767,18 +782,25 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             val cached = if (portal) current.portalAccess else current.access
             val expires = if (portal) current.portalExpires else current.expires
             if (cached.isNotEmpty() && expires > System.currentTimeMillis() / 1000 + 60 && (!force || seen != cached)) return@withLock cached
+            // Checking the reply must not need the network once the token is spent, however long the request takes.
+            val prepared = prepareToSpend()
+            checked(epoch)
             // Persist before sending a one-use refresh token; never replay after a lost reply.
             uncertain = true
             storage.write(current, pending = true)
             try {
-                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal)
-                val next = rotated(result, current, portal)
+                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal,
+                    spendingAt = prepared.tokenEndpoint)
+                val next = rotated(result, current, portal, prepared.keys)
                 checked(epoch)
                 val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires)
                     else next.copy(portalGranted = current.portalGranted, portalAccess = current.portalAccess, portalExpires = current.portalExpires)
                 storage.write(saved)
                 session = saved; uncertain = false; accountConfirmed = true
                 next.access
+            } catch (_: MobileRequestNotSent) {
+                if (generation == epoch) { storage.write(current); uncertain = false }
+                throw MobileLoginFailure("unavailable")
             } catch (e: Exception) {
                 if (generation == epoch) {
                     if (portal && (e as? MobileLoginFailure)?.code == "invalid_target") {
@@ -791,34 +813,46 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             }
         }
     }
-    private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean): MobileLoginSession {
+    private suspend fun rotated(result: JSONObject, previous: MobileLoginSession, portal: Boolean,
+        prepared: JSONObject? = null): MobileLoginSession {
         if (result.has("id_token")) {
-            val id = verified(result.getString("id_token"), id = true)
+            val id = verified(result.getString("id_token"), id = true, prepared = prepared)
             if (id.getString("sub") != previous.subject || MobileTokenValidator.integer(id, "auth_time") != previous.authTime)
                 throw MobileLoginFailure("invalid_response")
         }
-        val next = loginSession(result, previous.subject, portal)
+        val next = loginSession(result, previous.subject, portal, prepared)
         if (next.refresh == previous.refresh || next.authTime != previous.authTime) throw MobileLoginFailure("invalid_response")
         return next
     }
-    private suspend fun loginSession(result: JSONObject, subject: String, portal: Boolean = false): MobileLoginSession {
+    private suspend fun loginSession(result: JSONObject, subject: String, portal: Boolean = false,
+        prepared: JSONObject? = null): MobileLoginSession {
         if (!result.getString("token_type").equals("Bearer", ignoreCase = true)) throw MobileLoginFailure("invalid_response")
         val refresh = result.getString("refresh_token")
         if (refresh.isEmpty() || refresh.length > 16384) throw MobileLoginFailure("invalid_response")
         val access = result.getString("access_token")
-        val value = verified(access, portal = portal)
+        val value = verified(access, portal = portal, prepared = prepared)
         if (value.getString("sub") != subject) throw MobileLoginFailure("invalid_response")
         return MobileLoginSession(subject, refresh, MobileTokenValidator.integer(value, "auth_time"), access, MobileTokenValidator.integer(value, "exp"))
     }
-    private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false): JSONObject {
+    private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false, prepared: JSONObject? = null): JSONObject {
         val now = System.currentTimeMillis()
-        var current = keys
-        if (current == null || now - keysAt !in 0..59_999) {
-            val (status, value) = http(endpoint(discovery().getString("jwks_uri")))
-            if (status != 200) throw MobileLoginFailure("unavailable")
-            current = value; keys = value; keysAt = now
-        }
+        // The cache holds keys a rotation fetched for an earlier token of the same reply.
+        val current = listOfNotNull(prepared, keys?.takeIf { now - keysAt in 0..59_999 })
+            .firstOrNull { MobileTokenValidator.hasKey(jwt, it) } ?: loadKeys()
         return MobileTokenValidator.verify(jwt, current, config, id, now / 1000, portal) { canonicalJson(it) }
+    }
+    private suspend fun loadKeys(): JSONObject {
+        val now = System.currentTimeMillis()
+        val (status, value) = http(endpoint(discovery().getString("jwks_uri")))
+        if (status != 200) throw MobileLoginFailure("unavailable")
+        keys = value; keysAt = now
+        return value
+    }
+    private class SpendPreparation(val tokenEndpoint: String, val keys: JSONObject)
+    private suspend fun prepareToSpend(): SpendPreparation {
+        val tokenEndpoint = endpoint(discovery(maximumAgeMillis = 30_000).getString("token_endpoint"))
+        val signing = keys?.takeIf { System.currentTimeMillis() - keysAt in 0..29_999 } ?: loadKeys()
+        return SpendPreparation(tokenEndpoint, signing)
     }
     suspend fun verifyLogin(): Map<String, Any> {
         val epoch = generation

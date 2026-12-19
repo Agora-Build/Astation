@@ -233,11 +233,49 @@ private extension AccountOIDCConfiguration {
 
 public protocol AccountOIDCHTTP: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, Int)
+    /// Sends a request that spends a one-use credential. Throws `AccountRequestNotSent` only when the
+    /// request certainly never reached the server; any other failure may have spent it.
+    func sendSpending(_ request: URLRequest) async throws -> (Data, Int)
+}
+
+public extension AccountOIDCHTTP {
+    func sendSpending(_ request: URLRequest) async throws -> (Data, Int) { try await send(request) }
+}
+
+public struct AccountRequestNotSent: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// A refresh that failed before its one-use credential could reach Auth. The credential is still good.
+private struct AccountRefreshUnspent: Error {
+    let error: Error
 }
 
 private final class AccountNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+/// Records when each of a task's transactions started sending its request.
+private final class AccountTransmissionProbe: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var starts: [Date?]?
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        lock.withLock { starts = metrics.transactionMetrics.map(\.requestStartDate) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+
+    /// Metrics can arrive just after the task's error; without them the outcome stays unknown.
+    func requestStarts() async -> [Date?]? {
+        for _ in 0..<20 {
+            if let value = lock.withLock({ starts }) { return value }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return nil
+    }
 }
 
 public final class AccountURLSessionHTTP: AccountOIDCHTTP, @unchecked Sendable {
@@ -262,17 +300,44 @@ public final class AccountURLSessionHTTP: AccountOIDCHTTP, @unchecked Sendable {
         session = URLSession(configuration: config, delegate: AccountNoRedirect(), delegateQueue: nil)
     }
     public func send(_ request: URLRequest) async throws -> (Data, Int) {
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let response = response as? HTTPURLResponse, response.expectedContentLength <= maximumResponseBytes else { throw AccountLoginError.invalidResponse }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < maximumResponseBytes else { throw AccountLoginError.invalidResponse }
-                data.append(byte)
-            }
-            return (data, response.statusCode)
-        } catch let error as AccountLoginError { throw error }
+        do { return try await transfer(request) }
+        catch let error as AccountLoginError { throw error }
         catch { throw AccountLoginError.unavailable }
+    }
+
+    public func sendSpending(_ request: URLRequest) async throws -> (Data, Int) {
+        let probe = AccountTransmissionProbe()
+        do { return try await transfer(request, delegate: probe) }
+        catch let error as AccountLoginError { throw error }
+        catch let error as URLError {
+            if Self.neverSent(error.code, requestStarts: await probe.requestStarts()) { throw AccountRequestNotSent() }
+            throw AccountLoginError.unavailable
+        }
+        catch { throw AccountLoginError.unavailable }
+    }
+
+    /// The code alone can't tell: losing the network path also fails a request already written. So URLSession's
+    /// own record must also show that no transaction started sending (an empty record: none began). Timeouts and
+    /// dropped connections stay ambiguous.
+    static func neverSent(_ code: URLError.Code, requestStarts: [Date?]?) -> Bool {
+        guard connectionFailures.contains(code), let requestStarts else { return false }
+        return requestStarts.allSatisfy { $0 == nil }
+    }
+
+    private static let connectionFailures: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed,
+        .cannotConnectToHost, .internationalRoamingOff, .callIsActive, .dataNotAllowed, .serverCertificateUntrusted,
+        .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
+        .appTransportSecurityRequiresSecureConnection]
+
+    private func transfer(_ request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, Int) {
+        let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+        guard let response = response as? HTTPURLResponse, response.expectedContentLength <= maximumResponseBytes else { throw AccountLoginError.invalidResponse }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maximumResponseBytes else { throw AccountLoginError.invalidResponse }
+            data.append(byte)
+        }
+        return (data, response.statusCode)
     }
 }
 
@@ -309,8 +374,8 @@ public actor AccountOIDCClient {
         return endpoint
     }
 
-    private func discovery() async throws -> Discovery {
-        if let (value, at) = discoveryCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < 60 { return value }
+    private func discovery(maximumAge: TimeInterval = 60) async throws -> Discovery {
+        if let (value, at) = discoveryCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < maximumAge { return value }
         let url = configuration.issuer.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/.well-known/openid-configuration"
         let (data, status) = try await http.send(URLRequest(url: try endpoint(url)))
         guard status == 200 else { throw AccountLoginError.unavailable }
@@ -347,18 +412,25 @@ public actor AccountOIDCClient {
         return url
     }
 
-    private func token(_ fields: [String: String], retryUnspentTarget: Bool = false) async throws -> [String: Any] {
-        let metadata = try await discovery()
-        var request = URLRequest(url: try endpoint(metadata.token_endpoint)); request.httpMethod = "POST"
+    /// A spending request posts to the endpoint prepared before the spend, so nothing between them needs the network.
+    private func token(_ fields: [String: String], retryUnspentTarget: Bool = false, spendingAt prepared: URL? = nil) async throws -> [String: Any] {
+        let url: URL
+        if let prepared { url = prepared } else { url = try endpoint(try await discovery().token_endpoint) }
+        var request = URLRequest(url: url); request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var form = URLComponents(); form.queryItems = fields.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
-        var (data, status) = try await http.send(request)
+        func post() async throws -> (Data, Int) {
+            guard prepared != nil else { return try await http.send(request) }
+            do { return try await http.sendSpending(request) }
+            catch is AccountRequestNotSent { throw AccountRefreshUnspent(error: AccountLoginError.unavailable) }
+        }
+        var (data, status) = try await post()
         // Auth checks the target before spending a refresh token. A server error or lost reply is ambiguous.
         if retryUnspentTarget, status == 400,
            (try? object(data)["error"] as? String) == "invalid_target" {
             try Task.checkCancellation()
-            (data, status) = try await http.send(request)
+            (data, status) = try await post()
         }
         guard status == 200 else {
             if status == 400, let error = try? object(data)["error"] as? String {
@@ -394,30 +466,57 @@ public actor AccountOIDCClient {
                                       station: AccountOIDCConfiguration) async throws -> AccountSignInGrants {
         try configuration.validateStationGrant(station)
         let portal = try await exchange(code: code, attempt: attempt, redirectURI: redirectURI)
-        let relay = try await refresh(portal, for: station, retryUnspentTarget: true)
+        let relay: AccountLoginSession
+        do { relay = try await refresh(portal, for: station, retryUnspentTarget: true) }
+        catch let unspent as AccountRefreshUnspent { throw unspent.error }
         return try AccountSignInGrants(portal: portal, station: relay)
     }
 
     public func refresh(_ old: AccountLoginSession) async throws -> AccountLoginSession {
         guard old.configuration == configuration else { throw AccountLoginError.changed }
-        return try await refresh(old, for: configuration)
+        do { return try await refresh(old, for: configuration) }
+        catch let unspent as AccountRefreshUnspent { throw unspent.error }
     }
 
+    fileprivate struct SpendPreparation {
+        let tokenEndpoint: URL
+        let keys: [String: P256.Signing.PublicKey]
+    }
+
+    /// The token request spends the refresh credential. Load what sending it and checking its reply need first, so
+    /// a failure before it leaves the credential unspent. The reply is checked against these keys however long the
+    /// request takes; only a key Auth rotated in meanwhile needs a fetch after the spend.
+    fileprivate func prepareToSpend() async throws -> SpendPreparation {
+        let tokenEndpoint = try endpoint(try await discovery(maximumAge: 30).token_endpoint)
+        if let (keys, at) = keyCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < 30 {
+            return SpendPreparation(tokenEndpoint: tokenEndpoint, keys: keys)
+        }
+        // Not an unknown-key recovery: a key rotated during the refresh may still be fetched at once.
+        return SpendPreparation(tokenEndpoint: tokenEndpoint, keys: try await loadKeys(recordingAttempt: false))
+    }
+
+    /// A caller that marks the token pending prepares first and passes the preparation, so nothing is fetched while
+    /// the token is marked.
     fileprivate func refresh(_ old: AccountLoginSession, for resource: AccountOIDCConfiguration,
-                             retryUnspentTarget: Bool = false) async throws -> AccountLoginSession {
+                             retryUnspentTarget: Bool = false, prepared given: SpendPreparation? = nil) async throws -> AccountLoginSession {
         if resource != configuration { try configuration.validateStationGrant(resource) }
+        let prepared: SpendPreparation
+        if let given { prepared = given } else {
+            do { prepared = try await prepareToSpend() } catch { throw AccountRefreshUnspent(error: error) }
+        }
+        let keys = prepared.keys
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
-            "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget)
+            "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget, spendingAt: prepared.tokenEndpoint)
         var profile = old.profile
         if let idToken = result["id_token"] as? String {
-            let id = try await claims(idToken, type: "JWT", audience: configuration.clientID)
+            let id = try await claims(idToken, type: "JWT", audience: configuration.clientID, keys: keys)
             guard id["sub"] as? String == old.subject else { throw AccountLoginError.changed }
             if let authenticatedAt = old.authenticatedAt {
                 guard integer(id["auth_time"]) == authenticatedAt else { throw AccountLoginError.rejected }
             }
             profile = AccountProfile(claims: id) ?? profile
         }
-        var next = try await session(result, for: resource, expectedSubject: old.subject, oldRefresh: old.refreshToken)
+        var next = try await session(result, for: resource, expectedSubject: old.subject, oldRefresh: old.refreshToken, keys: keys)
         next.profile = profile
         if let authenticatedAt = old.authenticatedAt {
             guard next.authenticatedAt == authenticatedAt else { throw AccountLoginError.rejected }
@@ -425,11 +524,12 @@ public actor AccountOIDCClient {
         return next
     }
 
-    private func session(_ result: [String: Any], for resource: AccountOIDCConfiguration, expectedSubject: String, oldRefresh: String?) async throws -> AccountLoginSession {
+    private func session(_ result: [String: Any], for resource: AccountOIDCConfiguration, expectedSubject: String, oldRefresh: String?,
+                         keys: [String: P256.Signing.PublicKey]? = nil) async throws -> AccountLoginSession {
         guard (result["token_type"] as? String)?.lowercased() == "bearer",
               let access = result["access_token"] as? String, let refresh = result["refresh_token"] as? String,
               !refresh.isEmpty, refresh.utf8.count <= 16384, refresh != oldRefresh else { throw AccountLoginError.invalidResponse }
-        let value = try await claims(access, type: "at+jwt", audience: resource.resource, singleAudience: resource.exactAccessGrant)
+        let value = try await claims(access, type: "at+jwt", audience: resource.resource, singleAudience: resource.exactAccessGrant, keys: keys)
         guard value["sub"] as? String == expectedSubject,
               value["client_id"] as? String == resource.clientID,
               let scopes = value["scope"] as? String,
@@ -442,7 +542,8 @@ public actor AccountOIDCClient {
             refreshToken: refresh, expiresAt: Date(timeIntervalSince1970: Double(exp)), authenticatedAt: integer(value["auth_time"]))
     }
 
-    private func claims(_ token: String, type: String, audience: String, singleAudience: Bool = false) async throws -> [String: Any] {
+    private func claims(_ token: String, type: String, audience: String, singleAudience: Bool = false,
+                        keys: [String: P256.Signing.PublicKey]? = nil) async throws -> [String: Any] {
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
         guard token.utf8.count <= 16384, parts.count == 3 else { throw AccountLoginError.rejected }
         let header = try object(Self.decode(String(parts[0])))
@@ -463,7 +564,8 @@ public actor AccountOIDCClient {
               exp > iat, exp - iat <= (type == "at+jwt" ? 900 : 3600) else { throw AccountLoginError.rejected }
         if let nbf = payload["nbf"] { guard let nbf = integer(nbf), Double(nbf) <= now().timeIntervalSince1970 else { throw AccountLoginError.rejected } }
         if let auth = payload["auth_time"] { guard let auth = integer(auth), auth >= 0, auth <= iat + 30 else { throw AccountLoginError.rejected } }
-        let key = try await signingKey(kid)
+        let key: P256.Signing.PublicKey
+        if let prepared = keys?[kid] { key = prepared } else { key = try await signingKey(kid) }
         let signature = try P256.Signing.ECDSASignature(rawRepresentation: Self.decode(String(parts[2])))
         guard key.isValidSignature(signature, for: Data("\(parts[0]).\(parts[1])".utf8)) else { throw AccountLoginError.rejected }
         return payload
@@ -473,7 +575,12 @@ public actor AccountOIDCClient {
         let fresh = keyCache.map { now().timeIntervalSince($0.1) >= 0 && now().timeIntervalSince($0.1) < 60 } ?? false
         if fresh, let key = keyCache?.0[kid] { return key }
         if let attempted = keyAttempt, now().timeIntervalSince(attempted) < 5 { throw fresh ? AccountLoginError.rejected : AccountLoginError.unavailable }
-        keyAttempt = now()
+        guard let key = try await loadKeys()[kid] else { throw AccountLoginError.rejected }
+        return key
+    }
+
+    private func loadKeys(recordingAttempt: Bool = true) async throws -> [String: P256.Signing.PublicKey] {
+        if recordingAttempt { keyAttempt = now() }
         let metadata = try await discovery()
         let (data, status) = try await http.send(URLRequest(url: try endpoint(metadata.jwks_uri)))
         guard status == 200, let values = try object(data)["keys"] as? [[String: Any]], !values.isEmpty, values.count <= 64 else { throw AccountLoginError.unavailable }
@@ -491,8 +598,7 @@ public actor AccountOIDCClient {
         }
         guard !keys.isEmpty else { throw AccountLoginError.unavailable }
         keyCache = (keys, now())
-        guard let key = keys[kid] else { throw AccountLoginError.rejected }
-        return key
+        return keys
     }
 
     private func integer(_ value: Any?) -> Int64? {
@@ -719,6 +825,8 @@ public actor AccountTokenProvider {
     private func rotate(_ session: AccountLoginSession, epoch: UUID) async throws -> String {
         guard generation == epoch, let previous = try current(), !previous.refreshPending,
               previous.session.refreshToken == session.refreshToken else { throw AccountLoginError.changed }
+        let prepared = try await client.prepareToSpend()
+        guard generation == epoch else { throw AccountLoginError.changed }
         var pending = previous
         pending.refreshPending = true
         do { try storage.replace(previous, with: pending) }
@@ -726,7 +834,7 @@ public actor AccountTokenProvider {
         catch { uncertain = true; throw AccountLoginError.storage }
 
         let next: AccountLoginSession
-        do { next = try await client.refresh(session, for: session.configuration) }
+        do { next = try await client.refresh(session, for: session.configuration, prepared: prepared) }
         catch AccountLoginError.invalidTarget where previous.station == session.configuration {
             guard generation == epoch else { throw AccountLoginError.changed }
             // Auth refuses a removed Station before spending the credential. Portal remains authorized.
@@ -739,6 +847,11 @@ public actor AccountTokenProvider {
             liveSession = nil; liveStation = nil
             try storage.replace(pending, with: nil)
             throw AccountLoginError.signInRequired
+        }
+        catch let unspent as AccountRefreshUnspent {
+            guard generation == epoch else { throw AccountLoginError.changed }
+            try storage.replace(pending, with: previous)
+            throw unspent.error
         }
         guard generation == epoch, login == nil else { throw AccountLoginError.changed }
         let isPrimary = next.configuration == previous.session.configuration
