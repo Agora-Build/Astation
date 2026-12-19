@@ -58,6 +58,7 @@ final class HostDisplayNameTests: XCTestCase {
         let session = store.create(hostname: "office", atemId: "atem-office", displayName: "Office")
         XCTAssertEqual(session.displayName, "Office")
         store.setDisplayName("Office Mac", atemId: "atem-office")
+        XCTAssertEqual(store.get(sessionId: session.id)?.displayName, "Office Mac")
         let reopened = SessionStore(storageURL: url)
         XCTAssertEqual(reopened.get(sessionId: session.id)?.displayName, "Office Mac")
     }
