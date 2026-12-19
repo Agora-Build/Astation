@@ -61,13 +61,22 @@ fn put_refused(put: &MailboxPut, code: PutRefusal) -> Result<Value, Error> {
     .map_err(invalid)
 }
 
-pub(crate) fn forbidden(call: &MailboxToStation) -> Result<Value, Error> {
+/// `echo`: the link announced `host.native_mail`, so a sync or done refusal
+/// names the refused call's mailbox.
+pub(crate) fn forbidden(call: &MailboxToStation, echo: bool) -> Result<Value, Error> {
+    let code = RefusalCode::Forbidden;
     let frame = match call {
         MailboxToStation::Put(put) => return put_refused(put, PutRefusal::Forbidden),
-        MailboxToStation::Sync(_) => MailboxToHost::SyncRefused(RefusalCode::Forbidden).to_json(),
-        MailboxToStation::Done(_) => MailboxToHost::DoneRefused(RefusalCode::Forbidden).to_json(),
+        MailboxToStation::Sync(sync) => MailboxToHost::SyncRefused {
+            code,
+            mailbox_id: echo.then(|| sync.mailbox_id.clone()),
+        },
+        MailboxToStation::Done(done) => MailboxToHost::DoneRefused {
+            code,
+            mailbox_id: echo.then(|| done.mailbox_id.clone()),
+        },
     };
-    frame.map_err(invalid)
+    frame.to_json().map_err(invalid)
 }
 
 struct Mailboxes<'a> {
@@ -361,6 +370,7 @@ impl RecoveryStore {
         &self,
         link: &HostBinding,
         call: Option<&MailboxToStation>,
+        echo: bool,
     ) -> Result<Option<MailboxResponse>, Error> {
         let Some(station) = self.active_delegated_binding() else {
             return Ok(None);
@@ -379,7 +389,7 @@ impl RecoveryStore {
             RouteService::LegacyRoomOwner => {
                 // An enabled room owner can still use Part I before binding the list.
                 let frame = match call {
-                    Some(call) => forbidden(call)?,
+                    Some(call) => forbidden(call, echo)?,
                     None => {
                         delegated::heads(&route.root, &station.origin, &route.log, clock.wall_ms)
                             .map_err(|_| invalid("delegated heads unavailable"))?
@@ -445,7 +455,7 @@ impl RecoveryStore {
                     .to_json()
                     .map_err(invalid)?
                 }
-                Some(call) => forbidden(call)?,
+                Some(call) => forbidden(call, echo)?,
             };
             (value, None)
         };

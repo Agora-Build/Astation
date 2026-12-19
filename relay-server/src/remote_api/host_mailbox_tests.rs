@@ -21,7 +21,7 @@ impl RecoveryStore {
         call: Option<&MailboxToStation>,
     ) -> Result<Option<Value>, Error> {
         Ok(self
-            .mailbox_transaction(link, call)
+            .mailbox_transaction(link, call, false)
             .await?
             .map(|reply| match reply {
                 MailboxResponse::RelayOnly(frame) | MailboxResponse::Served(frame, _) => frame,
@@ -184,12 +184,62 @@ fn host_mail_refuses_each_kinds_put_naming_its_id() {
         (envelope(&f, f.created + 120_000, &host_id), &host_id),
         (native_put(&f, &native_id), &native_id),
     ] {
-        let refused = forbidden(&put).unwrap();
+        let refused = forbidden(&put, false).unwrap();
         assert_eq!(refused["op"], "mailbox_put_refused");
         assert_eq!(refused["code"], "forbidden");
         assert_eq!(refused["id"], object_id.as_str());
+        // A put's refusal names its put; the mailbox echo is the sync and done refusals'.
+        assert_eq!(forbidden(&put, true).unwrap(), refused);
     }
-    assert!(forbidden(&neither_put(&f)).is_err());
+    assert!(forbidden(&neither_put(&f), false).is_err());
+}
+
+#[test]
+fn host_mail_sync_and_done_refusals_echo_the_calls_mailbox_only_when_asked() {
+    let mailbox_id = id();
+    let calls = [
+        MailboxToStation::Sync(MailboxSync {
+            request_id: id(),
+            mailbox_id: mailbox_id.clone(),
+            after: 0,
+        }),
+        MailboxToStation::Done(MailboxDone {
+            request_id: id(),
+            mailbox_id: mailbox_id.clone(),
+            position: 1,
+        }),
+    ];
+    for call in &calls {
+        let op = match call {
+            MailboxToStation::Sync(_) => "mailbox_sync_refused",
+            _ => "mailbox_done_refused",
+        };
+        let echoed = forbidden(call, true).unwrap();
+        assert_eq!(
+            echoed,
+            serde_json::json!({"type": "relay", "op": op, "code": "forbidden",
+                "mailbox_id": mailbox_id})
+        );
+        let plain = forbidden(call, false).unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({"type": "relay", "op": op, "code": "forbidden"})
+        );
+        let read = |frame: &Value| MailboxToHost::decode(frame.to_string().as_bytes()).unwrap();
+        match (call, read(&echoed), read(&plain)) {
+            (
+                MailboxToStation::Sync(_),
+                MailboxToHost::SyncRefused { mailbox_id: echo, .. },
+                MailboxToHost::SyncRefused { mailbox_id: None, .. },
+            )
+            | (
+                MailboxToStation::Done(_),
+                MailboxToHost::DoneRefused { mailbox_id: echo, .. },
+                MailboxToHost::DoneRefused { mailbox_id: None, .. },
+            ) => assert_eq!(echo.as_deref(), Some(mailbox_id.as_str())),
+            other => panic!("unexpected refusal {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -238,8 +288,15 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
                 .await
                 .unwrap()
                 .unwrap(),
-            forbidden(call).unwrap()
+            forbidden(call, false).unwrap()
         );
+        let Some(MailboxResponse::Served(echoed, None)) =
+            first.mailbox_transaction(&a, Some(call), true).await.unwrap()
+        else {
+            panic!("a refusal is served")
+        };
+        assert_eq!(echoed, forbidden(call, true).unwrap());
+        assert_eq!(echoed["mailbox_id"], mailbox.as_str());
     }
     assert_eq!(
         first
@@ -257,7 +314,7 @@ async fn postgres_host_mailbox_concurrent_retries_reconnect_and_recipient_isolat
             .await
             .unwrap()
             .unwrap(),
-        forbidden(&native).unwrap()
+        forbidden(&native, false).unwrap()
     );
     assert!(first
         .mailbox_exchange(&a, Some(&neither_put(&f)))
@@ -501,7 +558,7 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     for call in calls {
         send_json(&mut sender, call.to_json().unwrap()).await;
         let refused = wait_for(&mut sender, |v| v["op"] != "heads").await;
-        assert_eq!(refused, forbidden(&call).unwrap());
+        assert_eq!(refused, forbidden(&call, false).unwrap());
     }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM station_host_mailboxes")
         .fetch_one(&db.pool)
@@ -641,6 +698,38 @@ async fn postgres_host_mailbox_two_proved_websockets_recover_the_envelope_and_re
     let verified = VerifiedMail::verify(&obj, &f.keys.public_key(&b_key).unwrap()).unwrap();
     assert!(unseal_result(&f.keys, &f.enc_key, &verified).is_err());
     assert_eq!(unseal_result(&f.keys, &a_enc, &verified).unwrap(), expected);
+    // Another host's mailbox is refused; only a link that announced
+    // host.native_mail hears which mailbox the refusal is for.
+    let foreign = [
+        MailboxToStation::Sync(MailboxSync {
+            request_id: id(),
+            mailbox_id: mailbox.into(),
+            after: 0,
+        }),
+        MailboxToStation::Done(MailboxDone {
+            request_id: id(),
+            mailbox_id: mailbox.into(),
+            position: 1,
+        }),
+    ];
+    for call in &foreign {
+        send_json(&mut sender, call.to_json().unwrap()).await;
+        let refused = wait_for(&mut sender, |v| v["op"] != "heads").await;
+        assert_eq!(refused, forbidden(call, false).unwrap());
+    }
+    drop(sender);
+    let mut sender = connect_atem(&base, "phone", "host-a").await;
+    routed(&mut sender, &f, "host-a", &f.host_key).await;
+    let both = serde_json::json!({"type":"relay","op":"host_features","v":1,
+        "features":["host.native_mail","host.senders"]});
+    send_json(&mut sender, both).await;
+    wait_for(&mut sender, |v| v["mailbox"]["mailbox_id"] == own).await;
+    for call in &foreign {
+        send_json(&mut sender, call.to_json().unwrap()).await;
+        let refused = wait_for(&mut sender, |v| v["op"] != "heads").await;
+        assert_eq!(refused, forbidden(call, true).unwrap());
+        assert_eq!(refused["mailbox_id"], mailbox);
+    }
     let binding = prove(&store, &f, "host-a", &f.host_key).await;
     assert_eq!(
         store

@@ -71,7 +71,7 @@ impl RelayHub {
             let refusal = request.and_then(|text| {
                 #[cfg(feature = "host-senders")]
                 if let Ok(call) = atem_client::host_mail::mailbox::MailboxToStation::decode(text.as_bytes()) {
-                    return crate::remote_api::recovery::host_mailbox::forbidden(&call).ok()
+                    return crate::remote_api::recovery::host_mailbox::forbidden(&call, self.mailbox_echo(binding)).ok()
                         .map(|frame| frame.to_string());
                 }
                 use atem_client::control::{CallRefused, RefusalCode, RefusedCall, ToStation};
