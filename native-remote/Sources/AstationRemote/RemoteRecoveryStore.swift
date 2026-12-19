@@ -119,6 +119,11 @@ public final class RemoteRecoveryStore {
         try self.init(taskHistoryAccount: device.accountID, genesisHash: device.genesisHash, deviceID: device.deviceID)
     }
 
+    /// A custodian's floors, sealed copies, release log and high-water clock.
+    public convenience init(custodyAccountID: String, genesisHash: String, deviceID: String) throws {
+        try self.init(notificationAccountID: custodyAccountID, genesisHash: genesisHash, deviceID: deviceID, purpose: "unlock-custody")
+    }
+
     public convenience init(taskHistoryAccount account: String, genesisHash: String, deviceID: String) throws {
         try self.init(notificationAccountID: account, genesisHash: genesisHash, deviceID: deviceID, purpose: "phone-task-history")
     }
