@@ -205,7 +205,8 @@ GitHub Actions repository variables:
   not a runtime permission or bypass of Auth, policy or R9 admission.
 - `STATION_DEV_HOST_WORK`: `true` also publishes `:main-dev-host-work` and
   `:sha-<commit>-dev-host-work` with `host-work-api,host-senders`, the Cargo
-  features used for delegated work and cross-host messaging on station-dev.
+  features for the host-work API and cross-host messaging on station-dev.
+  Every image includes the delegated store.
   It requires the exact dev origin and the hosted API flag. The default is
   `false`. The standard hosted and release tags keep their own feature sets.
 - `STATION_REQUIRE_REDIS`: `1` makes the health waits and the final check
@@ -759,8 +760,8 @@ current proofs for the next sign-in. After a host proves its route or this
 backfill runs, a later account registration or session binding on any replica
 rechecks the proof and retains the room owner in the same transaction.
 
-Delegated host-work recovery is separate from relay-key reset. The feature
-remains disabled. An opt-in build additionally requires
+Delegated host-work recovery is separate from relay-key reset. Every relay
+image includes the delegated store; it runs only with
 `STATION_DELEGATED_HOST_WORK=true`, normalized `PUBLIC_BASE_URL` and
 `STATION_DELEGATED_RECOVERY_GENERATION`, maintained outside database backups.
 The initial generation is `1`; increase it before every database restore or
@@ -769,8 +770,7 @@ a durable fence rather than serving old control state. Do not decrease the
 generation or restore it from the backup.
 
 Unlock custody runs only with the delegated store: a Station that serves
-custodians needs this opt-in build and environment (on station-dev, the
-`:main-dev-host-work` image). Migration `0060_custody.sql` adds its slots and
+custodians needs that environment. Migration `0060_custody.sql` adds its slots and
 read challenges. Slots aren't tied to the recovery generation: a Station
 restored from a backup serves the copies the backup holds until hosts put newer
 ones.

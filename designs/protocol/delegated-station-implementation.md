@@ -923,11 +923,10 @@ These are isolated tests, not a claim of a completed real native/Atem joint run.
 
 ## Gates and remaining work
 
-The `delegated-host-work` Cargo feature and exact
-`STATION_DELEGATED_HOST_WORK=true` runtime setting are both required, with a
-normalized `PUBLIC_BASE_URL` and externally maintained
-`STATION_DELEGATED_RECOVERY_GENERATION`. Deployment configuration enables neither
-the build feature nor runtime gate.
+Every Station build includes the delegated store. It runs only with the exact
+`STATION_DELEGATED_HOST_WORK=true` runtime setting, a normalized
+`PUBLIC_BASE_URL` and externally maintained
+`STATION_DELEGATED_RECOVERY_GENERATION`.
 New native signing/device-list compatibility gates remain off.
 
 Still required before activation:

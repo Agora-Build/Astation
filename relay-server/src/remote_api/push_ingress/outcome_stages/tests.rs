@@ -27,7 +27,6 @@ fn mobile(generation: &str) -> Destination {
 
 const ALERT: &str = "70000000-1111-4111-8111-111111111111";
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires an isolated Postgres database"]
 async fn postgres_delegated_outcome_stages_stop_for_transfer_disable_and_restored_generation() {

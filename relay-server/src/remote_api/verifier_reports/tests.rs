@@ -399,7 +399,6 @@ async fn default_runtime_keeps_all_carriage_routes_disabled() {
     }
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 async fn actual_http_requires_account_login_and_refuses_foreign_roots_and_malformed_input() {
     let mut state = crate::tests::test_state();
@@ -471,7 +470,6 @@ async fn postgres_replicas_commit_once_and_restart_without_exposing_failed_write
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     let store = RecoveryStore::postgres(db.pool.clone());
     let replica = RecoveryStore::postgres(db.reconnect(4).await);
-    #[cfg(feature = "delegated-host-work")]
     {
         store.configure_delegated(ORIGIN, 1).await.unwrap();
         replica.configure_delegated(ORIGIN, 1).await.unwrap();
@@ -484,7 +482,6 @@ async fn postgres_replicas_commit_once_and_restart_without_exposing_failed_write
         origin: ORIGIN.into(),
         command,
     };
-    #[cfg(feature = "delegated-host-work")]
     let portal = {
         use crate::integration_checkpoint::PortalCheckpoint;
         use crate::integration_feed::{FeedBinding, PolicyStore};
@@ -550,7 +547,6 @@ async fn postgres_replicas_commit_once_and_restart_without_exposing_failed_write
         .await
         .unwrap();
     let restarted = RecoveryStore::postgres(db.reconnect(2).await);
-    #[cfg(feature = "delegated-host-work")]
     {
         restarted.configure_delegated(ORIGIN, 1).await.unwrap();
         restarted.set_verifier_portal(&portal).unwrap();
@@ -570,7 +566,6 @@ async fn postgres_replicas_commit_once_and_restart_without_exposing_failed_write
             .0,
         StatusCode::NOT_FOUND
     );
-    #[cfg(feature = "delegated-host-work")]
     {
         // A release on the peer blocks both reading an existing nonce and
         // writing a valid proof for it, even before the Portal sees our report.

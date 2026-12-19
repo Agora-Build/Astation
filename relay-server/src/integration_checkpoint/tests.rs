@@ -739,7 +739,6 @@ fn release_for(row: &Value, id: &str) -> Value {
     release
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires two independent local PostgreSQL clusters"]
 async fn postgres_delegated_inventory_recovers_native_only_lists_across_report_credentials() {

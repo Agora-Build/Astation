@@ -243,9 +243,6 @@ impl RecoveryStore {
         if self.recovery_review_only.get().is_some() {
             return Err("recovery review mode cannot enable delegated work");
         }
-        if !cfg!(feature = "delegated-host-work") {
-            return Err("delegated host work requires its opt-in build");
-        }
         let binding = delegated_recovery::Binding::new(origin, generation)?;
         // Retain even a failed attempt, so this store cannot silently become an
         // unfenced ordinary host route if initialization fails or is cancelled.
@@ -283,8 +280,8 @@ impl RecoveryStore {
     }
 
     pub(crate) async fn configure_recovery_review(&self, origin: &str, generation: i64) -> Result<(), &'static str> {
-        if !cfg!(feature = "delegated-host-work") || self.delegated_enabled() {
-            return Err("recovery review requires its opt-in build and disabled delegated work");
+        if self.delegated_enabled() {
+            return Err("recovery review requires disabled delegated work");
         }
         let binding = delegated_recovery::Binding::new(origin, generation)?;
         let pool = self.pool.as_ref().ok_or("recovery review requires durable storage")?;

@@ -301,7 +301,6 @@ pub(crate) fn fixture_copy(keys: &SoftwareKeys, host_key: &KeyId, log: &Membersh
     seal_copy(keys, host_key, &rotation, &custodian(log, device).unwrap(), &[7; 32]).unwrap()
 }
 
-#[cfg(feature = "delegated-host-work")]
 mod delegated {
     use super::*;
     use crate::remote_api::{host_route_tests::proof, push_ingress::tests::Fixture};

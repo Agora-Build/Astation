@@ -358,7 +358,6 @@ async fn proved_reverification_completion_crosses_replicas_after_rekey() {
     completion_after_rekey(&mut Harness::new(true).await).await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 async fn delegated_calls_do_not_cut_reverification_completion_after_rekey() {
     completion_after_rekey(&mut Harness::new_with_delegated(false, true).await).await;
@@ -371,7 +370,6 @@ async fn postgres_proved_reverification_completion_crosses_real_replicas() {
     postgres_completion(false).await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated local Redis and Postgres"]
 async fn postgres_delegated_calls_preserve_verification_across_real_replicas() {

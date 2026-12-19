@@ -318,7 +318,7 @@ impl RelayHub {
     }
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::remote_api::{

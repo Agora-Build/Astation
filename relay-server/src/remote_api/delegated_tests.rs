@@ -13,27 +13,21 @@ use atem_client::{
 use axum::http::StatusCode;
 use serde_json::json;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_restore_tests.rs"]
 mod recovery_fence;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_recovery_plan_tests.rs"]
 mod recovery_plan;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_recovery_review_tests.rs"]
 mod recovery_review;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_recovered_stops_tests.rs"]
 mod recovered_stops;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_native_recovery_tests.rs"]
 mod native_recovery;
 
-#[cfg(feature = "delegated-host-work")]
 #[path = "delegated_recovery_signatures_tests.rs"]
 mod recovery_signatures;
 
@@ -808,7 +802,6 @@ async fn ack_is_atomic_cursor_alone_counts_nothing_and_restart_replays_one_repor
     assert_eq!(serde_json::to_value(&restarted).unwrap(), before);
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 async fn a_replaced_association_cannot_read_or_commit_evidence() {
     let f = fixture();
@@ -875,7 +868,6 @@ fn shared_station_wire_goldens_use_the_actual_strict_readers() {
     }
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_replicas_create_one_feed_and_restart_preserves_records() {
@@ -956,7 +948,6 @@ async fn postgres_replicas_create_one_feed_and_restart_preserves_records() {
     database.cleanup().await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_failed_ack_commit_leaks_no_evidence_and_retry_settles_once() {
@@ -1065,7 +1056,6 @@ async fn postgres_failed_ack_commit_leaks_no_evidence_and_retry_settles_once() {
     database.cleanup().await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_report_scan_is_bounded_and_selects_only_this_stations_feeds() {
