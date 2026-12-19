@@ -593,6 +593,7 @@ class AstationHubManager: ObservableObject {
         let parsed = try signedObjectInfo(json: json)
         guard parsed.bodyType == "atem-push-hint",
               let body = try JSONSerialization.jsonObject(with: Data(parsed.bodyJcs.utf8)) as? [String: Any],
+              body["kind"] as? String != "unlock_requested",
               body["account_id"] as? String == e2eDataAccount, let host = body["host_id"] as? String else { return nil }
         let log = try recoveryCoordinator().channelMembership(hostID: host)
         let scope = log.accountId() + ":" + log.genesisHash()
@@ -641,6 +642,160 @@ class AstationHubManager: ObservableObject {
         } catch {
             Log.warn("[Outcomes] Sealed hint could not be verified; reconnect for current host state")
             return nil
+        }
+    }
+
+    /// A pushed `unlock_requested` hint (`r9_hint`). The custodian verifies it against the list.
+    @MainActor func handleUnlockPush(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let json = userInfo["r9_hint"] as? String, json.utf8.count <= 16_384,
+              let parsed = try? signedObjectInfo(json: json), parsed.bodyType == "atem-push-hint",
+              let body = try? JSONSerialization.jsonObject(with: Data(parsed.bodyJcs.utf8)) as? [String: Any],
+              body["kind"] as? String == "unlock_requested" else { return false }
+        startIdentityRelay()
+        atemCustody.receiveHint(json)
+        return true
+    }
+
+    @MainActor private func custodyScope() -> AtemCustodyController.Scope? {
+        guard signedInAccount != nil, !accountSignInRequired, !systemIsSleeping, !e2eDataAccount.isEmpty,
+              let coordinator = try? recoveryCoordinator(), let genesis = coordinator.committedGenesis else { return nil }
+        return .init(account: e2eDataAccount, genesis: genesis, device: AstationIdentity.shared.id, station: stationRelayUrl)
+    }
+
+    @MainActor private func custodyEnvironment() -> AtemCustodyController.Environment {
+        AtemCustodyController.Environment(
+            scope: { [weak self] in self?.custodyScope() },
+            log: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.recoveryCoordinator().custodyMembership()
+            },
+            refreshLog: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try await self.recoveryCoordinator().refreshCustodyMembership()
+            },
+            station: { [accountAuth] scope in
+                try RemoteCustodyHTTP(relayURL: scope.station, accessToken: { try await accountAuth.accessToken(relayURL: scope.station) })
+            },
+            keys: { [atemE2EIdentity] scope in try AstationCustodyKeyProvider(identity: atemE2EIdentity, keyID: scope.device) },
+            store: { scope in
+                let store = try RemoteRecoveryStore(custodyAccountID: scope.account, genesisHash: scope.genesis, deviceID: scope.device)
+                return (store.read, store.write)
+            },
+            sendLink: { [weak self] message, route in
+                guard let self, self.verificationRoute(clientId: route.clientId,
+                    relayConnectionId: self.identityRelayAuthentication.connectionId(for: route.clientId)) == route else { return }
+                self.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
+            },
+            sendChannel: { [weak self] host, operation in
+                guard let self else { return false }
+                return self.r9Connections.values.contains {
+                    $0.context.device == host && $0.context.account == self.e2eDataAccount && $0.sendUnlock(operation)
+                }
+            },
+            present: { [weak self] prompt, decide in
+                AtemVerificationUI.custodyUnlock(prompt, hostName: self?.custodyHostName(prompt.hostID) ?? prompt.hostID,
+                    completion: decide)
+            },
+            revoke: { [weak self] host, generation in self?.removeHostAfterDenial(host, generation: generation) },
+            notify: { [weak self] notice in self?.custodyNotice(notice) },
+            started: { [weak self] in self?.offerPendingHostRemoval() })
+    }
+
+    @MainActor private func custodyNoticeName(_ host: String) -> String { host.isEmpty ? "A Host" : custodyHostName(host) }
+
+    @MainActor private func custodyHostName(_ host: String) -> String {
+        guard let client = connectedClients.first(where: { $0.atemId == host }) else { return host }
+        return DeviceAuthentication.deviceLabel(client.hostname) + " (" + host + ")"
+    }
+
+    /// Deny and Revoke: the denial already went out; `remove_host` needs its own owner confirmation. Only
+    /// once the list no longer holds the host does its pin go here, long after the answer left.
+    @MainActor private func removeHostAfterDenial(_ host: String, generation: UInt64) {
+        let account = e2eDataAccount, origin = stationRelayUrl, epoch = accountGeneration
+        let current = { [weak self] in
+            self?.e2eDataAccount == account && self?.stationRelayUrl == origin && self?.accountGeneration == epoch
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let removed = try await self.recoveryCoordinator(account: account).removeHost(host, generation: generation,
+                    current: current)
+                if removed { try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host) }
+                Log.info(removed ? "[Custody] Removed \(host) from the account after Deny and Revoke"
+                    : "[Custody] \(host) was paired again since Deny and Revoke; it stays")
+                self.remoteTrustDidChange()
+            } catch {
+                guard current() else { return }
+                Log.warn("[Custody] Removing \(host) didn't finish: \(error.localizedDescription)")
+                self.offerHostRemoval(host, generation: generation, reason: Self.hostRemovalReason(error))
+            }
+        }
+    }
+
+    /// A removal that didn't finish leaves the host on the list, where other custodians still release its
+    /// key: the owner retries it, or cancels the draft it saved.
+    @MainActor private func offerHostRemoval(_ host: String, generation: UInt64, reason: String) {
+        let pending = try? recoveryCoordinator().pendingHostRemoval()
+        var reason = reason
+        if let pending, pending.hostID != host || pending.generation != generation {
+            offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
+            reason = "Removing \(custodyHostName(pending.hostID)) is still waiting: retry or cancel that first."
+        }
+        let saved = pending?.hostID == host && pending?.generation == generation
+        let buttons = saved ? ["Retry", "Cancel Removal", "Later"] : ["Retry", "Later"]
+        AtemVerificationUI.custodyChoice(title: "Removing \(custodyHostName(host)) Didn't Finish",
+            text: reason + " Until it's removed from your account, other devices can still unlock it.",
+            buttons: buttons) { [weak self] choice in
+            guard let self else { return }
+            switch buttons[choice] {
+            case "Retry": self.removeHostAfterDenial(host, generation: generation)
+            case "Cancel Removal":
+                do {
+                    try self.recoveryCoordinator().cancelHostRemoval()
+                    Log.info("[Custody] The owner cancelled removing \(host)")
+                } catch {
+                    AtemVerificationUI.custodyNotice(title: "Couldn't Cancel the Removal", text: error.localizedDescription)
+                }
+            default: break
+            }
+        }
+    }
+
+    /// A removal a failure left saved, offered again when the custodian starts.
+    @MainActor private func offerPendingHostRemoval() {
+        guard let pending = try? recoveryCoordinator().pendingHostRemoval() else { return }
+        offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
+    }
+
+    private static func hostRemovalReason(_ error: Error) -> String {
+        switch error as? RemoteRecoveryError {
+        case .confirmationRequired?: return "The removal wasn't confirmed."
+        case .busy?: return "Another account change is in progress."
+        case .requiresReview?: return "Another account change is waiting, or the account's list needs review."
+        default: return error.localizedDescription
+        }
+    }
+
+    @MainActor private func custodyNotice(_ notice: RemoteUnlockCustodian.Notice) {
+        switch notice {
+        case .releaseAlarm(let alarm):
+            Log.warn("[Custody] Release alarm for \(alarm.host)")
+            AtemVerificationUI.custodyNotice(title: "Reset \(alarm.host)", text: alarm.text)
+        case .hostCopyUnreadable(let host, let code):
+            Log.warn("[Custody] \(host)'s copy for this Mac doesn't open (\(code))")
+            AtemVerificationUI.custodyNotice(title: "\(host)'s Key Copy Doesn't Open",
+                text: "The copy of \(host)'s storage key kept for this Mac doesn't open. Reset \(host) and rotate its key.")
+        case .grantRefused(let host):
+            Log.warn("[Custody] \(host) refused this Mac's grant")
+            AtemVerificationUI.custodyNotice(title: "\(host) Refused the Unlock",
+                text: "\(host) couldn't open its storage with the key this Mac released. Its key may have changed; try the unlock again.")
+        case .checkFailing(let host, let reason):
+            Log.warn("[Custody] Checking \(host)'s unlock keeps failing: \(reason)")
+            AtemVerificationUI.custodyNotice(title: "Can't Check \(custodyNoticeName(host))'s Unlock",
+                text: reason + " Astation keeps trying until the request expires.")
+        case .failed(let host, let reason):
+            Log.warn("[Custody] Unlock for \(host) stopped: \(reason)")
+            AtemVerificationUI.custodyNotice(title: "\(custodyNoticeName(host))'s Unlock Didn't Complete", text: reason)
         }
     }
 
@@ -828,6 +983,7 @@ class AstationHubManager: ObservableObject {
         },
         approve: AtemVerificationUI.unlock
     )
+    @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
 
     /// Station relay URL. Priority: test override > ASTATION_RELAY_URL env var > UserDefaults > default.
     var stationRelayUrl: String {
@@ -1678,6 +1834,7 @@ class AstationHubManager: ObservableObject {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
             self.atemStorageKeys.disconnect(clientId: clientId)
+            MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
         }
     }
 
@@ -1685,6 +1842,7 @@ class AstationHubManager: ObservableObject {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
             self.atemStorageKeys.disconnect(clientId: clientId)
+            MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
             self.transportPolicy.disconnected(clientID: clientId)
             MainActor.assumeIsolated { self.stationRoutes?.disconnected(client: clientId) }
             self.connectedClients.removeAll { $0.id == clientId }
@@ -1867,6 +2025,13 @@ class AstationHubManager: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
                 self.atemStorageKeys.unlock(wire, route: route)
+            }
+            return nil
+
+        case .custodyUnlockRequest(let request):
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
+                MainActor.assumeIsolated { self.atemCustody.linkRequest(request, route: route) }
             }
             return nil
 
@@ -2630,6 +2795,12 @@ class AstationHubManager: ObservableObject {
                     self?.receiveHostPolicy(event, confirmed: confirmed, clientID: context.route.clientId, generation: generation)
                 }, hostWorkEvent: { [weak self] json in
                     self?.hostWorkClients[context.route.clientId]?.receive(json) ?? false
+                }, unlockEvent: { [weak self] event in
+                    guard let self, context.account == self.e2eDataAccount else { return false }
+                    switch event {
+                    case .ready: self.atemCustody.channelReady(host: context.device); return true
+                    case .message(let op, let json): return self.atemCustody.channelEvent(host: context.device, op: op, json: json)
+                    }
                 }, signedHostControls: { [weak self] log in
                     guard let self, self.sessionContext(for: context.route.clientId) == context,
                           let coordinator = self.accountRecovery, coordinator.accountID == context.account,
@@ -2834,7 +3005,8 @@ class AstationHubManager: ObservableObject {
         for client in connectedClients where !client.id.hasPrefix("relay-") {
             let id = client.id
             guard localStationProxies[id] == nil,
-                  nativeSessionClients[id]?.features.contains("host.delegated") == true,
+                  let features = nativeSessionClients[id]?.features,
+                  features.contains("host.delegated") || features.contains("host.unlock"),
                   let context = transportPolicyContext(for: id, includeBinding: false),
                   context.verifiedPin != nil, !context.isRelay else { continue }
             let account = accountGeneration, station = stationRelayUrl, auth = accountAuth
@@ -3076,6 +3248,7 @@ class AstationHubManager: ObservableObject {
         systemIsSleeping = true
         verifierWakeGeneration = UUID()
         verifierReportTasks.values.forEach { $0.cancel() }
+        MainActor.assumeIsolated { atemCustody.stopPolling() }
         resumeRelayAfterSleep = identityRelayReconnectGeneration > 0
         Log.info("[Sessions] Mac sleeping; closing session transports and releasing local authority")
         refreshSessionConnections()
@@ -3090,6 +3263,7 @@ class AstationHubManager: ObservableObject {
         dispatchPrecondition(condition: .onQueue(.main))
         guard systemIsSleeping else { return }
         systemIsSleeping = false
+        MainActor.assumeIsolated { atemCustody.startPolling() }
         if resumeRelayAfterSleep {
             resumeRelayAfterSleep = false
             Log.info("[Sessions] Mac woke; reconnecting the relay before session discovery")

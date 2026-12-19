@@ -8,7 +8,7 @@ enum AtemSessionWire {
         "receipt.result", "approval.session_rules", "approval.card_reason", "chat.send_acquire", "approval.lease_free",
         "membership.carry", "push.sealed", "approval.seen", "grant.revoke", "recovery.wait",
         "host.launch", "host.workspaces", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated",
-        "host.agent_options", "session.model"]
+        "host.agent_options", "host.unlock", "session.model"]
     static let maximumCounter = UInt64(AtemSessionJSON.maximumInteger)
     static let submissionKinds = ["prompt", "interrupt", "stop", "approval", "approval_rule_revoke", "model"]
     static func diagnosticErrorCode(_ value: String?) -> String {

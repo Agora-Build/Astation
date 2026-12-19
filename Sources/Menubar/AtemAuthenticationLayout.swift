@@ -25,7 +25,7 @@ enum AtemAuthenticationLayout {
             label.textColor = .secondaryLabelColor
             label.widthAnchor.constraint(equalToConstant: 90).isActive = true
             let field = NSTextField(wrappingLabelWithString: value)
-            field.font = name == "Device" ? .systemFont(ofSize: 13, weight: .semibold)
+            field.font = name == "Device" || name == "Host" ? .systemFont(ofSize: 13, weight: .semibold)
                 : name == "Boot ID" ? .monospacedSystemFont(ofSize: 11, weight: .regular)
                 : .systemFont(ofSize: 12)
             field.isSelectable = true

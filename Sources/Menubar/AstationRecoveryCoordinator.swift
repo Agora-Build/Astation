@@ -87,6 +87,8 @@ final class AstationRecoveryCoordinator {
         var stationBindingProofs: [String: String]?
         var stationBindingReceipts: [String: RemoteStationBindingReceipt]?
         var managerPromotion: ManagerPromotion?
+        var hostRemoval: Data?
+        var supersededHostRemovals: [Data]?
     }
 
     nonisolated static let bootID = RemoteSystemClock.bootIdentifier
@@ -189,6 +191,7 @@ final class AstationRecoveryCoordinator {
                         : request.purpose == .hostSender ? "confirm the reviewed host sending change"
                         : request.purpose == .project ? "confirm the reviewed project permissions"
                         : request.purpose == .hostEncKey ? "confirm the reviewed host encryption key"
+                        : request.purpose == .host ? "remove the denied host from this account"
                         : request.purpose != .keyBackup ? "approve this account's device or integration access"
                         : "confirm this account's encrypted key backup"
                     DeviceOwnerAuth.authenticate(reason: reason) {
@@ -271,7 +274,9 @@ final class AstationRecoveryCoordinator {
         self.now = now
         if let data = try store.read() {
             saved = try PropertyListDecoder().decode(Saved.self, from: data)
-            guard (2...13).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+            guard (2...14).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+                  saved.version >= 14 || (saved.hostRemoval == nil && saved.supersededHostRemovals == nil),
+                  saved.hostRemoval == nil || saved.publication != nil,
                   saved.version >= 13 || saved.managerPromotion == nil,
                   saved.managerPromotion == nil || saved.publication != nil,
                   saved.version >= 12 || saved.pendingPairingKey == nil,
@@ -370,6 +375,7 @@ final class AstationRecoveryCoordinator {
         next.version = max(saved.version, next.version)
         if next.pendingPairingKey != nil { next.version = max(next.version, 12) }
         if next.managerPromotion != nil { next.version = max(next.version, 13) }
+        if next.hostRemoval != nil || next.supersededHostRemovals != nil { next.version = max(next.version, 14) }
         if !(next.controlRecoveryPublications ?? [:]).isEmpty { next.version = max(next.version, 4) }
         if !(next.processRosters ?? [:]).isEmpty { next.version = max(next.version, 5) }
         do {
@@ -1612,6 +1618,154 @@ final class AstationRecoveryCoordinator {
         publication = nil
     }
 
+    private struct HostRemoval: Codable, Equatable {
+        let stationOrigin: String
+        let genesisHash: String
+        let hostID: String
+        let generation: UInt64
+        let bodyJSON: String
+
+        func checkpoint() throws -> Data {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            return try encoder.encode(self)
+        }
+    }
+
+    /// Deny and Revoke: publishes `remove_host` for `hostID` at `generation` after a fresh owner confirmation.
+    /// Nothing is signed once the host is gone or was paired again; a draft that lost its head is drafted
+    /// once more, and a signed one is kept as evidence. True once the list no longer holds the host;
+    /// false when it was paired again. A failure leaves the draft for `pendingHostRemoval`.
+    @discardableResult
+    func removeHost(_ hostID: String, generation: UInt64, current: () -> Bool) async throws -> Bool {
+        try begin(); defer { busy = false }
+        guard current(), saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil,
+              let kit = try currentKit() else { throw RemoteRecoveryError.requiresReview }
+        for _ in 0..<3 {
+            let removal: HostRemoval
+            switch try await hostRemoval(hostID, generation: generation, genesis: kit.genesisHash, current: current) {
+            case .draft(let draft): removal = draft
+            case .listed(let log): return log.host(hostId: hostID) == nil
+            }
+            guard let publication, publication.operationContext == (try removal.checkpoint()) else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            let latest = try await refreshedLog(genesis: removal.genesisHash)
+            try requireManager(latest, createKeys: false)
+            guard current() else { throw RemoteChannelError.staleLink }
+            let stored = try latest.entries().contains { try signedObjectInfo(json: $0).bodyJcs == removal.bodyJSON }
+            if stored || latest.host(hostId: hostID)?.hostTrustGen != generation {
+                if !stored, try publication.outstanding() != nil { try archiveSupersededHostRemoval(removal) }
+                try persist { $0.publication = nil; $0.hostRemoval = nil }
+                self.publication = nil
+                return stored || latest.host(hostId: hostID) == nil
+            }
+            let append: AppendRequest
+            if let retry = try publication.outstanding() {
+                guard latest.head() == publication.head else { try archiveSupersededHostRemoval(removal); continue }
+                append = retry
+            } else {
+                guard !publication.requiresRefresh, latest.head() == publication.head, latest.frozen() == nil else {
+                    try persist { $0.publication = nil; $0.hostRemoval = nil }
+                    self.publication = nil
+                    continue
+                }
+                let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: removal.bodyJSON, keyID: managerID)
+                guard await confirmOwner(request), current() else { throw RemoteRecoveryError.confirmationRequired }
+                let confirmedAt = Self.clock().monoMs
+                let fresh = try await refreshedLog(genesis: removal.genesisHash)
+                try requireManager(fresh, createKeys: false)
+                guard current() else { throw RemoteChannelError.staleLink }
+                guard fresh.head() == publication.head, fresh.host(hostId: hostID)?.hostTrustGen == generation else { continue }
+                let signer = try await confirmed(request, at: confirmedAt)
+                guard current() else { signer.invalidate(); throw RemoteChannelError.staleLink }
+                append = try publication.sign(provider: signer, keyID: managerID)
+            }
+            switch try await http.append(genesisHash: removal.genesisHash, request: append) {
+            case .stored:
+                guard case .committed = try publication.relayStored(now: now()) else { throw RemoteRecoveryError.requiresReview }
+                try commitLog(publication.committedLog()) { $0.publication = nil; $0.hostRemoval = nil }
+                self.publication = nil
+                return true
+            case .conflict(let page):
+                _ = try publication.relayConflict(head: page.head, entries: page.entries, more: page.more, now: now())
+                try commitLog(publication.committedLog())
+            }
+        }
+        throw RemoteRecoveryError.requiresReview
+    }
+
+    /// The Deny and Revoke removal a failure left saved, to retry or cancel.
+    func pendingHostRemoval() throws -> (hostID: String, generation: UInt64)? {
+        guard let data = saved.hostRemoval else { return nil }
+        let removal = try JSONDecoder().decode(HostRemoval.self, from: data)
+        return (removal.hostID, removal.generation)
+    }
+
+    /// The owner gave up on a pending removal. A signed one is kept as evidence: the Station may hold it.
+    func cancelHostRemoval() throws {
+        try begin(); defer { busy = false }
+        guard let data = saved.hostRemoval, let checkpoint = saved.publication else { return }
+        let removal = try JSONDecoder().decode(HostRemoval.self, from: data)
+        let draft = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
+            genesisHash: removal.genesisHash, now: now(), persist: { _ in })
+        if try draft.outstanding() != nil { return try archiveSupersededHostRemoval(removal) }
+        try persist { $0.publication = nil; $0.hostRemoval = nil }
+        publication = nil
+    }
+
+    private enum HostRemovalDraft {
+        case draft(HostRemoval)
+        /// Nothing to remove: the refreshed list no longer holds the host at that generation.
+        case listed(MembershipLog)
+    }
+
+    /// The saved removal, or a new draft at the refreshed head.
+    private func hostRemoval(_ hostID: String, generation: UInt64, genesis: String,
+        current: () -> Bool) async throws -> HostRemovalDraft {
+        if let data = saved.hostRemoval {
+            let removal = try JSONDecoder().decode(HostRemoval.self, from: data)
+            guard removal.hostID == hostID, removal.generation == generation, removal.stationOrigin == relayURL,
+                  removal.genesisHash == genesis, let checkpoint = saved.publication else { throw RemoteRecoveryError.requiresReview }
+            if publication == nil {
+                publication = try RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
+                    genesisHash: genesis, now: now(), persist: { [unowned self] bytes in
+                        try self.persist { $0.publication = bytes }
+                    })
+            }
+            return .draft(removal)
+        }
+        guard saved.publication == nil else { throw RemoteRecoveryError.busy }
+        let log = try await refreshedLog(genesis: genesis)
+        try requireManager(log, createKeys: false)
+        guard current() else { throw RemoteChannelError.staleLink }
+        guard log.host(hostId: hostID)?.hostTrustGen == generation else { return .listed(log) }
+        guard log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+        let signedAt = now().wallMs
+        let action = String(decoding: try JSONSerialization.data(withJSONObject: ["action": "remove_host", "host_id": hostID]), as: UTF8.self)
+        let body = try log.draftEntry(signer: managerID, signedAt: signedAt, actionJson: action)
+        let removal = HostRemoval(stationOrigin: relayURL, genesisHash: genesis, hostID: hostID, generation: generation, bodyJSON: body)
+        let context = try removal.checkpoint()
+        let candidate = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in
+            try self.persist { $0.publication = bytes; $0.hostRemoval = context }
+        })
+        guard try candidate.prepare(actionJSON: action, signer: managerID, signedAt: signedAt,
+            operationContext: context) == body else { throw RemoteRecoveryError.requiresReview }
+        publication = candidate
+        return .draft(removal)
+    }
+
+    private func archiveSupersededHostRemoval(_ removal: HostRemoval) throws {
+        guard let checkpoint = saved.publication, (saved.supersededHostRemovals?.count ?? 0) < 16 else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        let evidence = try PropertyListEncoder().encode(["publication": checkpoint, "removal": removal.checkpoint()])
+        try persist {
+            $0.supersededHostRemovals = ($0.supersededHostRemovals ?? []) + [evidence]
+            $0.publication = nil; $0.hostRemoval = nil
+        }
+        publication = nil
+    }
+
     /// A signed losing draft is safe to replace only after the anchored chain
     /// proves another body permanently occupies its sequence. Keep its evidence.
     func reviewServiceAgain(_ approval: RemoteServiceApproval) async throws {
@@ -1773,6 +1927,20 @@ final class AstationRecoveryCoordinator {
         }
         guard log.frozen() == nil, log.host(hostId: hostID) != nil else { throw RemoteRecoveryError.requiresReview }
         return log.snapshot()
+    }
+
+    /// The committed list as a custodian reads it: a frozen list too, since the core judges custody at it.
+    func custodyMembership() throws -> MembershipLog {
+        guard !uncertain, let kit = try currentKit(), let log = membershipLog?.snapshot(),
+              log.genesisHash() == kit.genesisHash else { throw RemoteRecoveryError.notCommitted }
+        _ = try log.advance(now: now())
+        return log
+    }
+
+    func refreshCustodyMembership() async throws -> MembershipLog {
+        try begin(); defer { busy = false }
+        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+        return try await refreshedLog(genesis: kit.genesisHash).snapshot()
     }
 
     func stationRouteAnchor(hostID: String) throws -> RemoteStationRoute.Anchor? {

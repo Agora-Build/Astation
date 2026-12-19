@@ -59,6 +59,8 @@ final class AstationR9Connection {
     private let policyWelcomed: () -> Void
     private let policyEvent: (ClientEvent, Bool) -> Void
     private let hostWorkEvent: (String) -> Bool
+    private let unlockEvent: (UnlockEvent) -> Bool
+    private var unlockOperations: Set<String> = []
     private let verifierGate: RemoteVerifierSigningGate?
     private let signedHostControls: ((MembershipLog) throws -> [String])?
 
@@ -74,6 +76,7 @@ final class AstationR9Connection {
          handshakeStarted: @escaping () -> Void = {},
          policyWelcomed: @escaping () -> Void = {}, policyEvent: @escaping (ClientEvent, Bool) -> Void = { _, _ in },
          hostWorkEvent: @escaping (String) -> Bool = { _ in false },
+         unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          verifierGate: RemoteVerifierSigningGate? = nil,
          signedHostControls: ((MembershipLog) throws -> [String])? = nil,
          generation: UUID = UUID()) {
@@ -89,6 +92,7 @@ final class AstationR9Connection {
         self.policyWelcomed = policyWelcomed
         self.policyEvent = policyEvent
         self.hostWorkEvent = hostWorkEvent
+        self.unlockEvent = unlockEvent
         self.verifierGate = verifierGate
         self.signedHostControls = signedHostControls
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
@@ -163,6 +167,18 @@ final class AstationR9Connection {
         }
     }
 
+    /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`.
+    func sendUnlock(_ operation: RemoteAgentOperation) -> Bool {
+        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return false }
+        switch operation {
+        case .unlockGet, .unlockAnswer:
+            guard let id = try? channel.perform(operation) else { return false }
+            unlockOperations.insert(id)
+            return true
+        default: return false
+        }
+    }
+
     func sendHostWork(_ json: String) -> Bool {
         guard !closed, current(), let channel, channel.phase == .ready else { return false }
         do { try channel.perform(.message(json)); return true }
@@ -217,6 +233,11 @@ final class AstationR9Connection {
         if wasWelcomed { NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self) }
     }
 
+    enum UnlockEvent {
+        case ready
+        case message(op: String, json: String)
+    }
+
     private func observe(_ event: RemoteAgentChannel.Event) {
         guard !closed, current() else { return }
         switch event {
@@ -246,6 +267,7 @@ final class AstationR9Connection {
                 controlCarriage = carriage
                 carriage.welcomed(info)
             }
+            if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
         case .update(let update):
             if controlCarriage?.receiveVerified(update) == true { return }
             switch update {
@@ -255,6 +277,13 @@ final class AstationR9Connection {
                 policyEvent(update, channel?.hostPolicyReady == true)
             case .family(let family, let op, let json) where family == "session" && op == "host_work_result":
                 _ = hostWorkEvent(json)
+            case .family("session", let op?, let json) where op == "unlock_pending" || op == "unlock_result":
+                if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                   let re = (root["data"] as? [String: Any])?["re"] as? String { unlockOperations.remove(re) }
+                _ = unlockEvent(.message(op: op, json: json))
+            case .error(let code, let re?, _, _) where unlockOperations.contains(re):
+                unlockOperations.remove(re)
+                Log.warn("[Custody] \(context.device) refused an unlock operation (\(code))")
             case let .hostSendersStatus(re, state):
                 if messagingQuery.finish(id: re, state: state) {
                     NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)

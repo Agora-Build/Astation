@@ -1,4 +1,5 @@
 import AppKit
+import AstationRemote
 import LocalAuthentication
 
 enum AtemVerificationUI {
@@ -14,12 +15,123 @@ enum AtemVerificationUI {
         guard activePrompt == nil else { completion(false); return {} }
         let id = UUID()
         let prompt = AtemSafetyCodePrompt(request: request, context: context) { accepted in
-            if activePrompt?.id == id { activePrompt = nil }
+            release(id)
             completion(accepted)
         }
         activePrompt = (id, prompt)
         prompt.show()
         return { prompt.finish(false) }
+    }
+
+    private struct QueuedUnlock {
+        let id: UUID
+        let show: () -> Void
+    }
+
+    /// Unlocks wait their turn: one Touch ID prompt at a time, in arrival order.
+    private static var unlockQueue: [QueuedUnlock] = []
+
+    private static func release(_ id: UUID) {
+        if activePrompt?.id == id { activePrompt = nil }
+        showNextUnlock()
+    }
+
+    private static func showNextUnlock() {
+        guard activePrompt == nil, !unlockQueue.isEmpty else { return }
+        unlockQueue.removeFirst().show()
+    }
+
+    /// One prompt per unlock; the returned closure closes it (or drops it from the queue) undecided.
+    static func custodyUnlock(_ request: RemoteUnlockCustodian.Prompt, hostName: String, context: LAContext = LAContext(),
+                              completion: @escaping @MainActor (RemoteUnlockCustodian.Decision) -> Void) -> (() -> Void) {
+        let id = UUID()
+        var prompt: AtemCustodyUnlockPrompt?
+        unlockQueue.append(QueuedUnlock(id: id) {
+            let shown = AtemCustodyUnlockPrompt(request: request, hostName: hostName, context: context) { decision in
+                release(id)
+                MainActor.assumeIsolated { completion(decision) }
+            }
+            prompt = shown
+            activePrompt = (id, shown)
+            shown.show()
+        })
+        showNextUnlock()
+        return {
+            unlockQueue.removeAll { $0.id == id }
+            guard let shown = prompt else { return }
+            prompt = nil
+            shown.dismiss()
+            release(id)
+        }
+    }
+
+    static func custodyUnlockAlert() -> NSAlert {
+        let alert = authenticationAlert(title: "Unlock Atem Storage Key",
+            message: "This host asks for its storage key. Approve only if you just started this unlock.")
+        alert.addButton(withTitle: "Deny")
+        alert.addButton(withTitle: "Deny and Revoke")
+        alert.buttons[1].hasDestructiveAction = true
+        return alert
+    }
+
+    private final class Choice: NSObject {
+        let alert: NSAlert
+        private let choose: (Int) -> Void
+        private let dismissed: Int
+        private var chosen = false
+
+        init(alert: NSAlert, dismissed: Int, choose: @escaping (Int) -> Void) {
+            self.alert = alert; self.dismissed = dismissed; self.choose = choose
+        }
+
+        @objc func pick(_ sender: NSButton) { finish(sender.tag); alert.window.close() }
+
+        func dismiss() { finish(dismissed) }
+
+        private func finish(_ index: Int) {
+            guard !chosen else { return }
+            chosen = true
+            choose(index)
+        }
+    }
+
+    private static var notices: [Choice] = []
+
+    /// A custody warning that needs the owner's attention; modeless so prompts keep working.
+    static func custodyNotice(title: String, text: String) {
+        custodyChoice(title: title, text: text, buttons: ["OK"]) { _ in }
+    }
+
+    /// A modeless custody alert; `choose` gets the button's index, and closing it counts as the last button.
+    /// An alert already open with the same title isn't shown twice (nil).
+    @discardableResult
+    static func custodyChoice(title: String, text: String, buttons: [String],
+        choose: @escaping (Int) -> Void) -> NSAlert? {
+        let title = displayText(title)
+        guard !notices.contains(where: { $0.alert.messageText == title }) else { return nil }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = displayText(text, limit: 1000)
+        let choice = Choice(alert: alert, dismissed: buttons.count - 1, choose: choose)
+        for (index, name) in buttons.enumerated() {
+            let button = alert.addButton(withTitle: name)
+            button.tag = index
+            button.target = choice
+            button.action = #selector(Choice.pick(_:))
+        }
+        notices.append(choice)
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: alert.window,
+            queue: .main) { _ in
+            choice.dismiss()
+            notices.removeAll { $0 === choice }
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+        alert.layout()
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.makeKeyAndOrderFront(nil)
+        return alert
     }
 
     static func verificationAlert() -> NSAlert {
@@ -34,7 +146,7 @@ enum AtemVerificationUI {
         guard activePrompt == nil else { completion(false); return {} }
         let id = UUID()
         let prompt = AtemRecoveryKitPrompt(text: text) { saved in
-            if activePrompt?.id == id { activePrompt = nil }
+            release(id)
             completion(saved)
         }
         activePrompt = (id, prompt)
@@ -51,7 +163,7 @@ enum AtemVerificationUI {
         guard activePrompt == nil else { completion(.deny); return {} }
         let id = UUID()
         let prompt = AtemUnlockPrompt(request: request, context: context) { decision in
-            if activePrompt?.id == id { activePrompt = nil }
+            release(id)
             completion(decision)
         }
         activePrompt = (id, prompt)
@@ -78,10 +190,10 @@ enum AtemVerificationUI {
         return alert
     }
 
-    static func displayText(_ value: String) -> String {
+    static func displayText(_ value: String, limit: Int = 200) -> String {
         String(String.UnicodeScalarView(value.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0) && $0.properties.generalCategory != .format
-        }).prefix(200))
+        }).prefix(limit))
     }
 }
 

@@ -215,6 +215,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
         // Connect to relay using this Astation's identity, so Atem TUI can auto-reconnect
         // after the first `atem pair` without needing to pair again.
         hubManager.startIdentityRelay()
+        hubManager.atemCustody.startPolling()
 
         let notifications = ApprovalNotifications(
             register: { [weak hubManager] in hubManager?.setApprovalPushRegistration($0) },
@@ -227,6 +228,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
             }, verifyPush: { [weak hubManager] userInfo, tapped in
                 hubManager?.verifyApprovalPush(userInfo, tapped: tapped)
             }, outcomePush: { [weak self, weak hubManager] userInfo, tapped in
+                if hubManager?.handleUnlockPush(userInfo) == true { return true }
                 guard let hubManager, let notification = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
                 if tapped { self?.approvalNotifications?.showOutcomes(source: .notification(notification), hub: hubManager) }
                 return true

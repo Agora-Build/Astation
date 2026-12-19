@@ -96,6 +96,7 @@ protocol AtemIdentityCryptography {
     func managerSharedSecret(peer: Data, material: AtemIdentityMaterial) throws -> Data
     func openStorageKey(_ sealed: AtemHPKESealedKey, info: Data, material: AtemIdentityMaterial) throws -> Data
     func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data
 }
 
 extension AtemIdentityCryptography {
@@ -108,6 +109,10 @@ extension AtemIdentityCryptography {
     }
 
     func openProjectReport(_ report: AtemSealedWire, info: Data, material: AtemIdentityMaterial) throws -> Data {
+        throw AtemIdentityError.invalidState
+    }
+
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data {
         throw AtemIdentityError.invalidState
     }
 }
@@ -196,6 +201,16 @@ struct AtemSecureEnclaveCryptography: AtemIdentityCryptography {
         var recipient = try HPKE.Recipient(privateKey: encryptionKey(material),
             ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: report.encappedKey)
         return try recipient.open(report.ciphertext, authenticating: Data())
+    }
+
+    /// A seal the AEAD refuses is `OpenFailed` (the core judges the object); a key-store failure is not.
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, material: AtemIdentityMaterial) throws -> Data {
+        let key = try encryptionKey(material)
+        do {
+            var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ct, authenticating: aad)
+        } catch { throw ProviderError.OpenFailed }
     }
 
     private func wrappingKey(_ secret: SharedSecret) -> SymmetricKey {
@@ -432,6 +447,38 @@ final class AtemE2EIdentity {
               try crypto.signingPublicKey(record.material) == expectedPublicKey else {
             throw AtemIdentityError.identityChanged
         }
+        return try crypto.sign(request.input, material: record.material)
+    }
+
+    /// Opens a custody object sealed to this Mac's `enc_key`. Reading a copy is routine: no owner prompt.
+    func openCustody(enc: Data, ct: Data, info: Data, aad: Data, expectedEncryptionKey: Data) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false), record.material.encryptionPublicKey == expectedEncryptionKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try crypto.openCustody(enc: enc, ct: ct, info: info, aad: aad, material: record.material)
+    }
+
+    static let custodyReadPrefix: Data = {
+        let label = Data(custodyReadLabel().utf8)
+        return withUnsafeBytes(of: UInt32(label.count).bigEndian) { Data($0) } + label
+    }()
+
+    /// The routine signature of a custody read (`astation-custody-read-v1` inputs only).
+    func signCustodyRead(_ input: Data, expectedPublicKey: Data) throws -> Data {
+        guard input.count <= 4096, input.starts(with: Self.custodyReadPrefix) else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
+        return try crypto.sign(input, material: record.material)
+    }
+
+    /// An unlock grant the owner approved in its prompt: the approval names this exact request and is spent here.
+    func signUnlockGrant(_ request: SignRequest, approval: RemoteUnlockGrantApproval, expectedPublicKey: Data) throws -> Data {
+        try approval.consume(request)
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else { throw AtemIdentityError.identityChanged }
         return try crypto.sign(request.input, material: record.material)
     }
 
@@ -801,6 +848,17 @@ final class AtemE2EIdentity {
         }
         record.devices.removeValue(forKey: authorization.request.deviceId)
         record.deviceVerificationEpochs.removeValue(forKey: authorization.request.deviceId)
+        _ = try record.advance()
+        try save(record)
+    }
+
+    /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody
+    /// the revocation is the list's `remove_host`; this follows it.
+    func revokeDevice(account: String, deviceId: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var record = try read(create: false), record.devices[deviceId]?.account == account else { return }
+        record.devices.removeValue(forKey: deviceId)
+        record.deviceVerificationEpochs.removeValue(forKey: deviceId)
         _ = try record.advance()
         try save(record)
     }

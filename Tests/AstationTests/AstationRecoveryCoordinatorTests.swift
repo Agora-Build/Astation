@@ -1963,6 +1963,83 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         return (commit, reveal, keys)
     }
 
+    func testDenyAndRevokeRemovesTheHostAfterItsOwnConfirmationAndResumesADeclinedOne() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
+        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        let before = await h.relay.appends.count
+        let prompts = h.ownerRequests.count
+
+        let kept = try await coordinator.removeHost("host-a", generation: 2, current: { true })
+        XCTAssertFalse(kept)
+        let unchanged = await h.relay.appends.count
+        XCTAssertEqual(unchanged, before, "a host paired again since the prompt isn't removed")
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+
+        h.approve = false
+        do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("declined") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        let declined = await h.relay.appends.count
+        XCTAssertEqual(declined, before)
+        XCTAssertNotNil(try checkpoint(h.store)["hostRemoval"])
+        XCTAssertEqual(try checkpoint(h.store)["version"] as? Int, 14)
+        let pending = try XCTUnwrap(try coordinator.pendingHostRemoval())
+        XCTAssertEqual(pending.hostID, "host-a")
+        XCTAssertEqual(pending.generation, 1)
+
+        h.approve = true
+        let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed)
+        XCTAssertNil(try coordinator.pendingHostRemoval())
+        let request = try XCTUnwrap(h.ownerRequests.last)
+        XCTAssertEqual(request.purpose, .host)
+        XCTAssertTrue(try XCTUnwrap(request.bodyJson).contains(#""action":"remove_host""#))
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, before + 1)
+        XCTAssertNil(try coordinator.custodyMembership().host(hostId: "host-a"))
+        XCTAssertNil(try checkpoint(h.store)["hostRemoval"])
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+        let gone = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(gone)
+        let again = await h.relay.appends.count
+        XCTAssertEqual(again, after, "nothing left to remove")
+    }
+
+    func testACancelledHostRemovalClearsItsDraftAndKeepsASignedOneAsEvidence() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)
+        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        let before = await h.relay.appends.count
+
+        h.approve = false
+        do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("declined") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertNotNil(try coordinator.pendingHostRemoval())
+        try coordinator.cancelHostRemoval()
+        XCTAssertNil(try coordinator.pendingHostRemoval())
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+        XCTAssertNil(try checkpoint(h.store)["supersededHostRemovals"], "an unsigned draft leaves nothing behind")
+
+        h.approve = true
+        await h.relay.dropNextAppendReply()
+        do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("reply lost") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        let signed = await h.relay.appends.count
+        XCTAssertEqual(signed, before + 1)
+        XCTAssertNotNil(try coordinator.pendingHostRemoval())
+        try coordinator.cancelHostRemoval()
+        XCTAssertNil(try coordinator.pendingHostRemoval())
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+        XCTAssertEqual((try checkpoint(h.store)["supersededHostRemovals"] as? [Any])?.count, 1)
+
+        let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed, "the Station kept the signed removal")
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, signed)
+    }
+
     func testHostRetryRejectsSameGenerationBeforeDraftAndAcceptsHigherGenerationWithoutRemoval() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1)

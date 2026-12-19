@@ -50,6 +50,10 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case hostSendersStatus
     case newHostMessagingKey(requestID: String)
     case hostPolicyRetry(relayOnly: Bool, request: String, expectedRevision: UInt64)
+    /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
+    case unlockGet(unlockID: String, hinted: UnlockPlain)
+    /// `host.unlock`: a custodian's grant or denial.
+    case unlockAnswer(unlockID: String, body: UnlockAnswerBody)
 }
 
 /// The router supplies inner frames only. Closing here closes one virtual channel, never its host socket.
@@ -357,6 +361,8 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
         case let .hostPolicyRetry(value, request, revision):
             return try connection.hostPolicyRetry(relayOnly: value, requestId: request, expectedRevision: revision, nowMs: now)
+        case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
+        case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         }
     }
 }
