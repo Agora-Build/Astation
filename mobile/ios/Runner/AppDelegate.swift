@@ -49,6 +49,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var homeGeneration = UUID()
   /// Hosts the running home link has authenticated (`homeSettled`).
   private var homeHosts: Set<String> = []
+  private var custody: RemotePhoneCustody?
+  private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
+  /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
+  private var custodyOwnerUnavailable = false
   private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
   private var recentChatStore: PhoneRecentChats?
@@ -258,7 +262,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
-    return ["bridgeVersion": 1, "context": contextID, "revision": revision,
+    let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
      "environment": environment, "station": accountLogin?.configuration.resource ?? savedStation(for: environment),
      "canChangeEnvironment": developmentBuild,
      "account": accountLogin?.subject.map { subject -> [String: Any] in
@@ -285,6 +289,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "savedChats": savedChats,
      "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
      "notice": status as Any? ?? NSNull()]
+    return base.merging(custodyPresentation()) { $1 }
+  }
+
+  private func custodyPresentation() -> [String: Any] {
+    guard let custody, custodyApplicant() != nil else { return ["unlockRequests": [], "hostRemovals": [], "custodyNotices": []] }
+    return custody.presentation()
   }
 
   private func publish(reset: Bool = false) {
@@ -292,6 +302,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       suspendHome()
       homeApplicant = nil
       homeOwner = nil
+      custodySigner = nil
+      custody?.reset()
       contextID = UUID().uuidString
     }
     resumeHome()
@@ -323,6 +335,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     homeHosts = []
     homeTask?.cancel()
     homeTask = nil
+    custody?.stopPolling()
+    custodySigner?.signer.invalidate()
+    custodySigner = nil
     managerPrompt?.invalidate()
     managerPrompt = nil
   }
@@ -351,6 +366,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return self.homeGeneration == generation && self.accountLogin === login && login.subject == owner
           && UIApplication.shared.isProtectedDataAvailable
       }
+      let custody = self.custody ?? makeCustody()
+      applicant.custody = custody
       homeTask = Task { [weak self] in
         defer { if self?.homeGeneration == generation { self?.homeTask = nil } }
         var delay = 1
@@ -379,7 +396,99 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           delay = min(delay * 2, 30)
         }
       }
+      custody.startPolling()
     } catch { notice = error.localizedDescription }
+  }
+
+  /// The applicant whose home link is up: the phone answers unlocks only for the signed-in owner.
+  private func custodyApplicant() -> RemotePhoneEnrollment? {
+    guard enrollmentAvailable, let owner = accountLogin?.subject, homeOwner == owner else { return nil }
+    return homeApplicant
+  }
+
+  private func makeCustody() -> RemotePhoneCustody {
+    let made = RemotePhoneCustody(environment: .init(
+      scope: { [weak self] in self?.custodyApplicant()?.custodyScope() },
+      log: { [weak self] in try Self.custodyApplicant(self).custodyMembership() },
+      refreshLog: { [weak self] in
+        let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
+        return try await applicant.refreshCustodyMembership(current: { [weak self] in self?.homeGeneration == generation })
+      },
+      station: { [weak self] _ in try Self.custodyApplicant(self).custodyStation() },
+      keys: { [weak self] _ in try Self.custodyApplicant(self).custodyKeys() },
+      store: { scope in
+        let store = try RemoteRecoveryStore(custodyAccountID: scope.account, genesisHash: scope.genesis, deviceID: scope.device)
+        return (store.read, store.write)
+      },
+      sendLink: { [weak self] link, unlockID, body in
+        self?.custodyApplicant()?.sendCustodyAnswer(link: link, unlockID: unlockID, body: body) ?? false
+      },
+      connect: { [weak self] host, events in
+        let applicant = try Self.custodyApplicant(self)
+        guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let generation = homeGeneration
+        let current = { [weak self] in
+          self?.homeGeneration == generation && UIApplication.shared.applicationState != .background
+            && UIApplication.shared.isProtectedDataAvailable
+        }
+        do {
+          return try await applicant.openUnlockChannel(host: host, signer: custodySigner(applicant), current: current,
+            observe: events)
+        } catch RemoteOwnerAuthenticationError.denied where custodyOwnerUnavailable {
+          throw RemoteOwnerAuthenticationError.notForeground
+        }
+      },
+      hostName: { [weak self] host in
+        guard let agents = self?.agents, agents.host.atem_device_id == host else { return nil }
+        return agents.welcome?.displayName
+      },
+      bridge: { [weak self] log in try Self.custodyApplicant(self).custodyBridge(in: log) },
+      bridgeTaken: { [weak self] log in try Self.custodyApplicant(self).custodyBridgeTaken(in: log) },
+      authenticate: { [weak self] reason in
+        guard let self else { return false }
+        let generation = homeGeneration
+        return await confirmManagerAction(reason.prefix(1).uppercased() + reason.dropFirst() + ".",
+          current: { [weak self] in self?.homeGeneration == generation })
+      },
+      revoke: { [weak self] host, trust in
+        let applicant = try Self.custodyApplicant(self), generation = self?.homeGeneration
+        let current = { [weak self] in self?.homeGeneration == generation }
+        return try await applicant.revokeHost(host, generation: trust, current: current, confirm: { [weak self] in
+          await self?.confirmManagerAction("Remove " + host + " from your account.", current: current) ?? false
+        })
+      },
+      pendingRemoval: { [weak self] in self?.custodyApplicant()?.pendingHostRemoval() },
+      cancelRemoval: { [weak self] host in try Self.custodyApplicant(self).cancelHostRemoval(host) },
+      changed: { [weak self] in
+        guard let self else { return }
+        revision += 1
+        sink?(snapshot())
+      }))
+    custody = made
+    return made
+  }
+
+  private static func custodyApplicant(_ bridge: MobileWorkspaceBridge?) throws -> RemotePhoneEnrollment {
+    guard let applicant = bridge?.custodyApplicant() else { throw RemoteDeviceEnrollmentError.wrongContext }
+    return applicant
+  }
+
+  /// One routine owner confirmation covers this phone's unlock channels for five minutes.
+  private func custodySigner(_ applicant: RemotePhoneEnrollment) -> RemoteRoutineChannelSigner {
+    if let custodySigner, custodySigner.applicant == ObjectIdentifier(applicant) { return custodySigner.signer }
+    let signer = applicant.custodySigner(active: {
+      UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+    }, confirm: { [weak self] in
+      guard let self else { return false }
+      let generation = homeGeneration
+      let answer = await askOwner("Check your hosts' unlock requests.", current: { [weak self] in
+        self?.homeGeneration == generation
+      })
+      custodyOwnerUnavailable = answer == .unavailable
+      return answer == .allowed
+    })
+    custodySigner = (ObjectIdentifier(applicant), signer)
+    return signer
   }
 
   /// A manager phone's home link challenges each host on connecting, and the
@@ -393,13 +502,28 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private func confirmManagerAction(_ reason: String, current: () -> Bool) async -> Bool {
-    guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return false }
+    await askOwner(reason, current: current) == .allowed
+  }
+
+  private enum OwnerAnswer { case allowed, denied, unavailable }
+
+  /// The owner's Face ID, Touch ID or passcode. `unavailable` when they couldn't be asked: another prompt is open,
+  /// the app isn't in front, or the system ended the prompt.
+  private func askOwner(_ reason: String, current: () -> Bool) async -> OwnerAnswer {
+    guard managerPrompt == nil, current(), UIApplication.shared.applicationState == .active else { return .unavailable }
     let context = LAContext()
     managerPrompt = context
     defer { if managerPrompt === context { managerPrompt = nil } }
     return await withTaskCancellationHandler {
-      let allowed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
-      return allowed && current() && !Task.isCancelled
+      let declined: [LAError.Code] = [.userCancel, .userFallback, .authenticationFailed]
+      do {
+        guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { return .denied }
+      } catch let error as LAError where declined.contains(error.code) {
+        return .denied
+      } catch {
+        return .unavailable
+      }
+      return current() && !Task.isCancelled ? .allowed : .unavailable
     } onCancel: { context.invalidate() }
   }
 
@@ -991,6 +1115,29 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
         }
       }
+    case "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice":
+      guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
+            let id = args["id"] as? String, id.utf8.count <= 64 else {
+        reply(FlutterError(code: "context_changed", message: "This request has ended.", details: nil)); return
+      }
+      switch call.method {
+      case "approveUnlock": Task { await custody.approve(id); reply(nil) }; return
+      case "releaseOldKey": custody.releaseOldKey(id)
+      case "denyUnlock": custody.deny(id, revoke: args["revoke"] as? Bool == true)
+      default: custody.dismissNotice(id)
+      }
+      reply(nil)
+    case "retryHostRemoval", "cancelHostRemoval", "dismissHostRemoval":
+      guard args["context"] as? String == contextID, let custody, custodyApplicant() != nil,
+            let host = args["host"] as? String, host.utf8.count <= 128 else {
+        reply(FlutterError(code: "context_changed", message: "This removal has ended.", details: nil)); return
+      }
+      switch call.method {
+      case "retryHostRemoval": custody.retryRemoval(host)
+      case "cancelHostRemoval": custody.cancelRemoval(host)
+      default: custody.dismissRemoval(host)
+      }
+      reply(nil)
     case "hostStorageStatus":
       do {
         guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
@@ -1427,7 +1574,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           screen.encryptionKeyMode = encryptionMode
         } else if destination == .managerAccess {
           let access = PhoneManagerAccessViewController(applicant: applicant, current: current)
-          access.onActivation = { [weak self] in if current() { self?.publish() } }
+          access.onActivation = { [weak self] in
+            guard current() else { return }
+            self?.publish()
+            self?.custody?.receiveBridge()
+          }
           navigation.setViewControllers([screen, access], animated: false)
         } else if destination == .inviteDevice {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }

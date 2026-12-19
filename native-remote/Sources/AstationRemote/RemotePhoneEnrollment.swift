@@ -61,6 +61,9 @@ public final class RemotePhoneEnrollment {
     private var homeEncryptionChanged: (() async -> Void)?
     private weak var homeLink: RemotePhoneHomeLink?
     private var homeConnectionID: UUID?
+    /// The custodian a home link hands its `unlockRequest`s to.
+    public weak var custody: RemotePhoneCustody?
+    private var lastCustodyScope: RemotePhoneCustody.Scope?
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
         stationTransport: ((String) throws -> RemoteRecoveryHTTP)? = nil, custodyPortal: PortalIntegrationHTTP? = nil) throws {
@@ -266,10 +269,20 @@ public final class RemotePhoneEnrollment {
     }
 
     /// The bridge in this device's saved handoff: its signer and the copies it handed on. The custodian takes them
-    /// (`RemoteCustodian.receive`) after `activateManager` and when it starts; taking them again changes nothing.
+    /// (`RemoteCustodian.receive`) after `activateManager` and when it starts, then calls `custodyBridgeTaken`.
     public func custodyBridge(in log: MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])? {
         guard let authority = try promotedAuthority(in: log), !authority.custody.isEmpty else { return nil }
         return (authority.handoff.signer, authority.custody)
+    }
+
+    /// The custodian took the saved handoff's copies: they are dropped from it, so each handoff's copies (and
+    /// their plain keys) are taken once. A newer handoff brings its own.
+    public func custodyBridgeTaken(in log: MembershipLog) throws {
+        guard let authority = try promotedAuthority(in: log), !authority.custody.isEmpty else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try managerAuthorityStore(for: log).write(encoder.encode(RemoteManagerAuthority(handoff: authority.handoff,
+            keys: authority.keys, state: authority.state, custody: [])))
     }
 
     private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
@@ -1902,7 +1915,7 @@ public final class RemotePhoneEnrollment {
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
             policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in },
-            authenticated: hostAuthenticated)
+            authenticated: hostAuthenticated, custody: custody)
         homeLink = link
         homeEncryptionChanged = {
             do { try await link.synchronizeEncryption() }
@@ -1957,6 +1970,80 @@ public final class RemotePhoneEnrollment {
     }
 
     public var deviceID: String { identity.publicIdentity.deviceID }
+
+    // MARK: Unlock custody
+
+    /// Where this phone keeps custody: the committed list it reads requests at. A list that doesn't read for a
+    /// moment (the phone locked, say) keeps the last scope: only a list of another account or genesis changes it.
+    public func custodyScope() -> RemotePhoneCustody.Scope? {
+        guard let log = try? localMembership() else { return lastCustodyScope }
+        let scope = RemotePhoneCustody.Scope(account: log.accountId(), genesis: log.genesisHash(), device: deviceID,
+            station: station)
+        lastCustodyScope = scope
+        return scope
+    }
+
+    public func custodyMembership() throws -> MembershipLog { try localMembership() }
+
+    public func refreshCustodyMembership(current: () -> Bool) async throws -> MembershipLog {
+        try await currentMembership(current: current)
+    }
+
+    public func custodyKeys() -> RemotePhoneCustodyKeys { RemotePhoneCustodyKeyProvider(identity: identity) }
+
+    public func custodyStation() throws -> RemoteCustodyStation { try transport.custodyStation() }
+
+    /// Answers an unlock on the home link it came on; false once that link is gone.
+    public func sendCustodyAnswer(link: String, unlockID: String, body: UnlockAnswerBody) -> Bool {
+        homeLink?.sendCustody(link: link, unlockID: unlockID, body: body) ?? false
+    }
+
+    /// A routine channel signer for the custodian's own channels: one owner confirmation covers five minutes.
+    public func custodySigner(active: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
+        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active, confirm: confirm)
+    }
+
+    /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.
+    public func openUnlockChannel(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
+        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        try Task.checkCancellation()
+        guard current(), try localMembership().host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
+        try await signer.prepare(isCurrent: current)
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        guard log.host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let relay = try await transport.memberRelay(genesis: log.genesisHash(), host: host, observe: observe)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        let id = identity.publicIdentity.deviceID
+        try relay.connect(identity: ClientIdentity(kind: .native, deviceId: id, keyId: id, grantJson: nil), log: log) { request in
+            try await signer.sign(request, isCurrent: current)
+        }
+        return relay
+    }
+
+    /// Deny and Revoke: `remove_host` for `host` at `generation`, after the owner's own confirmation. True once
+    /// the list no longer holds the host; false when it was paired again.
+    public func revokeHost(_ host: String, generation: UInt64, current: () -> Bool, confirm: () async -> Bool) async throws -> Bool {
+        let log = try await currentMembership(current: current)
+        guard let listed = log.host(hostId: host) else { return true }
+        guard listed.hostTrustGen == generation else { return false }
+        try await removeHost(genesis: log.genesisHash(), head: log.head().hash, host: host, generation: generation,
+            current: current, confirm: confirm)
+        return try localMembership().host(hostId: host) == nil
+    }
+
+    /// A Deny and Revoke removal a failure left signed and saved.
+    public func pendingHostRemoval() -> (host: String, generation: UInt64)? {
+        guard let log = try? localMembership(), let host = try? decisionPublisher(genesis: log.genesisHash()).pendingHostRemoval(in: log),
+              let listed = log.host(hostId: host) else { return nil }
+        return (host, listed.hostTrustGen)
+    }
+
+    public func cancelHostRemoval(_ host: String) throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        let log = try localMembership()
+        try decisionPublisher(genesis: log.genesisHash()).cancelHostRemoval(host, in: log)
+    }
 
     public func localMembership() throws -> MembershipLog {
         let checkpoint = try saved()

@@ -1,0 +1,760 @@
+import AtemClient
+import CryptoKit
+import Foundation
+import XCTest
+@testable import AstationRemote
+
+/// The vectors' dev-phone keys inside the phone's identity, standing in for the Secure Enclave.
+final class VectorPhoneCryptography: RemoteAppleIdentityCryptography {
+    let signing: P256.Signing.PrivateKey
+    let encryption: Curve25519.KeyAgreement.PrivateKey
+    var signatures = 0
+    var openFails = false
+
+    init(_ keys: VectorKeyProvider) {
+        signing = keys.auth
+        encryption = keys.enc
+    }
+
+    func create() throws -> RemoteAppleIdentityMaterial {
+        RemoteAppleIdentityMaterial(signingHandle: signing.rawRepresentation, wrappingHandle: Data(), wrappingPublicKey: Data(),
+            sealedEncryptionKey: encryption.rawRepresentation, encryptionPublicKey: encryption.publicKey.rawRepresentation)
+    }
+    func validate(_ material: RemoteAppleIdentityMaterial) throws -> (auth: Data, encryption: Data) {
+        (signing.publicKey.x963Representation, encryption.publicKey.rawRepresentation)
+    }
+    func validateWithoutInteraction(_ material: RemoteAppleIdentityMaterial) throws -> (auth: Data, encryption: Data) {
+        try validate(material)
+    }
+    func sign(_ input: Data, material: RemoteAppleIdentityMaterial) throws -> Data {
+        signatures += 1
+        return try signing.signature(for: input).rawRepresentation
+    }
+    func signWithoutInteraction(_ input: Data, material: RemoteAppleIdentityMaterial) throws -> Data {
+        try sign(input, material: material)
+    }
+    func sharedSecret(_ peer: Data, material: RemoteAppleIdentityMaterial) throws -> Data { throw RemoteChannelError.invalidInput }
+    func open(enc: Data, ct: Data, info: Data, aad: Data, material: RemoteAppleIdentityMaterial) throws -> Data {
+        if openFails { throw RemoteDeviceIdentityError.storageUncertain }
+        var recipient = try HPKE.Recipient(privateKey: encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info,
+            encapsulatedKey: enc)
+        return try recipient.open(ct, authenticating: aad)
+    }
+}
+
+@MainActor
+final class PhoneUnlockChannel: RemotePhoneUnlockChannel {
+    var sent: [RemoteAgentOperation] = []
+    var closed = false
+    /// Delivers `.closed` synchronously, as a relay does on disconnect.
+    var onClose: (() -> Void)?
+    func sendUnlock(_ operation: RemoteAgentOperation) -> String? {
+        guard !closed else { return nil }
+        sent.append(operation)
+        return "op-\(sent.count)"
+    }
+    func close() {
+        closed = true
+        onClose?()
+    }
+}
+
+final class PhoneCustodyStation: RemoteCustodyStation, @unchecked Sendable {
+    var copies: [String: String] = [:]
+    var hints: [String] = []
+    var hintsError: Error?
+    var hintCalls = 0
+    var reads: [(host: String, challenge: String, signature: Data)] = []
+    func challenge(genesis: String, device: String) async throws -> String { String(repeating: "CQ", count: 22) }
+    func copy(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws -> String? {
+        reads.append((host, challenge, signature))
+        return copies[host]
+    }
+    func unlockHints(genesis: String, device: String) async throws -> [String] {
+        hintCalls += 1
+        if let hintsError { throw hintsError }
+        return hints
+    }
+}
+
+private final class Wall: @unchecked Sendable { var now: UInt64 = 1_793_264_160_000 }
+
+/// The phone as custodian: its keys against the vectors, one prompt per `unlock_id` shown one at a time,
+/// hints fetched on the phone's own channel, polling backoff, and Deny and Revoke's Retry and Cancel.
+@MainActor
+final class RemotePhoneCustodyTests: XCTestCase {
+    private var vectors: CustodyVectors!
+    private var crypto: VectorPhoneCryptography!
+    private var identity: RemoteAppleDeviceIdentity!
+    private var keys: RemotePhoneCustodyKeyProvider!
+    private var station: PhoneCustodyStation!
+    private var record: Data?
+    private var checkpoint: Data?
+    private var head = 7
+    private let wall = Wall()
+    private var scoped = true
+    private var linkSent: [(link: String, id: String, body: UnlockAnswerBody)] = []
+    private var channels: [String: PhoneUnlockChannel] = [:]
+    private var observers: [String: (RemoteAgentChannel.Event) -> Void] = [:]
+    private var connects = 0
+    private var connectError: Error?
+    private var authentications: [String] = []
+    private var authenticates = true
+    private var revoked: [(String, UInt64)] = []
+    private var revokeErrors: [Error] = []
+    private var pending: (host: String, generation: UInt64)?
+    private var cancelled: [String] = []
+    private var names = ["host-a": "Studio"]
+    private var bridged: (handing: String, bridges: [RemoteCustodyBridge])?
+    private var bridgesTaken = 0
+    private var storeFails = false
+
+    private let first = "3f2a9c4e-8b1d-4e6f-9a7b-2c5d8e1f4a6b"
+    private let second = "0b6d1c2e-4f5a-4b7c-8d9e-1a2b3c4d5e6f"
+    private let third = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f"
+
+    override func setUp() async throws {
+        vectors = try CustodyVectors()
+        crypto = VectorPhoneCryptography(try vectors.provider("dev-phone"))
+        identity = try RemoteAppleDeviceIdentity(issuer: "https://auth.dev.agora.build", accountID: "account-phone", crypto: crypto,
+            read: { [unowned self] in record }, write: { [unowned self] in record = $0 })
+        keys = RemotePhoneCustodyKeyProvider(identity: identity, keyID: "dev-phone")
+        station = PhoneCustodyStation()
+        station.copies["host-a"] = try vectors.object("e2-dev-phone")
+    }
+
+    private func subject() -> RemotePhoneCustody {
+        let scope = RemotePhoneCustody.Scope(account: vectors.account, genesis: vectors.genesis, device: "dev-phone",
+            station: "https://station.invalid")
+        let wall = self.wall
+        return RemotePhoneCustody(environment: .init(
+            scope: { [unowned self] in scoped ? scope : nil },
+            log: { [unowned self] in try vectors.log(head: head, now: wall.now) },
+            refreshLog: { [unowned self] in try vectors.log(head: head, now: wall.now) },
+            station: { [unowned self] _ in station },
+            keys: { [unowned self] _ in keys },
+            store: { [unowned self] _ in ({ self.checkpoint }, {
+                if self.storeFails { throw RemoteRecoveryError.storageUncertain }
+                self.checkpoint = $0
+            }) },
+            sendLink: { [unowned self] link, id, body in linkSent.append((link, id, body)); return true },
+            connect: { [unowned self] host, observe in
+                connects += 1
+                if let connectError { throw connectError }
+                let channel = PhoneUnlockChannel()
+                channels[host] = channel
+                observers[host] = observe
+                return channel
+            },
+            hostName: { [unowned self] in names[$0] },
+            bridge: { [unowned self] _ in bridged },
+            bridgeTaken: { [unowned self] _ in bridgesTaken += 1; bridged = nil },
+            authenticate: { [unowned self] reason in authentications.append(reason); return authenticates },
+            revoke: { [unowned self] host, generation in
+                revoked.append((host, generation))
+                if !revokeErrors.isEmpty { throw revokeErrors.removeFirst() }
+                return true
+            },
+            pendingRemoval: { [unowned self] in pending },
+            cancelRemoval: { [unowned self] host in cancelled.append(host); pending = nil },
+            after: { _, _ in },
+            pause: { _ in try? await Task.sleep(nanoseconds: 2_000_000) },
+            wall: { wall.now }))
+    }
+
+    private func settle(until done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(done(), "the custodian didn't settle")
+    }
+
+    private func request(_ name: String) throws -> RemoteCustodyLink.Request {
+        let row = try vectors.request(name)
+        return try XCTUnwrap(RemoteCustodyLink.request(JSONSerialization.data(withJSONObject: [
+            "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString(), "unlock_id": first])))
+    }
+
+    private func request(_ name: String, id: String) throws -> RemoteCustodyLink.Request {
+        let row = try request(name)
+        return .init(statement: row.statement, signature: row.signature, unlockID: id)
+    }
+
+    private func hints() throws -> [String] {
+        try vectors.list("unlock_hints").map { try CustodyVectors.json(XCTUnwrap($0["object"])) }
+    }
+
+    private func welcome(_ features: [String] = ["host.unlock"]) -> WelcomeInfo {
+        WelcomeInfo(principal: "member:dev-phone", clientKind: "native", permissions: ["control", "manage", "view"], revision: 9,
+            features: features, accountId: vectors.account, atemDeviceId: "host-a", hostTrustGen: 1, attachmentGen: "attachment-a",
+            controllerSession: "controller-a", runtimeGen: "runtime-a", authorizationMsLeft: 60_000, serverTime: 0,
+            head: LogHead(seq: 7, hash: "head"), pendingRecovery: [], channelId: "channel-a", scopeJson: nil, verifier: nil,
+            displayName: "Studio", json: "{}")
+    }
+
+    private func session(_ op: String, _ fields: [String: Any]) throws -> RemoteAgentChannel.Event {
+        var data: [String: Any] = ["v": 1, "op": op, "id": "aaaaaaaa-0000-4000-8000-0000000000d4"]
+        data.merge(fields) { $1 }
+        let json = try CustodyVectors.json(["type": "session", "data": data])
+        return .update(.family(family: "session", op: op, json: json))
+    }
+
+    private func denial(_ body: UnlockAnswerBody?) -> UnlockDenied? {
+        if case .denied(let denied)? = body { return denied }
+        return nil
+    }
+
+    private func linkJSON(_ index: Int) throws -> [String: Any] {
+        let sent = linkSent[index]
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: RemoteCustodyLink.answer(sent.body, unlockID: sent.id))
+            as? [String: Any])
+        return try XCTUnwrap(frame["data"] as? [String: Any])
+    }
+
+    // MARK: The phone's keys
+
+    func testEveryPhoneReadVectorThroughThePhonesKeys() throws {
+        var checked = 0
+        for row in try vectors.list("reads") where row["reader"] as? String == "dev-phone" && !(row["floor"] is [String: Any]) {
+            let name = try XCTUnwrap(row["name"] as? String)
+            let expect = try XCTUnwrap(row["expect"] as? [String: Any])
+            let custodian = try RemoteCustodian(account: vectors.account, genesis: vectors.genesis, device: "dev-phone",
+                encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys, persist: { _ in },
+                wall: { [row] in row["custodian_now"] as? UInt64 ?? 0 })
+            let outcome = try custodian.read(vectors.object(try XCTUnwrap(row["object"] as? String)),
+                log: vectors.log(head: try XCTUnwrap(row["head"] as? Int)))
+            let code = expect["outcome"] as? String
+            switch outcome {
+            case .held(let held, _):
+                XCTAssertEqual(code, "accepted", name)
+                XCTAssertEqual(held.storageKey, CustodyVectors.hex(try XCTUnwrap(expect["storage_key"] as? String)), name)
+            case .fallback(_, let got, _): XCTAssertEqual(got, code, name)
+            case .listBehind: XCTAssertEqual(code, "list_behind", name)
+            case .refused(let got): XCTAssertEqual(got, code, name)
+            }
+            checked += 1
+        }
+        XCTAssertGreaterThanOrEqual(checked, 5)
+    }
+
+    func testReadsAreSignedRoutinelyAndAGrantOnlyWithTheOwnersApproval() throws {
+        let input = try RemoteCustodyRead.input(challenge: String(repeating: "CQ", count: 22), device: "dev-phone",
+            genesis: vectors.genesis, host: "host-a")
+        let signature = try P256.Signing.ECDSASignature(rawRepresentation: keys.signRead(input))
+        XCTAssertTrue(crypto.signing.publicKey.isValidSignature(signature, for: input))
+        XCTAssertThrowsError(try keys.signRead(Data("not a custody read".utf8)))
+
+        let grant = SignRequest(keyId: "dev-phone", purpose: .unlockGrant, freshConfirmation: true, label: "atem-unlock-grant-v2",
+            input: Data(repeating: 7, count: 48), bodyJson: #"{"unlock":1}"#)
+        XCTAssertThrowsError(try keys.sign(request: grant), "no prompt approved it")
+        try keys.approval.approve(grant)
+        let other = SignRequest(keyId: "dev-phone", purpose: .unlockGrant, freshConfirmation: true, label: "atem-unlock-grant-v2",
+            input: Data(repeating: 8, count: 48), bodyJson: #"{"unlock":2}"#)
+        XCTAssertThrowsError(try keys.sign(request: other), "the approval names one exact grant")
+        try keys.approval.approve(grant)
+        let signed = try keys.sign(request: grant)
+        XCTAssertTrue(crypto.signing.publicKey.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signed),
+            for: grant.input))
+        XCTAssertThrowsError(try keys.sign(request: grant), "spent by its signature")
+        XCTAssertThrowsError(try keys.publicKey(keyId: "dev-mac"))
+        XCTAssertEqual(try keys.publicKey(keyId: "enc").raw, crypto.encryption.publicKey.rawRepresentation)
+    }
+
+    // MARK: The home link
+
+    func testLinkRequestsQueueOneAtATimeAndEveryAnswerEchoesItsUnlockID() async throws {
+        let custody = subject()
+        custody.linkUp(host: "host-a", link: "link-1")
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
+        custody.linkRequest(host: "host-a", link: "link-1", try request("other-host", id: third))
+        try await settle { custody.requests.count == 2 && linkSent.count == 1 }
+        XCTAssertEqual(custody.requests.map(\.prompt.unlockID), [first, second])
+        XCTAssertEqual(custody.requests[0].hostName, "Studio")
+        XCTAssertEqual(linkSent[0].id, third)
+        XCTAssertEqual(denial(linkSent[0].body)?.code, .noCustody, "an automatic refusal doesn't wait its turn")
+
+        await custody.approve(second)
+        XCTAssertTrue(authentications.isEmpty, "only the prompt in front is answered")
+        authenticates = false
+        await custody.approve(first)
+        XCTAssertEqual(custody.requests.first?.stage, .review)
+        XCTAssertEqual(custody.requests.first?.authenticating, false)
+        XCTAssertEqual(linkSent.count, 1, "a failed Face ID releases nothing")
+        authenticates = true
+        await custody.approve(first)
+        XCTAssertEqual(authentications.count, 2)
+        XCTAssertEqual(authentications.last, "release \u{2068}Studio\u{2069} (host-a)'s storage key")
+        XCTAssertEqual(linkSent.count, 2)
+        XCTAssertEqual(linkSent[1].link, "link-1")
+        guard case .grant(let wire) = linkSent[1].body else { return XCTFail("a grant") }
+        let statement = try vectors.request("for-epoch-2").statement
+        XCTAssertNoThrow(try unlockCheckGrant(log: vectors.log(head: 7, now: wall.now), grant: wire, request: statement,
+            accountId: vectors.account, deviceId: "host-a"))
+        XCTAssertEqual(Set(try linkJSON(1).keys), ["grant", "encapped_key", "ciphertext", "unlock_id"])
+        XCTAssertEqual(try linkJSON(1)["unlock_id"] as? String, first)
+
+        XCTAssertEqual(custody.requests.map(\.prompt.unlockID), [second])
+        custody.deny(second)
+        XCTAssertEqual(try linkJSON(2)["unlock_id"] as? String, second)
+        XCTAssertEqual(try linkJSON(2)["code"] as? String, "owner_denied")
+        XCTAssertNil(try linkJSON(2)["revoked"])
+        XCTAssertTrue(custody.requests.isEmpty)
+        XCTAssertTrue(revoked.isEmpty)
+    }
+
+    func testAnOldKeyAsksForReleaseOldKeyAfterFaceID() async throws {
+        wall.now = 1_794_128_100_000
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("ten-days", id: first))
+        try await settle { custody.requests.count == 1 }
+        XCTAssertEqual(custody.requests[0].prompt.staleKey?.days, 10)
+        let row = try XCTUnwrap((custody.presentation()["unlockRequests"] as? [[String: Any]])?.first)
+        XCTAssertNotNil(row["staleKey"])
+        custody.releaseOldKey(first)
+        XCTAssertTrue(linkSent.isEmpty, "Release Old Key comes after the fresh confirmation")
+        await custody.approve(first)
+        XCTAssertEqual(custody.requests.first?.stage, .releaseOldKey)
+        XCTAssertTrue(linkSent.isEmpty)
+        custody.releaseOldKey(first)
+        guard case .grant? = linkSent.first?.body else { return XCTFail("a grant after both confirmations") }
+        XCTAssertTrue(custody.requests.isEmpty)
+    }
+
+    func testALostLinkClosesItsPromptsUnanswered() async throws {
+        let custody = subject()
+        custody.linkUp(host: "host-a", link: "link-1")
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        custody.linkLost(host: "host-a", link: "link-1")
+        XCTAssertTrue(custody.requests.isEmpty)
+        custody.deny(first)
+        XCTAssertTrue(linkSent.isEmpty)
+    }
+
+    // MARK: Deny and Revoke
+
+    func testDenyAndRevokeOffersRetryAndCancelWhenTheRemovalDoesntFinish() async throws {
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        revokeErrors = [RemoteRecoveryError.busy, RemoteRecoveryError.confirmationRequired]
+        pending = ("host-a", 1)
+        custody.deny(first, revoke: true)
+        XCTAssertEqual(try linkJSON(0)["revoked"] as? Bool, true)
+        XCTAssertEqual(try linkJSON(0)["code"] as? String, "owner_denied")
+        try await settle { custody.removals.count == 1 }
+        XCTAssertEqual(custody.removals, [.init(host: "host-a", generation: 1, reason: "Another account change is in progress.",
+            canCancel: true)])
+        let shown = try XCTUnwrap((custody.presentation()["hostRemovals"] as? [[String: Any]])?.first)
+        XCTAssertEqual(shown["hostName"] as? String, "Studio")
+        XCTAssertEqual(shown["canCancel"] as? Bool, true)
+
+        custody.retryRemoval("host-a")
+        XCTAssertTrue(custody.removals.isEmpty)
+        try await settle { custody.removals.count == 1 }
+        XCTAssertEqual(custody.removals.first?.reason, "The removal wasn't confirmed.")
+        custody.cancelRemoval("host-a")
+        XCTAssertEqual(cancelled, ["host-a"])
+        XCTAssertTrue(custody.removals.isEmpty)
+
+        pending = nil
+        revokeErrors = [RemoteRecoveryError.busy]
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
+        try await settle { custody.requests.count == 1 }
+        custody.deny(second, revoke: true)
+        try await settle { custody.removals.count == 1 }
+        XCTAssertEqual(custody.removals.first?.canCancel, false, "nothing saved to cancel")
+        custody.cancelRemoval("host-a")
+        XCTAssertEqual(cancelled, ["host-a"])
+        custody.retryRemoval("host-a")
+        try await settle { revoked.count == 4 && custody.removals.isEmpty }
+        XCTAssertEqual(revoked.map(\.1), [1, 1, 1, 1])
+    }
+
+    func testAnEarlierSavedRemovalIsFinishedOrCancelledFirst() async throws {
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        pending = ("host-b", 2)
+        revokeErrors = [RemoteRecoveryError.requiresReview]
+        custody.deny(first, revoke: true)
+        try await settle { custody.removals.count == 2 }
+        XCTAssertEqual(custody.removals.first, .init(host: "host-b", generation: 2, reason: "Removing it didn't finish.", canCancel: true))
+        XCTAssertEqual(custody.removals.last?.host, "host-a")
+        XCTAssertEqual(custody.removals.last?.reason, "Removing host-b is still waiting: retry or cancel that first.")
+        XCTAssertEqual(custody.removals.last?.canCancel, false)
+    }
+
+    func testASavedRemovalIsOfferedWhenCustodyStartsAndLaterPutsItAside() async throws {
+        pending = ("host-a", 1)
+        let custody = subject()
+        _ = await custody.poll()
+        XCTAssertEqual(custody.removals, [.init(host: "host-a", generation: 1, reason: "Removing it didn't finish.", canCancel: true)])
+        custody.dismissRemoval("host-a")
+        XCTAssertTrue(custody.removals.isEmpty)
+        XCTAssertTrue(cancelled.isEmpty, "Later keeps the saved removal")
+    }
+
+    // MARK: Hints and the phone's own channel
+
+    func testAHintFetchesTheUnlockOnThePhonesChannelAndTheAnswerGoesBackThere() async throws {
+        let custody = subject()
+        let hints = try hints()
+        station.hints = [hints[0], hints[1]]
+        _ = await custody.poll()
+        try await settle { connects == 1 && channels["host-a"] != nil }
+        let channel = try XCTUnwrap(channels["host-a"])
+        XCTAssertTrue(channel.sent.isEmpty, "nothing goes out before the welcome")
+        observers["host-a"]?(.ready(welcome()))
+        guard case .unlockGet(let unlockID, _)? = channel.sent.first else { return XCTFail("unlock_get") }
+        XCTAssertEqual(unlockID, first)
+        _ = await custody.poll()
+        XCTAssertEqual(connects, 1)
+        XCTAssertEqual(channel.sent.count, 1, "a repeated hint is fetched once")
+
+        let row = try vectors.request("for-epoch-2")
+        observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+            "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString()]))
+        try await settle { custody.requests.count == 1 }
+        XCTAssertEqual(custody.requests[0].hostName, "Studio")
+        XCTAssertEqual(station.reads.map(\.host), ["host-a"])
+        await custody.approve(first)
+        guard case .unlockAnswer(first, .grant)? = channel.sent.last else { return XCTFail("unlock_answer on the channel") }
+        XCTAssertTrue(linkSent.isEmpty)
+
+        observers["host-a"]?(try session("unlock_result", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+            "outcome": "accepted"]))
+        XCTAssertTrue(channel.closed, "the channel closes once nothing waits on it")
+        station.hints = [hints[2]]
+        _ = await custody.poll()
+        XCTAssertEqual(connects, 1)
+    }
+
+    func testAPendingRequestThatDoesntMatchItsHintIsIgnored() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome()))
+        let row = try vectors.request("ten-days")
+        observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+            "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString()]))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(custody.requests.isEmpty)
+        XCTAssertTrue(station.reads.isEmpty)
+    }
+
+    func testALinkedHostIsLeftToItsLinkAndAHostWithoutUnlockClosesTheChannel() async throws {
+        let linked = subject()
+        linked.linkUp(host: "host-a", link: "link-1")
+        station.hints = [try hints()[1]]
+        _ = await linked.poll()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(connects, 0, "its request comes on the link")
+
+        let other = subject()
+        _ = await other.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome([])))
+        XCTAssertTrue(try XCTUnwrap(channels["host-a"]).closed)
+        XCTAssertTrue(try XCTUnwrap(channels["host-a"]).sent.isEmpty)
+    }
+
+    func testDecliningToOpenTheChannelLeavesTheUnlockToOthersAndAFailureWaitsItsTurn() async throws {
+        let declined = subject()
+        connectError = RemoteOwnerAuthenticationError.denied
+        station.hints = [try hints()[1]]
+        _ = await declined.poll()
+        try await settle { connects == 1 }
+        _ = await declined.poll()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(connects, 1, "the owner said no")
+
+        connects = 0
+        connectError = RemoteRecoveryTransportError.unavailable
+        let failing = subject()
+        _ = await failing.poll()
+        try await settle { connects == 1 }
+        _ = await failing.poll()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(connects, 1, "tried again after its backoff")
+        wall.now += 10_000
+        connectError = nil
+        _ = await failing.poll()
+        try await settle { connects == 2 }
+    }
+
+    func testLeavingTheFrontStopsPollingAndClosesThePhonesChannelsAndTheirPrompts() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        custody.startPolling()
+        try await settle { channels["host-a"] != nil && station.hintCalls >= 3 }
+        observers["host-a"]?(.ready(welcome()))
+        let row = try vectors.request("for-epoch-2")
+        observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+            "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString()]))
+        try await settle { custody.requests.count == 1 }
+        custody.stopPolling()
+        XCTAssertTrue(try XCTUnwrap(channels["host-a"]).closed)
+        XCTAssertTrue(custody.requests.isEmpty)
+        let calls = station.hintCalls
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(station.hintCalls, calls, "the polling loop stopped")
+        XCTAssertEqual(connects, 1, "a poll still in flight opens nothing")
+    }
+
+    /// Only the owner's own No drops the unlock; an owner who couldn't be asked is asked on the next poll.
+    func testAnOwnerWhoCouldntBeAskedKeepsTheUnlockForTheNextPoll() async throws {
+        let errors: [RemoteOwnerAuthenticationError] = [.staleContext, .notForeground, .expired, .cancelled, .invalidated]
+        for error in errors {
+            connects = 0
+            channels = [:]
+            connectError = error
+            let custody = subject()
+            station.hints = [try hints()[1]]
+            _ = await custody.poll()
+            try await settle { connects == 1 }
+            try await Task.sleep(nanoseconds: 20_000_000)
+            connectError = nil
+            _ = await custody.poll()
+            try await settle { channels["host-a"] != nil }
+            XCTAssertEqual(connects, 2, "\(error): asked again at once")
+            observers["host-a"]?(.ready(welcome()))
+            guard case .unlockGet(let unlockID, _)? = channels["host-a"]?.sent.first else { return XCTFail("\(error): unlock_get") }
+            XCTAssertEqual(unlockID, first, "\(error)")
+        }
+    }
+
+    func testAChannelThatClosesBeforeTheHostAnswersWaitsItsTurn() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        // The Station refused the upgrade: closed before the welcome.
+        observers["host-a"]?(.closed(RemoteRelayHandshakeError(statusCode: 403)))
+        _ = await custody.poll()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(connects, 1, "backed off")
+        wall.now += 10_000
+        _ = await custody.poll()
+        try await settle { connects == 2 }
+
+        // Closed after the welcome, before `unlock_pending`: twice as long.
+        observers["host-a"]?(.ready(welcome()))
+        observers["host-a"]?(.closed(nil))
+        wall.now += 10_000
+        _ = await custody.poll()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(connects, 2)
+        wall.now += 10_000
+        _ = await custody.poll()
+        try await settle { connects == 3 }
+
+        // Once the host answered, a close is only a lost path.
+        observers["host-a"]?(.ready(welcome()))
+        let row = try vectors.request("for-epoch-2")
+        observers["host-a"]?(try session("unlock_pending", ["re": "aaaaaaaa-0000-4000-8000-0000000000d3", "unlock_id": first,
+            "request": row.statement.base64EncodedString(), "signature": row.signature.base64EncodedString()]))
+        try await settle { custody.requests.count == 1 }
+        observers["host-a"]?(.closed(nil))
+        XCTAssertTrue(custody.requests.isEmpty)
+        _ = await custody.poll()
+        try await settle { connects == 4 }
+    }
+
+    func testAnErrorAnswerToUnlockGetIsAskedAgainAfterABackoff() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        let channel = try XCTUnwrap(channels["host-a"])
+        observers["host-a"]?(.ready(welcome()))
+        XCTAssertEqual(channel.sent.count, 1)
+        observers["host-a"]?(.update(.error(code: "busy", re: "op-9", detail: nil, json: "{}")))
+        _ = await custody.poll()
+        XCTAssertEqual(channel.sent.count, 1, "another operation's error changes nothing")
+        observers["host-a"]?(.update(.error(code: "busy", re: "op-1", detail: nil, json: "{}")))
+        _ = await custody.poll()
+        XCTAssertEqual(channel.sent.count, 1, "asked again only after its backoff")
+        wall.now += 10_000
+        _ = await custody.poll()
+        XCTAssertEqual(channel.sent.count, 2)
+        guard case .unlockGet(let unlockID, _)? = channel.sent.last else { return XCTFail("unlock_get again") }
+        XCTAssertEqual(unlockID, first)
+        _ = await custody.poll()
+        XCTAssertEqual(channel.sent.count, 2)
+    }
+
+    func testPollingBacksOffWhileTheStationFailsAndOnlyForACustodian() async throws {
+        let custody = subject()
+        station.hintsError = RemoteRecoveryTransportError.unavailable
+        var delays: [TimeInterval] = []
+        for _ in 0..<6 { delays.append(await custody.poll()) }
+        XCTAssertEqual(delays, [10, 20, 40, 60, 60, 60])
+        station.hintsError = nil
+        let delay = await custody.poll()
+        XCTAssertEqual(delay, 5)
+        let again = await custody.poll()
+        XCTAssertEqual(again, 5)
+
+        head = 8
+        let calls = station.hintCalls
+        let demoted = await subject().poll()
+        XCTAssertEqual(demoted, 5)
+        XCTAssertEqual(station.hintCalls, calls, "a demoted phone doesn't ask")
+    }
+
+    func testAHintThatWontOpenIsShownOnceWithTheHostsIsolatedName() async throws {
+        let custody = subject()
+        crypto.openFails = true
+        station.hints = [try hints()[1]]
+        for _ in 0..<4 { _ = await custody.poll() }
+        XCTAssertEqual(custody.notices.count, 1)
+        let notice = try XCTUnwrap((custody.presentation()["custodyNotices"] as? [[String: Any]])?.first)
+        XCTAssertEqual(notice["title"] as? String, "Can't Check \u{2068}Studio\u{2069} (host-a)'s Unlock")
+        custody.dismissNotice(custody.notices[0].id)
+        XCTAssertTrue(custody.notices.isEmpty)
+        crypto.openFails = false
+        _ = await custody.poll()
+        try await settle { connects == 1 }
+    }
+
+    func testSigningOutClosesEverything() async throws {
+        let custody = subject()
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { custody.requests.count == 1 }
+        scoped = false
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
+        XCTAssertTrue(custody.requests.isEmpty)
+        XCTAssertTrue(linkSent.isEmpty, "a prompt closed by sign-out answers nothing")
+    }
+
+    func testLeavingTheFrontDoesntBackOffThePhonesOwnChannels() async throws {
+        let custody = subject()
+        station.hints = [try hints()[1]]
+        _ = await custody.poll()
+        try await settle { channels["host-a"] != nil }
+        observers["host-a"]?(.ready(welcome()))
+        let closing = try XCTUnwrap(observers["host-a"])
+        channels["host-a"]?.onClose = { closing(.closed(nil)) }
+        custody.stopPolling()
+        _ = await custody.poll()
+        try await settle { connects == 2 }
+    }
+
+    /// A custodian whose write failed decides nothing more; the next use reads it again from its store, and the
+    /// removals it offered stay.
+    func testAFailedCustodyWriteIsReadAgainFromTheStore() async throws {
+        pending = ("host-a", 1)
+        let custody = subject()
+        storeFails = true
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: first))
+        try await settle { station.reads.count == 1 }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(custody.requests.isEmpty)
+        XCTAssertEqual(custody.removals.map(\.host), ["host-a"])
+        storeFails = false
+        custody.linkRequest(host: "host-a", link: "link-1", try request("for-epoch-2", id: second))
+        try await settle { custody.requests.count == 1 }
+        XCTAssertEqual(custody.requests.first?.prompt.unlockID, second)
+        XCTAssertEqual(custody.removals.map(\.host), ["host-a"])
+        XCTAssertNotNil(checkpoint)
+    }
+
+    // MARK: The bridge
+
+    /// A phone promoted to manager takes the copies handed on in its handoff (after `activateManager`) and answers
+    /// a locked host's unlock from them before it has a copy of its own.
+    func testAPromotedPhoneAnswersAnUnlockFromItsBridgedCopy() async throws {
+        head = 13
+        wall.now = 1_793_264_500_000
+        let custody = subject()
+        _ = await custody.poll()
+        let hostBKey = CustodyVectors.hex(String(repeating: "b1", count: 32))
+        bridged = ("dev-mac", [RemoteCustodyBridge(custody: try vectors.object("hostb-e1-dev-mac"), storageKey: hostBKey)])
+        custody.receiveBridge()
+        XCTAssertTrue(custody.notices.isEmpty)
+        XCTAssertEqual(bridgesTaken, 1)
+        XCTAssertNil(bridged, "the handoff's copies are taken once")
+
+        let seed = CustodyVectors.hex(try XCTUnwrap(try vectors.key("host_b_unlock_auth")["seed"] as? String))
+        let (statement, signature) = try CustodyCopyMaker.request(account: vectors.account, host: "host-b", kid: "e5f6a7b8",
+            time: wall.now / 1000, unlockAuth: seed)
+        custody.linkRequest(host: "host-b", link: "link-b", .init(statement: statement, signature: signature, unlockID: first))
+        try await settle { custody.requests.count == 1 }
+        XCTAssertEqual(custody.requests[0].prompt.hostID, "host-b")
+        await custody.approve(first)
+        guard case .grant(let wire)? = linkSent.first?.body else { return XCTFail("a grant from the bridged copy: \(linkSent)") }
+        let checked = try unlockCheckGrant(log: vectors.log(head: 13, now: wall.now), grant: wire, request: statement,
+            accountId: vectors.account, deviceId: "host-b")
+        XCTAssertEqual(checked.storageKid(), "e5f6a7b8")
+    }
+
+    /// A copy taken before reads as overtaken once the phone's own newer copy replaced it: a relaunch that takes the
+    /// handoff again (its copies weren't dropped) shows nothing.
+    func testARelaunchAfterTheOwnCopyReplacedTheBridgeShowsNothing() async throws {
+        head = 13
+        wall.now = 1_793_264_500_000
+        let log = try vectors.log(head: 13)
+        let bridge = ("dev-mac", [RemoteCustodyBridge(custody: try vectors.object("hostb-e1-dev-mac"),
+            storageKey: CustodyVectors.hex(String(repeating: "b1", count: 32)))])
+        bridged = bridge
+        let launched = subject()
+        _ = await launched.poll()
+        XCTAssertEqual(bridgesTaken, 1)
+
+        func input(_ device: String, _ field: String) throws -> Data {
+            CustodyVectors.hex(try XCTUnwrap(try vectors.key(device)[field] as? String))
+        }
+        station.copies["host-b"] = try CustodyCopyMaker.copy(account: vectors.account, genesis: vectors.genesis,
+            host: "host-b", hostSecret: input("host-b", "host_secret"), unlockAuthPub: input("host_b_unlock_auth", "pub"),
+            custodian: "dev-phone", encKid: XCTUnwrap(try vectors.key("dev-phone")["enc_kid"] as? String),
+            sealTo: input("dev-phone", "enc_pub"), epoch: 2, kid: "f6a7b8c9", storageKey: Data(repeating: 0xb2, count: 32),
+            createdAt: 1_793_264_400_000, head: log.head())
+        let (statement, signature) = try CustodyCopyMaker.request(account: vectors.account, host: "host-b", kid: "f6a7b8c9",
+            time: wall.now / 1000, unlockAuth: input("host_b_unlock_auth", "seed"))
+        launched.linkRequest(host: "host-b", link: "link-b", .init(statement: statement, signature: signature, unlockID: first))
+        try await settle { launched.requests.count == 1 }
+        XCTAssertEqual(station.reads.map(\.host), ["host-b"], "its own copy replaced the bridge")
+
+        bridged = bridge
+        let relaunched = subject()
+        _ = await relaunched.poll()
+        XCTAssertEqual(bridgesTaken, 2)
+        XCTAssertTrue(relaunched.notices.isEmpty, "\(relaunched.notices)")
+    }
+
+    func testABridgedCopyThatDoesntCheckIsShownOnce() async throws {
+        head = 13
+        wall.now = 1_793_264_500_000
+        bridged = ("dev-mac", [RemoteCustodyBridge(custody: try vectors.object("hostb-e1-dev-mac"),
+            storageKey: Data(repeating: 0, count: 32))])
+        let custody = subject()
+        _ = await custody.poll()
+        XCTAssertEqual(custody.notices.count, 1)
+        XCTAssertEqual(bridgesTaken, 1)
+        XCTAssertTrue(custody.notices.first?.title.contains("Handed-On Key Copy Was Refused") == true)
+        XCTAssertTrue(custody.notices.first?.text.contains("key_check_mismatch") == true)
+        custody.dismissNotice(custody.notices[0].id)
+        custody.receiveBridge()
+        XCTAssertTrue(custody.notices.isEmpty, "a refusal is shown once")
+    }
+
+    // MARK: The link's messages
+
+    func testLinkMessagesReadAndWriteTheirUnlockID() throws {
+        XCTAssertNil(RemoteCustodyLink.request(Data(#"{"request":"AA==","signature":"AA=="}"#.utf8)), "v1 has no unlock_id")
+        let unreadable = try XCTUnwrap(RemoteCustodyLink.request(Data(#"{"request":"%%","signature":"AA==","unlock_id":"u"}"#.utf8)))
+        XCTAssertEqual(unreadable.statement, Data())
+        XCTAssertEqual(unreadable.unlockID, "u")
+        let denied = UnlockDenied(code: .storageKidNotCurrent, reason: "another kid", revoked: true,
+            held: UnlockHeldKid(storageKid: "4e5f6a7b", epoch: 1))
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: RemoteCustodyLink.answer(.denied(denied: denied), unlockID: first))
+            as? [String: Any])
+        XCTAssertEqual(frame["type"] as? String, "unlockDenied")
+        let data = try XCTUnwrap(frame["data"] as? [String: Any])
+        XCTAssertEqual(data["code"] as? String, "storage_kid_not_current")
+        XCTAssertEqual(data["revoked"] as? Bool, true)
+        XCTAssertEqual(data["held"] as? [String: AnyHashable], ["storage_kid": "4e5f6a7b", "epoch": 1])
+        XCTAssertEqual(data["unlock_id"] as? String, first)
+    }
+}

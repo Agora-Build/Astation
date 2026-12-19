@@ -374,6 +374,15 @@ abstract class AstationGateway {
     AccountEncryptionMode from,
   );
   Future<void> connectHost(String context, String host, int trustGeneration);
+
+  /// The unlock prompt's answers, for the request at the front.
+  Future<void> approveUnlock(String context, String id);
+  Future<void> releaseOldKey(String context, String id);
+  Future<void> denyUnlock(String context, String id, {bool revoke = false});
+  Future<void> retryHostRemoval(String context, String host);
+  Future<void> cancelHostRemoval(String context, String host);
+  Future<void> dismissHostRemoval(String context, String host);
+  Future<void> dismissCustodyNotice(String context, String id);
   Future<void> openExternal(Uri uri);
   Future<void> openSignIn(Uri uri);
   Future<void> watchConversation(String context, AgentTarget target);
@@ -1213,6 +1222,31 @@ class NativeGateway implements AstationGateway {
     'target': request.target,
     'allow': allow,
   });
+  @override
+  Future<void> approveUnlock(String context, String id) =>
+      _invoke<void>('approveUnlock', {'context': context, 'id': id});
+  @override
+  Future<void> releaseOldKey(String context, String id) =>
+      _invoke<void>('releaseOldKey', {'context': context, 'id': id});
+  @override
+  Future<void> denyUnlock(String context, String id, {bool revoke = false}) =>
+      _invoke<void>('denyUnlock', {
+        'context': context,
+        'id': id,
+        'revoke': revoke,
+      });
+  @override
+  Future<void> retryHostRemoval(String context, String host) =>
+      _invoke<void>('retryHostRemoval', {'context': context, 'host': host});
+  @override
+  Future<void> cancelHostRemoval(String context, String host) =>
+      _invoke<void>('cancelHostRemoval', {'context': context, 'host': host});
+  @override
+  Future<void> dismissHostRemoval(String context, String host) =>
+      _invoke<void>('dismissHostRemoval', {'context': context, 'host': host});
+  @override
+  Future<void> dismissCustodyNotice(String context, String id) =>
+      _invoke<void>('dismissCustodyNotice', {'context': context, 'id': id});
   @override
   Future<void> changeHomeEncryption(
     String context,

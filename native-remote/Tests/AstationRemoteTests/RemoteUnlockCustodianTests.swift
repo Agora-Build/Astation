@@ -174,7 +174,9 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         }
         try await settle { prompts.count == 4 }
         flow.resolved(unlockID: first)
-        flow.result(unlockID: second, outcome: .ended)
+        flow.result(unlockID: second, outcome: .ended, host: "host-b")
+        XCTAssertEqual(cancelled, [first], "another host's channel can't end it")
+        flow.result(unlockID: second, outcome: .ended, host: "host-a")
         flow.pathLost(.link("conn-2"))
         timers.filter { $0.0 == RemoteUnlockCustodian.window }[3].1()
         XCTAssertEqual(cancelled.sorted(), ids.sorted())
@@ -192,7 +194,9 @@ final class RemoteUnlockCustodianTests: XCTestCase {
         flow.request(unlockID: first, statement: statement, signature: signature, via: .link("conn-1"))
         try await settle { prompts.count == 1 }
         prompts[0].decide(.approve([.fresh]))
-        flow.result(unlockID: first, outcome: .refused)
+        flow.result(unlockID: first, outcome: .refused, host: "host-b")
+        XCTAssertTrue(notices.isEmpty, "only the unlock's own host reports it")
+        flow.result(unlockID: first, outcome: .refused, host: "host-a")
         XCTAssertEqual(notices, [.grantRefused(host: "host-a")])
     }
 

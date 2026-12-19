@@ -249,6 +249,26 @@ final class AtemCustodyControllerTests: XCTestCase {
         XCTAssertFalse(custody.channelEvent(host: "host-a", op: "host_enc_key", json: "{}"))
     }
 
+    func testAnUnlockResultCountsOnlyOnItsOwnHostsChannel() async throws {
+        let custody = controller()
+        let hints = try XCTUnwrap(root["unlock_hints"] as? [[String: Any]]).map { try Self.json(XCTUnwrap($0["object"])) }
+        station.hints = [hints[0]]
+        await custody.poll()
+        let (statement, signature) = try request("for-epoch-2")
+        let pending = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_pending",
+            "id": "5d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6", "re": "6e2f3a4b-5c6d-4e7f-9a81-92a3b4c5d6e7", "unlock_id": first,
+            "request": statement.base64EncodedString(), "signature": signature.base64EncodedString()]])
+        XCTAssertTrue(custody.channelEvent(host: "host-a", op: "unlock_pending", json: pending))
+        try await settle { prompts.count == 1 }
+        let ended = try Self.json(["type": "session", "data": ["v": 1, "op": "unlock_result",
+            "id": "7f3a4b5c-6d7e-4f80-8b92-a3b4c5d6e7f8", "re": "6e2f3a4b-5c6d-4e7f-9a81-92a3b4c5d6e7", "unlock_id": first,
+            "outcome": "ended"]])
+        XCTAssertTrue(custody.channelEvent(host: "host-b", op: "unlock_result", json: ended))
+        XCTAssertTrue(dismissed.isEmpty, "another host's channel can't end it")
+        XCTAssertTrue(custody.channelEvent(host: "host-a", op: "unlock_result", json: ended))
+        XCTAssertEqual(dismissed, [first])
+    }
+
     func testAHintThatDoesntOpenIsTriedOnEachCopyAndALastingFailureIsShownOnce() async throws {
         let flaky = FlakyKeys(keys)
         flaky.openFails = true

@@ -1,3 +1,4 @@
+import AtemClient
 import Foundation
 
 public struct RemotePhoneUnlockRequest {
@@ -28,6 +29,7 @@ final class RemotePhoneHomeLink {
     private let confirm: (RemotePhoneUnlockRequest) async -> Bool
     private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
     private let authenticated: (String) -> Void
+    private weak var custody: RemotePhoneCustody?
     private var links: [String: Link] = [:]
     private var replicaRetry: Task<Void, Never>?
     private var approval: (id: UUID, host: String, task: Task<Void, Never>)?
@@ -36,8 +38,9 @@ final class RemotePhoneHomeLink {
         room: @escaping () -> URLSessionWebSocketTask?,
         policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
         changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void,
-        authenticated: @escaping (String) -> Void = { _ in }) {
+        authenticated: @escaping (String) -> Void = { _ in }, custody: RemotePhoneCustody? = nil) {
         self.authority = authority
+        self.custody = custody
         self.context = context
         self.current = current
         self.room = room
@@ -49,6 +52,7 @@ final class RemotePhoneHomeLink {
     }
 
     func close() {
+        for (host, link) in links { custody?.linkLost(host: host, link: link.id.uuidString) }
         links.removeAll()
         routes.invalidate()
         replicaRetry?.cancel()
@@ -58,14 +62,25 @@ final class RemotePhoneHomeLink {
     }
 
     private func remove(_ host: String) {
-        links.removeValue(forKey: host)
+        if let link = links.removeValue(forKey: host) { custody?.linkLost(host: host, link: link.id.uuidString) }
         routes.disconnected(client: host)
         if approval?.host == host { approval?.task.cancel(); approval = nil }
     }
 
     func adopt(_ peer: Peer) {
         remove(peer.device)
-        links[peer.device] = Link(connection: peer.connection, session: peer.session)
+        let link = Link(connection: peer.connection, session: peer.session)
+        links[peer.device] = link
+        custody?.linkUp(host: peer.device, link: link.id.uuidString)
+    }
+
+    /// Sends a custodian's answer on the authenticated link `link`; false once it is gone.
+    func sendCustody(link: String, unlockID: String, body: UnlockAnswerBody) -> Bool {
+        guard current(), let (host, live) = links.first(where: { $0.value.id.uuidString == link }), let session = live.session,
+              let bytes = try? RemoteCustodyLink.answer(body, unlockID: unlockID) else { return false }
+        let peer = Peer(device: host, session: session, connection: live.connection)
+        Task { [weak self] in try? await self?.send(bytes, peer) }
+        return true
     }
 
     func receive(_ frame: RawFields, host: String, connection: String) async throws {
@@ -106,6 +121,7 @@ final class RemotePhoneHomeLink {
             return
         }
         links[host]?.session = id
+        custody?.linkUp(host: host, link: link.id.uuidString)
         let response = try JSONSerialization.data(withJSONObject: ["type": "statusUpdate", "data": [
             "status": "authenticated", "data": ["method": "session_proof", "session_id": id, "protocol": "2"]]])
         try await send(response, route)
@@ -268,6 +284,10 @@ final class RemotePhoneHomeLink {
             guard self.current() else { return }
             try await synchronizeEncryption()
         case "unlockRequest":
+            if let request = RemoteCustodyLink.request(data) {
+                custody?.linkRequest(host: peer.device, link: link.uuidString, request)
+                return
+            }
             guard approval == nil else {
                 try await deny("Another unlock request is being reviewed.", peer)
                 return
