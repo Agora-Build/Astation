@@ -75,4 +75,11 @@ class MobileTokenValidatorTest {
         rejected { verify(jwt(claims(true).put("aud", "astation-ios"), id = true), id = true) }
         rejected { verify(jwt(claims(true).put("azp", "different"), id = true), id = true) }
     }
+    @Test fun aTokenFromAKeyNotYetListedNeedsAFetch() {
+        val token = jwt()
+        assertTrue(MobileTokenValidator.hasKey(token, keys()))
+        val rotated = keys().also { it.getJSONArray("keys").getJSONObject(0).put("kid", "two") }
+        assertFalse(MobileTokenValidator.hasKey(token, rotated))
+        assertFalse(MobileTokenValidator.hasKey("not-a-token", keys()))
+    }
 }

@@ -3347,7 +3347,8 @@ class AstationHubManager: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.resendSkippedRelaySessions()
-            self.accountReadRetries = 5
+            // Only an unlock that finds a read waiting grants retries.
+            self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
         }
     }

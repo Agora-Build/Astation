@@ -758,9 +758,11 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             row["state"] == "provisioning" && MobilePortalIntegrations.expiryMillis(row.getValue("expiresAt") as String) > System.currentTimeMillis())
     }
 
-    private suspend fun token(fields: Map<String, String>, portal: Boolean = false, spending: Boolean = false): JSONObject {
-        val (status, value) = http(endpoint(discovery().getString("token_endpoint")),
-            fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station), spending = spending)
+    /** A spending request posts to the endpoint prepared before the spend, so nothing between them needs the network. */
+    private suspend fun token(fields: Map<String, String>, portal: Boolean = false, spendingAt: String? = null): JSONObject {
+        val (status, value) = http(spendingAt ?: endpoint(discovery().getString("token_endpoint")),
+            fields + mapOf("client_id" to config.clientId, "resource" to if (portal) config.portal else config.station),
+            spending = spendingAt != null)
         if (status != 200) throw MobileLoginFailure(when {
             status >= 500 -> "unavailable"
             status == 400 && value.optString("error") == "invalid_target" -> "invalid_target"
@@ -787,8 +789,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
             uncertain = true
             storage.write(current, pending = true)
             try {
-                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal, spending = true)
-                val next = rotated(result, current, portal, prepared)
+                val result = token(mapOf("grant_type" to "refresh_token", "refresh_token" to current.refresh), portal,
+                    spendingAt = prepared.tokenEndpoint)
+                val next = rotated(result, current, portal, prepared.keys)
                 checked(epoch)
                 val saved = if (portal) current.copy(refresh = next.refresh, portalAccess = next.access, portalExpires = next.expires)
                     else next.copy(portalGranted = current.portalGranted, portalAccess = current.portalAccess, portalExpires = current.portalExpires)
@@ -833,7 +836,8 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
     }
     private suspend fun verified(jwt: String, id: Boolean = false, portal: Boolean = false, prepared: JSONObject? = null): JSONObject {
         val now = System.currentTimeMillis()
-        val current = prepared ?: keys?.takeIf { now - keysAt in 0..59_999 } ?: loadKeys()
+        val known = prepared ?: keys?.takeIf { now - keysAt in 0..59_999 }
+        val current = known?.takeIf { MobileTokenValidator.hasKey(jwt, it) } ?: loadKeys()
         return MobileTokenValidator.verify(jwt, current, config, id, now / 1000, portal) { canonicalJson(it) }
     }
     private suspend fun loadKeys(): JSONObject {
@@ -843,9 +847,11 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         keys = value; keysAt = now
         return value
     }
-    private suspend fun prepareToSpend(): JSONObject {
-        discovery(maximumAgeMillis = 30_000)
-        return keys?.takeIf { System.currentTimeMillis() - keysAt in 0..29_999 } ?: loadKeys()
+    private class SpendPreparation(val tokenEndpoint: String, val keys: JSONObject)
+    private suspend fun prepareToSpend(): SpendPreparation {
+        val tokenEndpoint = endpoint(discovery(maximumAgeMillis = 30_000).getString("token_endpoint"))
+        val signing = keys?.takeIf { System.currentTimeMillis() - keysAt in 0..29_999 } ?: loadKeys()
+        return SpendPreparation(tokenEndpoint, signing)
     }
     suspend fun verifyLogin(): Map<String, Any> {
         val epoch = generation

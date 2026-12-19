@@ -56,6 +56,10 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
     func set(_ path: String, _ object: [String: Any], status: Int = 200) throws {
         responses[path] = (try JSONSerialization.data(withJSONObject: object), status)
     }
+    private var afterSpend: [String: (Data, Int)] = [:]
+    func setAfterSpend(_ path: String, _ object: [String: Any]) throws {
+        afterSpend[path] = (try JSONSerialization.data(withJSONObject: object), 200)
+    }
     func blockTokens(_ gate: AccountHTTPGate) { tokenGate = gate }
     private var undeliveredSpends = 0
     private var offlineAfterSpend = false
@@ -74,6 +78,7 @@ private actor AccountTestHTTP: AccountOIDCHTTP {
         requests.append(request)
         let path = request.url!.path
         if offlineAfterSpend, spent { throw AccountLoginError.unavailable }
+        if spent, let response = afterSpend[path] { return response }
         if path == "/token", let gate = tokenGate { await gate.wait() }
         if path == "/token", let token = Self.form(request)["refresh_token"], let refusal = refusals.removeValue(forKey: token) {
             return refusal
@@ -143,10 +148,11 @@ private struct AccountFixture {
         try await keys(kid: "one")
         try await response()
     }
-    func keys(kid: String) async throws {
+    func keys(kid: String, afterSpend: Bool = false) async throws {
         let raw = key.publicKey.x963Representation
-        try await http.set("/keys", ["keys": [["kid": kid, "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
-            "x": AccountOIDCClient.encode(raw.subdata(in: 1..<33)), "y": AccountOIDCClient.encode(raw.subdata(in: 33..<65))]]])
+        let set: [String: Any] = ["keys": [["kid": kid, "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
+            "x": AccountOIDCClient.encode(raw.subdata(in: 1..<33)), "y": AccountOIDCClient.encode(raw.subdata(in: 33..<65))]]]
+        if afterSpend { try await http.setAfterSpend("/keys", set) } else { try await http.set("/keys", set) }
     }
     func jwt(_ overrides: [String: Any] = [:], id: Bool = false, header: [String: Any] = [:], signer: P256.Signing.PrivateKey? = nil) throws -> String {
         let now = Int64(clock.now().timeIntervalSince1970)
@@ -821,6 +827,21 @@ final class AccountOIDCTests: XCTestCase {
             XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two", "\(inFlight)")
             XCTAssertEqual(try store.read()?.refreshPending, false, "\(inFlight)")
         }
+    }
+
+    func testAKeyRotatedDuringARefreshIsFetchedRightAway() async throws {
+        let f = try AccountFixture(); try await f.prepare(); let old = try await f.exchange()
+        let store = AccountTestStorage(old), provider = f.provider(store)
+        f.clock.advance(850)
+        try await f.response(header: ["kid": "two"], refresh: "refresh-two")
+        try await f.keys(kid: "two", afterSpend: true)
+        let before = await f.http.count("/keys")
+        let token = try await provider.validToken()
+        XCTAssertFalse(token.isEmpty)
+        XCTAssertEqual(try store.read()?.session.refreshToken, "refresh-two")
+        XCTAssertEqual(try store.read()?.refreshPending, false)
+        let fetched = await f.http.count("/keys")
+        XCTAssertEqual(fetched - before, 2, "one fetch before the spend, one for the rotated key")
     }
 
     func testOnlyARequestURLSessionNeverStartedSendingIsUnsent() {

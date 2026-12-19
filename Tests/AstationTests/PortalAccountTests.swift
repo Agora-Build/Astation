@@ -8,11 +8,12 @@ private final class PortalAccountStorage: AccountSessionStorage, @unchecked Send
     private let lock = NSLock()
     private var record: AccountSessionRecord?
     var locked = false
-    private(set) var lockedReads = 0
+    private(set) var lockedReads = 0, reads = 0
     init(_ session: AccountLoginSession) { record = AccountSessionRecord(session: session) }
     func read() throws -> AccountSessionRecord? {
         lock.lock(); defer { lock.unlock() }
         if locked { lockedReads += 1; throw AccountLoginError.storage }
+        reads += 1
         return record
     }
     func write(_ value: AccountSessionRecord?) throws { lock.lock(); defer { lock.unlock() }; record = value }
@@ -304,14 +305,26 @@ final class AccountServiceSettingsTests: XCTestCase {
         XCTAssertTrue(fixture.hub.accountSignInRequired, "An interrupted refresh still asks to sign in again")
         XCTAssertTrue(fixture.hub.needsAccountSignIn)
 
-        // Once read, the retries end: a later locked read waits for the next unlock.
-        let before = fixture.storage.lockedReads
-        fixture.storage.locked = true
-        fixture.hub.refreshProjects()
-        await waitUntil { fixture.storage.lockedReads > before }
-        let reads = fixture.storage.lockedReads
-        try await Task.sleep(nanoseconds: 1_500_000_000)
-        XCTAssertEqual(fixture.storage.lockedReads, reads)
+        func lockedReadWaitsForUnlock(_ label: String) async throws {
+            let before = fixture.storage.lockedReads
+            fixture.storage.locked = true
+            fixture.hub.refreshProjects()
+            await waitUntil { fixture.storage.lockedReads > before }
+            let reads = fixture.storage.lockedReads
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            XCTAssertEqual(fixture.storage.lockedReads, reads, label)
+        }
+        // Retries belong to an unlock that finds a read waiting.
+        screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try await lockedReadWaitsForUnlock("an unlock with no read waiting granted retries")
+        // They end once the account is read.
+        let reads = fixture.storage.reads
+        fixture.storage.locked = false
+        screen.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        await waitUntil { fixture.storage.reads > reads }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try await lockedReadWaitsForUnlock("retries outlived a successful read")
     }
 
     func testAccountLabelPrefersTheNameAndShortensItForTheMenu() {

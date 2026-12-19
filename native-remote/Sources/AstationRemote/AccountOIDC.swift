@@ -412,14 +412,16 @@ public actor AccountOIDCClient {
         return url
     }
 
-    private func token(_ fields: [String: String], retryUnspentTarget: Bool = false, spending: Bool = false) async throws -> [String: Any] {
-        let metadata = try await discovery()
-        var request = URLRequest(url: try endpoint(metadata.token_endpoint)); request.httpMethod = "POST"
+    /// A spending request posts to the endpoint prepared before the spend, so nothing between them needs the network.
+    private func token(_ fields: [String: String], retryUnspentTarget: Bool = false, spendingAt prepared: URL? = nil) async throws -> [String: Any] {
+        let url: URL
+        if let prepared { url = prepared } else { url = try endpoint(try await discovery().token_endpoint) }
+        var request = URLRequest(url: url); request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var form = URLComponents(); form.queryItems = fields.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
         func post() async throws -> (Data, Int) {
-            guard spending else { return try await http.send(request) }
+            guard prepared != nil else { return try await http.send(request) }
             do { return try await http.sendSpending(request) }
             catch is AccountRequestNotSent { throw AccountRefreshUnspent(error: AccountLoginError.unavailable) }
         }
@@ -476,23 +478,32 @@ public actor AccountOIDCClient {
         catch let unspent as AccountRefreshUnspent { throw unspent.error }
     }
 
-    /// The token request spends the refresh credential. Load what checking its reply needs first, so a failure
-    /// before it leaves the credential unspent. The reply is checked against the returned keys however long the
+    fileprivate struct SpendPreparation {
+        let tokenEndpoint: URL
+        let keys: [String: P256.Signing.PublicKey]
+    }
+
+    /// The token request spends the refresh credential. Load what sending it and checking its reply need first, so
+    /// a failure before it leaves the credential unspent. The reply is checked against these keys however long the
     /// request takes; only a key Auth rotated in meanwhile needs a fetch after the spend.
     @discardableResult
-    fileprivate func prepareToSpend() async throws -> [String: P256.Signing.PublicKey] {
-        _ = try await discovery(maximumAge: 30)
-        if let (keys, at) = keyCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < 30 { return keys }
-        return try await loadKeys()
+    fileprivate func prepareToSpend() async throws -> SpendPreparation {
+        let tokenEndpoint = try endpoint(try await discovery(maximumAge: 30).token_endpoint)
+        if let (keys, at) = keyCache, now().timeIntervalSince(at) >= 0, now().timeIntervalSince(at) < 30 {
+            return SpendPreparation(tokenEndpoint: tokenEndpoint, keys: keys)
+        }
+        // Not an unknown-key recovery: a key rotated during the refresh may still be fetched at once.
+        return SpendPreparation(tokenEndpoint: tokenEndpoint, keys: try await loadKeys(recordingAttempt: false))
     }
 
     fileprivate func refresh(_ old: AccountLoginSession, for resource: AccountOIDCConfiguration,
                              retryUnspentTarget: Bool = false) async throws -> AccountLoginSession {
         if resource != configuration { try configuration.validateStationGrant(resource) }
-        let keys: [String: P256.Signing.PublicKey]
-        do { keys = try await prepareToSpend() } catch { throw AccountRefreshUnspent(error: error) }
+        let prepared: SpendPreparation
+        do { prepared = try await prepareToSpend() } catch { throw AccountRefreshUnspent(error: error) }
+        let keys = prepared.keys
         let result = try await token(["grant_type": "refresh_token", "client_id": configuration.clientID,
-            "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget, spending: true)
+            "refresh_token": old.refreshToken, "resource": resource.resource], retryUnspentTarget: retryUnspentTarget, spendingAt: prepared.tokenEndpoint)
         var profile = old.profile
         if let idToken = result["id_token"] as? String {
             let id = try await claims(idToken, type: "JWT", audience: configuration.clientID, keys: keys)
@@ -565,8 +576,8 @@ public actor AccountOIDCClient {
         return key
     }
 
-    private func loadKeys() async throws -> [String: P256.Signing.PublicKey] {
-        keyAttempt = now()
+    private func loadKeys(recordingAttempt: Bool = true) async throws -> [String: P256.Signing.PublicKey] {
+        if recordingAttempt { keyAttempt = now() }
         let metadata = try await discovery()
         let (data, status) = try await http.send(URLRequest(url: try endpoint(metadata.jwks_uri)))
         guard status == 200, let values = try object(data)["keys"] as? [[String: Any]], !values.isEmpty, values.count <= 64 else { throw AccountLoginError.unavailable }
