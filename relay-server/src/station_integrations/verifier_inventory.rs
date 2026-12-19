@@ -233,6 +233,6 @@ impl StationIntegrations {
     }
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 #[path = "verifier_inventory/tests.rs"]
 mod tests;

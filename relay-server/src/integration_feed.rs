@@ -497,7 +497,7 @@ impl PolicyCheckpoint {
             self.integrations.get(id).is_some_and(|old| row.same_verifier(old)
                 && old.grant_unexpired(now))));
         for (id, row) in &next.integrations {
-            if cfg!(feature = "delegated-host-work") && row.active_service_grant(now) {
+            if row.active_service_grant(now) {
                 next.verifier_grants.entry(id.clone()).or_insert(next.revision);
             } else {
                 next.verifier_grants.remove(id);
@@ -572,7 +572,7 @@ impl PolicyCheckpoint {
     pub(crate) fn record_completed_read(&mut self, started_ms: i64, ended_ms: i64) {
         if started_ms >= 0 && ended_ms >= started_ms && !self.denied
             && self.portal_snapshot.as_ref().is_none_or(|snapshot| snapshot.cursor <= self.cursor)
-            && ((cfg!(feature = "delegated-host-work") && !crate::integration_checkpoint::PortalCheckpoint::built_in(&self.binding))
+            && (!crate::integration_checkpoint::PortalCheckpoint::built_in(&self.binding)
                 || self.portal_snapshot.as_ref().is_some_and(|s| s.pending_releases.is_some()))
         {
             self.feed_read_started_ms = Some(started_ms);
@@ -1003,7 +1003,7 @@ impl PolicyStore {
         let observed_checkpoint = next.portal_snapshot_revision == Some(next.revision);
         let changed_feed = observed_checkpoint || changed_availability || !next.binding_releases.is_empty();
         let built_in = crate::integration_checkpoint::PortalCheckpoint::built_in(&next.binding);
-        if changed_feed && (built_in || cfg!(feature = "delegated-host-work")) {
+        if changed_feed {
             // A verifier can use a different report credential on another
             // replica. Order its challenge delivery with this observation.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 29))")
@@ -1073,7 +1073,6 @@ mod tests {
         refresh.denied = true;
         assert!(!refresh.preserves_provisioning_policy(before, 101));
     }
-    #[cfg(feature = "delegated-host-work")]
     #[test]
     fn external_verifier_keeps_its_nonce_across_an_unrelated_integrations_pause() {
         let before = PolicyCheckpoint::empty(binding()).unwrap().apply(0, initial(), 1).unwrap();

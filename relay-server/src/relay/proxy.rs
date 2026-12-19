@@ -5,7 +5,7 @@ use crate::identity_store::BindingUse;
 use crate::remote_api::recovery::{HostBinding, ProxyBinding};
 use axum::http::HeaderMap;
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 mod tests;
 
 #[derive(Deserialize)]

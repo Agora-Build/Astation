@@ -279,7 +279,6 @@ async fn postgres_invalid_configuration_and_failed_commit_publish_no_roster() {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-#[cfg(feature = "delegated-host-work")]
 async fn postgres_account_private_http_reports_exact_head_without_cross_account_disclosure() {
     use axum::{
         body::{to_bytes, Body},

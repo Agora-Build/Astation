@@ -1,4 +1,3 @@
-#![cfg(feature = "delegated-host-work")]
 use super::*;
 
 #[tokio::test]

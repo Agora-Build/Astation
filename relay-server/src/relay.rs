@@ -2730,7 +2730,7 @@ where S: futures_util::Sink<Message> + Unpin {
     write_loop_checked(ws_sink, outbox, code, None).await
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 async fn write_socket_frame<S>(sink: &mut S, frame: crate::cluster::local::SocketFrame, hub: Option<&RelayHub>) -> bool
 where S: futures_util::Sink<Message> + Unpin {
     write_host_frame(sink, frame, hub, None).await

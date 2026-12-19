@@ -169,10 +169,6 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(discover(&owner).await.0, StatusCode::SERVICE_UNAVAILABLE);
-    if !cfg!(feature = "delegated-host-work") {
-        db.cleanup().await;
-        return;
-    }
     runtime
         .app
         .recovery

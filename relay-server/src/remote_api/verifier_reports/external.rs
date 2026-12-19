@@ -347,6 +347,6 @@ fn answer(
     Ok((reply, write))
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 #[path = "external/tests.rs"]
 mod tests;

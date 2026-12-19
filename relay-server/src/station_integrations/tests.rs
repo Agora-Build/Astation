@@ -542,7 +542,6 @@ pub(super) async fn signed_action(runtime: &StationIntegrations, f: &Fixture, ac
     append_body(runtime, f, body).await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_recovery_review_worker_retains_same_cursor_binding_changes_and_shares_poll_budget() {
@@ -716,7 +715,6 @@ fn operator_keys_refuse_world_readable_symlink_empty_and_oversized_files() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_delegated_recovery_requires_a_portal_observation_in_this_closed_generation() {
@@ -781,7 +779,6 @@ async fn postgres_delegated_recovery_requires_a_portal_observation_in_this_close
     db.cleanup().await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_delegated_snapshot_actions_follow_current_policy_and_exact_provisioning() {
@@ -856,7 +853,6 @@ async fn postgres_delegated_snapshot_actions_follow_current_policy_and_exact_pro
     db.cleanup().await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_delegated_recovery_commits_to_this_lists_owner_binding() {
@@ -997,7 +993,6 @@ async fn postgres_delegated_recovery_commits_to_this_lists_owner_binding() {
     db.cleanup().await;
 }
 
-#[cfg(feature = "delegated-host-work")]
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
 async fn postgres_delegated_recovery_inventories_provisioning_before_enrollment() {

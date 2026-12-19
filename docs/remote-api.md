@@ -174,9 +174,8 @@ Custodians read with these routes, specified in
 Custodians see unlock hints only by polling the unlocks route; provider push
 comes in a later release.
 
-Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`
-in a `delegated-host-work` build); without it, puts go unanswered and reads
-return 503.
+Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`);
+without it, puts go unanswered and reads return 503.
 
 ## Notification policy foundation
 

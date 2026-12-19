@@ -8,10 +8,8 @@ edition = "2021"
 hosted-agent-api = []
 # Separate rollout gate while Auth/Portal finalize host-work token consent.
 host-work-api = ["hosted-agent-api"]
-# Opt-in joint-test build; production activation remains a separate release gate.
-delegated-host-work = []
 # Station support for the isolated cross-host messaging run.
-host-senders = ["delegated-host-work"]
+host-senders = []
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

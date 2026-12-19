@@ -327,15 +327,15 @@ impl StationIntegrations {
     }
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 #[path = "binding_report_tests.rs"]
 mod binding_report_tests;
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 #[path = "signing_ceiling_tests.rs"]
 mod signing_ceiling_tests;
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 mod tests {
     use super::super::tests::{ID, OWNER};
     use super::*;

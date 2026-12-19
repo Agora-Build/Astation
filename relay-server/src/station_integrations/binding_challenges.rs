@@ -601,15 +601,6 @@ mod tests {
             post(&text, &claims).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        if !cfg!(feature = "delegated-host-work") {
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM station_binding_challenges")
-                .fetch_one(&db.pool)
-                .await
-                .unwrap();
-            assert_eq!(count, 0);
-            db.cleanup().await;
-            return;
-        }
         runtime
             .app
             .recovery

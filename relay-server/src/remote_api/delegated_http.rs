@@ -292,7 +292,7 @@ pub(crate) async fn publish(
         .await
 }
 
-#[cfg(all(test, feature = "delegated-host-work"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use atem_client::{
