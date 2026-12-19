@@ -13,14 +13,18 @@ use tokio::sync::Mutex;
 use crate::push_tokens::{PushPlatform, RegisteredPushToken};
 use atem_client::{
     membership::Membership,
-    push::{guard, AlertHint, Hint, HintState, Identity, Reported, Verifier, CLIENT_SKEW_MS},
+    push::{
+        guard, AlertHint, Hint, HintState, Identity, Reported, UnlockHint, UnlockHintState,
+        Verifier, CLIENT_SKEW_MS, UNLOCK_KIND,
+    },
     SignedObject,
 };
 
-/// Both variants carry an envelope authenticated by the shared verifier.
+/// Every variant carries an envelope authenticated by the shared verifier.
 pub enum PushNotice {
     Approval(Hint),
     Outcome(AlertHint),
+    Unlock(UnlockHint),
 }
 
 impl PushNotice {
@@ -29,10 +33,12 @@ impl PushNotice {
         log: &Membership,
         now_ms: u64,
     ) -> Result<Self, Reported> {
-        if object.body().get("kind").is_some() {
-            AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome)
-        } else {
-            Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval)
+        match object.body().get("kind") {
+            Some(kind) if kind == UNLOCK_KIND => {
+                UnlockHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Unlock)
+            }
+            Some(_) => AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome),
+            None => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
         }
     }
 
@@ -40,6 +46,7 @@ impl PushNotice {
         match self {
             Self::Approval(hint) => hint.identity(),
             Self::Outcome(hint) => hint.identity(),
+            Self::Unlock(hint) => hint.identity(),
         }
     }
 
@@ -47,6 +54,7 @@ impl PushNotice {
         match self {
             Self::Approval(hint) => &hint.key().approval_id,
             Self::Outcome(hint) => &hint.key().alert_id,
+            Self::Unlock(hint) => &hint.key().unlock_id,
         }
     }
 
@@ -54,6 +62,7 @@ impl PushNotice {
         match self {
             Self::Approval(hint) => hint.object(),
             Self::Outcome(hint) => hint.object(),
+            Self::Unlock(hint) => hint.object(),
         }
     }
 
@@ -64,6 +73,10 @@ impl PushNotice {
                 HintState::Resolved { .. } => true,
             },
             Self::Outcome(hint) => hint.device_id() == device,
+            Self::Unlock(hint) => match hint.state() {
+                UnlockHintState::Open { device_id, .. } => device_id == device,
+                UnlockHintState::Resolved { .. } => true,
+            },
         }
     }
 
@@ -72,6 +85,7 @@ impl PushNotice {
         let sealed = match self {
             Self::Approval(hint) => hint.check_sealed(),
             Self::Outcome(hint) => hint.check_sealed(),
+            Self::Unlock(hint) => hint.check_sealed(),
         };
         uuid::Uuid::parse_str(id).is_ok() && id.len() == 36 && sealed.is_ok()
     }
@@ -87,18 +101,25 @@ impl PushNotice {
             Self::Approval(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Approval(hint) => guard(hint.expires_at()),
             Self::Outcome(hint) => guard(hint.expires_at()),
+            Self::Unlock(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
+            Self::Unlock(hint) => guard(hint.expires_at()),
         };
         (end / 1000).min(i64::MAX as u64) as i64
     }
 
     fn resolved(&self) -> bool {
-        matches!(self, Self::Approval(hint) if matches!(hint.state(), HintState::Resolved { .. }))
+        match self {
+            Self::Approval(hint) => matches!(hint.state(), HintState::Resolved { .. }),
+            Self::Outcome(_) => false,
+            Self::Unlock(hint) => matches!(hint.state(), UnlockHintState::Resolved { .. }),
+        }
     }
 
     fn notification_text(&self) -> Value {
         match self {
             Self::Approval(_) => json!({"title":"Agent approval requested", "body":"Open Astation to review this request."}),
             Self::Outcome(_) => json!({"title":"Task outcome needs review", "body":"Open Astation to review this task."}),
+            Self::Unlock(_) => json!({"title":"Host unlock requested", "body":"Open Astation to review this request."}),
         }
     }
 
@@ -1023,6 +1044,25 @@ mod tests {
         assert!(resolved.fcm_payload("device-token", 900)["message"]
             .get("notification")
             .is_none());
+    }
+
+    #[test]
+    fn unlock_notices_collapse_on_the_unlock_and_resolve_data_only() {
+        let f = Fixture::new(700_000);
+        let open = f.unlock_open("phone", f.created, f.created + 300_000);
+        let open = PushNotice::verify_reporting(&open, &f.log, f.created).unwrap();
+        assert!(matches!(open, PushNotice::Unlock(_)) && open.valid() && open.addressed_to("phone"));
+        assert!(!open.addressed_to("tablet"));
+        assert_eq!(open.collapse_id(), crate::remote_api::push_ingress::tests::unlocks::UNLOCK);
+        assert_eq!(open.apns_payload()["aps"]["alert"]["title"], "Host unlock requested");
+        assert_eq!(open.fcm_payload("device-token", 700)["message"]["android"]["notification"]["tag"], open.collapse_id());
+        let resolved = PushNotice::verify_reporting(&f.unlock_resolved(), &f.log, f.created).unwrap();
+        assert!(resolved.addressed_to("tablet"));
+        assert_eq!(resolved.apns_payload()["aps"], json!({"content-available":1}));
+        assert!(resolved.fcm_payload("device-token", 700)["message"].get("notification").is_none());
+        // Another kind's verifier never reads it.
+        let refused = AlertHint::verify(open.object(), &f.log, f.created, Verifier::Relay);
+        assert!(refused.is_err());
     }
 
     #[test]

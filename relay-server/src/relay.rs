@@ -269,6 +269,7 @@ struct HubInner {
 
 struct TrackedHost {
     binding: crate::remote_api::recovery::HostBinding,
+    custody: delegated::CustodyLink,
     #[cfg(feature = "host-senders")]
     host_senders: host_mail::Announcement,
     #[cfg(feature = "host-senders")]
@@ -373,6 +374,7 @@ impl RelayHub {
             .unwrap_or_else(|e| e.into_inner())
             .insert(binding.connection.conn.clone(), TrackedHost {
                 binding,
+                custody: Default::default(),
                 #[cfg(feature = "host-senders")]
                 host_senders: host_mail::Announcement::Pending,
                 #[cfg(feature = "host-senders")]

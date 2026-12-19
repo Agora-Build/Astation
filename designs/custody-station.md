@@ -5,8 +5,8 @@ custody (#234)", "The Station"). A custodian is a native manager in effect
 with a P-256 `auth_key` at the Station's head (`atem_client::custody::custodian`).
 Every route is under `/api/remote/v1`, needs `Authorization: Bearer <account
 login>` and answers only the login that owns the list. `{genesis_hash}` is 64
-lowercase hex. Errors are `{"error":{"code":"<code>"}}`. The routes need the
-Station's delegated store (Postgres); without it they answer 503.
+lowercase hex. Errors are `{"error":{"code":"<code>"}}`. The copy routes
+need the Station's delegated store (Postgres); without it they answer 503.
 
 ## Reading a custody copy
 
@@ -83,7 +83,8 @@ the hint's `expires_at` + 300 s, oldest `created_at` first. Verify each with
 `UnlockHint::verify(object, list, now, Verifier::Client)`, keep them in a
 `HintBook` (`offer_unlock`), and open an open hint with `UnlockHint::open` to
 get the request's hash for `unlock_get`. A resolved hint closes every prompt of
-its `unlock_id`. Errors: 400, 401, 403 `insufficient_scope`, 404
+its `unlock_id`. Errors: 400 `invalid_custody_request`, 401
+`account_login_required`, 403 `insufficient_scope`, 404
 `recovery_record_not_found`, 503 `custody_unlocks_unavailable`.
 
 Poll it while the app runs (a few seconds apart) and on wake.

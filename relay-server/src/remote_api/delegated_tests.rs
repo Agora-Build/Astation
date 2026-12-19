@@ -170,6 +170,7 @@ fn root(f: &Fixture) -> Root {
         manager_handoffs: Default::default(),
         verifier_reports: Default::default(),
         delegated: Default::default(),
+        custody: Default::default(),
     }
 }
 

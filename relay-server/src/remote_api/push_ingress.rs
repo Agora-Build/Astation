@@ -2,7 +2,9 @@
 use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
-    push::{Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS},
+    push::{
+        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS, UNLOCK_KIND,
+    },
     SignedObject,
 };
 use serde::{Deserialize, Serialize};
@@ -161,7 +163,33 @@ impl PushState {
         Ok(json!({"ack":ack, "code":verdict.code()}))
     }
 
+    /// Accepted unlock hints of `device`'s unlocks: its opens and every
+    /// resolved hint, until `expires_at` + 300 s, oldest first, each as the
+    /// exact text a provider payload's `r9_hint` carries.
+    pub(super) fn unlock_hints(&self, device: &str, now: u64) -> Vec<String> {
+        let mut hints: Vec<&Event> = self
+            .events
+            .iter()
+            .filter(|e| e.accepted && e.code == "accepted" && e.ack["kind"] == UNLOCK_KIND)
+            .filter(|e| e.ack["state"] == "resolved" || e.ack["device_id"] == device)
+            .filter(|e| {
+                e.object["body"]["expires_at"]
+                    .as_u64()
+                    .is_some_and(|end| end.saturating_add(CLIENT_SKEW_MS) > now)
+            })
+            .collect();
+        hints.sort_by_key(|e| e.object["body"]["created_at"].as_u64());
+        hints.into_iter().map(|e| e.object.to_string()).collect()
+    }
+
     fn times_match(&self, identity: &Identity, object: &SignedObject) -> bool {
+        if let Some(key) = identity.unlock_key() {
+            // A later custodian's open carries its own created_at, never another window.
+            return self.events.iter().filter(|e| e.accepted).all(|event| {
+                !Identity::from_ack(&event.ack).is_ok_and(|old| old.unlock_key() == Some(key))
+                    || event.object["body"]["expires_at"] == object.body()["expires_at"]
+            });
+        }
         self.events.iter().filter(|e| e.accepted).all(|event| {
             let same = Identity::from_ack(&event.ack).is_ok_and(|old| match identity {
                 Identity::Alert { key, .. } => {

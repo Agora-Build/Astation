@@ -76,7 +76,8 @@ impl RelayHub {
                 }
                 use atem_client::control::{CallRefused, RefusalCode, RefusedCall, ToStation};
                 let call = match ToStation::decode(text.as_bytes()).ok()? {
-                    ToStation::CustodyPut(put) => return super::delegated::custody_put_refusal(&put),
+                    // No refusal frame for a put: it waits for its answer and puts again.
+                    ToStation::CustodyPut(_) => return None,
                     ToStation::ControlSync(_) => RefusedCall::ControlSync,
                     ToStation::MembershipFetch(_) => RefusedCall::MembershipFetch,
                     ToStation::ControlAck(_) => RefusedCall::ControlAck,

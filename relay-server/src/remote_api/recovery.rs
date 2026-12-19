@@ -46,6 +46,9 @@ pub(crate) mod manager_accounts;
 #[path = "delegated.rs"]
 pub(crate) mod delegated;
 
+#[path = "custody.rs"]
+pub(crate) mod custody;
+
 #[cfg(feature = "host-senders")]
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;
@@ -102,6 +105,9 @@ struct Root {
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
     delegated: BTreeMap<String, delegated::Stored>,
+    /// Memory stores only; Postgres keeps slots in `station_custody_slots`.
+    #[serde(skip)]
+    custody: atem_client::custody::ReferenceStore,
 }
 
 /// A fresh connection is the generation fence. Presence never substitutes for it.
@@ -1090,6 +1096,13 @@ impl RecoveryStore {
         };
         if let Some(before) = members.filter(|before| *before != root.membership) {
             manager_accounts::release(connection, genesis, &root.account, &before, &root.membership).await?;
+            // Only the delegated store writes slots, and its reads filter by `keeps` too.
+            if self.delegated_enabled() {
+                let mut log = Membership::from_stored(&root.account, &hash, &root.membership)
+                    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                log.advance(&now());
+                custody::sync(connection, genesis, &log).await?;
+            }
         }
         if let (Some((nonce, id)), Some(portal)) = (new_service_nonce, self.verifier_portal.get()) {
             verifier_reports::external::bind(connection, portal, &owner, hash, &mut root, &nonce, &id).await?;
@@ -1218,6 +1231,7 @@ fn apply(
                 manager_handoffs: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
+                custody: Default::default(),
             }
         }
     };

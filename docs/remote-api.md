@@ -154,6 +154,24 @@ account visibility and resolves the signed host record for routing.
 Without a durable backend, recovery storage returns 503; memory storage exists
 only in tests. No new relay deployment is claimed.
 
+## Unlock custody
+
+Hosts put each custodian's custody copy with `custody_put` on their relay or
+local proxy route; the Station keeps one copy per host and custodian in
+`station_custody_slots` (migration `0060_custody.sql`) and answers
+`custody_put_result`. Custodians read with these routes, specified in
+[the custody contract](../designs/custody-station.md):
+
+| Method | Path under `/api/remote/v1` | Result |
+| --- | --- | --- |
+| POST | `/logs/{genesis_hash}/custody/challenges` | A custodian's single-use 60-second read challenge |
+| GET | `/logs/{genesis_hash}/hosts/{host_id}/custody/{device_id}` | The custodian's own copy, its exact bytes, with a signed challenge |
+| GET | `/logs/{genesis_hash}/custody/unlocks/{device_id}` | The custodian's accepted `unlock_requested` hints |
+
+Puts and reads need the delegated store (`STATION_DELEGATED_HOST_WORK=true`
+in a `delegated-host-work` build); without it, puts go unanswered and reads
+return 503.
+
 ## Notification policy foundation
 
 `relay-server/src/approval_escalation.rs` evaluates a delivery stage using
