@@ -1,7 +1,7 @@
 import AtemClient
 import Foundation
 
-public enum RemotePhoneManagerReviewError: LocalizedError, Equatable {
+public enum RemoteManagerReviewError: LocalizedError, Equatable {
     /// An approval won, but the device's manager role isn't on the list and this phone couldn't add it. The device
     /// requests a new code.
     case notFinished(name: String, reason: String?)
@@ -90,11 +90,11 @@ struct RemotePhoneManagerReview {
         // The owner denied here: their confirmation never publishes a role.
         guard code != nil else {
             if await added() { return .approved }
-            throw RemotePhoneManagerReviewError.alreadyApproved(name: review.name)
+            throw RemoteManagerReviewError.alreadyApproved(name: review.name)
         }
         guard let member = log.member(deviceId: review.target), member.kind == "native", member.status == .active,
               !member.roles.contains("manage") else {
-            throw RemotePhoneManagerReviewError.notFinished(name: review.name, reason: nil)
+            throw RemoteManagerReviewError.notFinished(name: review.name, reason: nil)
         }
         let roles = Array(Set(member.roles).union(["control", "manage", "view"])).sorted()
         do {
@@ -103,7 +103,7 @@ struct RemotePhoneManagerReview {
             if await added() { return .approved }
             let reason = error as? RemoteRecoveryError == .requiresReview
                 ? "The device list changed before its manager access was added." : error.localizedDescription
-            throw RemotePhoneManagerReviewError.notFinished(name: review.name, reason: reason)
+            throw RemoteManagerReviewError.notFinished(name: review.name, reason: reason)
         }
         return .approved
     }

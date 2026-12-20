@@ -896,7 +896,10 @@ final class AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
         guard review.manager == managerID else { throw AccountLoginError.changed }
-        if let winner = try await station.managerAccessResult(for: review, log: log) { return winner }
+        if let winner = try await station.managerAccessResult(for: review, log: log) {
+            return try await finishApproval(winner, review: review, approving: code != nil, log: log, confirmedAt: nil,
+                current: current)
+        }
         guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
         let decision = try review.prepare(code: code, log: log, now: now().wallMs) { peer in
             try self.identity.managerRequestOpeningSecret(peer: peer, managerID: self.managerID, log: log)
@@ -910,17 +913,53 @@ final class AstationRecoveryCoordinator {
         guard latest.head() == log.head(), latest.genesisHash() == log.genesisHash() else {
             throw RemoteRecoveryError.requiresReview
         }
-        if let winner = try await station.managerAccessResult(for: review, log: latest) { return winner }
-        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-        guard now().wallMs < review.expires else { throw RemoteDeviceEnrollmentTransportError.closed }
-        let signature = try identity.signManagerAccessDecision(decision, log: latest)
-        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-        let result = try await station.submitManagerDecision(decision, for: review, signature: signature, log: latest)
+        var result: RemoteManagerAccessState
+        if let winner = try await station.managerAccessResult(for: review, log: latest) { result = winner }
+        else {
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            guard now().wallMs < review.expires else { throw RemoteDeviceEnrollmentTransportError.closed }
+            let signature = try identity.signManagerAccessDecision(decision, log: latest)
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            result = try await station.submitManagerDecision(decision, for: review, signature: signature, log: latest)
+        }
         // Any current manager may publish the role once a request is approved, whichever manager won.
-        guard result == .approved, code != nil else { return result }
+        guard result == .approved, code != nil, !Self.promoted(review.target, in: latest) else {
+            return try finishedApproval(result, review: review, log: latest)
+        }
         finished = true
         try await completePromotion(confirmedAt: confirmedAt, current: current)
         return result
+    }
+
+    private static func promoted(_ target: String, in log: MembershipLog) -> Bool {
+        guard let member = log.member(deviceId: target) else { return false }
+        return member.kind == "native" && member.status == .active && member.roles.contains("manage")
+    }
+
+    /// An approval can win without its role entry: a reply lost on the way back, or another manager whose
+    /// publish failed. An approving owner adds the role here, so the reviewer never reports a manager the list
+    /// doesn't name.
+    private func finishApproval(_ winner: RemoteManagerAccessState, review: RemoteManagerAccessReview, approving: Bool,
+        log: MembershipLog, confirmedAt: UInt64?, current: () -> Bool) async throws -> RemoteManagerAccessState {
+        guard winner == .approved, approving, !Self.promoted(review.target, in: log) else {
+            return try finishedApproval(winner, review: review, log: log)
+        }
+        if saved.managerPromotion?.target != review.target {
+            guard review.head == log.head().hash else {
+                throw RemoteManagerReviewError.notFinished(name: review.name,
+                    reason: "The device list changed before its manager access was added.")
+            }
+            try preparePromotion(target: review.target, log: log)
+        }
+        try await completePromotion(confirmedAt: confirmedAt, current: current)
+        return winner
+    }
+
+    /// A denial never adds the role, so losing to an approval without it is reported, not called a new manager.
+    private func finishedApproval(_ result: RemoteManagerAccessState, review: RemoteManagerAccessReview,
+        log: MembershipLog) throws -> RemoteManagerAccessState {
+        guard result == .approved, !Self.promoted(review.target, in: log) else { return result }
+        throw RemoteManagerReviewError.alreadyApproved(name: review.name)
     }
 
     var pendingManagerPromotion: String? { saved.managerPromotion?.target }

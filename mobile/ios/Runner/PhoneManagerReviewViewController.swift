@@ -307,7 +307,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
         if error as? RemoteDeviceEnrollmentTransportError == .closed {
           expired(review)
           onDecision?()
-        } else if error is RemotePhoneManagerReviewError {
+        } else if error is RemoteManagerReviewError {
           reviews = []
           show(error.localizedDescription, again: "Check again")
           onDecision?()

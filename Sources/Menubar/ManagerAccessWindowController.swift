@@ -312,6 +312,8 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
                 guard current() else { return }
                 clearReview()
                 switch result {
+                case .approved where entered == nil:
+                    showMessage("Already a manager", detail: "\(review.name) is already a manager of this account, so it wasn't denied.")
                 case .approved: showMessage("Manager added", detail: "\(review.name) can now manage this account. On that device, open Account to finish setup.")
                 case .cancelled: showMessage("Request cancelled", detail: "The requesting device cancelled its request.")
                 case .denied: showMessage("Request denied", detail: "The device can request access again from Account.")

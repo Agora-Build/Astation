@@ -7454,12 +7454,16 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         private var reports: [(path: String, body: Data)] = []
         private(set) var appends = 0
         var loseAppendReplies = 0
+        /// Commits the next decision, then loses its reply and the read-back after it.
+        private var loseDecision = false
+        private var failRecordRead = false
 
         init(log: MembershipLog) { self.log = log }
         func snapshot() throws -> MembershipLog { try lock.withLock { try log.snapshot() } }
         func handoff(_ target: String) -> Data? { lock.withLock { handoffs[target] } }
         func appendCount() -> Int { lock.withLock { appends } }
         func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
+        func loseNextDecisionAndReadBack() { lock.withLock { loseDecision = true } }
         func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
         /// Presence and seen bodies, by the path's last component.
         func reports(_ last: String) -> [Data] { lock.withLock { reports.filter { $0.path == last }.map(\.body) } }
@@ -7506,11 +7510,13 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                         ["id": $0, "notify": ["desktop": now, "mobile": now + 60_000]] as [String: Any]
                     }, "recently_expired": false] as [String: Any]))
                 case ("manager-requests", 8, "GET"):
+                    if failRecordRead { failRecordRead = false; throw URLError(.networkConnectionLost) }
                     guard let row = record(parts[7]) else { return try notFound("manager_request_not_found") }
                     return (200, row)
                 case ("manager-requests", 8, "POST"):
                     guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
                     if requests[parts[7]]?.decision == nil { requests[parts[7]]?.decision = String(decoding: body, as: UTF8.self) }
+                    if loseDecision { loseDecision = false; failRecordRead = true; throw URLError(.networkConnectionLost) }
                     return (200, try XCTUnwrap(record(parts[7])))
                 case ("manager-presence", 7, "POST"):
                     reports.append(("manager-presence", body))
@@ -7793,6 +7799,45 @@ extension AstationRecoveryCoordinatorTests {
 
     /// Presence, the inbox round and seen are routine: no owner prompt and no interactive signature, signed by this
     /// Mac's manager key. The routine signer refuses a decision and anything else, and signs only for a manager.
+    /// An approval whose reply and read-back were both lost has won without its role. Denying can't call it a new
+    /// manager; approving again adds the role before the window says so.
+    func testAnApprovalThatWonWithoutItsRoleIsFinishedBeforeItIsReported() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        station.loseNextDecisionAndReadBack()
+        do {
+            _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+            XCTFail("a lost reply and read-back must not report a result")
+        } catch {}
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "view"])
+
+        do {
+            _ = try await coordinator.decideManagerAccess(request, code: nil, current: { true }) {
+                XCTFail("the approval already won, so there is nothing to deny")
+            }
+            XCTFail("a denial must not report the unfinished approval as a manager")
+        } catch {
+            XCTAssertEqual(error as? RemoteManagerReviewError, .alreadyApproved(name: "Test phone"))
+        }
+        XCTAssertEqual(station.appendCount(), 0)
+
+        let prompts = h.ownerRequests.count
+        let result = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {
+            XCTFail("the approval is already signed; only the role entry needs the owner")
+        }
+        XCTAssertEqual(result, .approved)
+        XCTAssertEqual(h.ownerRequests.count, prompts + 1, "the role entry asks the owner again")
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+        XCTAssertEqual(station.appendCount(), 1)
+        XCTAssertNotNil(station.handoff(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+    }
+
     func testManagerRequestReportsAreRoutineAndTheirSignerCannotSignADecision() async throws {
         let h = RecoveryCoordinatorHarness()
         let (station, phone) = try await promotionStation(h)

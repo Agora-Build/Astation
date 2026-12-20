@@ -189,7 +189,7 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
                 .decide(review, code: f.code, current: { true }, confirm: { true },
                     membership: { f.log.snapshot() }, publish: { _, _, _ in throw RemoteRecoveryError.busy })
             XCTFail("an unpublished role was reported as done")
-        } catch let error as RemotePhoneManagerReviewError {
+        } catch let error as RemoteManagerReviewError {
             XCTAssertEqual(error, .notFinished(name: "Hai's iPad", reason: RemoteRecoveryError.busy.localizedDescription))
             XCTAssertTrue(error.localizedDescription.contains("couldn't be finished"))
             XCTAssertTrue(error.localizedDescription.contains("request a new code"))
@@ -314,7 +314,7 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
                 publish: { _, _, _ in XCTFail("a denial published a role") })
             XCTFail("reported \(result) with no role on the list")
         } catch {
-            XCTAssertEqual(error as? RemotePhoneManagerReviewError, .alreadyApproved(name: "Hai's iPad"))
+            XCTAssertEqual(error as? RemoteManagerReviewError, .alreadyApproved(name: "Hai's iPad"))
         }
         XCTAssertEqual(confirmations, 0)
 
@@ -345,7 +345,7 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
                         try await f.publish(change, reviewed, confirmation) { true }
                     })
             XCTFail("reported \(result) with no role on the list")
-        } catch let error as RemotePhoneManagerReviewError {
+        } catch let error as RemoteManagerReviewError {
             XCTAssertEqual(error, .notFinished(name: "Hai's iPad",
                 reason: "The device list changed before its manager access was added."))
             XCTAssertTrue(error.localizedDescription.contains("couldn't be finished"))

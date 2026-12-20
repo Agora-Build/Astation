@@ -11,6 +11,8 @@ public struct RemoteManagerAccessReview: Equatable {
     public var station: String { envelope.body.station }
     public var name: String { envelope.body.name }
     public var target: String { envelope.body.target }
+    /// The list head the request was made at; an approval is valid only there.
+    public var head: String { envelope.body.head }
     public var expires: UInt64 { envelope.body.expires }
 
     init(request: RemoteManagerAccessRequest.Envelope, id: String, station: String, manager: String,
