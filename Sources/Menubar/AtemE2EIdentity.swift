@@ -230,11 +230,14 @@ struct AtemDevicePin: Codable, Equatable {
     let devicePub: Data
     let deviceSignPub: Data
     let unlockAuthPub: Data
-    /// The device list's host entry this pin verified. A pin without it never counts as the listed host's.
+    /// The device list's host entry this pin verified; both are nil on a pin written before pins kept it.
     var hostTrustGen: UInt64? = nil
     var hostChannelPub: Data? = nil
 
-    func verifies(_ listed: HostInfo) -> Bool {
+    /// Current while the list holds its host: at the recorded entry, or at any entry for a pin that recorded none.
+    func isCurrent(for listed: HostInfo?) -> Bool {
+        guard let listed else { return false }
+        if hostTrustGen == nil, hostChannelPub == nil { return true }
         guard let hostTrustGen, let hostChannelPub else { return false }
         return listed.hostTrustGen == hostTrustGen && listed.hostKey == PublicKeyData(alg: .ed25519, raw: hostChannelPub)
     }
@@ -652,6 +655,12 @@ final class AtemE2EIdentity {
         return try read(create: false)?.devices[deviceId]?.account == account
     }
 
+    /// This account's host pins by host ID, read without creating an identity.
+    func hostPins(account: String) throws -> [String: AtemDevicePin] {
+        lock.lock(); defer { lock.unlock() }
+        return try read(create: false)?.devices.filter { $0.value.account == account } ?? [:]
+    }
+
     func credentialProjectPin(account: String, deviceId: String) throws -> AtemDevicePin? {
         lock.lock(); defer { lock.unlock() }
         guard let pin = try read(create: false)?.devices[deviceId], pin.account == account else { return nil }
@@ -773,13 +782,13 @@ final class AtemE2EIdentity {
     }
 
     /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody
-    /// the revocation is the list's `remove_host`; this follows it. A pin this Mac verified for `listed`, the
-    /// host entry the list holds now, stays. True when a pin was dropped.
+    /// the revocation is the list's `remove_host`; this follows it. A pin current for `listed`, the host's entry
+    /// in the list now, stays. True when a pin was dropped.
     @discardableResult
     func revokeDevice(account: String, deviceId: String, keeping listed: HostInfo? = nil) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard var record = try read(create: false), let pin = record.devices[deviceId], pin.account == account,
-              !(listed.map(pin.verifies) ?? false) else { return false }
+              !pin.isCurrent(for: listed) else { return false }
         record.devices.removeValue(forKey: deviceId)
         record.deviceVerificationEpochs.removeValue(forKey: deviceId)
         _ = try record.advance()

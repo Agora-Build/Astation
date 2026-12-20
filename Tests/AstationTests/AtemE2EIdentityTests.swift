@@ -219,7 +219,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(storage.data, after)
     }
 
-    func testAPinBoundToNoListedEntryIsNeverKeptForOneAndAMismatchedEntryIsRefused() throws {
+    func testAPinWithoutAListEntryIsKeptForAListedHostOnlyAndAMismatchedEntryIsRefused() throws {
         let storage = TestAtemStorage(), crypto = TestAtemCryptography()
         let id = identity(storage, crypto)
         let keys = try prepare(id)
@@ -231,9 +231,13 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
         _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
-        XCTAssertTrue(try id.revokeDevice(account: account, deviceId: deviceId, keeping: listed))
+        XCTAssertEqual(try id.hostPins(account: account).keys.sorted(), [deviceId])
+        XCTAssertEqual(try id.hostPins(account: "other"), [:])
+        XCTAssertFalse(try id.revokeDevice(account: account, deviceId: deviceId, keeping: listed), "its host is listed")
+        XCTAssertTrue(try id.isVerified(account: account, deviceId: deviceId))
+        XCTAssertTrue(try id.revokeDevice(account: account, deviceId: deviceId, keeping: nil))
         XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
-        XCTAssertFalse(try id.revokeDevice(account: account, deviceId: deviceId, keeping: listed))
+        XCTAssertFalse(try id.revokeDevice(account: account, deviceId: deviceId))
     }
 
     /// A record a build with v1 escrow wrote still holds `storageKeys`: it loads without a write, and the next save

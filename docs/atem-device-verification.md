@@ -158,19 +158,24 @@ than 7 days also needs **Release Old Key** after the warning text. The grant
 goes out only after the release is logged. **Deny** answers `owner_denied`.
 **Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
 host from the account (`remove_host`) after its own confirmation; the removal
-is the revocation, since other custodians release only to listed hosts. Once
-it commits, the host's verification pin on this Mac goes too, even if another
-manager has paired the host again; only a pin this Mac verified for the host
-entry the list now names (its generation and channel key) stays. A pin that
-can't be dropped yet stays owed, across relaunches, and is retried after each
-account change. A removal that
+is the revocation, since other custodians release only to listed hosts. Host
+pins on this Mac follow the committed device list rather than any one removal:
+after each committed list and account operation, and when Astation starts, a
+pin whose host the list no longer holds goes, whoever removed it and however
+the removal ended (including a stored one cancelled after its reply was lost).
+A pin records the host entry it verified (generation and channel key) and goes
+too once the list names a different entry, so another manager's pairing of the
+host doesn't keep this Mac's old pin; this Mac's own new pairing keeps its new
+pin. A pin written before pins recorded their entry stays while its host is
+listed. Nothing is saved for a pending drop: one that fails is found again on
+the next pass. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
 Removal**; it is offered again when Astation next starts custody, and from
 **Finish Removing *host*...** in Settings. Until then, pairing a host, changing
 an integration or removing a device names it instead of replacing its draft. A
 removal the Station stored but whose reply was lost is finished by the next
-read of the device list, and the pin goes then; one never stored is sent again
+read of the device list; one never stored is sent again
 without asking. A signed draft that already had an answer is never signed
 again: it is kept as evidence and the owner starts over. Automatic
 refusals (no copy, a stale key ID, clock skew, a bad request) are answered
