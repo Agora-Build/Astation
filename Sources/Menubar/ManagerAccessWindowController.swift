@@ -21,6 +21,8 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var expiry: Timer?
     private var reloadOnFocus = true
+    /// Requests reported seen during this display of the inbox.
+    private var seen: Set<String> = []
 
     init(hub: AstationHubManager) {
         self.hub = hub
@@ -102,7 +104,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
     private func loadWhenFocused() {
         guard window?.isKeyWindow == true, NSApp.isActive else { return }
         if reloadOnFocus && task == nil { loadRequests() }
-        else { updateButtons() }
+        else { updateButtons(); reportSeen() }
     }
 
     private var selected: RemoteManagerAccessReview? {
@@ -120,6 +122,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         authentication?.invalidate(); authentication = nil
         expiry?.invalidate(); expiry = nil
         reviews = []; requests.removeAllItems()
+        seen = []
         device.stringValue = ""; code.stringValue = ""
     }
 
@@ -198,6 +201,24 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         expiry = timer
         RunLoop.main.add(timer, forMode: .common)
         updateButtons()
+        reportSeen()
+    }
+
+    /// Seen only while this window is key in the active app; it stops phone notices and never decides anything.
+    private func reportSeen() {
+        guard active, !code.isHidden, let review = selected, !seen.contains(review.id),
+              AstationRecoveryCoordinator.clock().wallMs < review.expires,
+              let coordinator = try? hub.recoveryCoordinator() else { return }
+        seen.insert(review.id)
+        let epoch = generation
+        Task { [weak self] in
+            do { try await coordinator.reportManagerSeen(review) { self?.generation == epoch && self?.active == true } }
+            catch {
+                // Tried again the next time this window is focused.
+                if self?.generation == epoch { self?.seen.remove(review.id) }
+                Log.debug("[Manager] Seen not reported for a manager request: \(error.localizedDescription)")
+            }
+        }
     }
 
     @objc private func loadRequests() {

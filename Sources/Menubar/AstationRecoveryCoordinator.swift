@@ -184,6 +184,8 @@ final class AstationRecoveryCoordinator {
         didSet { notifyMembershipCommit(); notifyControlCommit() }
     }
     private var uncertain = false
+    /// The manager request watcher holds `busy` for one list read.
+    private var backgroundRefresh = false
     private var verifierRosterReview: VerifierRosterReview?
 
     convenience init(accountID: String, managerID: String, identity: AtemE2EIdentity, relayURL: String,
@@ -815,6 +817,7 @@ final class AstationRecoveryCoordinator {
     }
 
     func managerAccessInbox(current: () -> Bool) async throws -> RemoteManagerInbox {
+        try await awaitBackgroundRefresh()
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
         return try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs }) {
@@ -823,9 +826,75 @@ final class AstationRecoveryCoordinator {
         }
     }
 
+    /// The reviewer waits out the watcher's short list read rather than failing as busy.
+    private func awaitBackgroundRefresh() async throws {
+        let deadline = Self.clock().monoMs + 15_000
+        while busy, backgroundRefresh, Self.clock().monoMs < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    /// The committed list when it names this Mac a current manager. Reads no network and needs no `busy`. An
+    /// unreadable identity throws, so a locked key store isn't taken for a demotion.
+    private func committedManagerLog() throws -> MembershipLog? {
+        guard !uncertain, let log = membershipLog?.snapshot(), let kit = try currentKit(),
+              log.genesisHash() == kit.genesisHash, log.frozen() == nil,
+              let member = log.member(deviceId: managerID), member.kind == "native", member.status == .active,
+              member.roles.contains("manage") else { return nil }
+        try identity.requireVerifierManager(log: log, memberID: managerID)
+        return log
+    }
+
+    /// Presence and seen are routing hints that Station checks against its own list, so they're signed at the
+    /// committed list without holding `busy`.
+    func reportManagerPresence(active: Bool, current: () -> Bool) async throws -> Bool {
+        guard let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog() else { return false }
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try await station.reportManagerPresence(log: log, device: managerID, active: active, at: now().wallMs) { input in
+            try self.identity.signManagerReport(input, log: log, managerID: self.managerID)
+        }
+        return true
+    }
+
+    func reportManagerSeen(_ review: RemoteManagerAccessReview, current: () -> Bool) async throws {
+        guard let station = http as? RemoteRecoveryHTTP, review.manager == managerID,
+              let log = try committedManagerLog() else { throw RemoteRecoveryError.requiresReview }
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try await station.reportManagerSeen(review, log: log, at: now().wallMs) { input in
+            try self.identity.signManagerReport(input, log: log, managerID: self.managerID)
+        }
+    }
+
+    /// The watcher's inbox read. Requests name the list head, so only a request at a newer head than the committed
+    /// one needs `busy`, for one list read. A foreground operation holding it makes this round skip.
+    func managerRequestPoll(current: () -> Bool) async throws -> ManagerRequestPoll {
+        guard let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog() else { return .notManager }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        do {
+            return .init(try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs },
+                check: check))
+        } catch RemoteRecoveryError.requiresReview {}
+        guard !busy, !uncertain, saved.deviceReview == nil, saved.hostSenderReview == nil else { return .busy }
+        guard let kit = try currentKit() else { return .notManager }
+        try begin()
+        backgroundRefresh = true
+        do {
+            defer { backgroundRefresh = false; busy = false }
+            _ = try await refreshedLog(genesis: kit.genesisHash)
+            try check()
+        }
+        guard let latest = try committedManagerLog() else { return .notManager }
+        return .init(try await station.managerAccessInbox(log: latest, manager: managerID, now: { self.now().wallMs },
+            check: check))
+    }
+
     /// Approval also publishes `manage` and the sealed handoff, under the same owner confirmation when it is still fresh.
     func decideManagerAccess(_ review: RemoteManagerAccessReview, code: String?, current: () -> Bool,
         confirm: () async throws -> Void) async throws -> RemoteManagerAccessState {
+        try await awaitBackgroundRefresh()
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
         guard review.manager == managerID else { throw AccountLoginError.changed }
@@ -860,6 +929,7 @@ final class AstationRecoveryCoordinator {
 
     /// Finishes a promotion interrupted after its approval, without asking to approve again.
     func resumeManagerPromotion(current: () -> Bool) async throws -> String? {
+        try await awaitBackgroundRefresh()
         try begin(); defer { busy = false }
         guard let target = saved.managerPromotion?.target else { return nil }
         _ = try await managerAccessContext(current: current)
@@ -971,6 +1041,7 @@ final class AstationRecoveryCoordinator {
     /// out of date, such as after turning on encryption or rotating the account key, and tries again
     /// a handoff that left custody copies out.
     func refreshManagerHandoffs(current: () -> Bool) async throws {
+        try await awaitBackgroundRefresh()
         try begin(); defer { busy = false }
         let (_, log) = try await managerAccessContext(current: current)
         let marker = try handoffMarker(log)
@@ -4387,3 +4458,5 @@ private extension Data {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 }
+
+extension AstationRecoveryCoordinator: ManagerRequestSource {}

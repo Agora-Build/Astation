@@ -7451,6 +7451,7 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         private let log: MembershipLog
         private var requests: [String: (request: String, decision: String?)] = [:]
         private var handoffs: [String: Data] = [:]
+        private var reports: [(path: String, body: Data)] = []
         private(set) var appends = 0
         var loseAppendReplies = 0
 
@@ -7460,6 +7461,8 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         func appendCount() -> Int { lock.withLock { appends } }
         func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
         func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
+        /// Presence and seen bodies, by the path's last component.
+        func reports(_ last: String) -> [Data] { lock.withLock { reports.filter { $0.path == last }.map(\.body) } }
 
         private func page(after: UInt64) throws -> Data {
             let entries = try log.entriesAfter(seq: after).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
@@ -7509,6 +7512,13 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                     guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
                     if requests[parts[7]]?.decision == nil { requests[parts[7]]?.decision = String(decoding: body, as: UTF8.self) }
                     return (200, try XCTUnwrap(record(parts[7])))
+                case ("manager-presence", 7, "POST"):
+                    reports.append(("manager-presence", body))
+                    return (200, try JSONSerialization.data(withJSONObject: ["until": AstationRecoveryCoordinator.clock().wallMs + 30_000]))
+                case ("manager-requests", 9, "POST") where parts[8] == "seen":
+                    guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
+                    reports.append(("seen", body))
+                    return (200, try JSONSerialization.data(withJSONObject: ["seen": AstationRecoveryCoordinator.clock().wallMs]))
                 case ("manager-handoffs", 8, "PUT"):
                     handoffs[parts[7]] = body
                     return (200, body)
@@ -7592,7 +7602,8 @@ extension AstationRecoveryCoordinatorTests {
     }
 
     /// The phone's signed request with a commitment to `code` for the Mac manager.
-    private func managerRequest(_ station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, code: String) throws -> String {
+    private func managerRequest(_ station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, code: String,
+        head: String? = nil) throws -> String {
         let log = try station.snapshot(), origin = "https://configured.example"
         let id = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
         let peer = try XCTUnwrap(log.member(deviceId: "manager-a")?.encKey?.raw)
@@ -7601,7 +7612,7 @@ extension AstationRecoveryCoordinatorTests {
             manager: "manager-a", sharedSecret: shared)
         let now = AstationRecoveryCoordinator.clock().wallMs
         let body = RemoteManagerAccessRequest.Body(station: origin, account: log.accountId(), genesis: log.genesisHash(),
-            head: log.head().hash, id: id, target: phone.id, name: "Test phone", created: now, expires: now + 300_000,
+            head: head ?? log.head().hash, id: id, target: phone.id, name: "Test phone", created: now, expires: now + 300_000,
             commitments: ["manager-a": RemoteManagerAccessRequest.commitment(opening)])
         let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.requestLabel, body)
         let sig = try RemoteP256Signature.normalize(phone.key.signature(for: input).rawRepresentation)
@@ -7778,6 +7789,104 @@ extension AstationRecoveryCoordinatorTests {
         try await handoffs.value
         let refreshedLog = try await list.value
         XCTAssertEqual(refreshedLog.head(), try station.snapshot().head())
+    }
+
+    /// Presence, the inbox round and seen are routine: no owner prompt and no interactive signature, signed by this
+    /// Mac's manager key. The routine signer refuses a decision and anything else, and signs only for a manager.
+    func testManagerRequestReportsAreRoutineAndTheirSignerCannotSignADecision() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let prompts = h.ownerRequests.count, interactive = h.identityCryptography.signingCalls
+
+        let reported = try await coordinator.reportManagerPresence(active: true, current: { true })
+        XCTAssertTrue(reported)
+        let poll = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(poll, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let request = try await review(coordinator, id: id)
+        try await coordinator.reportManagerSeen(request, current: { true })
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
+        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
+
+        let log = try station.snapshot()
+        let key = try XCTUnwrap(log.member(deviceId: "manager-a")?.authKey)
+        let presence = try JSONDecoder().decode(RemoteManagerReport.Signed<RemoteManagerReport.Presence>.self,
+            from: XCTUnwrap(station.reports("manager-presence").first))
+        XCTAssertEqual(presence.body.device, "manager-a")
+        XCTAssertTrue(presence.body.active)
+        XCTAssertEqual(presence.body.station, "https://configured.example")
+        XCTAssertEqual(presence.body.genesis, log.genesisHash())
+        try RemoteManagerAccessRequest.verify(key: key, sig: presence.sig,
+            input: RemoteManagerAccessRequest.input(RemoteManagerReport.presenceLabel, presence.body))
+        let seen = try JSONDecoder().decode(RemoteManagerReport.Signed<RemoteManagerReport.Seen>.self,
+            from: XCTUnwrap(station.reports("seen").first))
+        XCTAssertEqual(seen.body.request, try request.envelope.digest)
+        XCTAssertEqual(seen.body.device, "manager-a")
+        try RemoteManagerAccessRequest.verify(key: key, sig: seen.sig,
+            input: RemoteManagerAccessRequest.input(RemoteManagerReport.seenLabel, seen.body))
+
+        let decision = try request.prepare(code: "012345", log: log, now: AstationRecoveryCoordinator.clock().wallMs) { peer in
+            try h.identity.managerRequestOpeningSecret(peer: peer, managerID: "manager-a", log: log)
+        }
+        XCTAssertThrowsError(try h.identity.signManagerReport(decision.signingInput, log: log, managerID: "manager-a"))
+        XCTAssertThrowsError(try h.identity.signManagerReport(Data("astation-manager-presence-v1".utf8), log: log,
+            managerID: "manager-a"))
+        let phoneReport = try RemoteManagerAccessRequest.input(RemoteManagerReport.presenceLabel,
+            RemoteManagerReport.presence(station: "https://configured.example", log: log, device: phone.id,
+                at: AstationRecoveryCoordinator.clock().wallMs, active: true))
+        XCTAssertThrowsError(try h.identity.signManagerReport(phoneReport, log: log, managerID: phone.id))
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
+        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
+
+        // A locked key store is a failure to retry, not a demotion that would close the notices.
+        h.identityStorage.failRead = true
+        do {
+            _ = try await coordinator.managerRequestPoll(current: { true })
+            XCTFail("the identity is unreadable")
+        } catch {
+            guard case .keychain(errSecInteractionNotAllowed) = error as? AtemIdentityError else { return XCTFail("\(error)") }
+        }
+    }
+
+    /// A round never waits on or interrupts the reviewer: at the current list it needs no `busy`, and one that
+    /// must read a newer list skips while the reviewer holds it.
+    func testManagerRequestPollSkipsQuietlyWhileTheReviewerHoldsTheList() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        var confirming = false, released = false
+        let decision = Task {
+            try await coordinator.decideManagerAccess(request, code: nil, current: { true }) {
+                confirming = true
+                while !released { try await Task.sleep(nanoseconds: 2_000_000) }
+            }
+        }
+        for _ in 0..<500 where !confirming { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertTrue(confirming)
+        let current = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(current, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let presence = try await coordinator.reportManagerPresence(active: true, current: { true })
+        XCTAssertTrue(presence)
+
+        _ = try managerRequest(station, phone: phone, code: "654321", head: String(repeating: "0", count: 64))
+        let skipped = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(skipped, .busy)
+        released = true
+        let answer = try await decision.value
+        XCTAssertEqual(answer, .denied)
+
+        // Free now: the round reads the list once and lets it go, and the request still doesn't match it.
+        do {
+            _ = try await coordinator.managerRequestPoll(current: { true })
+            XCTFail("a request at another head never verifies")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        _ = try await coordinator.credentialLog()
     }
 
     func testDeniedRequestPublishesNothingAndALostRoleReplyResumesWithoutAnotherPrompt() async throws {

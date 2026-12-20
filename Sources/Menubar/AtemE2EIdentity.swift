@@ -499,6 +499,16 @@ final class AtemE2EIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
     }
 
+    /// Presence and seen reports are background routing hints: signed without interaction, and nothing else is
+    /// accepted here, so this path can never sign a manager decision.
+    func signManagerReport(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
+        guard RemoteManagerReport.isReportInput(input) else { throw AtemIdentityError.invalidState }
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        return try crypto.signWithoutInteraction(input, material: record.material)
+    }
+
     func requireVerifierManager(log: MembershipLog, memberID: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard log.member(deviceId: memberID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }

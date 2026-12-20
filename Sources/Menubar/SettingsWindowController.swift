@@ -1401,6 +1401,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     func showDictation() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "dictation") }
     func showSecurity() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "security") }
 
+    /// Settings > Security with Review Manager Requests in front, as a manager request notice opens it.
+    @MainActor func openManagerRequests() {
+        showSecurity()
+        showManagerRequests()
+    }
+
     func windowWillClose(_ notification: Notification) {
         integrationController.cancelPending()
         credentialsController.cancelPending()
