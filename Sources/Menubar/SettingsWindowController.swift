@@ -51,6 +51,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var managerAccessWindow: ManagerAccessWindowController?
     private var removeDeviceButton: NSButton?
     private var trustedDeviceStatusLabel: NSTextField?
+    private var finishHostRemovalButton: NSButton?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
     private var relayIdentityKeyStatusLabel: NSTextField?
@@ -111,7 +112,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             renderEncryptionState()
             renderRelayIdentityKeyState()
             hubManager.requestRelayEncryptionState()
-            MainActor.assumeIsolated { renderTrustedDeviceRemoval() }
+            MainActor.assumeIsolated { renderTrustedDeviceRemoval(); renderHostRemoval() }
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -670,6 +671,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let controlActivity = NSButton(title: "Review Control Activity...", target: self, action: #selector(showControlActivity))
         controlActivity.bezelStyle = .rounded
         content.addArrangedSubview(controlActivity)
+        let finishHostRemoval = NSButton(title: "", target: self, action: #selector(finishHostRemoval))
+        finishHostRemoval.bezelStyle = .rounded
+        finishHostRemoval.isHidden = true
+        finishHostRemovalButton = finishHostRemoval
+        content.addArrangedSubview(finishHostRemoval)
         content.addArrangedSubview(separator())
 
         content.addArrangedSubview(sectionTitle("Account Recovery"))
@@ -701,7 +707,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
         renderRelayIdentityKeyState()
         renderRelayAccountState()
-        MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval() }
+        MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval(); renderHostRemoval() }
         hubManager.requestRelayAccountState()
         renderEncryptionState()
         hubManager.requestRelayEncryptionState()
@@ -1341,6 +1347,18 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         return devices[menu.indexOfSelectedItem].device
     }
 
+    /// Shown only while a Deny and Revoke removal waits; it blocks other list changes until retried or cancelled.
+    @MainActor private func renderHostRemoval() {
+        let pending = try? hubManager.recoveryCoordinator().pendingHostRemoval()
+        finishHostRemovalButton?.title = pending.map { "Finish Removing \($0.hostID)..." } ?? ""
+        finishHostRemovalButton?.isHidden = pending == nil
+    }
+
+    @MainActor @objc private func finishHostRemoval() {
+        hubManager.offerPendingHostRemoval()
+        renderHostRemoval()
+    }
+
     @MainActor @objc private func showHostSenderAccess() {
         if hostSenderAccessWindow == nil { hostSenderAccessWindow = HostSenderAccessWindowController(hub: hubManager) }
         hostSenderAccessWindow?.showWindow(nil)
@@ -1538,7 +1556,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             MainActor.assumeIsolated { integrationController.refreshForDisplay() }
         }
         if tabViewItem.identifier as? String == "security" {
-            MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval() }
+            MainActor.assumeIsolated { renderRecoverySetup(); renderTrustedDeviceRemoval(); renderHostRemoval() }
         }
         recordingController.setPageVisible((tabViewItem.identifier as? String) == "recording")
         let index = tabView.indexOfTabViewItem(tabViewItem)

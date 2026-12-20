@@ -744,12 +744,11 @@ class AstationHubManager: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                // The coordinator owes the removed host's pin drop until `dropHostPin` succeeds.
                 let removed = try await self.recoveryCoordinator(account: account).removeHost(host, generation: generation,
                     current: current)
-                if removed { try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host) }
                 Log.info(removed ? "[Custody] Removed \(host) from the account after Deny and Revoke"
                     : "[Custody] \(host) was paired again since Deny and Revoke; it stays")
-                self.remoteTrustDidChange()
             } catch {
                 guard current() else { return }
                 Log.warn("[Custody] Removing \(host) didn't finish: \(error.localizedDescription)")
@@ -823,8 +822,8 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// A removal a failure left saved, offered again when the custodian starts.
-    @MainActor private func offerPendingHostRemoval() {
+    /// A removal a failure left saved, offered again when the custodian starts and from Settings.
+    @MainActor func offerPendingHostRemoval() {
         guard let pending = try? recoveryCoordinator().pendingHostRemoval() else { return }
         offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
     }
@@ -906,6 +905,21 @@ class AstationHubManager: ObservableObject {
             }
         }
         accountRecovery = coordinator
+        // Set once this coordinator is in place, since dropping a pin refreshes trust, which reads it.
+        Task { @MainActor [weak self, weak coordinator] in
+            guard let self, let coordinator, self.accountRecovery === coordinator else { return }
+            coordinator.dropHostPin = { [weak self] host, listed in
+                guard let self else { throw RemoteChannelError.staleLink }
+                let dropped: Bool
+                do { dropped = try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host, keeping: listed) } catch {
+                    Log.warn("[Custody] \(host) was removed, but its pin on this Mac isn't dropped yet: \(error.localizedDescription)")
+                    throw error
+                }
+                guard dropped else { return }
+                Log.info("[Custody] Dropped this Mac's pin of \(host) from before Deny and Revoke")
+                self.remoteTrustDidChange()
+            }
+        }
         if relaySessionsResyncSkipped != nil, account == e2eDataAccount, targetRelay == stationRelayUrl {
             DispatchQueue.main.async { [weak self] in self?.resendSkippedRelaySessions() }
         }

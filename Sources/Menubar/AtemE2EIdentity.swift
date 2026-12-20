@@ -230,6 +230,14 @@ struct AtemDevicePin: Codable, Equatable {
     let devicePub: Data
     let deviceSignPub: Data
     let unlockAuthPub: Data
+    /// The device list's host entry this pin verified. A pin without it never counts as the listed host's.
+    var hostTrustGen: UInt64? = nil
+    var hostChannelPub: Data? = nil
+
+    func verifies(_ listed: HostInfo) -> Bool {
+        guard let hostTrustGen, let hostChannelPub else { return false }
+        return listed.hostTrustGen == hostTrustGen && listed.hostKey == PublicKeyData(alg: .ed25519, raw: hostChannelPub)
+    }
 }
 
 final class AtemE2EIdentity {
@@ -599,13 +607,15 @@ final class AtemE2EIdentity {
 
     func completeVerification(
         account: String, deviceId: String, reveal: AtemVerifyReveal, transcript: Data,
-        expectedSigningKey: Data, key: AccountDataKey?
+        expectedSigningKey: Data, key: AccountDataKey?, listed: HostInfo? = nil
     ) throws -> AtemDeviceVerified {
         lock.lock(); defer { lock.unlock() }
         guard var record = try read(), record.recoverySaved else { throw AtemIdentityError.recoveryNotSaved }
         guard try crypto.signingPublicKey(record.material) == expectedSigningKey else { throw AtemIdentityError.identityChanged }
         _ = try reveal.commitment()
         guard transcript.count == 32, !account.isEmpty, !deviceId.isEmpty else { throw AtemIdentityError.invalidState }
+        guard listed.map({ $0.hostId == deviceId && $0.hostKey == PublicKeyData(alg: .ed25519, raw: reveal.hostChannelPub ?? Data()) })
+            ?? true else { throw AtemIdentityError.invalidState }
         let verificationEpoch = try record.advance()
         let certificate = try sign(AtemStatements.deviceVerified(
             account: account, deviceId: deviceId, reveal: reveal, transcript: transcript, epoch: verificationEpoch
@@ -616,7 +626,8 @@ final class AtemE2EIdentity {
             grants.append(try grant(account: account, deviceId: deviceId, publicKey: reveal.devicePub, key: key, record: &record))
         }
         record.devices[deviceId] = AtemDevicePin(
-            account: account, devicePub: reveal.devicePub, deviceSignPub: reveal.deviceSignPub, unlockAuthPub: reveal.unlockAuthPub
+            account: account, devicePub: reveal.devicePub, deviceSignPub: reveal.deviceSignPub, unlockAuthPub: reveal.unlockAuthPub,
+            hostTrustGen: listed?.hostTrustGen, hostChannelPub: listed?.hostKey.raw
         )
         record.deviceVerificationEpochs[deviceId] = verificationEpoch
         // Pins, account state and epochs commit together, only after every signature succeeds.
@@ -762,14 +773,18 @@ final class AtemE2EIdentity {
     }
 
     /// Drops a host's verification pin: no account key grants on this Mac until it pairs again. Under custody
-    /// the revocation is the list's `remove_host`; this follows it.
-    func revokeDevice(account: String, deviceId: String) throws {
+    /// the revocation is the list's `remove_host`; this follows it. A pin this Mac verified for `listed`, the
+    /// host entry the list holds now, stays. True when a pin was dropped.
+    @discardableResult
+    func revokeDevice(account: String, deviceId: String, keeping listed: HostInfo? = nil) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard var record = try read(create: false), record.devices[deviceId]?.account == account else { return }
+        guard var record = try read(create: false), let pin = record.devices[deviceId], pin.account == account,
+              !(listed.map(pin.verifies) ?? false) else { return false }
         record.devices.removeValue(forKey: deviceId)
         record.deviceVerificationEpochs.removeValue(forKey: deviceId)
         _ = try record.advance()
         try save(record)
+        return true
     }
 
     private func sign(_ statement: Data, record: Stored) throws -> AtemSignedWire {

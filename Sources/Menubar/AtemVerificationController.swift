@@ -162,7 +162,7 @@ final class AtemVerificationController {
                                 let key = state?.mode == "off" ? nil : try self.key(attempt.commit.context.accountID, state?.kid)
                                 var certificate = try self.identity.completeVerification(account: attempt.commit.context.accountID,
                                     deviceId: route.deviceId, reveal: reveal, transcript: capturedReveal.transcript(keys: keys.remote()),
-                                    expectedSigningKey: keys.signPub, key: key)
+                                    expectedSigningKey: keys.signPub, key: key, listed: log.host(hostId: route.deviceId))
                                 certificate.membership = try AtemVerifiedMembership(entries: entries)
                                 self.attempts.removeValue(forKey: route)
                                 self.send(.deviceVerified(certificate), route)

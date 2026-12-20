@@ -219,6 +219,23 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(storage.data, after)
     }
 
+    func testAPinBoundToNoListedEntryIsNeverKeptForOneAndAMismatchedEntryIsRefused() throws {
+        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
+        let id = identity(storage, crypto)
+        let keys = try prepare(id)
+        let listed = HostInfo(hostId: deviceId, hostTrustGen: 1,
+            hostKey: PublicKeyData(alg: .ed25519, raw: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
+        XCTAssertThrowsError(try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key, listed: listed),
+            "the reveal's channel key isn't the listed one")
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
+        _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
+        XCTAssertTrue(try id.revokeDevice(account: account, deviceId: deviceId, keeping: listed))
+        XCTAssertFalse(try id.isVerified(account: account, deviceId: deviceId))
+        XCTAssertFalse(try id.revokeDevice(account: account, deviceId: deviceId, keeping: listed))
+    }
+
     /// A record a build with v1 escrow wrote still holds `storageKeys`: it loads without a write, and the next save
     /// leaves the field out.
     func testARecordWithTheRetiredStorageKeysFieldLoadsAndAFormatOneRecordStillReads() throws {
