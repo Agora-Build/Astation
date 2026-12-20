@@ -233,10 +233,18 @@ pub(super) async fn sync(
             .bind(&genesis)
             .fetch_all(&mut *connection)
             .await?;
-    for (target, record) in rows {
-        if !serde_json::from_value::<Handoff>(record).is_ok_and(|h| current(&h, log)) {
-            delete(connection, &genesis, &target).await?;
-        }
+    let stale: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(target, record)| {
+            (!serde_json::from_value::<Handoff>(record).is_ok_and(|h| current(&h, log))).then_some(target)
+        })
+        .collect();
+    if !stale.is_empty() {
+        sqlx::query("DELETE FROM station_manager_handoffs WHERE genesis_hash=$1 AND target = ANY($2)")
+            .bind(&genesis)
+            .bind(&stale)
+            .execute(&mut *connection)
+            .await?;
     }
     Ok(())
 }
