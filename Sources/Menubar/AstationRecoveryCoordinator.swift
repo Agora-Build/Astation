@@ -1920,7 +1920,14 @@ final class AstationRecoveryCoordinator {
                 return true
             case .conflict(let page):
                 _ = try publication.relayConflict(head: page.head, entries: page.entries, more: page.more, now: now())
-                try commitLog(publication.committedLog())
+                let won = try publication.committedLog()
+                try commitLog(won)
+                // The entry that won may have removed or re-paired the host: settle here, since a last attempt never
+                // reaches the next read, and the cleared draft would leave nothing to owe the pin.
+                guard won.host(hostId: hostID)?.hostTrustGen == generation else {
+                    try archiveSupersededHostRemoval(removal) { Self.owePinDrop(hostID, in: &$0) }
+                    return won.host(hostId: hostID) == nil
+                }
                 try archiveSupersededHostRemoval(removal)
             }
         }

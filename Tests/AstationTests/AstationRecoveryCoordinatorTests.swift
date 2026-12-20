@@ -186,6 +186,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var beforeEntriesReply: (@Sendable () async -> Void)?
     var ignoreAppends = false
     var nextAppendLog: MembershipLog?
+    var laterAppendLogs: [MembershipLog] = []
     var pageSize = 64
     let hostKey = Curve25519.Signing.PrivateKey()
     var deviceMailboxes: [String: RemoteDeviceEnrollmentMailbox] = [:]
@@ -376,6 +377,8 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     func setPageSize(_ value: Int) { pageSize = value }
     func replaceLog(_ value: MembershipLog) { log = value.snapshot() }
     func replaceAtNextAppend(_ value: MembershipLog) { nextAppendLog = value.snapshot() }
+    /// One log per append, in order: each append races the entries another manager stored first.
+    func replaceAtAppends(_ values: [MembershipLog]) { laterAppendLogs = values.map { $0.snapshot() } }
 
     func entries(genesisHash: String, after: UInt64) async throws -> RemoteRecoveryLogPage {
         if entriesUnavailable { throw RemoteRecoveryTransportError.unavailable }
@@ -390,6 +393,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
         appends.append(request)
         if refuseNextAppend { refuseNextAppend = false; throw RemoteRecoveryTransportError.unavailable }
         if let nextAppendLog { log = nextAppendLog; self.nextAppendLog = nil }
+        else if !laterAppendLogs.isEmpty { log = laterAppendLogs.removeFirst() }
         if ignoreAppends { return .stored }
         if log == nil {
             log = try MembershipLog.verify(accountId: account, genesisHash: genesisHash, entries: [request.entryJson], now: AstationRecoveryCoordinator.clock())
@@ -2424,6 +2428,47 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(try coordinator.pendingHostRemoval())
         XCTAssertNil(try coordinator.custodyMembership().host(hostId: "host-a"))
         XCTAssertEqual(try coordinator.custodyMembership().member(deviceId: "phone-c")?.status, .active)
+    }
+
+    func testAHostRemovalWhoseLastAttemptLosesToAnotherManagersRemovalOwesThePin() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        try await pairHost("host-a", harness: h, coordinator: coordinator)
+        let other = try await addSecondManager(harness: h)
+        var dropped: [String] = []
+        coordinator.dropHostPin = { host, _ in dropped.append(host) }
+
+        // manager-b stores an entry just before each of this Mac's three attempts; the last removes host-a.
+        let signer = AstationMembershipKeyProvider(identity: other, keyID: "manager-b", publicKey: try other.remotePublicKeys().signing)
+        func raced(_ log: MembershipLog, _ action: [String: Any]) throws -> MembershipLog {
+            let publication = RemoteMembershipPublication(log: log, persist: { _ in })
+            _ = try publication.prepare(actionJSON: recoveryTestJSON(action), signer: "manager-b",
+                signedAt: AstationRecoveryCoordinator.clock().wallMs)
+            _ = try publication.sign(provider: signer, keyID: "manager-b")
+            _ = try publication.relayStored(now: AstationRecoveryCoordinator.clock())
+            return try publication.committedLog()
+        }
+        func phone(_ id: String) throws -> [String: Any] {
+            let keys = try AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()).remotePublicKeys()
+            return ["action": "add", "member": ["device_id": id, "kind": "native", "roles": ["control", "view"],
+                "auth_key": ["alg": "p256", "pub": recoveryTestBase64(keys.signing)],
+                "enc_key": ["alg": "x25519", "pub": recoveryTestBase64(keys.encryption)]]]
+        }
+        let stationLog = await h.relay.log
+        let first = try raced(try XCTUnwrap(stationLog), try phone("phone-c"))
+        let second = try raced(first, try phone("phone-d"))
+        let third = try raced(second, ["action": "remove_host", "host_id": "host-a"])
+        await h.relay.replaceAtAppends([first, second, third])
+        let appends = await h.relay.appends.count
+
+        let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed, "another manager's entry removed it")
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, appends + 3)
+        XCTAssertEqual((try checkpoint(h.store)["supersededHostRemovals"] as? [Any])?.count, 3)
+        XCTAssertNil(try coordinator.pendingHostRemoval())
+        XCTAssertNil(try coordinator.custodyMembership().host(hostId: "host-a"))
+        XCTAssertEqual(dropped, ["host-a"], "the pin is owed and dropped once the removal ends")
+        XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
     }
 
     func testAPendingHostRemovalIsNamedByTheChangesItBlocksAndKeepsItsDraft() async throws {
