@@ -1060,11 +1060,16 @@ impl RecoveryStore {
         };
         if let Some(before) = members.filter(|before| *before != root.membership) {
             manager_accounts::release(connection, genesis, &root.account, &before, &root.membership).await?;
-            // Only the delegated store writes slots, and its reads filter by `keeps` too.
-            if self.delegated_enabled() {
-                let mut log = Membership::from_stored(&root.account, &hash, &root.membership)
+            let list = |stored: &Value| {
+                let mut log = Membership::from_stored(&root.account, &hash, stored)
                     .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
                 log.advance(&now());
+                Ok::<_, sqlx::Error>(log)
+            };
+            let log = list(&root.membership)?;
+            manager_handoffs::sync(connection, &list(&before)?, &log).await?;
+            // Only the delegated store writes slots, and its reads filter by `keeps` too.
+            if self.delegated_enabled() {
                 custody::sync(connection, genesis, &log).await?;
             }
         }
@@ -1686,6 +1691,10 @@ pub async fn backup(
 #[cfg(test)]
 #[path = "channel_crypto_tests.rs"]
 mod channel_crypto_tests;
+
+#[cfg(test)]
+#[path = "revoked_device_tests.rs"]
+mod revoked_device_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

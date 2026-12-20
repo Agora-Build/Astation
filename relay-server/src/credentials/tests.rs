@@ -677,6 +677,37 @@ fn a_certificate_binds_the_ceremony_to_the_hosts_newest_add_host() {
 }
 
 #[test]
+fn a_removed_manager_cannot_upload_a_certificate_for_a_host_it_added() {
+    use crate::remote_api::push_ingress::tests::Fixture;
+    use atem_client::membership::{Action, HostRecord, Role};
+    use atem_client::KeyProvider;
+    const TABLET: [u8; 32] = [9; 32];
+    let mut f = Fixture::new(1_700_000_000_000);
+    f.add_native("tablet", &TABLET, &[Role::Control, Role::Manage, Role::View]);
+    f.keys.insert_ed25519(KeyId::new("host-b"), &[12; 32]);
+    let host_key = f.keys.public_key(&KeyId::new("host-b")).unwrap();
+    f.append("tablet", "tablet", Action::AddHost { host: HostRecord { host_id: "host-b".into(), host_trust_gen: 1, host_key } });
+    let ceremony = Ceremony {
+        account: f.log.account_id().into(),
+        device: "host-b".into(),
+        device_pub: [0x61; 32],
+        host_channel_pub: f.log.host("host-b").unwrap().host_key.as_bytes().try_into().unwrap(),
+        nonce_a: [0xa1; 32],
+        nonce_s: [0x5e; 32],
+        secret: TABLET,
+    };
+    assert!(check_certificate(&f.log, "host-b", &upload(ceremony.upload())).is_ok());
+
+    // The host stays current; the tablet keeps its key and its account login.
+    f.append("manager", "phone", Action::Remove { device_id: "tablet".into() });
+    assert!(f.log.host("host-b").is_some());
+    let refused = check_certificate(&f.log, "host-b", &upload(ceremony.upload())).err().unwrap();
+    let (status, _, detail) = refused.parts();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(detail.unwrap().contains("signer_not_manager"), "{detail:?}");
+}
+
+#[test]
 fn the_writer_helper_signs_what_the_station_accepts() {
     // Guards the Postgres tests' own statements: a directory 8 over the vectors' manifests.
     let w = Writer::new(device_list());
