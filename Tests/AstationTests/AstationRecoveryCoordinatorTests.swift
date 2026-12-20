@@ -2408,6 +2408,62 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertNil(try coordinator.pendingDeviceRemoval())
     }
 
+    /// Another manager's change that ends this Mac's manage role: removing it, or keeping it without manage.
+    private let endsThisMacsManagement: [[String: Any]] = [
+        ["action": "remove", "device_id": "manager-a"],
+        ["action": "set_roles", "device_id": "manager-a", "roles": ["control", "view"]]
+    ]
+
+    func testARemovalStoredWithALostReplyIsReportedAfterThisMacStopsManaging() async throws {
+        for change in endsThisMacsManagement {
+            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+            _ = try await coordinator.setup()
+            let other = try await addSecondManager(harness: h)
+            _ = try await addNativeMember("phone-c", roles: ["control", "view"], harness: h)
+            await h.relay.dropNextAppendReply()
+            do { try await coordinator.removeTrustedDevice("phone-c", current: { true }) {}; XCTFail("reply lost") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+            XCTAssertEqual(try coordinator.pendingDeviceRemoval(), "phone-c")
+            try await append(change, harness: h, signer: "manager-b", identity: other)
+            let appends = await h.relay.appends.count
+
+            let listed = try await coordinator.removableDevices(current: { true })
+            XCTAssertEqual(listed.finished?.device, "phone-c", "\(change)")
+            XCTAssertEqual(listed.finished?.removed, true)
+            XCTAssertTrue(listed.devices.isEmpty)
+            XCTAssertEqual(listed.unavailable as? DeviceRemovalError, .notManager)
+            XCTAssertNil(try coordinator.pendingDeviceRemoval())
+            let after = await h.relay.appends.count
+            XCTAssertEqual(after, appends, "nothing is sent")
+        }
+    }
+
+    func testAHostRemovalStoredWithALostReplyIsReportedAfterThisMacStopsManaging() async throws {
+        for change in endsThisMacsManagement {
+            let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+            for host in ["host-a", "host-b"] { try await pairHost(host, harness: h, coordinator: coordinator) }
+            let other = try await addSecondManager(harness: h)
+            await h.relay.dropNextAppendReply()
+            do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("reply lost") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+            try await append(change, harness: h, signer: "manager-b", identity: other)
+            let appends = await h.relay.appends.count
+            let prompts = h.ownerRequests.count
+
+            let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+            XCTAssertTrue(removed, "\(change)")
+            XCTAssertNil(try coordinator.pendingHostRemoval())
+            let after = await h.relay.appends.count
+            XCTAssertEqual(after, appends, "nothing is sent")
+            XCTAssertEqual(h.ownerRequests.count, prompts)
+
+            // A removal that still has to be written needs the manage role.
+            do { try await coordinator.removeHost("host-b", generation: 1, current: { true }); XCTFail("not a manager") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+            XCTAssertNil(try coordinator.pendingHostRemoval())
+        }
+    }
+
     func testASavedRemovalAlreadyAnsweredIsSetAsideUnsignedAgainAndTheArchiveKeepsTheNewest() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()

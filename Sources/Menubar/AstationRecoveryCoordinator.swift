@@ -1852,7 +1852,6 @@ final class AstationRecoveryCoordinator {
                 throw RemoteRecoveryError.requiresReview
             }
             let latest = try await refreshedLog(genesis: removal.genesisHash)
-            try requireManager(latest, createKeys: false)
             guard current() else { throw RemoteChannelError.staleLink }
             let stored = try Self.holds(latest, removal.bodyJSON)
             if stored || latest.host(hostId: hostID)?.hostTrustGen != generation {
@@ -1862,6 +1861,8 @@ final class AstationRecoveryCoordinator {
                 // A lost reply can be followed by another manager pairing the host again: it stays.
                 return latest.host(hostId: hostID) == nil
             }
+            // Settled above even if this Mac stopped managing meanwhile; only a write needs the role.
+            try requireManager(latest, createKeys: false)
             let append: AppendRequest
             if let retry = try publication.requiresRefresh ? nil : publication.outstanding() {
                 guard latest.head() == publication.head else { try archiveSupersededHostRemoval(removal); continue }
@@ -2103,12 +2104,13 @@ final class AstationRecoveryCoordinator {
             })
         publication = publisher
         let latest = try await refreshedLog(genesis: removal.genesisHash)
-        try requireRemovingManager(latest)
         guard current() else { throw RemoteChannelError.staleLink }
         if try Self.holds(latest, removal.bodyJSON) || latest.member(deviceId: removal.deviceID)?.status != .active {
             try clearDeviceRemoval(removal, settled: latest)
             return true
         }
+        // Settled above even if this Mac stopped managing meanwhile; only a write needs the role.
+        try requireRemovingManager(latest)
         let append: AppendRequest
         if let retry = try publisher.requiresRefresh ? nil : publisher.outstanding() {
             guard latest.head() == publisher.head else {
