@@ -7,11 +7,10 @@ use super::{answer, base64, db, hex, hmac, Refusal, RowWire, SignedWire, MAX_REQ
 use crate::{account_store::VerifyError, AppState};
 use atem_client::credentials::statements::{id_ok, Directory, Grant, Manifest, Row};
 use atem_client::credentials::value::{ct_hash, C1};
-use atem_client::credentials::verify::{verify_directory, verify_grant_any_device, verify_manifest, verify_row};
+use atem_client::credentials::verify::{signer_key, verify_directory, verify_grant_any_device, verify_manifest, verify_row};
 use atem_client::credentials::SealedGrant;
 use atem_client::encoding::{dec, enc, Hash32};
 use atem_client::membership::{Action, Membership};
-use atem_client::Alg;
 use axum::{
     body::Body,
     extract::{Path, Query, State},
@@ -524,7 +523,8 @@ fn bytes32(text: &str, what: &str) -> Result<[u8; 32], Refusal> {
 /// A host's `atem-device-verified-v1` with its ceremony values, as a sealing
 /// manager will check it: the host current, the certificate naming it, its
 /// `host_channel_pub` the newest `add_host`'s key, the transcript recomputed, and
-/// signed by the P-256 key the `add_host`'s signer had then.
+/// signed by the P-256 key of the `add_host`'s signer. An upload is a new write, so that
+/// signer must still be a current manager: a removed one's key can't replace a certificate.
 pub(super) fn check_certificate(log: &Membership, device: &str, upload: &CertificateUpload) -> Result<Certificate, Refusal> {
     let signed = decode(&upload.certificate, "certificate")?;
     let host_channel_pub = bytes32(&upload.host_channel_pub, "host_channel_pub")?;
@@ -568,12 +568,9 @@ pub(super) fn check_certificate(log: &Membership, device: &str, upload: &Certifi
         .rev()
         .find(|e| matches!(&e.action, Action::AddHost { host } if host.host_id == device))
         .ok_or_else(|| Refusal::conflict("this host isn't current"))?;
-    let signs = log
-        .keys_ever(&added.signer)
-        .into_iter()
-        .filter(|(seq, key)| *seq <= added.seq && key.alg() == Alg::P256)
-        .any(|(_, key)| key.verify_raw(&signed.statement, &signed.signature).is_ok());
-    if !signs {
+    // Ids are never reused and no entry changes a key, so the current key is the one it had then.
+    let key = signer_key(log, &added.signer).map_err(|r| Refusal::rejected("certificate", &r))?;
+    if key.verify_raw(&signed.statement, &signed.signature).is_err() {
         return Err(Refusal::invalid("the certificate isn't signed by the manager that added this host"));
     }
     Ok(Certificate {

@@ -188,7 +188,7 @@ mod tests {
     use crate::account_store::{AccountStore, PgAccountStore};
     use crate::remote_api::push_ingress::tests::Fixture;
     use crate::test_database::TestDatabase;
-    use atem_client::membership::{Head, Role};
+    use atem_client::membership::{Action, Head, Role};
     use axum::http::StatusCode;
 
     const LIST: &str = "account-test";
@@ -255,6 +255,30 @@ mod tests {
         accounts.register("tablet", "alice", "Phone", 5).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), LIST);
         assert_eq!(markers(&database.pool).await, 1);
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn postgres_a_removed_manager_returns_to_its_own_data_account_and_cannot_rejoin() {
+        let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
+        let store = RecoveryStore::postgres(database.pool.clone());
+        let accounts = PgAccountStore::new(database.pool.clone());
+        accounts.register(LIST, "alice", "Mac", 1).await.unwrap();
+        let mut f = promoted();
+        f.publish_for(&store, "alice").await;
+        accounts.register("tablet", "alice", "Phone", 2).await.unwrap();
+        assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), LIST);
+
+        let before = f.log.head();
+        f.append("manager", "phone", Action::Remove { device_id: "tablet".into() });
+        append(&store, &f, before).await;
+        assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet", "a removal returns it at once");
+        assert_eq!(markers(&database.pool).await, 0);
+        // Its old login registers again, but the list no longer names it a manager.
+        accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
+        assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
+        assert_eq!(markers(&database.pool).await, 0);
         database.cleanup().await;
     }
 

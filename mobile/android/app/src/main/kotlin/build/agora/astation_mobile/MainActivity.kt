@@ -319,6 +319,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             catch (failure: Exception) {
                 if (pending && failure is MobileDeviceIdentityFailure && failure.reason == "recovery_pending") return@launch
                 if (current()) {
+                    // Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
+                    val removed = failure is MobileDeviceIdentityFailure && failure.reason == "device_removed"
+                    if (removed) {
+                        managerAccess = "revoked"
+                        homeJob?.cancel()
+                        custody.reset()
+                    }
                     disconnectAgents()
                     recentChats = emptyList()
                     hostDirectory = emptyMap()
@@ -333,7 +340,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managesList = false
                     transportPolicy = null
                     encryptionMode = null
-                    notice = directoryUnavailable
+                    notice = if (removed) null else directoryUnavailable
                     publish()
                 }
             }
@@ -466,6 +473,25 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "enrollDevice" -> startManagerSetup(result)
+            "forgetRemovedDevice" -> {
+                val active = account
+                val owner = active?.subject
+                if (active == null || owner == null || !managerSetupAvailable || managerAccess != "revoked" ||
+                    call.argument<String>("account") != owner || call.argument<String>("context") != contextId) {
+                    result.error("context_changed", "Open Account again and retry.", null); return
+                }
+                val context = contextId
+                accountOperation(result, reset = true) { selected ->
+                    fun current() = contextId == context && account === selected && selected.subject == owner
+                    identityLock.withLock {
+                        MobileDeviceIdentity.open(this@MainActivity, selected.config.issuer, owner, existingOnly = true).use { identity ->
+                            require(MobileHomeManager(this@MainActivity, selected, owner, identity).removed(::current))
+                            identity.forget()
+                        }
+                    }
+                    null
+                }
+            }
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
@@ -930,6 +956,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         publish()
         agentJob = accountScope.launch {
             var failure = "The host disconnected. Select the host to reconnect."
+            var recheck = false
             try {
                 previous?.join()
                 agentConfirming = true
@@ -991,9 +1018,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 failure = "The host did not answer in time. Select the host to reconnect."
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { failure = "Could not confirm the host connection. Refresh Agents to reconnect." }
+            catch (_: Exception) {
+                failure = "Could not confirm the host connection. Refresh Agents to reconnect."
+                recheck = true
+            }
             finally {
                 if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }
+                // A host fence or a refused list may mean this phone was removed; the refreshed list says so.
+                if (recheck) refreshHosts()
             }
         }
         return workspace

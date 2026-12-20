@@ -264,6 +264,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         disconnectAgents()
         live = nil
         access = "unavailable"
+        if error as? RemoteDeviceEnrollmentError == .removed {
+          access = "revoked"
+          stopRemovedDevice()
+        }
         canRequestManager = false
         canExportKit = false
         recoveries = []
@@ -272,7 +276,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         deviceListHead = nil
         trustedDevices = nil
         transportPolicy = nil
-        status = error.localizedDescription
+        status = access == "revoked" ? nil : error.localizedDescription
       }
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
@@ -356,6 +360,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     managerPrompt = nil
   }
 
+  /// Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
+  /// `resumeHome` won't start them again while the phone stays removed.
+  private func stopRemovedDevice() {
+    homeTask?.cancel()
+    homeTask = nil
+    custody?.stopPolling()
+    disconnectAgents()
+  }
+
   @objc private func resumeHome() {
     guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -370,10 +383,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             station: login.configuration.resource) == .enrolled else { return }
           applicant = try login.phoneEnrollment()
         }
-        guard try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        guard !applicant.wasRemoved(), try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
         homeApplicant = applicant
         homeOwner = owner
       }
+      guard !applicant.wasRemoved() else { return }
       let generation = homeGeneration
       let current = { [weak self, weak login] in
         guard let self, let login else { return false }
@@ -399,7 +413,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             })
           } catch {
             guard current(), !Task.isCancelled else { return }
-            if let reason = error as? RemoteDeviceEnrollmentError, reason == .wrongContext { return }
+            if let reason = error as? RemoteDeviceEnrollmentError, [.wrongContext, .removed].contains(reason) {
+              if reason == .removed { self?.stopRemovedDevice(); self?.publish() }
+              return
+            }
           }
           guard current(), !Task.isCancelled else { return }
           if ProcessInfo.processInfo.systemUptime - start > 30 { delay = 1 }
@@ -600,6 +617,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
           } catch RemoteRecoveryError.busy {
             // An active manager operation is already refreshing this same protected list.
+          } catch RemoteDeviceEnrollmentError.removed {
+            self.stopRemovedDevice()
           }
         }
         return nil
@@ -805,6 +824,22 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(opened ? nil : FlutterError(code: "browser_unavailable", message: "The browser could not open this link.", details: nil))
       }
     case "enrollDevice": presentEnrollment(reply, destination: .setup)
+    case "forgetRemovedDevice":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, args["context"] as? String == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again and retry.", details: nil)); return
+      }
+      // The applicant already open holds the identity store's lock; reuse it rather than open a second one.
+      let device = activeApplicant(owner)
+      suspendHome()
+      homeApplicant = nil
+      homeOwner = nil
+      accountOperation(reply: reply, reset: true) { selected in
+        guard selected === login, login.subject == owner else { throw AccountLoginError.changed }
+        try (device ?? login.phoneEnrollment()).forgetRemovedDevice()
+        return nil
+      }
     case "openDeviceTasks": presentEnrollment(reply, destination: .tasks)
     case "reviewStationOwnership", "stationOwnership", "changeStationOwnership":
       guard let login = accountLogin, let owner = login.subject, args["account"] as? String == owner,
@@ -1121,7 +1156,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
         } catch {
           let retired = !current() || error as? AccountLoginError == .changed || error as? RemoteVerifierGateError == .staleMembership ||
-            error as? RemoteDeviceEnrollmentError == .wrongContext
+            [.wrongContext, .removed, .notManager].contains(error as? RemoteDeviceEnrollmentError)
           if retired && verifierGeneration == generation { verifierGeneration = UUID(); verifierCheck = nil }
           reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
             message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))

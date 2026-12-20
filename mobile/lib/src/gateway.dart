@@ -201,6 +201,10 @@ abstract class AstationGateway {
     String? reference,
   );
   Future<void> enrollDevice();
+
+  /// Once the verified list removed this phone, forgets its enrollment and
+  /// device identity so setup starts over as a new device.
+  Future<void> forgetRemovedDevice(String context, String account);
   Future<void> pairHost(String context);
 
   /// Sends [text] as a task to [target] through [route]; answers its ID.
@@ -837,6 +841,12 @@ class NativeGateway implements AstationGateway {
       _invoke<void>('setForeground', {'foreground': foreground});
   @override
   Future<void> enrollDevice() => _invoke<void>('enrollDevice');
+  @override
+  Future<void> forgetRemovedDevice(String context, String account) =>
+      _invoke<void>('forgetRemovedDevice', {
+        'context': context,
+        'account': account,
+      });
   @override
   Future<String> sendTask(
     String context,

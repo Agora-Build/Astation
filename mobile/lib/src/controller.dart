@@ -336,6 +336,20 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(gateway.enrollDevice);
   }
 
+  bool get canForgetRemovedDevice =>
+      foreground &&
+      !busy &&
+      snapshot?.account != null &&
+      snapshot?.access == DeviceAccess.revoked;
+
+  Future<void> forgetRemovedDevice() async {
+    final state = snapshot;
+    if (!canForgetRemovedDevice || state == null) return;
+    await _perform(
+      () => gateway.forgetRemovedDevice(state.context, state.account!.id),
+    );
+  }
+
   Future<void> pairHost() async {
     final state = snapshot;
     if (!foreground ||

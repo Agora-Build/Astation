@@ -115,6 +115,12 @@ public final class RemoteMembershipPublication {
         return publisher.outstanding()
     }
 
+    /// Prepared but never signed. A body that was signed and then answered has no request either, and isn't this.
+    public func unsigned() throws -> Bool {
+        try checkAvailable()
+        return !requiresRefresh && publisher.preparedJson() != nil && publisher.outstanding() == nil
+    }
+
     @discardableResult
     public func relayStored(now: HostClock) throws -> PublishOutcome {
         try transaction(refreshAfter: Self.needsRefresh) { log, publisher in try publisher.replyStored(log: log, now: now) }

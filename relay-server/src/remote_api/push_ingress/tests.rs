@@ -1,7 +1,7 @@
 use super::*;
 use crate::remote_api::recovery::{Operation, RecoveryStore};
 use atem_client::{
-    membership::{Entry, Head, HostNow},
+    membership::{sign_entry, Entry, Head, HostNow, Member, MemberKind, Role},
     push::{self, AlertKey, AlertPlain, ApprovalKey, DeviceClass, HintPlain, RecipientInfo},
     KeyId, KeyProvider, SoftwareKeys,
 };
@@ -179,6 +179,32 @@ impl Fixture {
                 StatusCode::OK
             );
         }
+    }
+
+    /// Signs `action` as `signer` with the key `key` and moves the list to it.
+    pub(crate) fn append(&mut self, key: &str, signer: &str, action: Action) -> Entry {
+        let entry = sign_entry(&self.keys, &KeyId::new(key), self.log.draft(signer, self.created, &action)).unwrap();
+        let now = HostNow { wall_ms: self.created, mono_ms: 0, boot_id: "test".into() };
+        let next = self.log.evaluate_objects(&[entry.object().clone()], &now);
+        assert_eq!(next.appended, 1, "{:?}", next.stop);
+        self.log = next.next;
+        entry
+    }
+
+    /// The phone adds a native device `id` whose P-256 key (key id `id`) has the secret `secret`.
+    pub(crate) fn add_native(&mut self, id: &str, secret: &[u8; 32], roles: &[Role]) -> Entry {
+        let (auth, encryption) = (KeyId::new(id), KeyId::new(format!("{id}-encryption")));
+        self.keys.insert_p256(auth.clone(), secret).unwrap();
+        self.keys.insert_x25519(encryption.clone(), secret);
+        let member = Member {
+            device_id: id.into(),
+            auth_key: self.keys.public_key(&auth).unwrap(),
+            kind: MemberKind::Native {
+                enc_key: self.keys.public_key(&encryption).unwrap(),
+                roles: roles.iter().copied().collect(),
+            },
+        };
+        self.append("manager", "phone", Action::Add { member })
     }
 
     pub(crate) fn remove_host(&self) -> Entry {

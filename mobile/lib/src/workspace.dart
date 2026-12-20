@@ -196,6 +196,10 @@ class ChatsHome extends StatelessWidget {
               const SizedBox(height: 20),
               _EnrollmentCard(controller: controller),
             ],
+            if (state.access == DeviceAccess.revoked) ...[
+              const SizedBox(height: 20),
+              RemovedDeviceCard(controller: controller),
+            ],
             if (state.unlockRequests.isNotEmpty ||
                 state.hostRemovals.isNotEmpty ||
                 state.custodyNotices.isNotEmpty)
@@ -946,10 +950,11 @@ class _AgentsHomeState extends State<AgentsHome> {
               else if (state.access == DeviceAccess.notEnrolled ||
                   state.access == DeviceAccess.pending)
                 _EnrollmentCard(controller: controller)
+              else if (state.access == DeviceAccess.revoked)
+                RemovedDeviceCard(controller: controller)
               else
                 QuietCard(
                   child: Text(switch (state.access) {
-                    DeviceAccess.revoked => 'This device’s access was revoked.',
                     DeviceAccess.unavailable =>
                       'Device access status is unavailable.',
                     _ when state.hostPairingAvailable =>
@@ -2282,10 +2287,18 @@ class _AccountHomeState extends State<AccountHome> {
                     'Your trusted devices authorize access to your account’s Atem instances.',
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
-                    style: TextStyle(height: 1.7, color: AppColors.muted),
+                  Text(
+                    state.access == DeviceAccess.revoked
+                        ? '$removedDeviceMessage $lostManagersHelp'
+                        : state.enrolled && !state.managesDeviceList
+                        ? '$managerOnlyHelp $lostManagersHelp'
+                        : 'Create a device list to pair your first Atem. To use an existing list, scan a manager’s invitation or restore from its Recovery Kit.',
+                    style: const TextStyle(height: 1.7, color: AppColors.muted),
                   ),
+                  if (state.access == DeviceAccess.revoked) ...[
+                    const SizedBox(height: 20),
+                    SetUpAsNewDeviceButton(controller: controller),
+                  ],
                   if (state.access == DeviceAccess.notEnrolled ||
                       state.access == DeviceAccess.pending) ...[
                     const SizedBox(height: 20),
@@ -2314,7 +2327,7 @@ class _AccountHomeState extends State<AccountHome> {
                   DeviceAccess.enrolled => 'Device enrollment saved',
                   DeviceAccess.unavailable =>
                     'Device access status unavailable',
-                  DeviceAccess.revoked => 'Access revoked',
+                  DeviceAccess.revoked => removedDeviceTitle,
                 }),
                 const SizedBox(height: 14),
                 if (state.deviceId.isNotEmpty)
@@ -2329,6 +2342,10 @@ class _AccountHomeState extends State<AccountHome> {
                     state.access == DeviceAccess.pending) ...[
                   const SizedBox(height: 18),
                   DeviceAccessButton(controller: controller),
+                ],
+                if (state.access == DeviceAccess.revoked) ...[
+                  const SizedBox(height: 18),
+                  SetUpAsNewDeviceButton(controller: controller),
                 ],
               ]),
             ),

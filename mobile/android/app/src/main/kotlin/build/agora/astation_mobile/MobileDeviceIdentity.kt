@@ -73,6 +73,7 @@ internal class MobileDeviceIdentity private constructor(
     private val authAlias = "build.agora.astation.device.auth.$scope"
     private val wrappingAlias = "build.agora.astation.device.wrap.$scope"
     private val aad = "astation-native-device-key-v1|$scope".toByteArray(Charsets.UTF_8)
+    private val forgotten = MobileForgottenIdentity(file.baseFile, ::syncDirectory, ::deleteKeys)
     private var saved = byteArrayOf()
     private var closed = false
     private var uncertain = false
@@ -113,11 +114,15 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun initialize(existingOnly: Boolean) {
         requireUnlocked()
+        val leftovers = forgotten.settle()
         if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) saved = file.openRead().use { it.readBytesBounded() }
         else {
             if (existingOnly) throw MobileDeviceIdentityFailure("missing_identity")
-            // A missing record beside existing aliases can be an interrupted or lost save. Never replace those keys.
-            if (keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) throw MobileDeviceIdentityFailure("incomplete_setup")
+            // A missing record beside existing aliases can be an interrupted or lost save. Never replace those keys,
+            // unless they are a forgotten device's leftovers: generating below replaces them.
+            if ((keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) && !leftovers)
+                throw MobileDeviceIdentityFailure("incomplete_setup")
+            deleteKeys()
             val authSpec = KeyGenParameterSpec.Builder(authAlias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1")).setDigests(KeyProperties.DIGEST_SHA256)
             val wrapSpec = KeyGenParameterSpec.Builder(wrappingAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -140,10 +145,10 @@ internal class MobileDeviceIdentity private constructor(
                 val output = file.startWrite()
                 try { output.write(encrypted); output.fd.sync(); file.finishWrite(output) }
                 catch (error: Exception) { file.failWrite(output); throw error }
-                val directory = Os.open(file.baseFile.parentFile!!.path, OsConstants.O_RDONLY, 0)
-                try { Os.fsync(directory) } finally { Os.close(directory) }
+                syncDirectory()
                 saved = encrypted
                 if (!file.openRead().use { it.readBytesBounded() }.contentEquals(saved)) throw MobileDeviceIdentityFailure("storage")
+                forgotten.clear()
             } finally { privateX.fill(0) }
         }
         val record = decryptRecord()
@@ -157,6 +162,16 @@ internal class MobileDeviceIdentity private constructor(
         try {
             if (!X25519.publicFromPrivate(privateX).contentEquals(encryptionPublic)) throw MobileDeviceIdentityFailure("changed_key")
         } finally { privateX.fill(0) }
+    }
+
+    private fun syncDirectory() {
+        val directory = Os.open(file.baseFile.parentFile!!.path, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(directory) } finally { Os.close(directory) }
+    }
+
+    /** A failed delete leaves keys that setup replaces; never fails the caller. */
+    private fun deleteKeys() {
+        for (alias in listOf(authAlias, wrappingAlias)) runCatching { keyStore.deleteEntry(alias) }
     }
 
     private fun actualAuthPublicKey(): ByteArray {
@@ -597,6 +612,17 @@ internal class MobileDeviceIdentity private constructor(
         val privateX = decode(decryptRecord().getString("private_enc"), 32)
         try { return operation(privateX) }
         finally { privateX.fill(0) }
+    }
+
+    /**
+     * Once the verified list removed this device, drop its record and keys so the next setup creates a new device:
+     * ids are never reused. See `MobileForgottenIdentity` for the order and how an interrupted forget finishes.
+     */
+    @Synchronized
+    fun forget() {
+        checkStorage()
+        uncertain = true
+        forgotten.forget(saved)
     }
 
     @Synchronized

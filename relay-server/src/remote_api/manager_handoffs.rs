@@ -216,6 +216,39 @@ pub(super) async fn database(
     Ok(reply)
 }
 
+/// Runs in a list update's transaction. When the update ends a native manager's role, every
+/// copy `current` no longer serves is deleted at once, so the sealed keys of a removed or
+/// demoted manager don't wait for the next read of its target. `apply` prunes the rest.
+pub(super) async fn sync(
+    connection: &mut sqlx::PgConnection,
+    before: &Membership,
+    log: &Membership,
+) -> Result<(), sqlx::Error> {
+    if !before.members().into_iter().any(|id| native_manager(before, id) && !native_manager(log, id)) {
+        return Ok(());
+    }
+    let genesis = log.genesis_hash().to_hex();
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT target, record FROM station_manager_handoffs WHERE genesis_hash=$1")
+            .bind(&genesis)
+            .fetch_all(&mut *connection)
+            .await?;
+    let stale: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(target, record)| {
+            (!serde_json::from_value::<Handoff>(record).is_ok_and(|h| current(&h, log))).then_some(target)
+        })
+        .collect();
+    if !stale.is_empty() {
+        sqlx::query("DELETE FROM station_manager_handoffs WHERE genesis_hash=$1 AND target = ANY($2)")
+            .bind(&genesis)
+            .bind(&stale)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn delete(connection: &mut sqlx::PgConnection, genesis: &str, target: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM station_manager_handoffs WHERE genesis_hash=$1 AND target=$2")
         .bind(genesis)
@@ -607,6 +640,8 @@ pub(super) mod tests {
             .perform(&genesis, "alice", Operation::Append { entry: demotion, expected: Head { seq: before.seq, hash: before.hash } })
             .await;
         assert_eq!(appended.0, StatusCode::OK);
+        let rows = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM station_manager_handoffs").fetch_one(&database.pool);
+        assert_eq!(rows().await.unwrap(), 0, "the demotion deletes the copy in its own transaction");
         // Promoted again before anyone read the old copy: it must not come back.
         let before = f.log.head();
         promote(&mut f, [Role::View, Role::Control, Role::Manage]);
@@ -616,11 +651,7 @@ pub(super) mod tests {
             .await;
         assert_eq!(appended.0, StatusCode::OK);
         assert_eq!(restarted.perform(&genesis, "alice", get()).await.0, StatusCode::NOT_FOUND);
-        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM station_manager_handoffs")
-            .fetch_one(&database.pool)
-            .await
-            .unwrap();
-        assert_eq!(rows, 0);
+        assert_eq!(rows().await.unwrap(), 0);
         drop(restarted);
         database.cleanup().await;
     }

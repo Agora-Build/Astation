@@ -789,6 +789,14 @@ class PreviewGateway implements AstationGateway {
     readTasks.add(taskId);
   }
 
+  int forgetCalls = 0;
+  @override
+  Future<void> forgetRemovedDevice(String context, String account) async {
+    forgetCalls++;
+    access = DeviceAccess.notEnrolled;
+    emit();
+  }
+
   @override
   Future<void> enrollDevice() async => throw const GatewayFailure(
     'preview',

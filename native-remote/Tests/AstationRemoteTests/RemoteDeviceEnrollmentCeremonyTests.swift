@@ -157,6 +157,96 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
     }
 
     @MainActor
+    func testARemovedPhoneIsToldSoAndStartsOverAsANewDevice() async throws {
+        let f = try CeremonyFixture()
+        let invitation = try f.invitation()
+        let session = try f.session(invitation)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let http = try RemoteRecoveryHTTP(relayURL: f.station, configuration: config, accessToken: { "test-account-token" })
+        let host = try XCTUnwrap(URL(string: f.station)?.host)
+        var checkpoint: Data?
+        var refuseCheckpoint = false
+        let phone = RemotePhoneEnrollment(issuer: f.issuer, owner: f.owner, station: f.station, transport: http,
+            identity: f.identity, read: { checkpoint }, write: {
+                if refuseCheckpoint { refuseCheckpoint = false; throw RemoteRecoveryError.storageUncertain }
+                checkpoint = $0
+            }, now: { f.clock })
+        _ = try await phone.apply(invitation, name: "Phone", current: { true }, confirm: { true })
+        var requestJSON: String?
+        RecoveryHTTPStub.install(host: host) { req in
+            if req.httpMethod == "POST" {
+                let object = try XCTUnwrap(RemoteRecoveryHTTPTests.requestBody(req)["message"])
+                requestJSON = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+            }
+            let message = try requestJSON.map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
+            return (200, try JSONSerialization.data(withJSONObject: ["expires": invitation.expires,
+                "request": message ?? NSNull(), "response": NSNull()]))
+        }
+        _ = try await phone.refresh(current: { true })
+        let signed = try session.bind(requestJSON: XCTUnwrap(requestJSON), now: f.clock)
+        let log = try f.commit(session)
+        let mailbox = try JSONSerialization.data(withJSONObject: ["expires": invitation.expires,
+            "request": JSONSerialization.jsonObject(with: Data(signed.json().utf8)),
+            "response": JSONSerialization.jsonObject(with: Data(session.handoff(committedLog: log, keys: f.keys, now: f.clock).utf8))])
+        func page(_ log: MembershipLog, after: UInt64) throws -> Data {
+            let entries = try log.entries().dropFirst(Int(after)).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
+            return try JSONSerialization.data(withJSONObject: ["head": ["seq": log.head().seq, "hash": log.head().hash],
+                "more": false, "entries": entries])
+        }
+        func after(_ req: URLRequest) -> UInt64 {
+            URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }
+                .flatMap { UInt64($0.value ?? "") } ?? 0
+        }
+        RecoveryHTTPStub.install(host: host) { req in
+            (200, req.url?.lastPathComponent == "entries" ? try page(log, after: after(req)) : mailbox)
+        }
+        let enrolled = try await phone.refresh(current: { true })
+        XCTAssertEqual(enrolled?.deviceID, signed.deviceID)
+        XCTAssertFalse(phone.wasRemoved())
+        XCTAssertThrowsError(try phone.forgetRemovedDevice(), "an active phone keeps its identity")
+        XCTAssertThrowsError(try phone.otherVerifierStations(in: log)) {
+            XCTAssertEqual($0 as? RemoteDeviceEnrollmentError, .notManager)
+            XCTAssertTrue($0.localizedDescription.contains("Recovery Kit"))
+        }
+
+        let removal = RemoteMembershipPublication(log: log, persist: { _ in })
+        _ = try removal.prepare(actionJSON: RemoteTrustedDeviceRemoval.action(removing: signed.deviceID, signer: "manager", in: log),
+            signer: "manager", signedAt: f.clock.wallMs)
+        _ = try removal.sign(provider: f.manager.keys, keyID: "manager")
+        _ = try removal.relayStored(now: f.clock)
+        let removed = try removal.committedLog()
+        RecoveryHTTPStub.install(host: host) { req in (200, try page(removed, after: after(req))) }
+        do { _ = try await phone.enrolledHosts(current: { true }); XCTFail("removed") }
+        catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentError, .removed) }
+        XCTAssertTrue(phone.wasRemoved())
+        XCTAssertEqual(RemoteDeviceEnrollmentError.removed.localizedDescription,
+            "This phone was removed from the account's trusted devices.")
+
+        // Interrupted before the new identity is stored, then before setup is cleared: still removed, and retried.
+        f.phone.failBeforeWrite = true
+        XCTAssertThrowsError(try phone.forgetRemovedDevice())
+        f.phone.failBeforeWrite = false
+        XCTAssertTrue(phone.wasRemoved())
+        XCTAssertEqual(try phone.setupState(), .enrolled)
+        do { _ = try await phone.enrolledHosts(current: { true }); XCTFail("still removed") }
+        catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentError, .removed) }
+        refuseCheckpoint = true
+        XCTAssertThrowsError(try phone.forgetRemovedDevice())
+        let replaced = try XCTUnwrap(f.phone.stored)
+        XCTAssertTrue(phone.wasRemoved())
+        XCTAssertNotEqual(try f.phone.load(account: f.owner).publicIdentity.deviceID, signed.deviceID)
+
+        try phone.forgetRemovedDevice()
+        XCTAssertEqual(f.phone.stored, replaced, "the new identity is kept, not replaced again")
+        XCTAssertEqual(try phone.setupState(), .notEnrolled)
+        XCTAssertFalse(phone.wasRemoved())
+        let fresh = try f.phone.load(account: f.owner)
+        XCTAssertNotEqual(fresh.publicIdentity.deviceID, signed.deviceID, "ids are never reused")
+        XCTAssertNotEqual(fresh.publicIdentity.authKey, f.identity.publicIdentity.authKey)
+    }
+
+    @MainActor
     func testExpiredPhoneRequestAllowsFreshScanAndRequiresNewConfirmation() async throws {
         let f = try CeremonyFixture()
         var clock = f.clock
