@@ -15,6 +15,23 @@ import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.signedObjectInfo
 
+/** One owner confirmation's reach, as on the Mac: a follow-up list change reuses it for 25 s and signs within 30 s of it. */
+internal object MobileOwnerConfirmation {
+    private fun within(confirmation: HostClock, now: HostClock, ms: ULong) = now.bootId == confirmation.bootId &&
+        now.monoMs >= confirmation.monoMs && now.monoMs - confirmation.monoMs < ms
+
+    fun covers(confirmation: HostClock, now: HostClock) = within(confirmation, now, 25_000uL)
+
+    fun signable(confirmation: HostClock, now: HostClock) = within(confirmation, now, 30_000uL)
+
+    /** [reusing] itself while it covers the change, so signing stays within 30 s of it; otherwise [ask] the owner again. */
+    suspend fun confirm(reusing: HostClock?, now: () -> HostClock, ask: suspend () -> Boolean): HostClock {
+        if (reusing != null && covers(reusing, now())) return reusing
+        if (!ask()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return now()
+    }
+}
+
 internal sealed interface MobileMemberReview {
     val genesis: String
     val head: String
@@ -74,9 +91,13 @@ internal data class MobileManagerPromotion(override val genesis: String, overrid
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         require(allow && of(list, manager, device) == this)
-        val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(promoted))
+        val roles = keeping(requireNotNull(list.member(device)).roles)
+        val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(roles))
         return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }
+
+    /** The roles it sets, refused unless they keep every role the member holds in [current]. */
+    fun keeping(current: List<String>): List<String> = promoted.also { require(it.containsAll(current)) { "promotion drops a role" } }
 
     companion object {
         fun promoted(log: MembershipLog, device: String) = log.member(device)?.let {

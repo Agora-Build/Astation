@@ -1285,14 +1285,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 operation(MobileHomeManager(this@MainActivity, active, owner, identity))
             }
         }
-        val reviewer = object : MobileManagerReviewScreen.Reviewer {
-            override suspend fun resume() = withManager { manager ->
-                manager.resumeManagerPromotion(::current) { name, device ->
-                    current() && foreground && dialog("Finish manager setup", "You approved $name ($device) as a manager, " +
-                        "but its manager access wasn't published.", "Publish") &&
-                        confirmOwner("Add manager", "Publish manager access for $name ($device).")
+        val reviewer = object : MobileManagerReviewFlow.Reviewer {
+            override suspend fun owed() = withManager { it.owedManagerPromotion(::current) }
+
+            override suspend fun publish(promotion: MobileManagerPendingPromotion) = withManager { manager ->
+                manager.publishManagerPromotion(promotion, ::current) {
+                    current() && foreground && confirmOwner("Add manager",
+                        "Publish manager access for ${promotion.name} (${promotion.device}).")
                 }
             }
+
+            override suspend fun discard(promotion: MobileManagerPendingPromotion) =
+                withManager { it.discardManagerPromotion(promotion, ::current) }
 
             override suspend fun inbox() = withManager { it.managerInbox(::current) }
 

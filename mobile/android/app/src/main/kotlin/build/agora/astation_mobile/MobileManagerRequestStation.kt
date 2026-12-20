@@ -1,13 +1,17 @@
 package build.agora.astation_mobile
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
  * The manager request routes under `/api/remote/v1/logs/{genesis}` for a manager (native-remote's RemoteRecoveryHTTP).
- * [send] carries the account's bearer token and answers the status and the reply's strictly parsed JSON.
+ * [send] carries the account's bearer token and answers the status and the reply's strictly parsed JSON. [log] gets
+ * the reason an inbox row was skipped, never a name, ID or key.
  */
 internal class MobileManagerRequestStation(private val station: String,
+    private val log: (String) -> Unit = { Log.w("AstationManagerRequests", it) },
     private val send: suspend (String, String, JSONObject?) -> Pair<Int, JSONObject>) {
 
     private fun path(genesis: String, id: String? = null, seen: Boolean = false): String {
@@ -33,30 +37,50 @@ internal class MobileManagerRequestStation(private val station: String,
 
     suspend fun record(genesis: String, id: String): MobileManagerRecord = MobileManagerRecord.parse(perform("GET", path(genesis, id)))
 
-    /** Verified, undecided requests. Station's names are discovery hints: only a verified request's own name is shown. */
-    suspend fun inbox(list: MobileManagerList, manager: String, now: () -> Long, check: () -> Unit): MobileManagerInbox {
+    /**
+     * Verified, undecided requests, timed by the listing's `now` (Station's clock). Station's names are discovery hints:
+     * only a verified request's own name is shown. A row that doesn't read or verify hides only itself; Station
+     * failing fails the inbox, so cards already shown stay.
+     */
+    suspend fun inbox(list: MobileManagerList, manager: String, check: () -> Unit): MobileManagerInbox {
         check()
         val listing = MobileManagerListing.parse(perform("GET", path(list.genesis)))
         check()
         var recentlyExpired = listing.recentlyExpired
+        var behind = false
         val reviews = mutableListOf<MobileManagerReview>()
         for (id in listing.ids) {
             check()
-            try {
-                val record = record(list.genesis, id)
-                check()
-                if (record.resolution(list) != null) continue
-                reviews += MobileManagerReview.verify(record.request, id, station, manager, list, now())
-            } catch (failure: MobileManagerRequestFailure) {
+            val reply = try { perform("GET", path(list.genesis, id)) } catch (failure: MobileManagerRequestFailure) {
                 when (failure.reason) {
                     MobileManagerRequestFailure.EXPIRED -> recentlyExpired = true
                     MobileManagerRequestFailure.CHANGED, MobileManagerRequestFailure.NOT_FOUND -> {}
-                    else -> throw failure
+                    MobileManagerRequestFailure.UNAVAILABLE, MobileManagerRequestFailure.LIMIT -> throw failure
+                    else -> skipped(failure.reason)
                 }
+                continue
             }
+            check()
+            try {
+                val record = MobileManagerRecord.parse(reply)
+                if (record.request.body.head != list.head) {
+                    behind = true
+                    skipped("list_head")
+                    continue
+                }
+                if (record.resolution(list) != null) continue
+                reviews += MobileManagerReview.verify(record.request, id, station, manager, list, listing.now)
+            } catch (failure: MobileManagerRequestFailure) {
+                if (failure.reason == MobileManagerRequestFailure.EXPIRED) recentlyExpired = true else skipped(failure.reason)
+            } catch (_: JSONException) { skipped(MobileManagerRequestFailure.INVALID) }
+            catch (_: IllegalArgumentException) { skipped(MobileManagerRequestFailure.INVALID) }
         }
-        return MobileManagerInbox(listing.now, reviews.sortedWith(compareBy({ it.expires }, { it.id })), recentlyExpired, listing.schedule)
+        check()
+        return MobileManagerInbox(listing.now, reviews.sortedWith(compareBy({ it.expires }, { it.id })), recentlyExpired,
+            listing.schedule, behind)
     }
+
+    private fun skipped(reason: String) = log("Skipped a manager request: $reason")
 
     /** The winning decision for [review], or null while it is open. */
     suspend fun result(review: MobileManagerReview, list: MobileManagerList): MobileManagerResolution? {
@@ -93,6 +117,11 @@ internal class MobileManagerRequestStation(private val station: String,
         } catch (failure: MobileManagerRequestFailure) {
             if (failure.reason != MobileManagerRequestFailure.CHANGED && failure.reason != MobileManagerRequestFailure.EXPIRED) throw failure
         }
+    }
+
+    companion object {
+        /** [read] again, once, when a request named another list head: the list moved after it was refreshed. */
+        suspend fun latest(read: suspend () -> MobileManagerInbox): MobileManagerInbox = read().let { if (it.behind) read() else it }
     }
 }
 

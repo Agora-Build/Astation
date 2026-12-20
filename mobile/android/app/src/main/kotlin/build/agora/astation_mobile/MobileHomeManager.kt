@@ -701,7 +701,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun decideMembership(review: MobileMemberReview, allow: Boolean, current: () -> Boolean, confirmConnections: (suspend () -> Boolean)? = null,
         reviewedLinks: MobileHostVerifierInspection.Links? = null,
         validateService: (suspend () -> Unit)? = null, reviewParticipants: (suspend (String) -> Boolean)? = null,
-        confirm: suspend () -> Boolean) {
+        reusing: HostClock? = null, confirm: suspend () -> Boolean) {
         val operation = currentCoroutineContext()
         if (review is MobileIntegrationApproval || review is MobileServiceRemoval) requireNotNull(validateService)
         val signed = withList(current) { state, log ->
@@ -727,8 +727,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val required = membershipRequiredVersion(exact)
             suspend fun sign(evidence: MobileHostGrantEvidence?, links: MobileHostVerifierInspection.Links? = null): AppendRequest {
                 validateService?.invoke()
-                if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-                val confirmed = now()
+                val confirmed = MobileOwnerConfirmation.confirm(reusing, ::now, confirm)
                 if (evidence != null) withList(current) { _, latest ->
                     if (review is MobileHostKeyReview) require(requireNotNull(reviewedLinks).messagingKey(review.device, latest, review.rotationId) == review.key)
                     evidence.refresh(latest)
@@ -745,8 +744,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                             if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
                             val time = now()
                             if (review is MobileIntegrationApproval) require(time.wallMs < review.expiresAt)
-                            if (time.wallMs < stamp || time.bootId != confirmed.bootId || time.monoMs < confirmed.monoMs ||
-                                time.monoMs - confirmed.monoMs >= 30_000uL) throw MobileDeviceIdentityFailure("confirmation_required")
+                            if (time.wallMs < stamp || !MobileOwnerConfirmation.signable(confirmed, time))
+                                throw MobileDeviceIdentityFailure("confirmation_required")
                         }
                         publisher.sign(signer, identity.deviceId, null).also {
                             if (review is MobileHostKeyReview && review.replacing != null) freshState.put("key_rotation_from", review.replacing)
@@ -821,10 +820,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     suspend fun managerInbox(current: () -> Boolean): MobileManagerInbox {
         val requests = auth.managerRequests(owner, current)
         val job = currentCoroutineContext()
-        return withList(current) { _, log ->
-            requests.inbox(MobileManagerList.of(log), identity.deviceId, { System.currentTimeMillis() }) {
-                job.ensureActive()
-                if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        return MobileManagerRequestStation.latest {
+            withList(current) { _, log ->
+                requests.inbox(MobileManagerList.of(log), identity.deviceId) {
+                    job.ensureActive()
+                    if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+                }
             }
         }
     }
@@ -839,7 +840,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /**
      * Answers [review] (deny when [code] is null) after [confirm], the Mac's flow: the winner is read again after the
      * confirmation, against the same list head. A won approval also publishes `manage` for the device, under the same
-     * confirmation when it is signed within 25 s and after [confirmRole] otherwise.
+     * confirmation while it covers the entry and after [confirmRole] otherwise. An approval saved for another request
+     * must be finished or discarded first.
      */
     suspend fun decideManagerRequest(review: MobileManagerReview, code: String?, current: () -> Boolean,
         confirm: suspend () -> Boolean, confirmRole: suspend () -> Boolean): MobileManagerResolution {
@@ -853,8 +855,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (code != null) {
                 // An approval that can't publish its role entry would leave the device approved without access.
                 MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "manager_promotion")
-                if (state.optJSONObject(PROMOTION)?.optString("request").let { it != null && it != review.id })
-                    throw MobileDeviceIdentityFailure("promotion_pending")
+                MobileManagerPendingPromotion.blocking(state, review.id)?.let { throw MobileManagerPromotionPending(it) }
                 MobileManagerPromotion.of(log, identity.deviceId, review.target)
             }
             review.prepare(code, list, now().wallMs.toLong()) { peer -> identity.managerOpeningSecret(peer, log) } to log.head().hash
@@ -862,50 +863,51 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         winner?.let { return finishManagerDecision(it, review, null, current, confirmRole) }
         val (decision, head) = requireNotNull(prepared)
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-        val confirmedAt = SystemClock.elapsedRealtime()
+        val confirmed = now()
         val result = withList(current) { state, latest ->
             if (latest.head().hash != head) throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
             val list = MobileManagerList.of(latest)
             requests.result(review, list)?.let { return@withList it }
             if (now().wallMs.toLong() >= review.expires) throw MobileManagerRequestFailure(MobileManagerRequestFailure.EXPIRED)
             // Saved before the POST, so a lost reply still finishes the role entry once the approval is read back.
-            if (decision.approves) identity.homeCheckpoint(station, state.put(PROMOTION, JSONObject().put("request", review.id)
-                .put("target", review.target).put("name", review.name)))
+            if (decision.approves) {
+                MobileManagerPendingPromotion.blocking(state, review.id)?.let { throw MobileManagerPromotionPending(it) }
+                identity.homeCheckpoint(station, state.put(MobileManagerPendingPromotion.KEY,
+                    MobileManagerPendingPromotion(review.id, review.target, review.name).json()))
+            }
             requests.submit(decision, identity.signManagerDecision(decision, latest), list)
         }
-        return finishManagerDecision(result, review, confirmedAt, current, confirmRole)
+        return finishManagerDecision(result, review, confirmed, current, confirmRole)
     }
 
-    private suspend fun finishManagerDecision(result: MobileManagerResolution, review: MobileManagerReview, confirmedAt: Long?,
+    private suspend fun finishManagerDecision(result: MobileManagerResolution, review: MobileManagerReview, confirmed: HostClock?,
         current: () -> Boolean, confirmRole: suspend () -> Boolean): MobileManagerResolution {
-        val saved = withList(current, refresh = false) { state, _ -> state.optJSONObject(PROMOTION)?.optString("request") == review.id }
-        if (!saved) return result
-        if (result != MobileManagerResolution.APPROVED) clearPromotion(current)
-        else try { promoteManager(review.target, confirmedAt, current, confirmRole) }
+        val saved = withList(current, refresh = false) { state, _ ->
+            MobileManagerPendingPromotion.saved(state)?.takeIf { it.request == review.id }
+        } ?: return result
+        if (result != MobileManagerResolution.APPROVED) discardManagerPromotion(saved, current)
+        else try { promoteManager(review.target, confirmed, current, confirmRole) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { throw MobileDeviceIdentityFailure("promotion_pending") }
+        catch (_: Exception) { throw MobileManagerPromotionPending(saved) }
         return result
     }
 
-    private suspend fun clearPromotion(current: () -> Boolean) = withList(current, refresh = false) { state, _ ->
-        if (state.has(PROMOTION)) identity.homeCheckpoint(station, state.apply { remove(PROMOTION) })
-    }
-
-    /** Publishes `set_roles` for [target] through the decision journal, so a lost append is retried with the same entry. */
-    private suspend fun promoteManager(target: String, confirmedAt: Long?, current: () -> Boolean, confirm: suspend () -> Boolean) {
+    /**
+     * Publishes `set_roles` for [target] through the decision journal, so a lost append is retried with the same entry.
+     * [confirmed], the owner's confirmation of the approval, covers it while [MobileOwnerConfirmation.covers] holds.
+     */
+    private suspend fun promoteManager(target: String, confirmed: HostClock?, current: () -> Boolean, confirm: suspend () -> Boolean) {
         var attempts = 0
         while (true) {
             val review = withList(current) { state, log ->
                 if (!MobileManagerPromotion.promoted(log, target)) MobileManagerPromotion.of(log, identity.deviceId, target)
                 else {
-                    if (state.has(PROMOTION)) identity.homeCheckpoint(station, state.apply { remove(PROMOTION) })
+                    MobileManagerPendingPromotion.saved(state)?.takeIf { it.device == target }?.let { discard(state, it) }
                     null
                 }
             } ?: return
             try {
-                decideMembership(review, true, current) {
-                    confirmedAt?.let { SystemClock.elapsedRealtime() - it in 0 until 25_000 } == true || confirm()
-                }
+                decideMembership(review, true, current, reusing = confirmed, confirm = confirm)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 // Another manager may have published it first, moving the list: read it again once.
@@ -914,43 +916,53 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
-    /**
-     * Finishes an approval saved before its decision was sent. The role entry is published only for an approval this
-     * phone verifies at the current list head, after [confirm]. Answers a message for the owner, or null.
-     */
-    suspend fun resumeManagerPromotion(current: () -> Boolean, confirm: suspend (String, String) -> Boolean): String? {
+    /** The saved approval and how it stands at the current list head, or null when none is saved. */
+    private suspend fun savedPromotion(current: () -> Boolean): Pair<MobileManagerPendingPromotion, MobileManagerPendingPromotion.State>? {
         val requests = auth.managerRequests(owner, current)
-        var name = ""
-        var target = ""
-        val saved = withList(current) { state, log ->
-            val saved = state.optJSONObject(PROMOTION) ?: return@withList null
-            name = saved.getString("name")
-            target = saved.getString("target")
-            if (MobileManagerPromotion.promoted(log, target)) return@withList SavedPromotion.SETTLED
-            val record = try { requests.record(log.genesisHash(), saved.getString("request")) }
+        return withList(current) { state, log ->
+            val saved = MobileManagerPendingPromotion.saved(state) ?: return@withList null
+            val list = MobileManagerList.of(log)
+            val record = if (list.isManager(saved.device)) null else try { requests.record(log.genesisHash(), saved.request) }
             catch (failure: MobileManagerRequestFailure) {
-                if (failure.reason == MobileManagerRequestFailure.UNAVAILABLE) throw failure
-                return@withList SavedPromotion.LOST
+                if (failure.reason == MobileManagerRequestFailure.UNAVAILABLE || failure.reason == MobileManagerRequestFailure.LIMIT)
+                    throw failure
+                null
             }
-            val body = record.request.body
-            if (body.target != target || body.station != station || body.name != name) return@withList SavedPromotion.LOST
-            when (runCatching { record.resolution(MobileManagerList.of(log)) }.getOrElse { return@withList SavedPromotion.LOST }) {
-                MobileManagerResolution.APPROVED -> SavedPromotion.APPROVED
-                // Still open: its decision never reached Station, and the reviewer lists it again.
-                null -> SavedPromotion.SETTLED
-                else -> SavedPromotion.LOST
-            }
-        } ?: return null
-        if (saved != SavedPromotion.APPROVED) {
-            clearPromotion(current)
-            return if (saved == SavedPromotion.SETTLED) null
-                else "The approval for $name couldn't be finished. On that device, request manager access again."
+            saved to saved.judge(record, station, list)
         }
-        promoteManager(target, null, current) { confirm(name, target) }
-        return "$name ($target) can now manage this account."
     }
 
-    private enum class SavedPromotion { APPROVED, SETTLED, LOST }
+    /**
+     * The approval this phone still owes a role entry for, verified as an approved win at the current list head. One
+     * already published, or still open because its decision never reached Station, is cleared; one that can't be
+     * finished is cleared and answered with `approved` false.
+     */
+    suspend fun owedManagerPromotion(current: () -> Boolean): MobileManagerOwed? {
+        val (saved, state) = savedPromotion(current) ?: return null
+        if (state == MobileManagerPendingPromotion.State.APPROVED) return MobileManagerOwed(saved, approved = true)
+        discardManagerPromotion(saved, current)
+        return if (state == MobileManagerPendingPromotion.State.LOST) MobileManagerOwed(saved, approved = false) else null
+    }
+
+    /** Publishes [promotion]'s role entry after [confirm], only while it still verifies as owed. */
+    suspend fun publishManagerPromotion(promotion: MobileManagerPendingPromotion, current: () -> Boolean, confirm: suspend () -> Boolean) {
+        val (saved, state) = savedPromotion(current) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+        if (saved != promotion) throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+        when (state) {
+            MobileManagerPendingPromotion.State.APPROVED -> promoteManager(promotion.device, null, current, confirm)
+            MobileManagerPendingPromotion.State.PROMOTED -> discardManagerPromotion(promotion, current)
+            else -> throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+        }
+    }
+
+    /** Forgets [promotion] if it is still the one saved; its device requests manager access again. */
+    suspend fun discardManagerPromotion(promotion: MobileManagerPendingPromotion, current: () -> Boolean) =
+        withList(current, refresh = false) { state, _ -> if (MobileManagerPendingPromotion.saved(state) == promotion) discard(state, promotion) }
+
+    private fun discard(state: JSONObject, promotion: MobileManagerPendingPromotion) {
+        require(MobileManagerPendingPromotion.saved(state) == promotion)
+        identity.homeCheckpoint(station, state.apply { remove(MobileManagerPendingPromotion.KEY) })
+    }
 
     /** The custodian's list, stored or refreshed from the Station. The caller owns the snapshot. */
     suspend fun custodyMembership(refresh: Boolean, current: () -> Boolean): MembershipLog =
@@ -1325,9 +1337,6 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     companion object {
-        /** An approval whose role entry this phone still owes: `{request, target, name}`. */
-        private const val PROMOTION = "manager_promotion"
-
         /** The genesis of the device list a home checkpoint holds, or null before it holds one. */
         internal fun listGenesis(state: JSONObject): String? = when {
             state.optBoolean("joined") -> state.optString("genesis").takeIf(MobileDeviceEnrollment::hash)

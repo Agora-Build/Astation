@@ -9,9 +9,11 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -188,6 +190,16 @@ class MobileManagerRequestsTest {
         for (name in listOf("x".repeat(80), "Hai's 📱", "é".repeat(40))) assertEquals(name, "none", reason { review(envelope(body(name = name))) })
     }
 
+    @Test fun supplementaryFormatCharactersAreRejectedPerCodePoint() {
+        // U+E0001 LANGUAGE TAG, U+E0020 and U+E007F tags, U+1D173 and U+1D17A musical format characters: all Cf.
+        for (point in listOf("\uDB40\uDC01", "\uDB40\uDC20", "\uDB40\uDC7F", "\uD834\uDD73", "\uD834\uDD7A")) {
+            val name = "Tab${point}let"
+            assertEquals(name.codePointAt(3).toString(16), MobileManagerRequestFailure.INVALID, reason { review(envelope(body(name = name))) })
+        }
+        assertFalse("an unpaired surrogate", MobileManagerReview.validName("Tab\uD800let"))
+        assertTrue("a supplementary symbol", MobileManagerReview.validName("Tablet \uD83C\uDDEF\uD83C\uDDF5"))
+    }
+
     @Test fun anApprovalOpensOnlyThisManagersCommitmentWithTheRightCode() {
         val review = review()
         val decision = review.prepare(code, members, now, desk::shared)
@@ -345,7 +357,8 @@ class MobileManagerRequestsTest {
 
     private class FakeStation(val routes: (String, String, JSONObject?) -> Pair<Int, String>) {
         val calls = mutableListOf<Triple<String, String, JSONObject?>>()
-        val client = MobileManagerRequestStation("https://station.test") { method, path, body ->
+        val logs = mutableListOf<String>()
+        val client = MobileManagerRequestStation("https://station.test", { logs += it }) { method, path, body ->
             calls += Triple(method, path, body)
             routes(method, path, body).let { (status, text) -> status to JSONObject(text) }
         }
@@ -373,7 +386,7 @@ class MobileManagerRequestsTest {
                 else -> throw AssertionError(path)
             }
         }
-        val inbox = station.client.inbox(members, "desk", { now }) {}
+        val inbox = station.client.inbox(members, "desk") {}
         assertEquals(now, inbox.now)
         assertEquals(listOf("Hai's Tablet"), inbox.requests.map { it.name })
         assertTrue(inbox.recentlyExpired)
@@ -381,18 +394,12 @@ class MobileManagerRequestsTest {
         assertEquals(listOf(id), inbox.due(desktop = true).map { it.id })
         assertEquals(emptyList<String>(), inbox.due(desktop = false).map { it.id })
         assertEquals(59_000L, inbox.nextDue(desktop = false))
-
-        val forged = FakeStation { _, path, _ ->
-            if (path == prefix) 200 to MobileManagerCoding.jcs(mapOf("now" to now, "requests" to listOf(row(id, created))))
-            else 200 to record(open.copy(body = open.body.copy(name = "Forged")), null).toString()
-        }
-        assertEquals("a request whose own signature fails is never shown", MobileManagerRequestFailure.INVALID,
-            reason { runBlocking { forged.client.inbox(members, "desk", { now }) {} } })
+        assertFalse(inbox.behind)
         for (listing in listOf("""{"now":1,"requests":[{"id":"x","notify":{"desktop":1,"mobile":1}}]}""",
             """{"now":1,"requests":[{"id":"$id"}]}""", """{"now":"1","requests":[]}""",
             """{"now":1,"requests":[{"id":"$id","notify":{"desktop":1,"mobile":1}},{"id":"$id","notify":{"desktop":1,"mobile":1}}]}""")) {
             val bad = FakeStation { _, _, _ -> 200 to listing }
-            assertEquals(listing, MobileManagerRequestFailure.INVALID, reason { runBlocking { bad.client.inbox(members, "desk", { now }) {} } })
+            assertEquals(listing, MobileManagerRequestFailure.INVALID, reason { runBlocking { bad.client.inbox(members, "desk") {} } })
         }
     }
 
@@ -473,5 +480,255 @@ class MobileManagerRequestsTest {
         assertEquals("another key never leaves the device", MobileManagerRequestFailure.INVALID,
             reason { runBlocking { station.client.seen(review, members, now, phone::sign) } })
         assertEquals(4, station.calls.size)
+    }
+
+    private fun requestId(byte: Int) = MobileManagerCoding.text(ByteArray(32) { byte.toByte() })
+
+    private fun listing(stationNow: Long, vararg ids: String) = MobileManagerCoding.jcs(mapOf("now" to stationNow,
+        "requests" to ids.map { mapOf("id" to it, "notify" to mapOf("desktop" to created, "mobile" to created)) }))
+
+    @Test fun oneBadRowHidesOnlyItselfAndIsLoggedWithoutNamesOrIds() = runBlocking {
+        val good = envelope()
+        val tamperedId = requestId(0x71)
+        val unparseableId = requestId(0x72)
+        val refusedId = requestId(0x73)
+        val newerId = requestId(0x74)
+        val tampered = envelope(body(id = tamperedId)).let { it.copy(body = it.body.copy(name = "Forged Name")) }
+        val newer = envelope(body(id = newerId, head = "ef".repeat(32)))
+        val station = FakeStation { _, path, _ ->
+            when (path) {
+                prefix -> 200 to listing(now, id, tamperedId, unparseableId, refusedId, newerId)
+                "$prefix/$id" -> 200 to record(good, null).toString()
+                "$prefix/$tamperedId" -> 200 to record(tampered, null).toString()
+                "$prefix/$unparseableId" -> 200 to record(envelope(body(id = unparseableId)), null).put("routing", JSONObject()).toString()
+                "$prefix/$refusedId" -> 400 to """{"error":{"code":"invalid_manager_request"}}"""
+                "$prefix/$newerId" -> 200 to record(newer, null).toString()
+                else -> throw AssertionError(path)
+            }
+        }
+        val inbox = station.client.inbox(members, "desk") {}
+        assertEquals(listOf(id), inbox.requests.map { it.id })
+        assertTrue("a request made after the list moved asks for another read", inbox.behind)
+        assertEquals(4, station.logs.size)
+        for (line in station.logs) for (secret in listOf("Forged", "Hai", "tablet", tamperedId, unparseableId, refusedId, newerId)) {
+            assertFalse(line, secret in line)
+        }
+
+        // Station failing on one row fails the inbox, so the cards already shown stay.
+        for ((status, code, expected) in listOf(Triple(503, "unavailable", MobileManagerRequestFailure.UNAVAILABLE),
+            Triple(429, "manager_request_limit", MobileManagerRequestFailure.LIMIT))) {
+            val failing = FakeStation { _, path, _ ->
+                if (path == prefix) 200 to listing(now, id, tamperedId) else status to """{"error":{"code":"$code"}}"""
+            }
+            assertEquals(code, expected, reason { runBlocking { failing.client.inbox(members, "desk") {} } })
+        }
+    }
+
+    @Test fun requestTimesAreJudgedByTheListingsNowNotTheDeviceClock() {
+        // `created` is in 2023, so this machine's clock is years past every expiry: only the listing's `now` counts.
+        assertTrue(System.currentTimeMillis() > created + 300_000)
+        fun at(stationNow: Long): FakeStation = FakeStation { _, path, _ ->
+            if (path == prefix) 200 to listing(stationNow, id) else 200 to record(envelope(), null).toString()
+        }
+        val open = at(created + 299_999)
+        runBlocking { open.client.inbox(members, "desk") {} }.let { inbox ->
+            assertEquals(listOf(id), inbox.requests.map { it.id })
+            assertFalse(inbox.recentlyExpired)
+            assertEquals(created + 299_999, inbox.now)
+        }
+        runBlocking { at(created + 300_000).client.inbox(members, "desk") {} }.let { inbox ->
+            assertTrue(inbox.requests.isEmpty())
+            assertTrue(inbox.recentlyExpired)
+        }
+        val early = at(created - 1)
+        assertTrue("created after Station's now", runBlocking { early.client.inbox(members, "desk") {} }.requests.isEmpty())
+        assertEquals(listOf("Skipped a manager request: ${MobileManagerRequestFailure.REVIEW}"), early.logs)
+    }
+
+    @Test fun anInboxNamingAnotherHeadIsReadOnceMore() = runBlocking {
+        var reads = 0
+        val behind = MobileManagerInbox(now, emptyList(), false, emptyMap(), behind = true)
+        assertSame(behind, MobileManagerRequestStation.latest { reads++; behind })
+        assertEquals("once more, then what verifies is shown", 2, reads)
+        reads = 0
+        MobileManagerRequestStation.latest { reads++; inbox(now) }
+        assertEquals(1, reads)
+    }
+
+    @Test fun aDueCardStaysUntilTheRequestClosesEvenAfterASeen() = runBlocking {
+        val review = review()
+        var reply = inbox(created + 60_000, review to MobileManagerSchedule(created, created + 60_000))
+        var changes = 0
+        val poller = MobileManagerRequestPoller({ reply }) { changes++ }
+        poller.poll()
+        assertEquals(listOf(review.id), poller.due.map { it.id })
+        // Seen on a manager after it fell due: Station keeps `mobile`, and the phone keeps the card.
+        reply = inbox(created + 90_000, review to MobileManagerSchedule(created, created + 60_000))
+        poller.poll()
+        assertEquals(listOf(review.id), poller.due.map { it.id })
+        assertEquals(1, changes)
+        reply = inbox(created + 95_000)
+        poller.poll()
+        assertTrue(poller.due.isEmpty())
+    }
+
+    @Test fun oneOwnerConfirmationCoversTheRoleEntryFor25SecondsAndItsSignatureFor30() = runBlocking {
+        val confirmed = HostClock(created.toULong(), 5_000uL, "boot-1")
+        fun at(ms: Long, boot: String = "boot-1") = HostClock((created + ms).toULong(), (5_000 + ms).toULong(), boot)
+        var asked = 0
+        suspend fun confirm(time: HostClock, reusing: HostClock? = confirmed, answer: Boolean = true) =
+            MobileOwnerConfirmation.confirm(reusing, { time }) { asked++; answer }
+
+        assertSame("the original confirmation, not the time it was reused", confirmed, confirm(at(24_999)))
+        assertEquals(0, asked)
+        assertEquals("26 s later the owner is asked again", at(26_000), confirm(at(26_000)))
+        assertEquals(1, asked)
+        assertEquals(at(25_000), confirm(at(25_000)))
+        assertEquals(at(1_000, "boot-2"), confirm(at(1_000, "boot-2")))
+        assertEquals(HostClock(created.toULong(), 4_000uL, "boot-1"), confirm(HostClock(created.toULong(), 4_000uL, "boot-1")))
+        assertEquals(at(0), confirm(at(0), reusing = null))
+        assertEquals(5, asked)
+        assertEquals("confirmation_required", try { confirm(at(26_000), answer = false); "none" }
+            catch (failure: MobileDeviceIdentityFailure) { failure.reason })
+
+        assertTrue(MobileOwnerConfirmation.signable(confirmed, at(29_999)))
+        assertFalse(MobileOwnerConfirmation.signable(confirmed, at(30_000)))
+        assertFalse(MobileOwnerConfirmation.signable(confirmed, at(1_000, "boot-2")))
+        assertFalse(MobileOwnerConfirmation.signable(confirmed, HostClock(created.toULong(), 4_999uL, "boot-1")))
+    }
+
+    @Test fun aPromotionKeepsEveryRoleTheMemberHolds() {
+        val promotion = MobileManagerPromotion(genesis, head, "tablet", listOf("control", "view"))
+        assertEquals(listOf("control", "manage", "view"), promotion.keeping(listOf("control", "view")))
+        assertEquals(listOf("control", "custom", "manage", "view"),
+            MobileManagerPromotion(genesis, head, "tablet", listOf("custom", "view")).keeping(listOf("custom", "view")))
+        assertThrows("a role gained since the review", IllegalArgumentException::class.java) {
+            MobileManagerPromotion(genesis, head, "tablet", listOf("view")).keeping(listOf("custom", "view"))
+        }
+        fun entry(vararg roles: String) = JSONObject().put("action", "set_roles").put("device_id", "tablet").put("roles", JSONArray(roles.toList()))
+        assertTrue(promotion.matches(entry("control", "manage", "view"), true))
+        assertFalse("a saved entry that drops control", promotion.matches(entry("manage", "view"), true))
+    }
+
+    private val pendingId = requestId(0x5a)
+    private val pending = MobileManagerPendingPromotion(pendingId, "phone-a", "Ana's Phone")
+
+    @Test fun aSavedApprovalFinishesOnlyAsItsOwnApprovedWinAtTheCurrentHead() {
+        val request = envelope()
+        val saved = MobileManagerPendingPromotion(id, "tablet", "Hai's Tablet")
+        val approve = decision(request, desk, "approve", review().prepare(code, members, now, desk::shared).opening!!)
+        fun judge(decision: MobileManagerSignedDecision?, list: MobileManagerList = members, promotion: MobileManagerPendingPromotion = saved) =
+            promotion.judge(MobileManagerRecord(request, decision), station, list)
+        assertEquals(MobileManagerPendingPromotion.State.APPROVED, judge(approve))
+        assertEquals(MobileManagerPendingPromotion.State.OPEN, judge(null))
+        assertEquals(MobileManagerPendingPromotion.State.LOST, judge(decision(request, phone, "deny")))
+        assertEquals("the list moved", MobileManagerPendingPromotion.State.LOST, judge(approve, list(desk, phone, tablet, head = "ef".repeat(32))))
+        assertEquals("saved for another device", MobileManagerPendingPromotion.State.LOST, judge(approve, promotion = saved.copy(device = "laptop")))
+        assertEquals("saved under another name", MobileManagerPendingPromotion.State.LOST, judge(approve, promotion = saved.copy(name = "Other")))
+        assertEquals(MobileManagerPendingPromotion.State.LOST, saved.judge(null, station, members))
+        val promoted = Device("tablet", listOf("control", "manage", "view"))
+        assertEquals(MobileManagerPendingPromotion.State.PROMOTED, saved.judge(null, station, list(desk, phone, promoted)))
+
+        val state = JSONObject().put(MobileManagerPendingPromotion.KEY, pending.json())
+        assertEquals(pending, MobileManagerPendingPromotion.saved(state))
+        assertEquals("another request is blocked by the saved one", pending, MobileManagerPendingPromotion.blocking(state, id))
+        assertNull(MobileManagerPendingPromotion.blocking(state, pendingId))
+        assertNull(MobileManagerPendingPromotion.blocking(JSONObject(), id))
+    }
+
+    /** The reviewer and its dialogs, recording what the owner is shown. */
+    private inner class Review(var choice: MobileManagerReviewFlow.Owed) : MobileManagerReviewFlow.Reviewer, MobileManagerReviewFlow.Ui {
+        val events = mutableListOf<String>()
+        var saved: MobileManagerOwed? = null
+        var requests = listOf(review())
+        var decisions = 0
+        var remaining = -1L
+        var outcome: (MobileManagerReview) -> MobileManagerResolution = { MobileManagerResolution.APPROVED }
+
+        override suspend fun owed() = saved
+        override suspend fun publish(promotion: MobileManagerPendingPromotion) { events += "publish ${promotion.device}"; saved = null }
+        override suspend fun discard(promotion: MobileManagerPendingPromotion) { events += "discard ${promotion.device}"; saved = null }
+        override suspend fun inbox() = MobileManagerInbox(now, requests, false, emptyMap())
+        override suspend fun seen(review: MobileManagerReview) {}
+        override suspend fun decide(review: MobileManagerReview, code: String?): MobileManagerResolution {
+            decisions++
+            return outcome(review).also { events += "decided ${review.target}"; requests = emptyList() }
+        }
+
+        override suspend fun ask(title: String, message: String, accept: String): Boolean { events += "ask $title"; return false }
+        override suspend fun inform(title: String, message: String) { events += "$title: $message" }
+        override suspend fun pick(pending: List<MobileManagerReview>): String? { events += "pick"; return null }
+        override suspend fun enter(review: MobileManagerReview, notice: String?, remaining: Long): MobileManagerReviewFlow.Answer {
+            events += "enter ${review.target}" + (notice?.let { " / $it" } ?: "")
+            this.remaining = remaining
+            return MobileManagerReviewFlow.Answer.Approve(code)
+        }
+        override suspend fun owed(promotion: MobileManagerPendingPromotion): MobileManagerReviewFlow.Owed {
+            events += "owed ${promotion.name} (${promotion.device})"
+            return choice
+        }
+
+        suspend fun run() = MobileManagerReviewFlow(this, this, { true }, { 0L }).run(null)
+    }
+
+    /** Approving the tablet while an approval for Ana's Phone is still owed. */
+    private fun blocked(choice: MobileManagerReviewFlow.Owed) = Review(choice).apply {
+        var first = true
+        outcome = {
+            if (first) {
+                first = false
+                saved = MobileManagerOwed(pending, approved = true)
+                throw MobileManagerPromotionPending(pending)
+            }
+            MobileManagerResolution.APPROVED
+        }
+    }
+
+    @Test fun aStaleApprovalIsShownByItsOwnDeviceAndFinishedBeforeTheNextRequest() = runBlocking {
+        val review = blocked(MobileManagerReviewFlow.Owed.PUBLISH)
+        review.run()
+        assertEquals(listOf("enter tablet", "owed Ana's Phone (phone-a)", "publish phone-a"), review.events.take(3))
+        assertTrue(review.events[3], review.events[3].startsWith("Manager added: Ana's Phone (phone-a) can now manage"))
+        assertEquals(listOf("enter tablet / Enter the code again to approve Hai's Tablet.", "decided tablet"), review.events.subList(4, 6))
+        assertTrue(review.events[6], review.events[6].startsWith("Manager added: Hai's Tablet (tablet) can now manage"))
+        assertEquals(2, review.decisions)
+        assertFalse("the tablet is never reported approved before its own decision",
+            review.events.take(5).any { "Hai's Tablet" in it && "Manager added" in it })
+        assertEquals("Station's clock", created + 300_000 - now, review.remaining)
+    }
+
+    @Test fun aStaleApprovalCanBeDiscardedBeforeTheNextRequest() = runBlocking {
+        val review = blocked(MobileManagerReviewFlow.Owed.DISCARD)
+        review.run()
+        assertEquals(listOf("enter tablet", "owed Ana's Phone (phone-a)", "discard phone-a",
+            "Approval discarded: On Ana's Phone, request manager access again.",
+            "enter tablet / Enter the code again to approve Hai's Tablet.", "decided tablet"), review.events.take(6))
+    }
+
+    @Test fun aStaleApprovalLeftOwedKeepsTheNextRequestUndecided() = runBlocking {
+        val review = blocked(MobileManagerReviewFlow.Owed.BACK)
+        review.run()
+        assertEquals(listOf("enter tablet", "owed Ana's Phone (phone-a)", "pick"), review.events)
+        assertEquals(1, review.decisions)
+    }
+
+    @Test fun anApprovalOwedAtOpeningIsSettledFirstAndALostOneIsNamed() = runBlocking {
+        val owed = Review(MobileManagerReviewFlow.Owed.PUBLISH).apply { saved = MobileManagerOwed(pending, approved = true); requests = emptyList() }
+        owed.run()
+        assertEquals("owed Ana's Phone (phone-a)", owed.events.first())
+        assertEquals("publish phone-a", owed.events[1])
+        val lost = Review(MobileManagerReviewFlow.Owed.PUBLISH).apply { saved = MobileManagerOwed(pending, approved = false); requests = emptyList() }
+        lost.run()
+        assertEquals(listOf("Manager setup: The approval for Ana's Phone (phone-a) couldn't be finished. On that device, " +
+            "request manager access again.", "ask No pending requests"), lost.events)
+    }
+
+    @Test fun theReviewerTimesCodesByStationsClock() = runBlocking {
+        val dialogs = Review(MobileManagerReviewFlow.Owed.BACK)
+        val expired = object : MobileManagerReviewFlow.Reviewer by dialogs {
+            override suspend fun inbox() = MobileManagerInbox(created + 300_000, dialogs.requests, false, emptyMap())
+        }
+        MobileManagerReviewFlow(expired, dialogs, { true }, { 0L }).run(null)
+        assertEquals(listOf("ask Request expired"), dialogs.events)
     }
 }

@@ -341,12 +341,18 @@ internal class MobileManagerReview private constructor(val envelope: MobileManag
     }
 
     companion object {
+        /** No control or format character, judged per code point as Swift does, so supplementary ones (tags, U+1D173…) fail too. */
         fun validName(name: String): Boolean {
             if (name.isEmpty() || MobileManagerCoding.utf8(name).size > 80 || name.trim() != name) return false
-            return name.codePoints().noneMatch {
-                val type = Character.getType(it)
-                type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt()
+            var index = 0
+            while (index < name.length) {
+                val point = name.codePointAt(index)
+                // An unpaired surrogate stands for itself: no Swift or Rust string holds one.
+                val type = Character.getType(point)
+                if (type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt() || type == Character.SURROGATE.toInt()) return false
+                index += Character.charCount(point)
             }
+            return true
         }
 
         fun verify(request: MobileManagerEnvelope, id: String, station: String, manager: String, list: MobileManagerList,
@@ -405,13 +411,52 @@ internal data class MobileManagerSchedule(val desktop: Long?, val mobile: Long?)
     }
 }
 
-/** Open requests whose own signatures verified against the signed list, with Station's schedule. */
+/**
+ * Open requests whose own signatures verified against the signed list, with Station's schedule. [behind]: a listed
+ * request names another list head than the one it was judged against, as when the list moved after it was read.
+ */
 internal class MobileManagerInbox(val now: Long, val requests: List<MobileManagerReview>, val recentlyExpired: Boolean,
-    val schedule: Map<String, MobileManagerSchedule>) {
+    val schedule: Map<String, MobileManagerSchedule>, val behind: Boolean = false) {
     fun due(desktop: Boolean) = requests.filter { schedule[it.id]?.due(desktop, now) == true }
 
     fun nextDue(desktop: Boolean): Long? = requests.mapNotNull { schedule[it.id]?.wait(desktop, now) }.minOrNull()
 }
+
+/** An approval whose `set_roles` entry this phone still owes, saved before its decision is sent. */
+internal data class MobileManagerPendingPromotion(val request: String, val device: String, val name: String) {
+    fun json(): JSONObject = JSONObject().put("request", request).put("target", device).put("name", name)
+
+    enum class State { APPROVED, PROMOTED, OPEN, LOST }
+
+    /** Finishable only as an approval of this exact request that verifies at [list]'s head. */
+    fun judge(record: MobileManagerRecord?, station: String, list: MobileManagerList): State {
+        if (list.isManager(device)) return State.PROMOTED
+        val body = record?.request?.body ?: return State.LOST
+        if (body.id != request || body.target != device || body.station != station || body.name != name) return State.LOST
+        return when (runCatching { record.resolution(list) }.getOrElse { return State.LOST }) {
+            MobileManagerResolution.APPROVED -> State.APPROVED
+            null -> State.OPEN
+            else -> State.LOST
+        }
+    }
+
+    companion object {
+        const val KEY = "manager_promotion"
+
+        fun saved(state: JSONObject): MobileManagerPendingPromotion? = state.optJSONObject(KEY)?.let {
+            MobileManagerPendingPromotion(it.getString("request"), it.getString("target"), it.getString("name"))
+        }
+
+        /** An approval saved for another request, which must be finished or discarded before [request] is approved. */
+        fun blocking(state: JSONObject, request: String) = saved(state)?.takeIf { it.request != request }
+    }
+}
+
+/** A saved approval still owed: [approved] when it can be finished, otherwise it was cleared and its device asks again. */
+internal data class MobileManagerOwed(val promotion: MobileManagerPendingPromotion, val approved: Boolean)
+
+/** An approval still owes its role entry: the owner is shown [promotion]'s own device, never the request on screen. */
+internal class MobileManagerPromotionPending(val promotion: MobileManagerPendingPromotion) : Exception("Manager request: promotion_pending")
 
 /** Station's inbox listing: discovery hints whose names are never shown. */
 internal class MobileManagerListing(val now: Long, val ids: List<String>, val recentlyExpired: Boolean,
