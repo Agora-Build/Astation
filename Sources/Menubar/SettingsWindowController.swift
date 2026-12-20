@@ -1281,12 +1281,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 guard current() else { throw AccountLoginError.changed }
                 var note = ""
                 if let finished = listed.finished {
-                    guard !finished.removed else {
-                        setTrustedDeviceStatus("Removed \(finished.device). It can no longer reach this account's agents or "
-                            + "approve changes.", isError: false)
+                    note = finished.removed
+                        ? "Removed \(finished.device). It can no longer reach this account's agents or approve changes."
+                        : "The earlier removal of \(finished.device) didn't take effect, so it's still trusted."
+                    if let unavailable = listed.unavailable {
+                        setTrustedDeviceStatus(note + " " + unavailable.localizedDescription, isError: true)
                         return
                     }
-                    note = "The earlier removal of \(finished.device) didn't take effect, so it's still trusted."
+                    guard !finished.removed else { setTrustedDeviceStatus(note, isError: false); return }
                 }
                 guard !listed.devices.isEmpty else {
                     setTrustedDeviceStatus("There are no other trusted devices. This Mac can't remove itself.", isError: false)

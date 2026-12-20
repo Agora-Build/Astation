@@ -175,6 +175,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var envelopes: [UInt64: String] = [:]
     var loseAppendReply = false
     var refuseNextAppend = false
+    var followNextAppend: String?
     var loseAppendNumbers: Set<Int> = []
     var loseUploadReply = false
     var hostOnline = false
@@ -360,6 +361,8 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     func dropNextAppendReply() { loseAppendReply = true }
     /// The request never reaches the list, and no answer comes back.
     func failNextAppend() { refuseNextAppend = true }
+    /// Another device's entry lands right after the next stored append.
+    func followNextAppend(with entry: String) { followNextAppend = entry }
     func dropAppendReply(number: Int) { loseAppendNumbers.insert(number) }
     func dropNextUploadReply() { loseUploadReply = true }
     func setHostOnline(_ value: Bool) { hostOnline = value }
@@ -398,6 +401,10 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
                 return .conflict(RemoteRecoveryLogPage(head: log!.head(),
                     entries: log!.entriesAfter(seq: request.expected.seq), more: false))
             }
+        }
+        if let follow = followNextAppend {
+            followNextAppend = nil
+            XCTAssertEqual(try log!.extend(entries: [follow], now: AstationRecoveryCoordinator.clock()).appended, 1)
         }
         if loseAppendNumbers.remove(appends.count) != nil || loseAppendReply {
             loseAppendReply = false
@@ -2131,6 +2138,34 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try coordinator.custodyMembership().member(deviceId: "phone-c")?.status, .removed)
         XCTAssertNil(try coordinator.pendingDeviceRemoval())
         XCTAssertNil(try checkpoint(h.store)["deviceRemoval"])
+    }
+
+    func testAFinishedRemovalIsReportedWhenThisMacWasRemovedRightAfter() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let other = try await addSecondManager(harness: h)
+        _ = try await addNativeMember("phone-c", roles: ["control", "view"], harness: h)
+        await h.relay.failNextAppend()
+        do { try await coordinator.removeTrustedDevice("phone-c", current: { true }) {}; XCTFail("not sent") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+
+        // manager-b removes this Mac right after the resent removal is stored.
+        let sent = await h.relay.appends.last
+        let current = await h.relay.log
+        let next = try XCTUnwrap(current).snapshot()
+        XCTAssertEqual(try next.extend(entries: [XCTUnwrap(sent).entryJson], now: AstationRecoveryCoordinator.clock()).appended, 1)
+        let removal = RemoteMembershipPublication(log: next, persist: { _ in })
+        _ = try removal.prepare(actionJSON: recoveryTestJSON(["action": "remove", "device_id": "manager-a"]), signer: "manager-b",
+            signedAt: AstationRecoveryCoordinator.clock().wallMs)
+        let signer = AstationMembershipKeyProvider(identity: other, keyID: "manager-b", publicKey: try other.remotePublicKeys().signing)
+        await h.relay.followNextAppend(with: try removal.sign(provider: signer, keyID: "manager-b").entryJson)
+
+        let listed = try await coordinator.removableDevices(current: { true })
+        XCTAssertEqual(listed.finished?.device, "phone-c")
+        XCTAssertEqual(listed.finished?.removed, true)
+        XCTAssertTrue(listed.devices.isEmpty)
+        XCTAssertEqual(listed.unavailable as? DeviceRemovalError, .notManager)
+        XCTAssertNil(try coordinator.pendingDeviceRemoval())
     }
 
     func testASavedRemovalAlreadyAnsweredIsSetAsideUnsignedAgainAndTheArchiveKeepsTheNewest() async throws {

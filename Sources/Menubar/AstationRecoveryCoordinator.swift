@@ -1853,6 +1853,8 @@ final class AstationRecoveryCoordinator {
         /// A removal a lost reply left waiting, finished first: the device, and whether it is now removed.
         var finished: (device: String, removed: Bool)?
         var devices: [RemotePhoneTrustedDevice]
+        /// Why no device can be offered after `finished`, which still happened: say, this Mac was removed meanwhile.
+        var unavailable: Error?
     }
 
     /// The device whose signed removal still waits for the Station's answer; Settings offers to finish it.
@@ -1872,10 +1874,14 @@ final class AstationRecoveryCoordinator {
             let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
             finished = (removal.deviceID, try await sendDeviceRemoval(removal, confirmedAt: nil, current: current))
         }
-        let log = try await refreshedLog(genesis: kit.genesisHash)
-        try requireRemovingManager(log)
-        guard current() else { throw AccountLoginError.changed }
-        return RemovableDevices(finished: finished, devices: RemotePhoneTrustedDevice.active(in: log, excluding: managerID))
+        do {
+            let log = try await refreshedLog(genesis: kit.genesisHash)
+            try requireRemovingManager(log)
+            guard current() else { throw AccountLoginError.changed }
+            return RemovableDevices(finished: finished, devices: RemotePhoneTrustedDevice.active(in: log, excluding: managerID))
+        } catch let failure where finished != nil {
+            return RemovableDevices(finished: finished, devices: [], unavailable: failure)
+        }
     }
 
     /// Publishes `remove` for another native member after `confirm`, the owner's explicit approval with device
