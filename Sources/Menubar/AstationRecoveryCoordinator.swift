@@ -208,9 +208,10 @@ final class AstationRecoveryCoordinator {
     /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
     /// It throws only when nothing could be decided (a locked key store), and the handoff then waits.
     var custodyHandover: ((MembershipLog) async throws -> RemoteCustodyHanding?)?
-    /// Drops the verification pin of a host this Mac removed, throwing while it can't. Each drop stays owed, across
-    /// relaunches, until this succeeds; it is tried when set and whenever an account operation ends.
-    var dropHostPin: ((String) throws -> Void)? { didSet { dropOwedHostPins() } }
+    /// Drops the verification pin of a host this Mac removed unless the pin verified `listed`, the host's entry in
+    /// the list now (paired again by this Mac), throwing while it can't. Each drop stays owed, across relaunches,
+    /// until this succeeds; it is tried when set and whenever an account operation ends.
+    var dropHostPin: ((_ host: String, _ listed: HostInfo?) throws -> Void)? { didSet { dropOwedHostPins() } }
     private var pendingMembershipHead: LogHead?
     private var pendingControlCommit = false
     private var droppingHostPins = false
@@ -416,16 +417,13 @@ final class AstationRecoveryCoordinator {
         onControlCommit?()
     }
 
-    /// A host listed again was paired since; its new pin stays and nothing is owed.
     private func dropOwedHostPins() {
         guard !busy, !uncertain, !droppingHostPins, let drop = dropHostPin, let owed = saved.hostPinDrops,
               let log = membershipLog else { return }
         droppingHostPins = true
         defer { droppingHostPins = false }
         for host in owed {
-            if log.host(hostId: host) == nil {
-                do { try drop(host) } catch { continue }
-            }
+            do { try drop(host, log.host(hostId: host)) } catch { continue }
             do {
                 try persist {
                     let rest = ($0.hostPinDrops ?? []).filter { $0 != host }
@@ -1853,8 +1851,8 @@ final class AstationRecoveryCoordinator {
     /// Nothing is signed once the host is gone or was paired again. A signed draft whose reply was lost is sent
     /// again without asking; one that lost its place in this call is kept as evidence and drafted once more,
     /// and one already answered before this call is kept as evidence and must be started over. True once the
-    /// list no longer holds the host, whose pin `dropHostPin` then drops; false while it holds it again, even after
-    /// this removal was stored. A failure leaves the draft for `pendingHostRemoval`.
+    /// list no longer holds the host; false while it holds it again, even after this removal was stored. Either
+    /// way the host's pin is owed to `dropHostPin`. A failure leaves the draft for `pendingHostRemoval`.
     @discardableResult
     func removeHost(_ hostID: String, generation: UInt64, current: () -> Bool) async throws -> Bool {
         try begin(); defer { busy = false }
@@ -1866,9 +1864,8 @@ final class AstationRecoveryCoordinator {
             switch try await hostRemoval(hostID, generation: generation, genesis: kit.genesisHash, current: current) {
             case .draft(let draft): removal = draft
             case .listed(let log):
-                guard log.host(hostId: hostID) == nil else { return false }
                 try persist { Self.owePinDrop(hostID, in: &$0) }
-                return true
+                return log.host(hostId: hostID) == nil
             }
             guard let publication, publication.operationContext == (try removal.checkpoint()) else {
                 throw RemoteRecoveryError.requiresReview
@@ -1877,13 +1874,12 @@ final class AstationRecoveryCoordinator {
             guard current() else { throw RemoteChannelError.staleLink }
             let stored = try Self.holds(latest, removal.bodyJSON)
             if stored || latest.host(hostId: hostID)?.hostTrustGen != generation {
-                // A lost reply can be followed by another manager pairing the host again: it stays, and so does its pin.
-                let gone = latest.host(hostId: hostID) == nil
-                let settle: (inout Saved) -> Void = { if gone { Self.owePinDrop(hostID, in: &$0) } }
+                // A lost reply can be followed by another manager pairing the host again: it stays.
+                let settle: (inout Saved) -> Void = { Self.owePinDrop(hostID, in: &$0) }
                 if !stored, try !publication.unsigned() { try archiveSupersededHostRemoval(removal, also: settle) }
                 else { try persist { $0.publication = nil; $0.hostRemoval = nil; settle(&$0) } }
                 self.publication = nil
-                return gone
+                return latest.host(hostId: hostID) == nil
             }
             // Settled above even if this Mac stopped managing meanwhile; only a write needs the role.
             try requireManager(latest, createKeys: false)
@@ -2010,16 +2006,14 @@ final class AstationRecoveryCoordinator {
         publication = nil
     }
 
-    /// Any list read that holds the pending removal settles it, whatever the read was for. The host's pin is owed
-    /// only once the list no longer holds it.
+    /// Any list read that holds the pending removal settles it, whatever the read was for, and owes the host's pin.
     private func settleStoredHostRemoval(_ log: MembershipLog) throws {
         guard let data = saved.hostRemoval else { return }
         let removal = try JSONDecoder().decode(HostRemoval.self, from: data)
         guard try Self.holds(log, removal.bodyJSON) else { return }
-        let gone = log.host(hostId: removal.hostID) == nil
         try persist {
             $0.publication = nil; $0.hostRemoval = nil
-            if gone { Self.owePinDrop(removal.hostID, in: &$0) }
+            Self.owePinDrop(removal.hostID, in: &$0)
         }
         publication = nil
         dropOwedHostPins()

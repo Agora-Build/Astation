@@ -159,9 +159,11 @@ goes out only after the release is logged. **Deny** answers `owner_denied`.
 **Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
 host from the account (`remove_host`) after its own confirmation; the removal
 is the revocation, since other custodians release only to listed hosts. Once
-it commits, the host's verification pin on this Mac goes too; a pin that can't
-be dropped yet stays owed, across relaunches, and is retried after each account
-change until it goes, unless the host is paired again first. A removal that
+it commits, the host's verification pin on this Mac goes too, even if another
+manager has paired the host again; only a pin this Mac verified for the host
+entry the list now names (its generation and channel key) stays. A pin that
+can't be dropped yet stays owed, across relaunches, and is retried after each
+account change. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
 Removal**; it is offered again when Astation next starts custody, and from

@@ -908,13 +908,15 @@ class AstationHubManager: ObservableObject {
         // Set once this coordinator is in place, since dropping a pin refreshes trust, which reads it.
         Task { @MainActor [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator else { return }
-            coordinator.dropHostPin = { [weak self] host in
+            coordinator.dropHostPin = { [weak self] host, listed in
                 guard let self else { throw RemoteChannelError.staleLink }
-                do { try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host) } catch {
+                let dropped: Bool
+                do { dropped = try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host, keeping: listed) } catch {
                     Log.warn("[Custody] \(host) was removed, but its pin on this Mac isn't dropped yet: \(error.localizedDescription)")
                     throw error
                 }
-                Log.info("[Custody] Dropped the pin of \(host), which was removed from the account")
+                guard dropped else { return }
+                Log.info("[Custody] Dropped this Mac's pin of \(host) from before Deny and Revoke")
                 self.remoteTrustDidChange()
             }
         }

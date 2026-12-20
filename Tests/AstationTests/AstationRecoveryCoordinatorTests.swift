@@ -103,8 +103,10 @@ private final class RecoveryMemoryCheckpoint: AstationRecoveryCheckpointStorage 
         if readFailure { throw RemoteRecoveryStoreError.keychain(errSecInteractionNotAllowed) }
         return bytes
     }
+    var failBeforeWrite = false
     func write(_ data: Data) throws {
         writes += 1
+        if failBeforeWrite { failBeforeWrite = false; throw RemoteRecoveryError.storageUncertain }
         bytes = data
         if failOnProcessRoster,
            let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
@@ -2013,6 +2015,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let unchanged = await h.relay.appends.count
         XCTAssertEqual(unchanged, before, "a host paired again since the prompt isn't removed")
         XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(try checkpoint(h.store)["hostPinDrops"] as? [String], ["host-a"], "its pin is checked against the list")
 
         h.approve = false
         do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("declined") }
@@ -2020,7 +2023,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let declined = await h.relay.appends.count
         XCTAssertEqual(declined, before)
         XCTAssertNotNil(try checkpoint(h.store)["hostRemoval"])
-        XCTAssertEqual(try checkpoint(h.store)["version"] as? Int, 14)
+        XCTAssertEqual(try checkpoint(h.store)["version"] as? Int, 16)
         let pending = try XCTUnwrap(try coordinator.pendingHostRemoval())
         XCTAssertEqual(pending.hostID, "host-a")
         XCTAssertEqual(pending.generation, 1)
@@ -2081,11 +2084,28 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(after, signed)
     }
 
-    private func pairHost(_ hostID: String, harness h: RecoveryCoordinatorHarness,
-        coordinator: AstationRecoveryCoordinator) async throws {
-        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: hostID)
+    @discardableResult
+    private func pairHost(_ hostID: String, generation: UInt64 = 1, harness h: RecoveryCoordinatorHarness,
+        coordinator: AstationRecoveryCoordinator) async throws -> RemotePairingReveal {
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: generation, hostID: hostID)
         let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
         _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        return reveal
+    }
+
+    /// The pin `AtemVerificationController` writes once this Mac's add_host is listed.
+    private func pinHost(_ hostID: String, reveal: RemotePairingReveal, harness h: RecoveryCoordinatorHarness,
+        coordinator: AstationRecoveryCoordinator) throws {
+        var verified = AtemVerifyReveal(devicePub: reveal.devicePublicKey, deviceSignPub: reveal.deviceSigningPublicKey,
+            unlockAuthPub: reveal.unlockAuthPublicKey, nonce: reveal.nonce, hostChannelPub: reveal.hostChannelPublicKey)
+        verified.hostEncryptionKey = reveal.hostEncryptionKey
+        _ = try h.identity.completeVerification(account: "account-a", deviceId: hostID, reveal: verified,
+            transcript: Data(repeating: 7, count: 32), expectedSigningKey: h.identity.remotePublicKeys().signing, key: nil,
+            listed: coordinator.custodyMembership().host(hostId: hostID))
+    }
+
+    private func pin(_ hostID: String, harness h: RecoveryCoordinatorHarness) throws -> AtemDevicePin? {
+        try h.identity.credentialProjectPin(account: "account-a", deviceId: hostID)
     }
 
     func testAHostRemovalAlreadyAnsweredIsSetAsideNotSignedAgainAndTheArchiveKeepsTheNewest() async throws {
@@ -2182,7 +2202,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
     func testAHostRemovalTheStationStoredIsSettledByAListReadAndOneNeverStoredIsSentWithoutAsking() async throws {
         let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
         var dropped: [String] = []
-        coordinator.dropHostPin = { dropped.append($0) }
+        coordinator.dropHostPin = { host, _ in dropped.append(host) }
         for host in ["host-a", "host-b", "host-c"] { try await pairHost(host, harness: h, coordinator: coordinator) }
 
         // Stored, reply lost: whatever reads the list next settles it, and the host's pin goes.
@@ -2236,15 +2256,19 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         for host in ["host-a", "host-b", "host-c"] { XCTAssertNil(try coordinator.custodyMembership().host(hostId: host)) }
     }
 
-    func testAPinThatCannotBeDroppedYetStaysOwedAcrossARelaunchAndIsNeverDroppedOnceItsHostIsPairedAgain() async throws {
+    func testAPinThatCannotBeDroppedYetStaysOwedAcrossARelaunchAndOneThisMacVerifiedAgainStays() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
-        for host in ["host-a", "host-b"] { try await pairHost(host, harness: h, coordinator: coordinator!) }
+        for host in ["host-a", "host-b"] {
+            let reveal = try await pairHost(host, harness: h, coordinator: coordinator!)
+            try pinHost(host, reveal: reveal, harness: h, coordinator: coordinator!)
+        }
         var attempts: [String] = []
         var unavailable = true
-        coordinator!.dropHostPin = { host in
+        coordinator!.dropHostPin = { host, listed in
             attempts.append(host)
             if unavailable { throw RemoteRecoveryError.storageUncertain }
+            try h.identity.revokeDevice(account: "account-a", deviceId: host, keeping: listed)
         }
 
         let removed = try await coordinator!.removeHost("host-a", generation: 1, current: { true })
@@ -2255,31 +2279,123 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         _ = try await coordinator!.credentialLog()
         XCTAssertEqual(attempts, ["host-a", "host-a"], "tried again when the next account operation ends")
         XCTAssertEqual(try checkpoint(h.store)["hostPinDrops"] as? [String], ["host-a"])
+        XCTAssertNotNil(try pin("host-a", harness: h))
 
         // Still owed after a relaunch, and dropped once the pin store works.
         coordinator = nil
         unavailable = false
         let reloaded = try h.coordinator()
         var dropped: [String] = []
-        reloaded.dropHostPin = { dropped.append($0) }
+        let drop: (String, HostInfo?) throws -> Void = { host, listed in
+            if try h.identity.revokeDevice(account: "account-a", deviceId: host, keeping: listed) { dropped.append(host) }
+        }
+        reloaded.dropHostPin = drop
         XCTAssertEqual(dropped, ["host-a"])
+        XCTAssertNil(try pin("host-a", harness: h))
         XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
         _ = try await reloaded.credentialLog()
         XCTAssertEqual(dropped, ["host-a"], "nothing is owed any more")
 
-        // A drop still owed when its host is paired again is let go: the new pin stays.
-        reloaded.dropHostPin = { _ in throw RemoteRecoveryError.storageUncertain }
+        // This Mac pairs a removed host again before its old pin could go: the new pin verifies the listed entry and stays.
+        reloaded.dropHostPin = { _, _ in throw RemoteRecoveryError.storageUncertain }
         let removedAgain = try await reloaded.removeHost("host-b", generation: 1, current: { true })
         XCTAssertTrue(removedAgain)
+        let reveal = try await pairHost("host-b", generation: 2, harness: h, coordinator: reloaded)
         XCTAssertEqual(try checkpoint(h.store)["hostPinDrops"] as? [String], ["host-b"])
-        let (commit, reveal, keys) = try await hostAttempt(reloaded, generation: 2, hostID: "host-b")
-        let draft = try await reloaded.prepareHost(commit: commit, reveal: reveal, keys: keys)
-        _ = try await reloaded.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
-        dropped = []
-        reloaded.dropHostPin = { dropped.append($0) }
-        XCTAssertEqual(dropped, [])
+        try pinHost("host-b", reveal: reveal, harness: h, coordinator: reloaded)
+        reloaded.dropHostPin = drop
+        XCTAssertEqual(dropped, ["host-a"])
         XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
-        XCTAssertEqual(try reloaded.custodyMembership().host(hostId: "host-b")?.hostTrustGen, 2)
+        XCTAssertEqual(try pin("host-b", harness: h)?.hostTrustGen, 2)
+        XCTAssertEqual(try pin("host-b", harness: h)?.hostChannelPub, reveal.hostChannelPublicKey)
+    }
+
+    func testAnOwedPinOfAHostAnotherManagerPairedAgainIsDropped() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let reveal = try await pairHost("host-a", harness: h, coordinator: coordinator)
+        try pinHost("host-a", reveal: reveal, harness: h, coordinator: coordinator)
+        let managerB = try await addSecondManager(harness: h)
+        let removed = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed)
+        XCTAssertEqual(try checkpoint(h.store)["hostPinDrops"] as? [String], ["host-a"])
+
+        // Manager B pairs host-a again; this Mac's pin still names the old pairing's keys.
+        let channel = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 2,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(channel)]]], harness: h, signer: "manager-b", identity: managerB)
+        _ = try await coordinator.credentialLog()
+        let listed = try XCTUnwrap(coordinator.custodyMembership().host(hostId: "host-a"))
+        XCTAssertEqual(listed.hostTrustGen, 2)
+        var seen: [HostInfo?] = []
+        coordinator.dropHostPin = { host, listed in
+            seen.append(listed)
+            try h.identity.revokeDevice(account: "account-a", deviceId: host, keeping: listed)
+        }
+        XCTAssertEqual(seen, [listed])
+        XCTAssertNil(try pin("host-a", harness: h))
+        XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
+    }
+
+    func testAPinDroppedJustBeforeItsCheckpointWriteFailedIsDroppedAgainHarmlesslyAfterARelaunch() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
+        let reveal = try await pairHost("host-a", harness: h, coordinator: coordinator!)
+        try pinHost("host-a", reveal: reveal, harness: h, coordinator: coordinator!)
+        var attempts = 0
+        let drop: (String, HostInfo?) throws -> Void = { host, listed in
+            attempts += 1
+            try h.identity.revokeDevice(account: "account-a", deviceId: host, keeping: listed)
+        }
+        coordinator!.dropHostPin = { host, listed in
+            try drop(host, listed)
+            h.store.failBeforeWrite = true
+        }
+        let removed = try await coordinator!.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertTrue(removed)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNil(try pin("host-a", harness: h))
+        XCTAssertEqual(try checkpoint(h.store)["hostPinDrops"] as? [String], ["host-a"], "the write that forgets it failed")
+        do { _ = try await coordinator!.credentialLog(); XCTFail("paused") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
+
+        coordinator = nil
+        let reloaded = try h.coordinator()
+        reloaded.dropHostPin = drop
+        XCTAssertEqual(attempts, 2)
+        XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
+    }
+
+    func testAStoredRemovalOfAHostPairedAgainSinceReportsItStaysAndDropsOnlyThisMacsOldPin() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        let reveal = try await pairHost("host-a", harness: h, coordinator: coordinator)
+        try pinHost("host-a", reveal: reveal, harness: h, coordinator: coordinator)
+        let managerB = try await addSecondManager(harness: h)
+        var seen: [HostInfo?] = []
+        coordinator.dropHostPin = { host, listed in
+            seen.append(listed)
+            try h.identity.revokeDevice(account: "account-a", deviceId: host, keeping: listed)
+        }
+        await h.relay.dropNextAppendReply()
+        do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("reply lost") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        XCTAssertEqual(seen, [], "nothing is owed before the removal is settled")
+        let channel = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 2,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(channel)]]], harness: h, signer: "manager-b", identity: managerB)
+
+        let appends = await h.relay.appends.count
+        let prompts = h.ownerRequests.count
+        let gone = try await coordinator.removeHost("host-a", generation: 1, current: { true })
+        XCTAssertFalse(gone, "paired again since")
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, appends)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertNil(try coordinator.pendingHostRemoval())
+        let listed = try XCTUnwrap(coordinator.custodyMembership().host(hostId: "host-a"))
+        XCTAssertEqual(listed.hostTrustGen, 2)
+        XCTAssertEqual(seen, [listed], "decided once, against the listed pairing")
+        XCTAssertNil(try pin("host-a", harness: h), "this Mac never verified the new pairing")
+        XCTAssertNil(try checkpoint(h.store)["hostPinDrops"])
     }
 
     func testAHostRemovalThatLosesItsPlaceIsKeptAsEvidenceAndDraftedOnceMore() async throws {
