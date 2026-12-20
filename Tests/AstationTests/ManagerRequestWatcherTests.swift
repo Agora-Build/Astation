@@ -3,8 +3,16 @@ import Foundation
 import XCTest
 @testable import Menubar
 
+/// Presence reports across sources, in the order they were sent.
+@MainActor
+private final class PresenceJournal {
+    var entries: [String] = []
+}
+
 @MainActor
 private final class FakeManagerRequestSource: ManagerRequestSource {
+    let name: String
+    let journal: PresenceJournal?
     var manager = true
     var presence: [Bool] = []
     var polls = 0
@@ -14,11 +22,17 @@ private final class FakeManagerRequestSource: ManagerRequestSource {
     /// Holds an `active: false` report until cancelled, like a Station that doesn't answer.
     var hangAway = false
 
+    init(name: String = "account-a", journal: PresenceJournal? = nil) {
+        self.name = name
+        self.journal = journal
+    }
+
     func reportManagerPresence(active: Bool, current: () -> Bool) async throws -> Bool {
         guard manager else { return false }
         guard current() else { throw AccountLoginError.changed }
         if !active && hangAway { try await Task.sleep(for: .seconds(3600)) }
         presence.append(active)
+        journal?.entries.append("\(name) \(active ? "active" : "away")")
         if let presenceError { throw presenceError }
         return true
     }
@@ -173,20 +187,65 @@ final class ManagerRequestWatcherTests: XCTestCase {
         XCTAssertEqual(notifier.removedAll, 0)
     }
 
-    func testFailuresBackOffAndKeepNotices() async {
+    func testWhenBothFailTheRoundsBackOffAndKeepNotices() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id])
         _ = await watcher.poll()
+        source.presenceError = URLError(.notConnectedToInternet)
         source.pollError = URLError(.notConnectedToInternet)
         var waits: [Duration] = []
         for _ in 0..<5 { waits.append(await watcher.poll()) }
         XCTAssertEqual(waits, [.seconds(20), .seconds(40), .seconds(80), .seconds(80), .seconds(80)])
+        XCTAssertEqual(source.presence.count, 6, "each wait ends in a round that tries both")
+        XCTAssertEqual(source.polls, 6)
         XCTAssertEqual(notifier.removed, [])
         XCTAssertEqual(notifier.removedAll, 0)
+        source.presenceError = nil
         source.pollError = nil
         let recovered = await watcher.poll()
         XCTAssertEqual(recovered, .seconds(10))
         XCTAssertEqual(notifier.shown, [phone])
+    }
+
+    func testARefusedPresenceReportBacksOffAloneWhileTheInboxIsReadEveryRound() async {
+        let watcher = watcher()
+        // Station refusing presence, such as 400 manager_clock_skew or 409 manager_presence_stale.
+        source.presenceError = URLError(.badServerResponse)
+        source.next = .inbox(due: [phone], listed: [phone.id])
+        var waits: [Duration] = [], reported: [Int] = []
+        for round in 1...16 {
+            if round == 5 { source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id]) }
+            if round == 9 { source.presenceError = nil }
+            let reports = source.presence.count
+            waits.append(await watcher.poll())
+            if source.presence.count > reports { reported.append(round) }
+            XCTAssertEqual(source.polls, round, "the inbox is read in round \(round)")
+            if round == 1 { XCTAssertTrue(watcher.isPresent, "a refused report may still have reached Station") }
+        }
+        XCTAssertEqual(reported, [1, 3, 7, 15, 16], "presence retries 20, 40, then 80 s apart, then every round again")
+        XCTAssertEqual(waits, Array(repeating: .seconds(10), count: 16))
+        XCTAssertEqual(notifier.shown, [phone, tablet])
+    }
+
+    func testAFailingInboxBacksOffAloneWhilePresenceIsReportedEveryRound() async {
+        let watcher = watcher()
+        source.next = .inbox(due: [phone], listed: [phone.id])
+        _ = await watcher.poll()
+        source.pollError = URLError(.timedOut)
+        source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id])
+        var waits: [Duration] = [], read: [Int] = []
+        for round in 1...16 {
+            if round == 9 { source.pollError = nil }
+            let polls = source.polls
+            waits.append(await watcher.poll())
+            if source.polls > polls { read.append(round) }
+            XCTAssertEqual(source.presence.count, round + 1, "presence is reported in round \(round)")
+        }
+        XCTAssertEqual(read, [1, 3, 7, 15, 16], "the inbox retries 20, 40, then 80 s apart, then every round again")
+        XCTAssertEqual(waits, Array(repeating: .seconds(10), count: 16))
+        XCTAssertEqual(notifier.removed, [], "a failing read keeps its notices")
+        XCTAssertEqual(notifier.removedAll, 0)
+        XCTAssertEqual(notifier.shown, [phone, tablet])
     }
 
     func testAnAccountChangeClosesEveryNoticeAndEndsTheOldPresence() async {
@@ -208,6 +267,27 @@ final class ManagerRequestWatcherTests: XCTestCase {
         scope = nil
         watcher.accountChanged()
         XCTAssertEqual(notifier.removedAll, 2)
+    }
+
+    func testAnAccountChangeEndsTheOldAccountsPresenceThroughItsOwnSourceFirst() async {
+        let journal = PresenceJournal()
+        let sources = ["account-a": FakeManagerRequestSource(name: "account-a", journal: journal),
+                       "account-b": FakeManagerRequestSource(name: "account-b", journal: journal)]
+        // Like the hub's check, a context is current only while its own account is the signed-in one.
+        let watcher = ManagerRequestWatcher(context: { [unowned self] in
+            scope.map { account in
+                .init(scope: account, source: sources[account]!, current: { [unowned self] in self.scope == account })
+            }
+        }, notifier: notifier, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        watcher.start()
+        await waitUntil { journal.entries == ["account-a active"] }
+
+        scope = "account-b"
+        watcher.accountChanged()
+        await waitUntil { journal.entries == ["account-a active", "account-a away", "account-b active"] }
+        XCTAssertEqual(sources["account-a"]?.presence, [true, false])
+        XCTAssertEqual(sources["account-b"]?.presence, [true])
+        XCTAssertTrue(watcher.isPresent)
     }
 
     func testFinishEndsPresenceOrGivesUpWithinTheLimit() async {

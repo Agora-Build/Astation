@@ -53,8 +53,40 @@ final class ManagerRequestWatcher {
 
     enum Pause: Hashable { case locked, asleep, resigned }
 
+    /// Presence and the inbox back off separately, so a refused presence report never holds up notices and a
+    /// failing inbox never lets presence lapse. Retries come 20 s, 40 s, then every 80 s.
+    private struct Backoff {
+        let name: String
+        private var failures = 0
+        /// Rounds of `interval` to sit out before the next try.
+        var rest = 0
+
+        init(_ name: String) { self.name = name }
+
+        /// Whether this round tries; otherwise it sits the round out.
+        mutating func due() -> Bool {
+            guard rest > 0 else { return true }
+            rest -= 1
+            return false
+        }
+
+        mutating func succeeded() {
+            if failures > 0 { Log.info("[Manager] \(name) resumed") }
+            reset()
+        }
+
+        mutating func failed(_ error: Error) {
+            if failures == 0 { Log.warn("[Manager] \(name) failing; retrying quietly: \(error.localizedDescription)") }
+            failures += 1
+            rest = (1 << min(failures, 3)) - 1
+        }
+
+        mutating func reset() { failures = 0; rest = 0 }
+    }
+
     static let interval: Duration = .seconds(10)
-    static let longestBackoff: Duration = .seconds(80)
+    /// How long a round waits for the previous `active: false` before it reports `active: true`.
+    static let awayLimit: Duration = .seconds(3)
 
     private let context: () -> Context?
     private let notifier: ManagerRequestNotifying
@@ -68,7 +100,8 @@ final class ManagerRequestWatcher {
     /// Where an `active: true` report may have reached, so `active: false` can end it at once.
     private var present: Context?
     private(set) var away: Task<Void, Never>?
-    private var failures = 0
+    private var presenceBackoff = Backoff("Manager presence reports")
+    private var inboxBackoff = Backoff("Manager request checks")
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     var isPresent: Bool { present != nil }
@@ -154,17 +187,10 @@ final class ManagerRequestWatcher {
     func finish(within limit: Duration) async {
         stopLoop()
         guard let task = endPresence() else { return }
-        let sleep = self.sleep
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await task.value }
-            group.addTask { try? await sleep(limit) }
-            await group.next()
-            task.cancel()
-            group.cancelAll()
-        }
+        await settle(task, within: limit)
     }
 
-    /// One round: presence, then the inbox. Answers the wait before the next round.
+    /// One round: presence, then the inbox, each unless it is backing off. Answers the wait before the next round.
     func poll() async -> Duration {
         guard pauses.isEmpty else { return Self.interval }
         guard let context = context() else {
@@ -177,38 +203,68 @@ final class ManagerRequestWatcher {
             guard let self else { return false }
             return self.pauses.isEmpty && self.generation == round && self.scope == context.scope && context.current()
         }
-        var failure: Error?
-        // Set before sending, so a lock while the report is in flight still ends it.
-        present = context
-        do {
-            guard try await context.source.reportManagerPresence(active: true, current: current) else {
-                if present?.scope == context.scope { present = nil }
-                closeAll()
-                return Self.interval
-            }
-        } catch { failure = error }
-        do {
-            switch try await context.source.managerRequestPoll(current: current) {
-            case .busy: break
-            case .notManager: if current() { closeAll() }
-            case .inbox(let due, let listed): if current() { update(due: due, listed: listed) }
-            }
-        } catch { failure = failure ?? error }
-        guard let failure else {
-            if failures > 0 { Log.info("[Manager] Manager request checks resumed") }
-            failures = 0
-            return Self.interval
+        if let ending = away {
+            away = nil
+            await settle(ending, within: Self.awayLimit)
+            guard current() else { return Self.interval }
         }
-        // A lock, sign-out or account change stopped this round; it isn't a Station failure.
-        guard current() else { return Self.interval }
-        if failures == 0 { Log.warn("[Manager] Couldn't check manager requests; retrying quietly: \(failure.localizedDescription)") }
-        failures += 1
-        return min(Self.interval * (1 << min(failures, 3)), Self.longestBackoff)
+        // A lock, sign-out or account change can stop a round mid-flight. That isn't a Station failure, so a stale
+        // round leaves the backoff alone.
+        if presenceBackoff.due() {
+            // Set before sending, so a lock while the report is in flight still ends it.
+            present = context
+            do {
+                guard try await context.source.reportManagerPresence(active: true, current: current) else {
+                    if present?.scope == context.scope { present = nil }
+                    closeAll()
+                    return Self.interval
+                }
+                if current() { presenceBackoff.succeeded() }
+            } catch where current() {
+                presenceBackoff.failed(error)
+            } catch {}
+        }
+        if inboxBackoff.due() {
+            do {
+                switch try await context.source.managerRequestPoll(current: current) {
+                case .busy: break
+                case .notManager: if current() { closeAll() }
+                case .inbox(let due, let listed): if current() { update(due: due, listed: listed) }
+                }
+                if current() { inboxBackoff.succeeded() }
+            } catch where current() {
+                inboxBackoff.failed(error)
+            } catch {}
+        }
+        return current() ? nextRound() : Self.interval
+    }
+
+    /// The wait until a round where either is due, skipping the rounds both would sit out.
+    private func nextRound() -> Duration {
+        let skipped = min(presenceBackoff.rest, inboxBackoff.rest)
+        presenceBackoff.rest -= skipped
+        inboxBackoff.rest -= skipped
+        return Self.interval * (skipped + 1)
+    }
+
+    /// Waits for an `active: false` report, cancelling it after `limit`.
+    private func settle(_ task: Task<Void, Never>, within limit: Duration) async {
+        let sleep = self.sleep
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await task.value }
+            group.addTask { try? await sleep(limit) }
+            await group.next()
+            task.cancel()
+            group.cancelAll()
+        }
     }
 
     private func restart() {
         stopLoop()
         guard started, pauses.isEmpty else { return }
+        // After a wake, unlock or account change, both try at once.
+        presenceBackoff.rest = 0
+        inboxBackoff.rest = 0
         let sleep = self.sleep
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -225,11 +281,14 @@ final class ManagerRequestWatcher {
     }
 
     @discardableResult
-    private func endPresence() -> Task<Void, Never>? {
+    private func endPresence(leaving: Bool = false) -> Task<Void, Never>? {
         guard let reported = present else { return nil }
         present = nil
+        // After an account change the context's live check already answers for the new account. The old account's
+        // report goes through its own coordinator to its own Station, and is wanted until this Mac is back on it.
+        let current: () -> Bool = leaving ? { [weak self] in self?.scope != reported.scope } : reported.current
         let task = Task {
-            do { _ = try await reported.source.reportManagerPresence(active: false, current: reported.current) }
+            do { _ = try await reported.source.reportManagerPresence(active: false, current: current) }
             catch { Log.debug("[Manager] Manager presence not ended: \(error.localizedDescription)") }
         }
         away = task
@@ -238,10 +297,11 @@ final class ManagerRequestWatcher {
 
     private func enter(scope next: String?) {
         guard next != scope else { return }
-        if let reported = present, reported.scope != next { endPresence() }
+        if let reported = present, reported.scope != next { endPresence(leaving: true) }
         closeAll()
         scope = next
-        failures = 0
+        presenceBackoff.reset()
+        inboxBackoff.reset()
     }
 
     private func update(due: [ManagerRequestNotice], listed: Set<String>) {
