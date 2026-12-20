@@ -248,7 +248,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         updateButtons()
     }
 
-    private func showInbox(_ inbox: (requests: [RemoteManagerAccessReview], recentlyExpired: Bool)) {
+    private func showInbox(_ inbox: RemoteManagerInbox) {
         let now = AstationRecoveryCoordinator.clock().wallMs
         reviews = inbox.requests.filter { now < $0.expires }
         // Duplicate device names are common; indexes refer to authenticated requests.

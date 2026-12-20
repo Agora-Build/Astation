@@ -7498,8 +7498,10 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                     if loseAppendReplies > 0 { loseAppendReplies -= 1; throw URLError(.networkConnectionLost) }
                     return (200, try JSONSerialization.data(withJSONObject: ["entry": entry]))
                 case ("manager-requests", 7, "GET"):
-                    return (200, try JSONSerialization.data(withJSONObject: ["requests": requests.keys.sorted().map { ["id": $0] },
-                        "recently_expired": false] as [String: Any]))
+                    let now = AstationRecoveryCoordinator.clock().wallMs
+                    return (200, try JSONSerialization.data(withJSONObject: ["now": now, "requests": requests.keys.sorted().map {
+                        ["id": $0, "notify": ["desktop": now, "mobile": now + 60_000]] as [String: Any]
+                    }, "recently_expired": false] as [String: Any]))
                 case ("manager-requests", 8, "GET"):
                     guard let row = record(parts[7]) else { return try notFound("manager_request_not_found") }
                     return (200, row)
