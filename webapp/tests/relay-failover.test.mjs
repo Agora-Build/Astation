@@ -136,7 +136,7 @@ test('an unresponsive old relay address fails over before the client handshake d
     assert.deepEqual(await result.json(), { stored: true });
     assert.equal(apiCalls, 1);
     const remoteChannel = '/api/remote/v1/channels?genesis=' + 'a'.repeat(64) + '&host=fixture-host';
-    for (const path of ['/ws?proof=isolated', '//ws?proof=isolated', '/ws/proxy?proof=isolated', remoteChannel]) {
+    for (const path of ['/ws?proof=isolated', '//ws?proof=isolated', remoteChannel]) {
       const { socket, head } = await upgrade(origin, path);
       try {
         socket.setTimeout(6_000, () => socket.destroy(new Error('upgraded stream timed out')));
@@ -152,7 +152,6 @@ test('an unresponsive old relay address fails over before the client handshake d
     assert.deepEqual(upgrades, [
       { path: '/ws?proof=isolated', authorization: 'Bearer isolated-failover-test' },
       { path: '/ws?proof=isolated', authorization: 'Bearer isolated-failover-test' },
-      { path: '/ws/proxy?proof=isolated', authorization: 'Bearer isolated-failover-test' },
       { path: remoteChannel, authorization: 'Bearer isolated-failover-test' },
     ]);
   });

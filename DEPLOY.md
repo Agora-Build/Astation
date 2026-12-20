@@ -103,8 +103,8 @@ POST: normal nginx retry rules still apply, and `non_idempotent` is never enable
 The maintained real-nginx tests cover a DNS change during stalled connections,
 immediate peer recovery, lost replies, busy responses, and unsafe/shared-upstream
 negative controls. Established WebSockets keep their existing timeouts. The
-explicit `/ws` and `/ws/proxy` targets preserve query parameters and normalize
-legacy `//ws` without changing the selected Station or authorization headers.
+explicit `/ws` target preserves query parameters and normalizes legacy `//ws`
+without changing the selected Station or authorization headers.
 
 `RELAY_DEPLOY_HOOKS` is required: if it is empty or unset the run fails
 before calling anything. One relay is one line.
@@ -753,7 +753,7 @@ key; use `admin forget-key`, not the API, to manage such rooms.
 For a built-in Station device list that predates room ownership capture, run
 `station-relay-server admin migrate-room-owners <genesis_hash>` to recover its
 registration evidence. The command uses the running Station's database, origin, token
-audience and issuer. It verifies saved relay and proxy proofs and records any
+audience and issuer. It verifies saved relay route proofs and records any
 current account registrations they identify. The JSON counts include stale
 routes, disputed rooms and rooms missing registration evidence. It also indexes
 current proofs for the next sign-in. After a host proves its route or this

@@ -51,10 +51,6 @@ impl RoutedHostChannels {
         sink.send(Message::Text(text)).await.is_ok()
     }
 
-    pub(super) fn served_heads(&self) {
-        self.announced.store(false, Ordering::Relaxed);
-    }
-
     pub(super) async fn notify<S>(&self, hub: &RelayHub, sink: &mut S, refusal: &str) -> Option<bool>
     where
         S: futures_util::Sink<Message> + Unpin,
@@ -63,13 +59,9 @@ impl RoutedHostChannels {
         let store = hub.inner.recovery.get()?;
         let mut retired = BTreeSet::new();
         let sent = store.with_host_suspension(binding, |text| async {
-            let current = if binding.proxy.is_some() {
-                hub.proxy_current(&binding.connection.conn).await
-            } else {
-                matches!(hub.room(&binding.room).await, Ok(Some(room))
-                    if room.atems.get(&binding.atem_id) == Some(&binding.connection))
-            };
-            if !current {
+            if !matches!(hub.room(&binding.room).await, Ok(Some(room))
+                if room.atems.get(&binding.atem_id) == Some(&binding.connection))
+            {
                 return false;
             }
             #[cfg(feature = "host-senders")]

@@ -158,7 +158,6 @@ fn root(f: &Fixture) -> Root {
         blobs: Default::default(),
         push: Default::default(),
         routes: Default::default(),
-        proxies: Default::default(),
         enrollments: Default::default(),
         manager_requests: Default::default(),
         manager_handoffs: Default::default(),

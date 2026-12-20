@@ -6,13 +6,11 @@ use crate::{
     relay::tests::{connect_atem, next_client_json, send_json, spawn_relay},
     remote_api::{
         push_ingress::tests::Fixture,
-        recovery::{HostRouteError, ProxyBinding, RecoveryStore},
+        recovery::{HostRouteError, RecoveryStore},
     },
     station_integrations::tests::{attach_test_room_owner, OWNER},
 };
-use atem_client::host_route::{
-    host_route_message, sign_host_route_as, HostChallenge, HostRouteBody, RelayReply, RouteKind,
-};
+use atem_client::host_route::{HostChallenge, RelayReply};
 use serde_json::json;
 
 const ORIGIN: &str = "https://station-dev.agora.build";
@@ -170,7 +168,7 @@ async fn postgres_builtin_route_requires_its_own_portal_binding() {
 
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-async fn postgres_proved_relay_and_proxy_receive_only_confirmed_suspensions() {
+async fn postgres_proved_relay_receives_only_confirmed_suspensions() {
     let db = crate::test_database::TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 5).await;
     let store = RecoveryStore::postgres(db.pool.clone());
     store.configure_delegated(ORIGIN, 1).await.unwrap();
@@ -201,37 +199,16 @@ async fn postgres_proved_relay_and_proxy_receive_only_confirmed_suspensions() {
         policy.commit(&previous, &next).await.unwrap();
         previous = next;
         let c = HostChallenge::new("phone");
-        let signed = host_route_message(
-            &sign_host_route_as(
-                RouteKind::Proxy,
-                &f.keys,
-                &f.host_key,
-                &HostRouteBody::at(&f.log, "host-a", "host-a", &c),
-            )
-            .unwrap(),
-        )
-        .to_string();
+        let signed = proof(&f.keys, &f.host_key, &f.log, &c, "host-a").to_string();
         let result = store
-            .admit_proxy(
-                &signed,
-                c.nonce,
-                "phone",
-                "host-a",
-                ConnRef::new("proxy", "replica"),
-                ProxyBinding {
-                    session: "session".into(),
-                    generation: "generation".into(),
-                    native: ConnRef::new("native", "replica"),
-                },
-                "alice",
-            )
+            .admit_host(&signed, c.nonce, "phone", "host-a", ConnRef::new("relay", "replica"))
             .await;
         if !fresh {
             assert!(matches!(result, Err(HostRouteError::Unavailable)));
             continue;
         }
         let Err(HostRouteError::Suspended(frame)) = result else {
-            panic!("expected a verified proxy refusal")
+            panic!("expected a verified relay refusal")
         };
         let refusal = RelayReply::suspended(expected).unwrap().to_json();
         assert_eq!(frame, refusal);
@@ -264,9 +241,7 @@ async fn postgres_proved_relay_and_proxy_receive_only_confirmed_suspensions() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-    for key in ["routes", "proxies"] {
-        assert_eq!(saved[key], json!({}));
-    }
+    assert_eq!(saved["routes"], json!({}));
     server.abort();
     db.cleanup().await;
 }

@@ -239,7 +239,7 @@ protected-key evidence retain their separate authority boundaries.
 
 This implementation can be reviewed/tested independently of those remaining
 requirements. It is not VII.A evidence and leaves all new signing/delegated
-execution/proxy opt-ins off. The current provisioned app and shared test host
+execution opt-ins off. The current provisioned app and shared test host
 are preserved.
 
 ### Native and external SDK process proofs

@@ -17,7 +17,7 @@ assert.match(
   "/health must preserve the public request scheme",
 );
 
-for (const path of ["ws", "ws/proxy", "health"]) {
+for (const path of ["ws", "health"]) {
   const location = config.match(
     new RegExp(`location\\s*=\\s*\\/${path}\\s*\\{([\\s\\S]*?)\\}`),
   );
@@ -28,12 +28,6 @@ for (const path of ["ws", "ws/proxy", "health"]) {
     `/${path} must move on to another relay replica when one refuses, fails or drains`,
   );
 }
-
-const nativeProxyLocation = config.match(/location\s*=\s*\/ws\/proxy\s*\{([\s\S]*?)\}/);
-assert.match(nativeProxyLocation[1], /proxy_pass\s+http:\/\/\$station_relay\/ws\/proxy\$is_args\$args;/);
-assert.match(nativeProxyLocation[1], /proxy_http_version\s+1\.1;/);
-assert.match(nativeProxyLocation[1], /proxy_set_header\s+Upgrade\s+\$http_upgrade;/);
-assert.doesNotMatch(nativeProxyLocation[1], /proxy_set_header\s+Authorization\s+""|try_files/);
 
 const remoteChannel = config.match(/location\s*=\s*\/api\/remote\/v1\/channels\s*\{([^}]+)\}/);
 assert.ok(remoteChannel, "the native channel needs its own WebSocket proxy");

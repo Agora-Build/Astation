@@ -156,8 +156,8 @@ only in tests. No new relay deployment is claimed.
 
 ## Unlock custody
 
-Hosts put each custodian's custody copy with `custody_put` on their relay or
-local proxy route; the Station keeps one copy per host and custodian in
+Hosts put each custodian's custody copy with `custody_put` on their relay
+route; the Station keeps one copy per host and custodian in
 `station_custody_slots` (migration `0060_custody.sql`) and answers
 `custody_put_result`. A put that isn't a copy, or is another host's, is
 answered without the database. A replica judges at most 2 puts against the

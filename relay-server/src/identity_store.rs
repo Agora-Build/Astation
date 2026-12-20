@@ -96,22 +96,6 @@ pub struct BoundSession {
     pub host: SessionHost,
 }
 
-#[derive(Clone, Copy)]
-pub enum BindingUse<'a> {
-    Resolve,
-    CheckOwner(&'a str),
-    UseByOwner(&'a str),
-}
-
-impl BindingUse<'_> {
-    fn accepts(self, owner: &str) -> bool {
-        match self {
-            Self::Resolve => true,
-            Self::CheckOwner(expected) | Self::UseByOwner(expected) => owner == expected,
-        }
-    }
-}
-
 /// Storage for Astation keys and session bindings.
 #[async_trait]
 pub trait IdentityStore: Send + Sync {
@@ -191,18 +175,7 @@ pub trait IdentityStore: Send + Sync {
 
     /// The owning Astation of a live binding. `None` if missing or expired.
     /// Refreshes `last_used_at` when it is at least an hour old.
-    async fn resolve(&self, session_id: &str, now: i64) -> Result<Option<String>, IdentityError> {
-        self.lookup_binding(session_id, now, BindingUse::Resolve)
-            .await
-    }
-
-    /// Preflight is read-only. UseByOwner refreshes only that owner's live binding.
-    async fn lookup_binding(
-        &self,
-        session_id: &str,
-        now: i64,
-        usage: BindingUse<'_>,
-    ) -> Result<Option<String>, IdentityError>;
+    async fn resolve(&self, session_id: &str, now: i64) -> Result<Option<String>, IdentityError>;
 }
 
 // ─────────────────────────── In-memory implementation ───────────────────────────
@@ -260,12 +233,12 @@ impl IdentityState {
         }
     }
 
-    fn lookup(&mut self, session_id: &str, now: i64, usage: BindingUse<'_>) -> Option<BoundSession> {
+    fn lookup(&mut self, session_id: &str, now: i64) -> Option<BoundSession> {
         let b = self.bindings.get_mut(session_id)?;
-        if !usage.accepts(&b.astation_id) || is_expired(b.last_used_at, now) {
+        if is_expired(b.last_used_at, now) {
             return None;
         }
-        if !matches!(usage, BindingUse::CheckOwner(_)) && needs_touch(b.last_used_at, now) {
+        if needs_touch(b.last_used_at, now) {
             b.last_used_at = now;
         }
         Some(BoundSession {
@@ -421,14 +394,9 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(out)
     }
 
-    async fn lookup_binding(
-        &self,
-        session_id: &str,
-        now: i64,
-        usage: BindingUse<'_>,
-    ) -> Result<Option<String>, IdentityError> {
+    async fn resolve(&self, session_id: &str, now: i64) -> Result<Option<String>, IdentityError> {
         let mut st = self.state.lock().await;
-        Ok(st.lookup(session_id, now, usage).map(|b| b.astation_id))
+        Ok(st.lookup(session_id, now).map(|b| b.astation_id))
     }
 
     async fn resolve_session(
@@ -437,7 +405,7 @@ impl IdentityStore for InMemoryIdentityStore {
         now: i64,
     ) -> Result<Option<BoundSession>, IdentityError> {
         let mut st = self.state.lock().await;
-        Ok(st.lookup(session_id, now, BindingUse::Resolve))
+        Ok(st.lookup(session_id, now))
     }
 }
 
@@ -712,13 +680,8 @@ impl IdentityStore for PgIdentityStore {
         Ok(out)
     }
 
-    async fn lookup_binding(
-        &self,
-        session_id: &str,
-        now: i64,
-        usage: BindingUse<'_>,
-    ) -> Result<Option<String>, IdentityError> {
-        Ok(self.lookup(session_id, now, usage).await?.map(|b| b.astation_id))
+    async fn resolve(&self, session_id: &str, now: i64) -> Result<Option<String>, IdentityError> {
+        Ok(self.lookup(session_id, now).await?.map(|b| b.astation_id))
     }
 
     async fn resolve_session(
@@ -726,7 +689,7 @@ impl IdentityStore for PgIdentityStore {
         session_id: &str,
         now: i64,
     ) -> Result<Option<BoundSession>, IdentityError> {
-        self.lookup(session_id, now, BindingUse::Resolve).await
+        self.lookup(session_id, now).await
     }
 }
 
@@ -735,7 +698,6 @@ impl PgIdentityStore {
         &self,
         session_id: &str,
         now: i64,
-        usage: BindingUse<'_>,
     ) -> Result<Option<BoundSession>, IdentityError> {
         type Row = (String, i64, String, String);
         let row: Option<Row> = sqlx::query_as(
@@ -750,10 +712,10 @@ impl PgIdentityStore {
             Some(r) => r,
         };
         let host = SessionHost { host, genesis };
-        if !usage.accepts(&astation_id) || is_expired(last_used_at, now) {
+        if is_expired(last_used_at, now) {
             return Ok(None);
         }
-        if !matches!(usage, BindingUse::CheckOwner(_)) && needs_touch(last_used_at, now) {
+        if needs_touch(last_used_at, now) {
             // Conditional on the owner and the old timestamp being unchanged, so
             // a concurrent unbind/rebind or a fresher touch is never overwritten.
             let touched = sqlx::query(
@@ -1128,20 +1090,6 @@ pub(crate) mod tests {
             );
         }
 
-        pub async fn only_authenticated_use_by_the_owner_extends_a_binding(s: &dyn IdentityStore) {
-            let used = T0 + DAY;
-            for (session, usage, matched, renewed) in [
-                ("preflight", BindingUse::CheckOwner(A), true, false),
-                ("other-room", BindingUse::UseByOwner(B), false, false),
-                ("admitted", BindingUse::UseByOwner(A), true, true),
-            ] {
-                s.bind(session, A, &host("host-1"), T0).await.unwrap();
-                let observed = s.lookup_binding(session, used, usage).await.unwrap();
-                assert_eq!(observed.as_deref(), matched.then_some(A));
-                let at_expiry = s.resolve(session, T0 + BINDING_TTL_SECS).await.unwrap();
-                assert_eq!(at_expiry.as_deref(), renewed.then_some(A));
-            }
-        }
     }
 
     macro_rules! mem_tests {
@@ -1172,7 +1120,6 @@ pub(crate) mod tests {
         replace_all_empty_clears_own,
         sliding_expiry,
         resolve_touch_is_throttled,
-        only_authenticated_use_by_the_owner_extends_a_binding,
     );
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1245,7 +1192,7 @@ pub(crate) mod tests {
 
                 #[tokio::test]
                 #[ignore]
-                async fn refresh_racing_reassignment_refuses_the_old_proxy_owner() {
+                async fn refresh_racing_reassignment_refuses_the_old_owner() {
                     let (database, store) = fresh_pg().await;
                     store.bind("session", A, &host("host-1"), T0).await.unwrap();
                     let replica = PgIdentityStore::new(database.reconnect(2).await);
@@ -1255,7 +1202,7 @@ pub(crate) mod tests {
                     sqlx::query("UPDATE session_bindings SET astation_id=$1 WHERE session_id='session'")
                         .bind(B).execute(&mut *tx).await.unwrap();
                     let task = tokio::spawn(async move {
-                        replica.lookup_binding("session", T0 + DAY, BindingUse::UseByOwner(A)).await
+                        replica.resolve("session", T0 + DAY).await
                     });
                     tokio::time::timeout(std::time::Duration::from_secs(5), async {
                         loop {
@@ -1326,6 +1273,5 @@ pub(crate) mod tests {
         replace_all_empty_clears_own,
         sliding_expiry,
         resolve_touch_is_throttled,
-        only_authenticated_use_by_the_owner_extends_a_binding,
     );
 }

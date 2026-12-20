@@ -32,7 +32,7 @@ sqlx = { version = "0.7", default-features = false, features = ["runtime-tokio",
 async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 base64 = "0.22"
-# Proxy-kind verification uses the reviewed shared core; native forwards proofs opaquely.
+# Host route proofs and control messages use the reviewed shared core.
 atem-client = { git = "https://github.com/Agora-Build/Atem.git", rev = "357ac9e9f4d8811839751aa492a53f55d6732689" }
 # Astation relay-identity proofs (ECDSA P-256); already in the tree via rustls.
 ring = "0.17"

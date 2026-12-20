@@ -562,44 +562,9 @@ fn inspection_portal() -> crate::integration_feed::FeedBinding {
     }
 }
 
-async fn admit_proxy(store: &RecoveryStore, f: &Fixture, connection: &str) -> HostBinding {
-    use crate::cluster::ConnRef;
-    use crate::remote_api::recovery::ProxyBinding;
-    use atem_client::host_route::{
-        host_route_message, sign_host_route_as, HostRouteBody, RouteKind,
-    };
-
-    let challenge = HostChallenge::new("phone");
-    let proof = host_route_message(
-        &sign_host_route_as(
-            RouteKind::Proxy,
-            &f.keys,
-            &f.host_key,
-            &HostRouteBody::at(&f.log, "host-a", "host-a", &challenge),
-        )
-        .unwrap(),
-    );
-    store
-        .admit_proxy(
-            &proof.to_string(),
-            challenge.nonce,
-            "phone",
-            "host-a",
-            ConnRef::new(connection, "proxy-replica"),
-            ProxyBinding {
-                session: "session".into(),
-                generation: "epoch".into(),
-                native: ConnRef::new("native", "proxy-replica"),
-            },
-            "alice",
-        )
-        .await
-        .unwrap().0
-}
-
 #[tokio::test]
 #[ignore = "requires isolated Postgres"]
-async fn postgres_delegated_replacement_feed_requires_new_relay_and_proxy_proofs() {
+async fn postgres_delegated_replacement_feed_requires_a_new_relay_proof() {
     let database = TestDatabase::migrated("RECOVERY_TEST_DATABASE_URL", 4).await;
     let store = RecoveryStore::postgres(database.pool.clone());
     let f = fixture();
@@ -613,12 +578,10 @@ async fn postgres_delegated_replacement_feed_requires_new_relay_and_proxy_proofs
     assert!(store.with_host_route(&legacy, || std::future::ready(())).await.is_some());
 
     let old_relay = admit(&store, &f, "old-relay").await;
-    let old_proxy = admit_proxy(&store, &f, "old-proxy").await;
     let replica = RecoveryStore::postgres(database.reconnect(2).await);
     replica.configure_delegated(ORIGIN, 1).await.unwrap();
     crate::station_integrations::tests::attach_test_room_owner(&replica, ORIGIN).await;
     assert!(replica.prepare_delegated(&old_relay).await);
-    assert!(replica.prepare_delegated(&old_proxy).await);
 
     // Model the committed replacement snapshot without exercising an operator reopen.
     let mut snapshot: Root = serde_json::from_value(saved(&database.pool, &genesis).await).unwrap();
@@ -629,24 +592,19 @@ async fn postgres_delegated_replacement_feed_requires_new_relay_and_proxy_proofs
     let before = serde_json::to_value(snapshot).unwrap();
     sqlx::query("UPDATE remote_recovery_roots SET state=$1 WHERE genesis_hash=$2")
         .bind(&before).bind(&genesis).execute(&database.pool).await.unwrap();
-    for socket in [&old_relay, &old_proxy] {
-        assert!(replica.with_delegated_response(socket, None, |_| std::future::ready(())).await.is_none());
-        assert!(!replica.prepare_delegated(socket).await);
-        let refused = replica.acknowledge_delegated(socket, current_ack.clone()).await;
-        assert_eq!(refused.0, StatusCode::FORBIDDEN);
-        assert_eq!(refused.1.0, json!({"type":"relay","op":"control_ack_refused","code":"forbidden"}));
-    }
+    assert!(replica.with_delegated_response(&old_relay, None, |_| std::future::ready(())).await.is_none());
+    assert!(!replica.prepare_delegated(&old_relay).await);
+    let refused = replica.acknowledge_delegated(&old_relay, current_ack.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1.0, json!({"type":"relay","op":"control_ack_refused","code":"forbidden"}));
     assert_eq!(saved(&database.pool, &genesis).await, before);
 
     let new_relay = admit(&store, &f, "new-relay").await;
-    let new_proxy = admit_proxy(&store, &f, "new-proxy").await;
     let mut wrong_feed = current_ack.clone();
     wrong_feed.feed_id = previous_id;
-    for socket in [&new_relay, &new_proxy] {
-        assert!(replica.prepare_delegated(socket).await);
-        assert_eq!(replica.acknowledge_delegated(socket, wrong_feed.clone()).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(replica.acknowledge_delegated(socket, current_ack.clone()).await.0, StatusCode::OK);
-    }
+    assert!(replica.prepare_delegated(&new_relay).await);
+    assert_eq!(replica.acknowledge_delegated(&new_relay, wrong_feed).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(replica.acknowledge_delegated(&new_relay, current_ack).await.0, StatusCode::OK);
     drop(replica);
     drop(store);
     database.cleanup().await;
@@ -670,7 +628,6 @@ async fn postgres_delegated_inspection_resolves_proved_route_owners_across_repli
     sqlx::query("INSERT INTO account_identities (issuer,subject,principal) VALUES ($1,$2,'alice'),($1,$3,'bob'),('https://other.example',$2,'legacy-user')")
         .bind(&portal.issuer).bind(alice).bind(bob).execute(&database.pool).await.unwrap();
     admit(&store, &f, "retained-relay").await;
-    admit_proxy(&store, &f, "retained-proxy").await;
     // No relay directory, native app or host socket is available to the inspecting replica.
     drop(store);
     let replica = database.reconnect(2).await;
@@ -710,14 +667,11 @@ async fn postgres_delegated_inspection_resolves_proved_route_owners_across_repli
         let routes = report["root"]["route_ownership"]["retained_routes"]
             .as_array()
             .unwrap();
-        assert_eq!(routes.len(), 2);
-        for (row, carrier) in routes.iter().zip(["relay", "proxy"]) {
-            assert_eq!(
-                row,
-                &json!({"host_id":"host-a","carrier":carrier,"proof":"verified",
-                "registered_room_owner":relation,"owner_source":source})
-            );
-        }
+        assert_eq!(
+            routes,
+            &[json!({"host_id":"host-a","proof":"verified",
+            "registered_room_owner":relation,"owner_source":source})]
+        );
     }
     for (version, state, account, source) in [
         (1, "bound", alice, "unresolved"),
@@ -736,7 +690,7 @@ async fn postgres_delegated_inspection_resolves_proved_route_owners_across_repli
         assert_eq!(ownership["binding_version"], version);
         assert_eq!(ownership["binding_matches_root_owner"], account == alice);
         assert_eq!(ownership["retained_routes"][0]["owner_source"], source);
-        for private in [alice, bob, "phone", "retained-relay", "retained-proxy"] {
+        for private in [alice, bob, "phone", "retained-relay"] {
             assert!(!report.to_string().contains(private));
         }
     }
@@ -780,15 +734,15 @@ async fn postgres_delegated_inspection_resolves_proved_route_owners_across_repli
         report["root"]["route_ownership"]["retained_routes"][0]["proof"],
         "stale"
     );
-    assert_eq!(
-        report["root"]["route_ownership"]["retained_routes"][1]["proof"],
-        "verified"
-    );
 
-    // Both routes predate ownership capture. Only the proxy still proves its
-    // route, and the migration can run on a different replica with no host online.
+    // The route predates ownership capture. The migration can run on a
+    // different replica with no host online, and counts a stale route.
     use super::super::super::delegated_recovery::migrate_room_owners;
     let migrate = || migrate_room_owners(&replica, ORIGIN, &portal.issuer, &genesis);
+    assert_eq!(migrate().await.unwrap(), json!({"proved_rooms":0,"with_registration_evidence":0,
+        "disputed":0,"without_registration_evidence":0,"stale_routes":1}));
+    sqlx::query("UPDATE remote_recovery_roots SET state=$1 WHERE genesis_hash=$2")
+        .bind(&snapshot).bind(&genesis).execute(&database.pool).await.unwrap();
     let source = saved(&database.pool, &genesis).await;
     sqlx::query("CREATE FUNCTION fail_migration() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'migration commit failed'; END $$")
         .execute(&database.pool).await.unwrap();
@@ -801,7 +755,7 @@ async fn postgres_delegated_inspection_resolves_proved_route_owners_across_repli
     sqlx::query("DROP TRIGGER fail_migration ON station_proved_room_owners")
         .execute(&database.pool).await.unwrap();
     let migrated = json!({"proved_rooms":1,"with_registration_evidence":1,
-        "disputed":0,"without_registration_evidence":0,"stale_routes":1});
+        "disputed":0,"without_registration_evidence":0,"stale_routes":0});
     assert_eq!(migrate().await.unwrap(), migrated);
     assert_eq!(migrate().await.unwrap(), migrated);
     assert_eq!(count().await.unwrap(), 1);

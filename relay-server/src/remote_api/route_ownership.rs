@@ -73,12 +73,11 @@ pub(in crate::remote_api::recovery) async fn index_proof(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO station_room_proofs (station_origin,issuer,genesis_hash,host_id,carrier,room,nonce)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         VALUES ($1,$2,$3,$4,'relay',$5,$6)
          ON CONFLICT (station_origin,issuer,genesis_hash,host_id,carrier)
          DO UPDATE SET room=EXCLUDED.room, nonce=EXCLUDED.nonce",
     )
     .bind(origin).bind(issuer).bind(&route.genesis).bind(&route.host)
-    .bind(if route.proxy.is_some() { "proxy" } else { "relay" })
     .bind(&route.room).bind(route.nonce.as_slice()).execute(connection).await?;
     Ok(())
 }
@@ -111,7 +110,6 @@ pub(crate) async fn observe_registration(
 struct RoomProof {
     genesis_hash: String,
     host_id: String,
-    carrier: String,
     room: String,
     nonce: Vec<u8>,
 }
@@ -128,8 +126,8 @@ pub(crate) async fn observe_rooms(
     let rooms: Vec<_> = rooms.iter().map(String::as_str).collect();
     lock_rooms(connection, &rooms).await?;
     let candidates: Vec<RoomProof> = sqlx::query_as(
-        "SELECT genesis_hash,host_id,carrier,room,nonce FROM station_room_proofs
-         WHERE station_origin=$1 AND issuer=$2 AND room=ANY($3) ORDER BY genesis_hash",
+        "SELECT genesis_hash,host_id,room,nonce FROM station_room_proofs
+         WHERE station_origin=$1 AND issuer=$2 AND carrier='relay' AND room=ANY($3) ORDER BY genesis_hash",
     )
     .bind(origin)
     .bind(issuer)
@@ -145,15 +143,10 @@ pub(crate) async fn observe_rooms(
         };
         let mut current = BTreeSet::new();
         for candidate in group {
-            let routes = if candidate.carrier == "proxy" {
-                &root.proxies
-            } else {
-                &root.routes
-            };
-            if routes.get(&candidate.host_id).is_some_and(|route| {
+            if root.routes.get(&candidate.host_id).is_some_and(|route| {
                 route.room == candidate.room
                     && route.nonce.as_slice() == candidate.nonce
-                    && verified(&log, &candidate.host_id, &candidate.carrier, route)
+                    && verified(&log, &candidate.host_id, route)
             }) {
                 current.insert(candidate.room.as_str());
             }
@@ -188,25 +181,15 @@ fn validated_root(genesis: &str, state: Value) -> Result<(Root, Membership), sql
     Ok((root, log))
 }
 
-fn verified(log: &Membership, host: &str, carrier: &str, route: &HostBinding) -> bool {
-    log.frozen().is_none()
-        && route.host == host
-        && route.proxy.is_some() == (carrier == "proxy")
-        && route.valid(log)
+fn verified(log: &Membership, host: &str, route: &HostBinding) -> bool {
+    log.frozen().is_none() && route.host == host && route.valid(log)
 }
 
 fn routes<'a>(
     root: &'a Root,
     log: &'a Membership,
-) -> impl Iterator<Item = (&'static str, &'a String, &'a HostBinding, bool)> + 'a {
-    [("relay", &root.routes), ("proxy", &root.proxies)]
-        .into_iter()
-        .flat_map(move |(carrier, routes)| {
-            routes.iter().map(move |(host, route)| {
-                let proved = verified(log, host, carrier, route);
-                (carrier, host, route, proved)
-            })
-        })
+) -> impl Iterator<Item = (&'a String, &'a HostBinding, bool)> + 'a {
+    root.routes.iter().map(move |(host, route)| (host, route, verified(log, host, route)))
 }
 
 pub(crate) async fn migrate(
@@ -230,8 +213,7 @@ pub(crate) async fn migrate(
     let rooms_to_lock: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT room FROM remote_recovery_roots r
          CROSS JOIN LATERAL jsonb_array_elements_text(
-             jsonb_path_query_array(r.state, '$.routes.*.room')
-             || jsonb_path_query_array(r.state, '$.proxies.*.room')) AS t(room)
+             jsonb_path_query_array(r.state, '$.routes.*.room')) AS t(room)
          WHERE genesis_hash=$1",
     )
     .bind(genesis)
@@ -245,7 +227,7 @@ pub(crate) async fn migrate(
     let (root, log) = validated_root(genesis, state)?;
     let mut rooms = BTreeSet::new();
     let mut stale_routes = 0;
-    for (_, _, route, proved) in routes(&root, &log) {
+    for (_, route, proved) in routes(&root, &log) {
         if proved {
             if !locked.contains(route.room.as_str()) {
                 return Err(sqlx::Error::Protocol(
@@ -318,7 +300,7 @@ pub(super) async fn inspect(
     let rows: Vec<_> = routes(root, log).collect();
     let rooms: BTreeSet<_> = rows
         .iter()
-        .filter_map(|(_, _, route, proved)| proved.then_some(route.room.as_str()))
+        .filter_map(|(_, route, proved)| proved.then_some(route.room.as_str()))
         .collect();
 
     let session_ids: Vec<_> = rooms
@@ -369,9 +351,9 @@ pub(super) async fn inspect(
     .collect();
 
     let mut hosts = Vec::with_capacity(rows.len());
-    for (carrier, host, route, proved) in rows {
+    for (host, route, proved) in rows {
         if !proved {
-            hosts.push(json!({"host_id":host,"carrier":carrier,"proof":"stale","owner_source":"unresolved"}));
+            hosts.push(json!({"host_id":host,"proof":"stale","owner_source":"unresolved"}));
             continue;
         }
         // A root owner and a registered room owner are independent evidence.
@@ -395,7 +377,7 @@ pub(super) async fn inspect(
             }
             _ => ("unresolved", None),
         };
-        let mut row = json!({"host_id":host,"carrier":carrier,"proof":"verified",
+        let mut row = json!({"host_id":host,"proof":"verified",
             "registered_room_owner":room_owner});
         let durable = retained.get(&route.room);
         if let Some(candidate) = candidate {
@@ -608,15 +590,13 @@ pub(crate) async fn binding_rooms(
     genesis: &str,
 ) -> Result<Option<BindingRooms>, sqlx::Error> {
     let (principal, proved_root_owner, rooms): (String, Option<String>, Vec<String>) = sqlx::query_as(
-        "SELECT account_subject, CASE WHEN COALESCE(state->'routes','{}'::jsonb)<>'{}'::jsonb
-            OR COALESCE(state->'proxies','{}'::jsonb)<>'{}'::jsonb OR EXISTS
+        "SELECT account_subject, CASE WHEN COALESCE(state->'routes','{}'::jsonb)<>'{}'::jsonb OR EXISTS
                 (SELECT 1 FROM station_room_proofs WHERE (issuer,station_origin,genesis_hash)=($1,$2,$3))
             THEN (SELECT subject FROM account_identities WHERE issuer=$1 AND principal=account_subject)
             END, ARRAY(
             SELECT room FROM station_proved_room_owners WHERE (issuer,station_origin,genesis_hash)=($1,$2,$3)
             UNION SELECT room FROM station_room_proofs WHERE (issuer,station_origin,genesis_hash)=($1,$2,$3)
-            UNION SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.routes.*.room')
-                                               || jsonb_path_query_array(state, '$.proxies.*.room')))
+            UNION SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.routes.*.room')))
          FROM remote_recovery_roots WHERE genesis_hash=$3")
         .bind(&station.issuer).bind(&station.station_origin).bind(genesis).fetch_one(&mut *db).await?;
     let locked: bool = sqlx::query_scalar(

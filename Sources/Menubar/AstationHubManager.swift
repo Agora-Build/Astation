@@ -329,9 +329,6 @@ class AstationHubManager: ObservableObject {
     private var identityRelaySocketGeneration = UUID().uuidString
     private let makeIdentityRelayTask: (URL) -> IdentityRelaySocket
     private let makePairingRelayTask: (URL) -> IdentityRelaySocket
-    private let makeStationProxyTask: (URLRequest) -> IdentityRelaySocket
-    private let enableLocalStationProxy: Bool
-    @MainActor private var localStationProxies: [String: (context: AtemTransportPolicyContext, proxy: StationLocalProxy)] = [:]
     private let workspaceNotifications: NotificationCenter
     private let screenNotifications: NotificationCenter
     /// The committed device list's genesis: nil without one, and throws while it can't be read.
@@ -1043,7 +1040,6 @@ class AstationHubManager: ObservableObject {
     /// Set by AstationApp after wiring up the WebSocket server.
     var sendHandler: ((AstationMessage, String) -> Void)?
     var sendDirectChannel: ((Data, String, @escaping (Error?) -> Void) -> Void)?
-    var sendDirectStationProxy: ((Data, String, Bool, @escaping (Error?) -> Void) -> Void)?
     var disconnectDirectClient: ((String) -> Void)?
     var terminalMessageHandler: ((RemoteTerminalMessage, RemoteTerminalConnection) -> Void)?
     var sessionMessageHandler: ((AtemSessionMessage, RemoteTerminalConnection) -> Void)?
@@ -1114,8 +1110,6 @@ class AstationHubManager: ObservableObject {
         dispatchMigration: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
         makeIdentityRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
         makePairingRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
-        makeStationProxyTask: @escaping (URLRequest) -> IdentityRelaySocket = { StationLocalProxy.socket(request: $0) },
-        enableLocalStationProxy: Bool = ProcessInfo.processInfo.environment["ASTATION_LOCAL_STATION_PROXY"] == "true",
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
         screenNotifications: NotificationCenter = DistributedNotificationCenter.default(),
         readRelaySessionGenesis: (@MainActor () throws -> String?)? = nil,
@@ -1150,8 +1144,6 @@ class AstationHubManager: ObservableObject {
         self.sessionStore = sessionStore
         self.makeIdentityRelayTask = makeIdentityRelayTask
         self.makePairingRelayTask = makePairingRelayTask
-        self.makeStationProxyTask = makeStationProxyTask
-        self.enableLocalStationProxy = enableLocalStationProxy
         self.workspaceNotifications = workspaceNotifications
         self.screenNotifications = screenNotifications
         self.readRelaySessionGenesis = readRelaySessionGenesis
@@ -1903,15 +1895,6 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// A link re-authenticating keeps its registration and channels; host verification and unlock
-    /// requests started under the earlier proof end, as they do at a disconnect.
-    func endProofBoundOperations(clientId: String) {
-        DispatchQueue.main.async {
-            self.atemVerification.disconnect(clientId: clientId)
-            MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
-        }
-    }
-
     func removeClient(withId clientId: String) {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
@@ -2634,10 +2617,7 @@ class AstationHubManager: ObservableObject {
             self.sessionStatusByClientId[id] = client.connectionStatus
             self.agentsByClientId[id] = client.hasRegistrySnapshot
                 ? client.registry.values.sorted { $0.session_id < $1.session_id }.map(AtemAgentInfo.init(session:)) : []
-            MainActor.assumeIsolated {
-                self.updateHostWork(clientID: id)
-                self.refreshLocalStationProxies()
-            }
+            MainActor.assumeIsolated { self.updateHostWork(clientID: id) }
             self.sessionStateDidChange?(id)
             let host = self.connectedClients.first(where: { $0.id == id })?.label ?? "Atem"
             self.approvalSessionDidChange?(id, client, host)
@@ -2655,7 +2635,6 @@ class AstationHubManager: ObservableObject {
 
     private func refreshSessionConnections() {
         MainActor.assumeIsolated {
-            refreshLocalStationProxies()
             for (id, link) in Array(policyR9Connections) where !link.isCurrent {
                 policyR9Connections.removeValue(forKey: id)?.disconnect()
                 transportPolicy.disconnected(clientID: id)
@@ -3023,74 +3002,11 @@ class AstationHubManager: ObservableObject {
 
     /// Socket adapters capture their authenticated generation before entering the main actor.
     @MainActor func receiveR9Envelope(_ bytes: Data, clientID: String, connectionID: String) {
-        if clientID == connectionID, localStationProxies[clientID]?.proxy.receiveHost(bytes) == true { return }
         if let context = sessionContext(for: clientID), context.route.connectionId == connectionID {
             r9Connections[clientID]?.receive(bytes)
         }
         if let context = transportPolicyContext(for: clientID, includeBinding: false), context.route.connectionId == connectionID {
             policyR9Connections[clientID]?.receive(bytes)
-        }
-    }
-
-    @MainActor func receiveLocalStationProxy(_ bytes: Data, clientID: String) {
-        localStationProxies[clientID]?.proxy.receiveHost(bytes)
-    }
-
-    @MainActor private func refreshLocalStationProxies() {
-        let registration = StationRegistrationContext(socket: identityRelaySocketGeneration,
-            account: accountGeneration, origin: stationRelayUrl)
-        let allowed = enableLocalStationProxy && identityRelayVerified && !needsAccountSignIn
-            && stationRegistration == registration && !systemIsSleeping
-        for (id, entry) in Array(localStationProxies) {
-            if !allowed || transportPolicyContext(for: id, includeBinding: false) != entry.context {
-                localStationProxies.removeValue(forKey: id)?.proxy.close()
-            }
-        }
-        guard allowed, let owner = signedInAccount else { return }
-        for client in connectedClients where !client.id.hasPrefix("relay-") {
-            let id = client.id
-            guard localStationProxies[id] == nil,
-                  let features = nativeSessionClients[id]?.features,
-                  features.contains("host.delegated") || features.contains("host.unlock"),
-                  let context = transportPolicyContext(for: id, includeBinding: false),
-                  context.verifiedPin != nil, !context.isRelay else { continue }
-            let account = accountGeneration, station = stationRelayUrl, auth = accountAuth
-            let current = { [weak self] in
-                guard let self else { return false }
-                return self.accountGeneration == account && self.signedInAccount == owner
-                    && self.stationRegistration == registration && self.identityRelayVerified
-                    && !self.needsAccountSignIn && !self.systemIsSleeping
-                    && self.transportPolicyContext(for: id, includeBinding: false) == context
-            }
-            let proxy = StationLocalProxy(current: current, connect: { [weak self] in
-                guard let self, current(), try await auth.current()?.session.subject == owner else {
-                    throw RemoteChannelError.staleLink
-                }
-                let token = try await auth.accessToken(relayURL: station)
-                guard current(), let request = StationLocalProxy.request(station: station,
-                    room: AstationIdentity.shared.id, host: context.route.deviceId,
-                    session: context.pairingSession, generation: id, token: token) else {
-                    throw RemoteChannelError.staleLink
-                }
-                return self.makeStationProxyTask(request)
-            }, sign: { [weak self] challenge in
-                guard current(), case .loaded(let key) = self?.relayIdentityKeyManager.state,
-                      let text = RelayIdentityProtocol.authMessage(astationId: AstationIdentity.shared.id,
-                        publicKeyHex: key.publicKeyHex,
-                        signatureHex: try key.sign(challenge: challenge, astationId: AstationIdentity.shared.id)) else {
-                    throw RemoteChannelError.staleLink
-                }
-                return text
-            }, writeLocal: { [weak self] bytes, retryChallenge, completion in
-                guard let self, current(), let send = self.sendDirectStationProxy else {
-                    completion(RemoteChannelError.staleLink); return
-                }
-                send(bytes, id, retryChallenge, completion)
-            }, closeLocal: { [weak self] bytes in
-                self?.sendDirectChannel?(bytes, id) { _ in }
-            })
-            localStationProxies[id] = (context, proxy)
-            proxy.start()
         }
     }
 
@@ -3629,7 +3545,6 @@ class AstationHubManager: ObservableObject {
                 if pending == current {
                     if ok { stationRegistration = current }
                     finishStationRegistration(ok ? .success(()) : .failure(StationRegistrationRefusal(reason: message)))
-                    MainActor.assumeIsolated { refreshLocalStationProxies() }
                 }
             }
             if forType == "relayPushRegister" || forType == "relayPushUnregister" {
@@ -4338,10 +4253,6 @@ class AstationHubManager: ObservableObject {
     private func invalidateStationRegistration() {
         stationRegistrationGeneration = UUID()
         stationRegistration = nil; stationRegistrationPending = nil
-        MainActor.assumeIsolated {
-            for entry in localStationProxies.values { entry.proxy.close() }
-            localStationProxies.removeAll()
-        }
         finishStationRegistration(.failure(AccountLoginError.changed))
     }
 

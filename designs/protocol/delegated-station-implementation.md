@@ -803,123 +803,12 @@ This requires a host build that accepts the second challenge after native
 authentication. Atem 0.8.6 and the original VII.A test binary answer one
 challenge per relay connection. [Atem and Station agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7273981239)
 
-## Local/LAN Station Proxy
+## Station links
 
-The local `:8080` and paired LAN connections remain owner-present transports.
-`StationLocalProxy` adds a separate forwarding socket to the **currently selected
-Station**, without joining the native relay room as another host or replacing
-the host's independent relay socket. Both carriers use the same control feed,
-membership readers and acknowledgment ledger; the proxy creates no second feed.
-
-```mermaid
-sequenceDiagram
-    participant H as Atem (local or LAN)
-    participant N as Astation native :8080
-    participant S as Selected Station
-    H->>N: Local bootstrap / paired LAN challenge proof
-    N->>H: Authentication granted on this socket
-    N->>S: WSS /ws/proxy + Station-scoped bearer
-    S->>N: Fresh native identity challenge
-    N->>S: Registered native key signature
-    S->>N: Native authentication verified, host_challenge
-    N->>H: Forward challenge after local authentication
-    H->>N: Proxy-kind host_route proof
-    N->>S: Forward original proof bytes
-    S->>N: Host verdict, heads
-    N->>H: Forward original verdict and heads
-    H->>N: control_sync / membership_fetch / control_ack
-    N->>S: Shared-reader validated call
-    S->>N: Correlated response
-    N->>H: Original response bytes, current generation only
-    S->>N: Encrypted r9 channel open/frame/close
-    N->>H: Original envelope bytes
-    H->>N: Encrypted reply on that channel
-    N->>S: Original reply bytes
-```
-
-The endpoint requires the delegated build/runtime gate. Its query names `room`,
-`atem_id`, the paired `session_id`, and the local authentication `generation`
-(UUID). The account token is sent **only in the Authorization header**, never in
-a URL or persisted route. This token alone grants no host authority. Station
-requires the registered P-256 native key proof, the current verified native room
-owner, the same account, and the live session-to-native binding before issuing a
-host challenge. Proxy admission is scoped to that account's anchored root and
-uses the shared `RouteKind::Proxy` verifier. The normal relay verifier accepts
-only `RouteKind::Relay`.
-
-Proxy bindings have their own durable slot, independent of the host's relay
-binding. Their native parent connection, paired session, local generation, host
-trust generation and proof are captured together. Replacing or retiring a proxy
-cannot remove or publish over the host's real relay route. The independent r9
-API prefers a live proved relay route and otherwise can use the current proxy;
-a stale stored carrier must not hide a live one. No route moves to a different
-Station implicitly. A failed directory read returns unavailable rather than
-selecting a saved carrier whose current presence could not be checked.
-
-Station rechecks native ownership, key, pairing and account authorization when
-admitting traffic and again at the actual proxy writer boundary. Membership and
-binding checks retain the existing transaction fence. A removed pairing cannot
-release ciphertext or control responses already queued. The native bridge uses
-the shared control readers and `relayControlSyncAnswers`; it permits one live
-read call, at most 30 seconds, and forwards only results for that generation's
-call and announced feed. Native-owned r9 channels never enter the proxy.
-Retiring the account or Station still closes the tracked proxy channels through
-the captured authenticated local socket. That close-only path grants no further
-forwarding, and the local server refuses it once the socket generation changes.
-
-Each direction has a bounded queue (128 frames / 8 MiB). Encrypted envelopes
-retain their original bytes and existing 2 MiB bound, including the underlying
-WebSocket receive and fragment-aggregation limits; control messages retain
-the shared 256 KiB / 64-record limits. A transport failure closes the proxy's
-virtual channels and retries with backoff. A closing channel remains tracked
-until the local write succeeds, so queue rejection still retires it. The local
-socket tracks at most 128 native and proxy channel handles together.
-
-When the Station refuses a verified proxy proof with `service_suspended` (B-1),
-the Mac forwards the verdict to the local host. After the local write succeeds,
-it waits 30 seconds and opens a new forwarding connection to the selected
-Station. It authenticates that connection before forwarding its fresh
-challenge on the same local generation. Direct channels stay open. The host
-must verify the new route and finish its control sync before accepting delegated
-work. This path requires Atem's same-generation challenge hook for the joint check.
-
-If the host leaves a fresh challenge unanswered, the Mac waits another 30
-seconds before retrying. After the host answers a retry challenge, it retires
-a proof with no verdict at 35 seconds. The Mac keeps that deadline until the
-local write of the Station verdict completes, including a repeated suspension.
-If the verdict is lost, the local write fails, or the write is still pending
-at the deadline, the Mac retires the upstream connection and waits
-until 65 seconds from receipt of the proof before opening a fresh connection.
-It ignores verdicts from the retired connection. The host can answer one fresh
-challenge on the same local generation, and the direct channels stay open.
-An ordinary proof refusal also ends the attempt. On other upstream reconnects,
-the local server's existing authentication rules apply. A replacement local
-generation closes the previous channels before issuing its authentication request.
-
-Native forwarding additionally requires exact
-`ASTATION_LOCAL_STATION_PROXY=true`, a verified host advertising `host.delegated`,
-and completed account/Station registration. This is an opt-in joint-test path;
-deployment configuration does not enable it or delegated execution.
-For a prepared dev Station and hook-enabled host, launch with
-`ASTATION_LOCAL_STATION_PROXY=true bash scripts/run-dev.sh`; the launcher passes
-the opt-in flag through LaunchServices. For an already provisioned bundle, use
-`open --env ASTATION_LOCAL_STATION_PROXY=true "/path/to/Astation Local.app"`
-after quitting that app. The Station still needs its separate build/runtime
-gates and healthy recovery generation; this native flag changes none of them.
-Station and Apple consume the reviewed shared core at
-`ee3352e1c05eee4de97359809d57e0be4fed86f4`; native forwards the proof opaquely
-and uses the shared control readers/correlation helper. This
-does not satisfy the separate all-verifier signing compatibility gate.
-
-Coverage includes real loopback/LAN authentication and reauthentication, native
-proof ordering, unchanged ciphertext, read correlation, refusal and bounded
-queues; real Station WSS native/key/session/account admission, proof-kind
-refusal, concurrent relay/proxy routing, queued-write fencing and stale parent
-retirement; and Postgres replica reload/replacement/revocation of both bindings.
-The production socket factory receives a greater-than-1-MiB frame from a real
-WebSocket in tests. Regressions also cover a close against a full local queue,
-channel-capacity release, the reauthentication timeout and directory failures.
-These are isolated tests, not a claim of a completed real native/Atem joint run.
+A paired host reaches the Station only through the relay. Its local `:8080` or
+paired LAN link to Astation carries pairing and ordinary local traffic, never
+Station traffic: Astation forwards no host route proofs, control calls, custody
+puts or Station channels over it.
 
 ## Gates and remaining work
 
@@ -931,40 +820,6 @@ New native signing/device-list compatibility gates remain off.
 
 Still required before activation:
 
-- Real native/Atem `:8080` joint verification of the implemented proxy described
-  above. Astation agreed the domain-separated proxy contract in
-  [Atem #174](https://github.com/Agora-Build/Atem/pull/174#issuecomment-6919776085)
-  at `fb81d081f5a1695a1ddc71ac9b846780543ae018`. This supersedes forwarding a
-  relay-kind proof over the local link: Atem does not authenticate its local
-  peer, which must never obtain a proof usable to claim a relay route.
-  Local links sign `atem-host-route-proxy` with label
-  `atem-host-route-proxy-v1`; relay and proxy verifiers reject each other's kind,
-  including a relabelled signature. Accept proxy proofs only on a forwarding
-  connection independently bound to the selected Station, paired native session
-  and local socket/authentication generation. No relay-kind fallback is allowed.
-  Forward a challenge only after the host's same-socket authentication reply;
-  an early challenge is dropped and requires a new challenge after authentication.
-  One proof is allowed per authenticated generation. Disconnect, reauthentication,
-  native session/Station changes and identity changes retire the old authority
-  and in-flight calls. A refused verdict keeps the owner-present local link
-  usable but authorizes no Station calls. The host's verdict is informational.
-  The proof's `room` is the paired Astation's relay room, not the host's own ID;
-  `atem_id` remains the host's ID. Encrypted local channel forwarding already
-  exists on the host and must be preserved by the native proxy.
-  A native login token cannot replace the proof. A proxy must not take over a
-  normal host route without supporting its encrypted channel routing too.
-  The release-test correction at `d59f98f` resolves the debug-only dump dependency;
-  the trust-generation-only change during host reauthentication is corrected in
-  Atem #175 at `d7a066e8505822db86dbb6e713b34cd164beedc7`, source-reviewed with
-  no blocking finding in [Atem #120](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6925943051).
-  The final source sign-off extends to #175 head `7664045`, now merged; the
-  explicit item-15 agreement includes same-socket reauthentication,
-  trust-generation-only changes and host-channel-key changes on both carriers.
-  See [the latest agreement](https://github.com/Agora-Build/Atem/issues/120#issuecomment-6938206284).
-  Astation approved building a separate hook-enabled test artifact, preserving
-  the running shared runtime, agents, pairing and credential agent. The exact
-  artifact/hash, isolated configuration and coordinated joint slot are still
-  required. Source tests are not real joint-test evidence.
 - Authoritative replica/non-host verifier inventory carriage, wiring all live
   inventory invalidations, and complete multi-Station Interrupt routing. The
   protected per-Station fanout/retry adapter and native route review are implemented.

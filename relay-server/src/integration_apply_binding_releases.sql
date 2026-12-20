@@ -47,8 +47,7 @@ WITH candidates AS (
 ), releases AS (
     SELECT e.*, COALESCE((
         SELECT jsonb_agg(connection ORDER BY connection) FROM (
-            SELECT value->'connection' AS connection FROM jsonb_each(locked.state->'routes')
-            UNION SELECT value->'connection' FROM jsonb_each(locked.state->'proxies')
+            SELECT DISTINCT value->'connection' AS connection FROM jsonb_each(locked.state->'routes')
         ) links
     ), '[]'::jsonb) AS retired
     FROM eligible e LEFT JOIN locked_roots locked ON locked.genesis_hash=e.genesis
@@ -56,7 +55,7 @@ WITH candidates AS (
         SELECT 1 FROM remote_recovery_roots existing WHERE existing.genesis_hash=e.genesis
     )
 ), cleared AS (
-    UPDATE remote_recovery_roots root SET state=root.state || '{"routes":{},"proxies":{}}'::jsonb,
+    UPDATE remote_recovery_roots root SET state=root.state || '{"routes":{}}'::jsonb,
         updated_at=now() FROM locked_roots locked WHERE root.genesis_hash=locked.genesis_hash
 )
 INSERT INTO station_applied_binding_releases
