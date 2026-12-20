@@ -458,7 +458,8 @@ role. A reviewer reports the device added only once the role is on the list;
 when the list has moved since the request, the target requests a new code.
 
 A phone manager follows the same rules. Android saves the approved request
-before it submits the decision. Its reviewer shows a saved approval's device
+before it submits the decision, or before it finishes an approval that
+already won. Its reviewer shows a saved approval's device
 by name and ID, and finishes it only if the approval verifies at the current
 list head, or discards it. Phones don't send the handoff yet. A manager Mac
 sends it the next time its Review Manager Requests window opens, so an account

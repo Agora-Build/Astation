@@ -860,7 +860,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             }
             review.prepare(code, list, now().wallMs.toLong()) { peer -> identity.managerOpeningSecret(peer, log) } to log.head().hash
         }
-        winner?.let { return finishManagerDecision(it, review, null, current, confirmRole) }
+        winner?.let { return finishManagerDecision(it, review, code != null, null, current, confirmRole) }
         val (decision, head) = requireNotNull(prepared)
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
         val confirmed = now()
@@ -877,18 +877,38 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             }
             requests.submit(decision, identity.signManagerDecision(decision, latest), list)
         }
-        return finishManagerDecision(result, review, confirmed, current, confirmRole)
+        return finishManagerDecision(result, review, code != null, confirmed, current, confirmRole)
     }
 
-    private suspend fun finishManagerDecision(result: MobileManagerResolution, review: MobileManagerReview, confirmed: HostClock?,
-        current: () -> Boolean, confirmRole: suspend () -> Boolean): MobileManagerResolution {
-        val saved = withList(current, refresh = false) { state, _ ->
-            MobileManagerPendingPromotion.saved(state)?.takeIf { it.request == review.id }
+    /**
+     * Reports [result] only once the list agrees with it. An approval that won without the device's role is finished
+     * here by an approving owner, whichever manager won, and is saved first so a failed entry is offered again.
+     */
+    private suspend fun finishManagerDecision(result: MobileManagerResolution, review: MobileManagerReview, approving: Boolean,
+        confirmed: HostClock?, current: () -> Boolean, confirmRole: suspend () -> Boolean): MobileManagerResolution {
+        val owed = withList(current, refresh = false) { state, log ->
+            val saved = MobileManagerPendingPromotion.saved(state)?.takeIf { it.request == review.id }
+            val owes = try { review.owesRole(result, approving, MobileManagerList.of(log)) }
+            catch (unfinished: MobileManagerApprovalUnfinished) {
+                // A denial leaves this phone's own approval owed, to publish or discard by name.
+                if (!unfinished.denied) saved?.let { discard(state, it) }
+                throw unfinished
+            }
+            if (!owes) {
+                saved?.let { discard(state, it) }
+                return@withList null
+            }
+            saved ?: MobileManagerPendingPromotion(review.id, review.target, review.name).also {
+                MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, "manager_promotion")
+                MobileManagerPendingPromotion.blocking(state, review.id)?.let { other -> throw MobileManagerPromotionPending(other) }
+                try { MobileManagerPromotion.of(log, identity.deviceId, review.target) }
+                catch (_: IllegalArgumentException) { throw MobileManagerApprovalUnfinished(review.name, denied = false) }
+                identity.homeCheckpoint(station, state.put(MobileManagerPendingPromotion.KEY, it.json()))
+            }
         } ?: return result
-        if (result != MobileManagerResolution.APPROVED) discardManagerPromotion(saved, current)
-        else try { promoteManager(review.target, confirmed, current, confirmRole) }
+        try { promoteManager(review.target, confirmed, current, confirmRole) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: Exception) { throw MobileManagerPromotionPending(saved) }
+        catch (_: Exception) { throw MobileManagerPromotionPending(owed) }
         return result
     }
 

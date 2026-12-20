@@ -340,6 +340,18 @@ internal class MobileManagerReview private constructor(val envelope: MobileManag
         return MobileManagerDecision(this, envelope.digest, action, opening)
     }
 
+    /**
+     * Whether this reviewer publishes the device's role before it reports [result]: a device is added only once [list]
+     * names it with `manage`. An approval can win without it, after a lost reply or from a manager whose role entry
+     * never arrived. Only an approving owner adds it, and only at the head the request was made at.
+     */
+    fun owesRole(result: MobileManagerResolution, approving: Boolean, list: MobileManagerList): Boolean {
+        if (result != MobileManagerResolution.APPROVED || list.isManager(target)) return false
+        if (!approving) throw MobileManagerApprovalUnfinished(name, denied = true)
+        if (list.head != envelope.body.head) throw MobileManagerApprovalUnfinished(name, denied = false)
+        return true
+    }
+
     companion object {
         /** No control or format character, judged per code point as Swift does, so supplementary ones (tags, U+1D173…) fail too. */
         fun validName(name: String): Boolean {
@@ -451,6 +463,12 @@ internal data class MobileManagerPendingPromotion(val request: String, val devic
         fun blocking(state: JSONObject, request: String) = saved(state)?.takeIf { it.request != request }
     }
 }
+
+/**
+ * An approval won, but the device's `manage` role isn't on the list. [denied]: the owner's denial lost to it, and only an
+ * approving owner adds the role. Otherwise this phone couldn't add it, and the device requests manager access again.
+ */
+internal class MobileManagerApprovalUnfinished(val name: String, val denied: Boolean) : Exception("Manager request: approval_unfinished")
 
 /** A saved approval still owed: [approved] when it can be finished, otherwise it was cleared and its device asks again. */
 internal data class MobileManagerOwed(val promotion: MobileManagerPendingPromotion, val approved: Boolean)

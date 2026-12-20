@@ -117,6 +117,14 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
                 else notice = "Enter the code again to approve ${review.name}."
                 continue
             }
+            catch (unfinished: MobileManagerApprovalUnfinished) {
+                select = null
+                if (unfinished.denied) ui.inform("Already approved", "${review.name} was already approved, so it wasn't " +
+                    "denied. It can't manage this account until its manager access is added.")
+                else ui.inform("Manager setup", "The approval for ${review.name} (${review.target}) couldn't be finished, " +
+                    "so it can't manage this account yet. On that device, request manager access again.")
+                continue
+            }
             catch (failure: Exception) {
                 when ((failure as? MobileManagerRequestFailure)?.reason ?: (failure as? MobileDeviceIdentityFailure)?.reason) {
                     MobileManagerRequestFailure.WRONG_CODE -> notice = "That code doesn't match. Check the code on the requesting device."
@@ -135,8 +143,11 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
                 continue
             }
             select = null
+            // Approved comes back only once the list names the device a manager.
             when (outcome) {
-                MobileManagerResolution.APPROVED -> ui.inform("Manager added", added("${review.name} (${review.target})"))
+                MobileManagerResolution.APPROVED -> if (code == null) ui.inform("Already a manager",
+                    "${review.name} is already a manager of this account, so it wasn't denied.")
+                    else ui.inform("Manager added", added("${review.name} (${review.target})"))
                 MobileManagerResolution.DENIED -> ui.inform("Request denied", "The device can request access again from Account.")
                 MobileManagerResolution.CANCELLED -> ui.inform("Request cancelled", "The requesting device cancelled its request.")
             }

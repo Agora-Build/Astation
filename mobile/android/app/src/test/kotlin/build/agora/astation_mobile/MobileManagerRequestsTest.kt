@@ -636,6 +636,22 @@ class MobileManagerRequestsTest {
         assertNull(MobileManagerPendingPromotion.blocking(JSONObject(), id))
     }
 
+    @Test fun anApprovalThatWonWithoutItsRoleIsFinishedOnlyByAnApprovingOwnerAtItsHead() {
+        val review = review()
+        val approved = MobileManagerResolution.APPROVED
+        assertTrue("approving again publishes the role", review.owesRole(approved, approving = true, list = members))
+        val promoted = list(desk, phone, Device("tablet", listOf("control", "manage", "view")))
+        assertFalse("the list already names it a manager", review.owesRole(approved, approving = true, list = promoted))
+        assertFalse(review.owesRole(approved, approving = false, list = promoted))
+        assertFalse(review.owesRole(MobileManagerResolution.DENIED, approving = true, list = members))
+        assertFalse(review.owesRole(MobileManagerResolution.CANCELLED, approving = false, list = members))
+        fun unfinished(approving: Boolean, list: MobileManagerList) = try { review.owesRole(approved, approving, list); null }
+            catch (failure: MobileManagerApprovalUnfinished) { failure }
+        assertEquals("a denial never publishes the role", true, unfinished(false, members)?.denied)
+        assertEquals("Hai's Tablet", unfinished(false, members)?.name)
+        assertEquals("the list moved since the request", false, unfinished(true, list(desk, phone, tablet, head = "ef".repeat(32)))?.denied)
+    }
+
     /** The reviewer and its dialogs, recording what the owner is shown. */
     private inner class Review(var choice: MobileManagerReviewFlow.Owed) : MobileManagerReviewFlow.Reviewer, MobileManagerReviewFlow.Ui {
         val events = mutableListOf<String>()
@@ -643,6 +659,7 @@ class MobileManagerRequestsTest {
         var requests = listOf(review())
         var decisions = 0
         var remaining = -1L
+        var answer: MobileManagerReviewFlow.Answer = MobileManagerReviewFlow.Answer.Approve(code)
         var outcome: (MobileManagerReview) -> MobileManagerResolution = { MobileManagerResolution.APPROVED }
 
         override suspend fun owed() = saved
@@ -661,7 +678,7 @@ class MobileManagerRequestsTest {
         override suspend fun enter(review: MobileManagerReview, notice: String?, remaining: Long): MobileManagerReviewFlow.Answer {
             events += "enter ${review.target}" + (notice?.let { " / $it" } ?: "")
             this.remaining = remaining
-            return MobileManagerReviewFlow.Answer.Approve(code)
+            return answer
         }
         override suspend fun owed(promotion: MobileManagerPendingPromotion): MobileManagerReviewFlow.Owed {
             events += "owed ${promotion.name} (${promotion.device})"
@@ -721,6 +738,25 @@ class MobileManagerRequestsTest {
         lost.run()
         assertEquals(listOf("Manager setup: The approval for Ana's Phone (phone-a) couldn't be finished. On that device, " +
             "request manager access again.", "ask No pending requests"), lost.events)
+    }
+
+    @Test fun onlyADeviceTheListNamesAManagerIsReportedAdded() = runBlocking {
+        val deny = MobileManagerReviewFlow.Answer.Deny
+        val already = Review(MobileManagerReviewFlow.Owed.BACK).apply { answer = deny }
+        already.run()
+        assertEquals(listOf("enter tablet", "decided tablet",
+            "Already a manager: Hai's Tablet is already a manager of this account, so it wasn't denied.",
+            "ask No pending requests"), already.events)
+        fun unfinished(denied: Boolean) = Review(MobileManagerReviewFlow.Owed.BACK).apply {
+            if (denied) answer = deny
+            outcome = { requests = emptyList(); throw MobileManagerApprovalUnfinished(it.name, denied) }
+        }
+        val lost = unfinished(denied = true).apply { run() }
+        assertEquals(listOf("enter tablet", "Already approved: Hai's Tablet was already approved, so it wasn't denied. It " +
+            "can't manage this account until its manager access is added.", "ask No pending requests"), lost.events)
+        val moved = unfinished(denied = false).apply { run() }
+        assertEquals(listOf("enter tablet", "Manager setup: The approval for Hai's Tablet (tablet) couldn't be finished, so it " +
+            "can't manage this account yet. On that device, request manager access again.", "ask No pending requests"), moved.events)
     }
 
     @Test fun theReviewerTimesCodesByStationsClock() = runBlocking {
