@@ -738,7 +738,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return try await perform(url: url, method: method, body: body, enrollmentErrors: true).1
     }
 
-    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String, now: () -> UInt64,
+    /// Open requests verified against `log`, with times judged on Station's clock from the same reply. A row that isn't
+    /// a signed request or fails verification is left out rather than hiding the others. A request made at a list head
+    /// `log` doesn't have throws `requiresReview`, so the caller refreshes the list and asks again.
+    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String,
         check: () throws -> Void) async throws -> RemoteManagerInbox {
         struct Listing: Decodable {
             struct Notify: Decodable { let desktop: UInt64?; let mobile: UInt64? }
@@ -759,16 +762,26 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         // Inbox names are discovery hints. Only display a device after verifying its own signature.
         for id in ids {
             try check()
+            guard let url = try? managerRequestURL(genesis: genesis, id: id) else { continue }
+            let bytes: Data
+            do { bytes = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
+            catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true; continue }
+            catch RemoteDeviceEnrollmentTransportError.conflict { continue }
+            catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+            try check()
+            guard let record = try? RemoteManagerAccessRequest.Record(bytes) else { continue }
+            let body = record.request.body
+            // A head this list never had may be newer. One it has passed belongs to a request that closed then.
+            if body.account == log.accountId(), body.genesis == genesis, body.head != log.head().hash,
+               !log.entries().contains(where: { (try? signedObjectInfo(json: $0).entryHash) == body.head }) {
+                throw RemoteRecoveryError.requiresReview
+            }
             do {
-                let record = try await readManagerRecord(genesis: genesis, id: id)
-                try check()
                 if try record.resolution(in: log) != nil { continue }
-                let review = try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
-                    manager: manager, log: log, now: now())
-                reviews.append(review)
+                reviews.append(try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
+                    manager: manager, log: log, now: listing.now))
             } catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true }
-              catch RemoteDeviceEnrollmentTransportError.conflict { continue }
-              catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+              catch {}
         }
         let schedule = Dictionary(uniqueKeysWithValues: listing.requests.map {
             ($0.id, RemoteManagerNoticeSchedule(desktop: $0.notify.desktop, mobile: $0.notify.mobile))

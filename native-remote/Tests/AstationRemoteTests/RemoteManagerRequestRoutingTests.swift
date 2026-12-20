@@ -64,11 +64,12 @@ final class RemoteManagerRequestRoutingTests: XCTestCase {
         }
     }
 
-    private func signedRequest(_ fixture: HandoffFixture, phone: Phone, station: String, now: UInt64) throws -> RemoteManagerAccessRequest.Envelope {
+    private func signedRequest(_ fixture: HandoffFixture, phone: Phone, station: String, now: UInt64,
+        head: String? = nil) throws -> RemoteManagerAccessRequest.Envelope {
         let log = fixture.log
         let id = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
         let body = RemoteManagerAccessRequest.Body(station: station, account: log.accountId(), genesis: log.genesisHash(),
-            head: log.head().hash, id: id, target: "phone-ios", name: "Hai's iPhone", created: now - 1_000, expires: now + 299_000,
+            head: head ?? log.head().hash, id: id, target: "phone-ios", name: "Hai's iPhone", created: now - 1_000, expires: now + 299_000,
             commitments: ["manager-a": String(repeating: "0", count: 64)])
         let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.requestLabel, body)
         let sig = try RemoteP256Signature.normalize(phone.auth.signature(for: input).rawRepresentation)
@@ -81,6 +82,57 @@ final class RemoteManagerRequestRoutingTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RecoveryHTTPStub.self]
         return (try RemoteRecoveryHTTP(relayURL: "https://" + host, configuration: config, accessToken: { "manager-token" }), host)
+    }
+
+    func testABadRowIsLeftOutAndTimesAreJudgedOnStationsClock() async throws {
+        let phone = Phone()
+        let fixture = try HandoffFixture(phoneRoles: ["control", "view"], member: phone.identity)
+        // This device's clock runs an hour ahead of Station's.
+        let station = AstationRemoteTestClock.now - 3_600_000
+        var records: [String: String] = [:]
+        var listed: [String] = []
+        let prefix = "/api/remote/v1/logs/\(fixture.log.genesisHash())/manager-requests"
+        let (http, host) = try transport { request in
+            let path = try XCTUnwrap(request.url?.path)
+            XCTAssertEqual(request.httpMethod, "GET")
+            if path == prefix {
+                return (200, try JSONSerialization.data(withJSONObject: ["now": station, "requests": listed.map {
+                    ["id": $0, "notify": ["desktop": station, "mobile": station]] as [String: Any]
+                }] as [String: Any]))
+            }
+            return (200, Data(try XCTUnwrap(records[String(path.dropFirst(prefix.count + 1))]).utf8))
+        }
+        defer { RecoveryHTTPStub.remove(host: host) }
+        let origin = "https://" + host
+        func list(_ envelope: RemoteManagerAccessRequest.Envelope) throws {
+            records[envelope.body.id] = "{\"request\":\(try RemoteEnrollmentCoding.json(envelope)),\"decision\":null}"
+            listed.append(envelope.body.id)
+        }
+        let good = try signedRequest(fixture, phone: phone, station: origin, now: station)
+        try list(good)
+        // Signed by a key the list doesn't hold for that device.
+        try list(signedRequest(fixture, phone: Phone(), station: origin, now: station))
+        let garbled = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
+        records[garbled] = #"{"request":{"body":{},"sig":""},"decision":null}"#
+        listed.append(garbled)
+        let entries = fixture.log.entries()
+        XCTAssertGreaterThan(entries.count, 1)
+        try list(signedRequest(fixture, phone: phone, station: origin, now: station,
+            head: signedObjectInfo(json: entries[0]).entryHash))
+        // Expired by Station's clock.
+        try list(signedRequest(fixture, phone: phone, station: origin, now: station - 300_000))
+
+        let inbox = try await http.managerAccessInbox(log: fixture.log, manager: "manager-a", check: {})
+        XCTAssertEqual(inbox.requests.map(\.id), [good.body.id])
+        XCTAssertTrue(inbox.recentlyExpired)
+        XCTAssertEqual(inbox.due(desktop: false).map(\.id), [good.body.id])
+
+        // A request at a head this list hasn't reached still asks the caller to refresh the list.
+        try list(signedRequest(fixture, phone: phone, station: origin, now: station, head: String(repeating: "ef", count: 32)))
+        do {
+            _ = try await http.managerAccessInbox(log: fixture.log, manager: "manager-a", check: {})
+            XCTFail("a request at a newer head was left out")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
     }
 
     func testInboxCarriesStationsScheduleAndReportsAreSignedByTheManager() async throws {
@@ -121,7 +173,7 @@ final class RemoteManagerRequestRoutingTests: XCTestCase {
         envelope = try signedRequest(fixture, phone: phone, station: "https://" + host, now: now)
         let request = try XCTUnwrap(envelope)
 
-        let inbox = try await http.managerAccessInbox(log: fixture.log, manager: "manager-a", now: { now }, check: {})
+        let inbox = try await http.managerAccessInbox(log: fixture.log, manager: "manager-a", check: {})
         XCTAssertEqual(inbox.now, now)
         XCTAssertEqual(inbox.requests.map(\.name), ["Hai's iPhone"], "the verified request's own name, not the listing's")
         XCTAssertEqual(inbox.schedule[request.body.id],

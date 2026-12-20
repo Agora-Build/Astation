@@ -820,7 +820,7 @@ final class AstationRecoveryCoordinator {
         try await awaitBackgroundRefresh()
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
-        return try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs }) {
+        return try await station.managerAccessInbox(log: log, manager: managerID) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
@@ -874,8 +874,7 @@ final class AstationRecoveryCoordinator {
             guard current() else { throw AccountLoginError.changed }
         }
         do {
-            return .init(try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs },
-                check: check))
+            return .init(try await station.managerAccessInbox(log: log, manager: managerID, check: check))
         } catch RemoteRecoveryError.requiresReview {}
         guard !busy, !uncertain, saved.deviceReview == nil, saved.hostSenderReview == nil else { return .busy }
         guard let kit = try currentKit() else { return .notManager }
@@ -887,8 +886,7 @@ final class AstationRecoveryCoordinator {
             try check()
         }
         guard let latest = try committedManagerLog() else { return .notManager }
-        return .init(try await station.managerAccessInbox(log: latest, manager: managerID, now: { self.now().wallMs },
-            check: check))
+        return .init(try await station.managerAccessInbox(log: latest, manager: managerID, check: check))
     }
 
     /// Approval also publishes `manage` and the sealed handoff, under the same owner confirmation when it is still fresh.

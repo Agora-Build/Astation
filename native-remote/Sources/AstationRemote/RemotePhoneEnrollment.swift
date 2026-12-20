@@ -370,7 +370,7 @@ public final class RemotePhoneEnrollment {
 
     private func managerRequestInbox(log: MembershipLog, current: () -> Bool) async throws -> RemoteManagerInbox {
         try requireHomeManager(in: log)
-        return try await transport.managerAccessInbox(log: log, manager: deviceID, now: { self.now().wallMs }) {
+        return try await transport.managerAccessInbox(log: log, manager: deviceID) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
