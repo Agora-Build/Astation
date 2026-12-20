@@ -3019,6 +3019,20 @@ extension AstationRecoveryCoordinator {
         return log.snapshot()
     }
 
+    /// The head of the device list this Mac last committed.
+    var committedHead: LogHead? { membershipLog?.head() }
+
+    /// The committed list without a Station round trip or the account lock. A manager window follows a
+    /// change committed elsewhere with it, while that change's own follow-up may still hold the lock.
+    func committedHostSenderMembership() throws -> MembershipLog {
+        guard !uncertain else { throw RemoteRecoveryError.storageUncertain }
+        guard let log = membershipLog?.snapshot() else { throw RemoteRecoveryError.notCommitted }
+        guard log.frozen() == nil else { throw RemoteRecoveryError.requiresReview }
+        _ = try log.advance(now: now())
+        try requireManager(log, createKeys: false)
+        return log
+    }
+
     func prepareHostSender(hostID: String, operation: RemoteHostSenderReview.Operation, expected: LogHead? = nil,
         current: () -> Bool) async throws -> RemoteHostSenderReview {
         try begin(hostSender: true); defer { busy = false }

@@ -97,6 +97,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private var historyScopes: [String: HostMessagingHistory.Scope] = [:]
     private var pending: RemoteHostSenderReview?
     private var pendingInterrupt: AstationRecoveryCoordinator.HostInterruptReview?
+    /// Set when the committed list moved while a task or dialog still used the shown one; says why on follow.
+    private var staleNotice: String?
+    private var dialogs = 0
 
     init(hub: AstationHubManager) {
         self.hub = hub
@@ -140,6 +143,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         }
         NotificationCenter.default.addObserver(self, selector: #selector(connectionChanged),
             name: AstationR9Connection.messagingConnectionChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(membershipCommitted(_:)),
+            name: .membershipCommitted, object: nil)
         let routes = hub.$connectedClients.map { $0.filter { $0.clientType == "Atem" } }
             .removeDuplicates { previous, current in
                 previous.elementsEqual(current) { lhs, rhs in
@@ -180,7 +185,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
 
     private func clearReview() {
         historyScopes.removeAll()
-        current = nil; coordinator = nil; reviewedHead = nil
+        current = nil; coordinator = nil; reviewedHead = nil; staleNotice = nil
         rows = []; projects = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
     }
 
@@ -188,12 +193,118 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         guard window?.isVisible == true, current?() == false else { return }
         generation = UUID(); task?.cancel()
         clearReview()
-        status.stringValue = "Account or Station access changed. Refresh to review host sending access."
+        status.stringValue = Refusal.notLoaded.message
         render()
     }
 
     @objc private func connectionChanged() {
         if window?.isVisible == true, current?() == true { render() }
+    }
+
+    /// Another window, a phone manager or a host's link moved the list this window shows.
+    @objc private func membershipCommitted(_ notification: Notification) {
+        guard let coordinator, notification.object as? AstationRecoveryCoordinator === coordinator,
+              window?.isVisible == true, current?() == true, coordinator.committedHead != reviewedHead else { return }
+        // Work already under way started from the earlier list, so it needs redoing.
+        staleNotice = task == nil && dialogs == 0 ? Self.listChangedNotice : Refusal.listChanged.message
+        settle()
+    }
+
+    /// Shows the committed list once no task or dialog still works from the earlier one.
+    private func settle() {
+        guard let notice = staleNotice, task == nil, dialogs == 0 else { return }
+        staleNotice = nil
+        guard window?.isVisible == true, let coordinator, current?() == true, coordinator.committedHead != reviewedHead else { return }
+        do {
+            try populate(log: coordinator.committedHostSenderMembership(), coordinator: coordinator)
+            status.stringValue = notice
+        } catch {
+            clearReview()
+            status.stringValue = error.localizedDescription
+        }
+        render()
+    }
+
+    private func finishTask() {
+        task = nil
+        render()
+        settle()
+    }
+
+    /// A dialog outside a task. A list that moves meanwhile is followed once the action is done with it.
+    private func runDialog(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        dialogs += 1
+        defer {
+            dialogs -= 1
+            Task { [weak self] in self?.settle() }
+        }
+        return alert.runModal()
+    }
+
+    /// Why an action can't run now. The status line says so rather than the click doing nothing.
+    enum Refusal: Equatable {
+        case busy, notLoaded, inactive, savedChange, listChanged
+        case waiting([String])
+
+        var message: String {
+            switch self {
+            case .busy: return "Another change or check is still running. Wait for it to finish, then try again."
+            case .notLoaded: return "Account or Station access changed. Refresh to review host sending access."
+            case .inactive: return "Bring Astation to the front, then try again."
+            case .savedChange: return "Continue or cancel the saved change first."
+            case .listChanged: return "The device list changed. Review member processes again, then try again."
+            case .waiting(let hosts):
+                return "Waiting for " + hosts.joined(separator: " and ") + " to connect at the current device list. " +
+                    (hosts.count == 1 ? "Keep it" : "Keep them") + " online and choose Refresh."
+            }
+        }
+
+        /// The first reason a change reviewed at `reviewed` can't start, or nil when it can.
+        static func change(busy: Bool, reviewed: LogHead?, committed: LogHead?, savedChange: Bool) -> Refusal? {
+            if busy { return .busy }
+            guard let reviewed else { return .notLoaded }
+            // Process reviews pin to a list revision, so a change from an earlier one can't be signed.
+            if reviewed != committed { return .listChanged }
+            return savedChange ? .savedChange : nil
+        }
+    }
+
+    static let listChangedNotice = "The device list changed. Review member processes again before changing host sending access."
+
+    private func refuse(_ refusal: Refusal) {
+        status.stringValue = refusal.message
+        if refusal == .listChanged {
+            staleNotice = refusal.message
+            settle()
+        }
+        render()
+    }
+
+    /// Whether the window can start work now; otherwise the status line says why.
+    private func canAct(foreground: Bool = false) -> Bool {
+        if task != nil { refuse(.busy) }
+        else if coordinator == nil || current?() != true { refuse(.notLoaded) }
+        else if foreground && !NSApp.isActive { refuse(.inactive) }
+        else { return true }
+        return false
+    }
+
+    /// The shown list when a change can start from it; otherwise says why, following a list that moved.
+    private func changeHead(savedChangeAllowed: Bool = false) -> LogHead? {
+        let loaded = coordinator != nil && current?() == true ? reviewedHead : nil
+        if let refusal = Refusal.change(busy: task != nil, reviewed: loaded, committed: coordinator?.committedHead,
+                                        savedChange: !savedChangeAllowed && (pending != nil || pendingInterrupt != nil)) {
+            refuse(refusal)
+            return nil
+        }
+        return reviewedHead
+    }
+
+    /// Whether a change reviewed at `head` can still start once its dialogs close.
+    private func canStart(at head: LogHead, savedChangeAllowed: Bool = false) -> Bool {
+        guard let shown = changeHead(savedChangeAllowed: savedChangeAllowed) else { return false }
+        if shown != head { refuse(.listChanged) }
+        return shown == head
     }
 
     static func senderRows(log: MembershipLog) throws -> [Row] {
@@ -311,7 +422,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func reload() {
-        guard task == nil else { return }
+        guard task == nil else { refuse(.busy); return }
         let previous = current?() == true ? selectedRow?.hostID : nil
         clearReview()
         generation = UUID()
@@ -319,7 +430,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let epoch = generation, origin = hub.stationRelayUrl
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             do {
                 try await hub.prepareAccountSecurityAccess()
                 guard let owner = hub.signedInAccount, let issuer = hub.portalSettings?.issuer,
@@ -410,11 +521,16 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func checkHostSession() {
-        guard task == nil, pending == nil, pendingInterrupt == nil, current?() == true,
-              let row = selectedRow, !row.removed, let coordinator,
-              let head = reviewedHead, hub.messagingLink(for: row.hostID, head: head) == nil,
-              let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID),
-              let client = hub.sessionClient(for: context.route.clientId, atemId: row.hostID) else { return }
+        guard canAct(), let coordinator else { return }
+        guard pending == nil, pendingInterrupt == nil else { refuse(.savedChange); return }
+        // The button is hidden for a removed or already linked host.
+        guard let row = selectedRow, !row.removed, let head = reviewedHead,
+              hub.messagingLink(for: row.hostID, head: head) == nil else { render(); return }
+        guard let context = hub.messagingSessionContext(for: row.hostID, account: coordinator.accountID),
+              let client = hub.sessionClient(for: context.route.clientId, atemId: row.hostID) else {
+            status.stringValue = SessionSupport.disconnected.message
+            render(); return
+        }
         client.retryFailedChannel()
         render()
     }
@@ -465,25 +581,37 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         checkProcesses.isEnabled = task == nil && current?() == true && coordinator != nil
     }
 
-    @objc private func confirmMessagingKey() {
-        guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
-        let id = rows[hosts.indexOfSelectedItem].hostID
-        guard let link = hub.messagingLink(for: id, head: head), link.canEnrollMessaging else {
-            render(); return
+    /// The host's link at the shown list when it can take a messaging change; otherwise says why.
+    private func enrollableLink(_ row: Row, head: LogHead) -> AstationR9Connection? {
+        guard let link = hub.messagingLink(for: row.hostID, head: head) else {
+            refuse(.waiting([row.hostID])); return nil
         }
+        guard link.canEnrollMessaging else {
+            status.stringValue = sessionSupport(for: row, link: link).message
+            render(); return nil
+        }
+        return link
+    }
+
+    @objc private func confirmMessagingKey() {
+        guard let head = changeHead(), let row = selectedRow, let link = enrollableLink(row, head: head) else { return }
+        let id = row.hostID
         runMessagingChange(head: head, linkCurrent: { link.canEnrollMessaging && link.membershipHead == head }) {
             .enrollKey(host: id, key: try await link.requestMessagingKey())
         }
     }
 
     @objc private func createMessagingProject() {
-        guard rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead else { return }
-        let first = rows[hosts.indexOfSelectedItem].hostID
+        guard let head = changeHead(), let row = selectedRow else { return }
+        let first = row.hostID
         let links = reviewedMessagingLinks().filter { $0.value.canEnrollMessaging }
-        guard let firstLink = links[first] else { render(); return }
+        let peers = rows.filter { !$0.revoked && $0.hasMessagingKey && $0.hostID != first && links[$0.hostID] != nil }.map(\.hostID)
+        let hint = Self.messagingHints(hasKey: row.hasMessagingKey, hostReady: true, peerReady: !peers.isEmpty, revoked: row.revoked).project
+        guard !row.revoked, row.hasMessagingKey else { status.stringValue = hint ?? ""; render(); return }
+        guard let firstLink = enrollableLink(row, head: head) else { return }
+        guard !peers.isEmpty else { status.stringValue = hint ?? ""; render(); return }
         let other = NSPopUpButton()
-        other.addItems(withTitles: rows.filter { !$0.revoked && $0.hasMessagingKey && $0.hostID != first && links[$0.hostID] != nil }.map(\.hostID))
-        guard other.numberOfItems > 0 else { render(); return }
+        other.addItems(withTitles: peers)
         let name = NSTextField(string: "")
         name.placeholderString = "Project name"
         name.setAccessibilityLabel("Project name")
@@ -496,22 +624,27 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         alert.informativeText = "Choose a second host to exchange messages with " + first + "."
         alert.accessoryView = form
         alert.addButton(withTitle: "Review"); alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, let second = other.titleOfSelectedItem, let secondLink = links[second] else { return }
+        guard runDialog(alert) == .alertFirstButtonReturn, let second = other.titleOfSelectedItem, canStart(at: head) else { return }
+        let linked = { (link: AstationR9Connection) in link.membershipHead == head && link.canEnrollMessaging }
+        let secondLink = links[second]
+        let waiting = [linked(firstLink) ? nil : first, secondLink.map(linked) == true ? nil : second].compactMap { $0 }
+        guard waiting.isEmpty, let secondLink else { refuse(.waiting(waiting)); return }
         let project = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        runMessagingChange(head: head, linkCurrent: {
-            [firstLink, secondLink].allSatisfy { $0.membershipHead == head && $0.canEnrollMessaging }
-        }) { .createProject(name: project, hosts: [first, second]) }
+        runMessagingChange(head: head, linkCurrent: { [firstLink, secondLink].allSatisfy(linked) }) {
+            .createProject(name: project, hosts: [first, second])
+        }
     }
 
     private func runMessagingChange(head: LogHead, linkCurrent: @escaping () -> Bool = { true },
         change: @escaping () async throws -> AstationRecoveryCoordinator.HostMessagingChange) {
-        guard task == nil, let coordinator, let current, current() else { return }
+        guard canStart(at: head), let coordinator, let current else { return }
         let epoch = generation
         let active = { current() && linkCurrent() && !Task.isCancelled }
         status.stringValue = "Checking host messaging access..."
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
+            var saved = false
             do {
                 let collect = try hub.hostMembershipCollector(for: coordinator, current: active)
                 let action = try await change()
@@ -519,6 +652,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     guard active(), NSApp.isActive, let body = request.bodyJson else { return false }
                     return self.reviewMessagingChange(action, body: body, station: coordinator.relayURL)
                 }, current: active)
+                saved = true
                 guard current() else { return }
                 let updated = try await coordinator.hostSenderMembership()
                 guard current() else { return }
@@ -526,6 +660,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 status.stringValue = "Messaging access saved."
             } catch {
                 guard generation == epoch else { return }
+                // A list that moved underneath resets its reviews, whatever the signing step then refused.
+                if !saved && coordinator.committedHead != head { refuse(.listChanged); return }
                 status.stringValue = error.localizedDescription
                 var expired: [ExpiredService] = []
                 if Self.mentionsServices(error) {
@@ -579,7 +715,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func restrictMessagingProject() {
-        guard let head = reviewedHead, let current, current(), !projects.isEmpty else { return }
+        guard let head = changeHead() else { return }
+        guard !projects.isEmpty else { status.stringValue = "There are no messaging projects to edit."; render(); return }
         let picker = NSPopUpButton()
         picker.addItems(withTitles: projects.map(\.name))
         picker.sizeToFit()
@@ -588,7 +725,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         choose.messageText = "Choose a project"
         choose.accessoryView = picker
         choose.addButton(withTitle: "Continue"); choose.addButton(withTitle: "Cancel")
-        guard choose.runModal() == .alertFirstButtonReturn, current(), reviewedHead == head,
+        guard runDialog(choose) == .alertFirstButtonReturn, canStart(at: head),
               let project = projects.first(where: { $0.name == picker.titleOfSelectedItem }) else { return }
 
         let hostButtons = project.members.map { NSButton(checkboxWithTitle: $0, target: nil, action: nil) }
@@ -609,14 +746,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         edit.accessoryView = scroll
         edit.addButton(withTitle: "Review Changes"); edit.addButton(withTitle: "Cancel")
         edit.addButton(withTitle: "Remove Project...")
-        while current(), reviewedHead == head {
-            let choice = edit.runModal()
-            guard current(), reviewedHead == head else { return }
+        while true {
+            let choice = runDialog(edit)
+            guard [.alertFirstButtonReturn, .alertThirdButtonReturn].contains(choice), canStart(at: head) else { return }
             if choice == .alertThirdButtonReturn {
                 runMessagingChange(head: head) { .removeProject(project) }
                 return
             }
-            guard choice == .alertFirstButtonReturn else { return }
             let hosts = Set(hostButtons.filter { $0.state == .on }.map(\.title))
             let ops = Set(opButtons.filter { $0.state == .on }.map(\.title))
             if let problem = AstationRecoveryCoordinator.HostMessagingChange.restrictionProblem(project, hosts: hosts, operations: ops) {
@@ -629,11 +765,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func inspectLiveProcesses() {
-        guard task == nil, let coordinator, let current, current() else { return }
+        guard canAct(), let coordinator, let current else { return }
         let epoch = generation
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             var checkingStation: String?
             do {
                 let context = try hub.verifierContext(for: coordinator)
@@ -687,11 +823,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func reviewServers() {
-        guard task == nil, let coordinator, let current, current(), NSApp.isActive else { return }
+        guard canAct(foreground: true), let coordinator, let current else { return }
         let epoch = generation
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             do {
                 let review = try await coordinator.prepareStationVerifierRoster(current: current)
                 guard current(), NSApp.isActive, !Task.isCancelled else { throw AccountLoginError.changed }
@@ -731,7 +867,9 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func reviewProcesses() {
-        guard task == nil, let coordinator, let current, current(), NSApp.isActive else { return }
+        // A saved change may be the one waiting for these reviews.
+        guard let head = changeHead(savedChangeAllowed: true), let coordinator, let current else { return }
+        guard NSApp.isActive else { refuse(.inactive); return }
         let pick = NSAlert()
         pick.messageText = "Choose a verifier member"
         pick.informativeText = "Review the processes using this device or integration's signing key."
@@ -763,18 +901,20 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         members.sizeToFit()
         pick.accessoryView = members
         pick.addButton(withTitle: "Continue"); pick.addButton(withTitle: "Cancel")
-        guard pick.runModal() == .alertFirstButtonReturn,
-              let member = members.selectedItem?.representedObject as? String, current() else { return }
+        guard runDialog(pick) == .alertFirstButtonReturn, let member = members.selectedItem?.representedObject as? String,
+              canStart(at: head, savedChangeAllowed: true) else { return }
         let epoch = generation
         let active = { current() && NSApp.isActive && !Task.isCancelled }
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             do {
                 let context = try hub.verifierContext(for: coordinator)
                 let valid = { current() && context() && !Task.isCancelled }
                 let review = try await coordinator.prepareProcessReview(member: member, current: valid)
                 guard active() else { throw AccountLoginError.changed }
+                // The review pins to the list it just fetched. When that moved past the shown one, show it before confirming.
+                guard review.head == head else { refuse(.listChanged); return }
                 let edit = NSAlert()
                 edit.messageText = "Processes for " + member
                 edit.informativeText = "Include every SDK process using this key, even offline ones. Enter its configured slot name and SDK process ID on each line, separated by a space. A phone answers as " +
@@ -850,8 +990,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     @objc private func readmitHost() { change(readmitting: true) }
 
     @objc private func interruptHost() {
-        guard rows.indices.contains(hosts.indexOfSelectedItem), let coordinator, let current else { return }
-        let hostID = rows[hosts.indexOfSelectedItem].hostID
+        guard canAct(foreground: true), let coordinator, let current, let hostID = selectedRow?.hostID else { return }
+        guard pending == nil, pendingInterrupt == nil else { refuse(.savedChange); return }
         let active = { current() && NSApp.isActive && !Task.isCancelled }
         runInterrupt { [hub] in
             try await coordinator.prepareHostInterrupt(hostID: hostID, directory: {
@@ -864,9 +1004,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func change(readmitting: Bool) {
-        guard task == nil, rows.indices.contains(hosts.indexOfSelectedItem), let head = reviewedHead,
-              let coordinator, let current, current() else { return }
-        let row = rows[hosts.indexOfSelectedItem]
+        guard let head = changeHead(), let coordinator, let current, let row = selectedRow else { return }
         var operation: RemoteHostSenderReview.Operation = .readmit
         if !readmitting {
             let alert = NSAlert()
@@ -875,7 +1013,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             let interrupt = NSButton(checkboxWithTitle: "Also interrupt the tasks running now", target: nil, action: nil)
             interrupt.state = .off; alert.accessoryView = interrupt
             alert.addButton(withTitle: "Review Revoke"); alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn, current() else { return }
+            guard runDialog(alert) == .alertFirstButtonReturn, canStart(at: head) else { return }
             operation = .revoke(interruptRunning: interrupt.state == .on)
         }
         let selected = operation
@@ -888,11 +1026,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func runInterrupt(_ prepare: @escaping () async throws -> AstationRecoveryCoordinator.HostInterruptReview) {
-        guard task == nil, let coordinator, let current, current(), NSApp.isActive else { return }
+        guard canAct(foreground: true), let coordinator, let current else { return }
         let epoch = generation
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             do {
                 let review = try await prepare()
                 guard current(), NSApp.isActive, !Task.isCancelled else { throw AccountLoginError.changed }
@@ -928,11 +1066,11 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     private func runChange(_ prepare: @escaping () async throws -> RemoteHostSenderReview) {
-        guard task == nil, let coordinator, let current, current(), NSApp.isActive else { return }
+        guard canAct(foreground: true), let coordinator, let current else { return }
         let epoch = generation
         task = Task { [weak self] in
             guard let self else { return }
-            defer { task = nil; render() }
+            defer { finishTask() }
             do {
                 let review = try await prepare()
                 guard current(), NSApp.isActive, !Task.isCancelled else { throw AccountLoginError.changed }
@@ -967,7 +1105,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     @objc private func cancelChange() {
-        guard task == nil, let coordinator, current?() == true else { return }
+        guard canAct(), let coordinator else { return }
         do {
             if let pending {
                 try coordinator.cancelUnsignedHostSender(pending)

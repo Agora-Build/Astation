@@ -871,6 +871,7 @@ class AstationHubManager: ObservableObject {
             self.refreshChannelsAfterMembershipCommit(head)
             self.updateVerifierPolling()
             self.resendSkippedRelaySessions()
+            NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }
@@ -4714,4 +4715,6 @@ extension Notification.Name {
     static let authResponseReady = Notification.Name("authResponseReady")
     static let voiceCodingResponseReceived = Notification.Name("VoiceCodingResponseReceived")
     static let rtcJoinSuccess = Notification.Name("RtcJoinSuccess")
+    /// Posted with the account's recovery coordinator once a new device-list head is durable.
+    static let membershipCommitted = Notification.Name("AstationMembershipCommitted")
 }
