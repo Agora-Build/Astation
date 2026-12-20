@@ -17,6 +17,8 @@ public final class RemotePhoneEnrollment {
         case enrolled(Data)
         case home(Home)
         case replacement(Replacement)
+        /// The verified list removed this device; its identity is being replaced before setup starts over.
+        case forgetting(String)
     }
 
     private struct Home: Codable {
@@ -119,7 +121,8 @@ public final class RemotePhoneEnrollment {
 
     private static func setupState(_ checkpoint: Checkpoint?, now: HostClock) -> SetupState {
         switch checkpoint {
-        case .enrolled: return .enrolled
+        // Still the removed device until forgetting finishes: its list reads say so.
+        case .enrolled, .forgetting: return .enrolled
         case .home(let home): return home.kitSaved ? .enrolled : .pending
         case .replacement(let recovery): return recovery.active ? .enrolled : .pending
         case .pending(let invitation, _) where now.wallMs < invitation.expires: return .pending
@@ -616,12 +619,18 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Once removed, forget this phone's enrollment and device identity so setup starts over as a new device:
-    /// ids are never reused, so a manager must add it again.
+    /// ids are never reused, so a manager must add it again. An interrupted forget stays removed and is retried.
     public func forgetRemovedDevice() throws {
         guard !busy else { throw RemoteRecoveryError.busy }
-        guard wasRemoved() else { throw RemoteRecoveryError.requiresReview }
+        let removed: String
+        if case .forgetting(let device) = try saved() { removed = device }
+        else {
+            guard wasRemoved() else { throw RemoteRecoveryError.requiresReview }
+            removed = identity.publicIdentity.deviceID
+            try save(.forgetting(removed))
+        }
+        try identity.replaceStoredIdentity(removed: removed)
         try save(.idle)
-        try identity.replaceStoredIdentity()
     }
 
     private func requireHomeManager(in log: MembershipLog) throws {
@@ -669,6 +678,7 @@ public final class RemotePhoneEnrollment {
 
     private func refreshMembership(current: () -> Bool) async throws -> MembershipLog {
         let checkpoint = try saved()
+        if case .forgetting = checkpoint { throw RemoteDeviceEnrollmentError.removed }
         if case .replacement(let recovery) = checkpoint {
             let log = try await refreshReplacement(recovery) {
                 try Task.checkCancellation()
@@ -2052,6 +2062,7 @@ public final class RemotePhoneEnrollment {
 
     public func localMembership() throws -> MembershipLog {
         let checkpoint = try saved()
+        if case .forgetting = checkpoint { throw RemoteDeviceEnrollmentError.removed }
         if case .replacement(let replacement) = checkpoint {
             guard replacement.active else { throw RemoteRecoveryError.enrollmentPending }
             let log = try replacement.log(now: now())

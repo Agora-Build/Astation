@@ -166,8 +166,12 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         let http = try RemoteRecoveryHTTP(relayURL: f.station, configuration: config, accessToken: { "test-account-token" })
         let host = try XCTUnwrap(URL(string: f.station)?.host)
         var checkpoint: Data?
+        var refuseCheckpoint = false
         let phone = RemotePhoneEnrollment(issuer: f.issuer, owner: f.owner, station: f.station, transport: http,
-            identity: f.identity, read: { checkpoint }, write: { checkpoint = $0 }, now: { f.clock })
+            identity: f.identity, read: { checkpoint }, write: {
+                if refuseCheckpoint { refuseCheckpoint = false; throw RemoteRecoveryError.storageUncertain }
+                checkpoint = $0
+            }, now: { f.clock })
         _ = try await phone.apply(invitation, name: "Phone", current: { true }, confirm: { true })
         var requestJSON: String?
         RecoveryHTTPStub.install(host: host) { req in
@@ -219,8 +223,24 @@ final class RemoteDeviceEnrollmentCeremonyTests: XCTestCase {
         XCTAssertEqual(RemoteDeviceEnrollmentError.removed.localizedDescription,
             "This phone was removed from the account's trusted devices.")
 
+        // Interrupted before the new identity is stored, then before setup is cleared: still removed, and retried.
+        f.phone.failBeforeWrite = true
+        XCTAssertThrowsError(try phone.forgetRemovedDevice())
+        f.phone.failBeforeWrite = false
+        XCTAssertTrue(phone.wasRemoved())
+        XCTAssertEqual(try phone.setupState(), .enrolled)
+        do { _ = try await phone.enrolledHosts(current: { true }); XCTFail("still removed") }
+        catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentError, .removed) }
+        refuseCheckpoint = true
+        XCTAssertThrowsError(try phone.forgetRemovedDevice())
+        let replaced = try XCTUnwrap(f.phone.stored)
+        XCTAssertTrue(phone.wasRemoved())
+        XCTAssertNotEqual(try f.phone.load(account: f.owner).publicIdentity.deviceID, signed.deviceID)
+
         try phone.forgetRemovedDevice()
+        XCTAssertEqual(f.phone.stored, replaced, "the new identity is kept, not replaced again")
         XCTAssertEqual(try phone.setupState(), .notEnrolled)
+        XCTAssertFalse(phone.wasRemoved())
         let fresh = try f.phone.load(account: f.owner)
         XCTAssertNotEqual(fresh.publicIdentity.deviceID, signed.deviceID, "ids are never reused")
         XCTAssertNotEqual(fresh.publicIdentity.authKey, f.identity.publicIdentity.authKey)

@@ -12,6 +12,7 @@ import android.util.Base64
 import com.google.crypto.tink.subtle.X25519
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.URI
@@ -73,6 +74,8 @@ internal class MobileDeviceIdentity private constructor(
     private val authAlias = "build.agora.astation.device.auth.$scope"
     private val wrappingAlias = "build.agora.astation.device.wrap.$scope"
     private val aad = "astation-native-device-key-v1|$scope".toByteArray(Charsets.UTF_8)
+    /** Written before a removed device's record and keys are deleted: keys left beside no record are then leftovers. */
+    private val forgotten = File(file.baseFile.path + ".forgotten")
     private var saved = byteArrayOf()
     private var closed = false
     private var uncertain = false
@@ -116,8 +119,11 @@ internal class MobileDeviceIdentity private constructor(
         if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) saved = file.openRead().use { it.readBytesBounded() }
         else {
             if (existingOnly) throw MobileDeviceIdentityFailure("missing_identity")
-            // A missing record beside existing aliases can be an interrupted or lost save. Never replace those keys.
-            if (keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) throw MobileDeviceIdentityFailure("incomplete_setup")
+            // A missing record beside existing aliases can be an interrupted or lost save. Never replace those keys,
+            // unless a forgotten device's delete left them: generating below replaces them.
+            if ((keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) && !forgotten.exists())
+                throw MobileDeviceIdentityFailure("incomplete_setup")
+            deleteKeys()
             val authSpec = KeyGenParameterSpec.Builder(authAlias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1")).setDigests(KeyProperties.DIGEST_SHA256)
             val wrapSpec = KeyGenParameterSpec.Builder(wrappingAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -140,8 +146,7 @@ internal class MobileDeviceIdentity private constructor(
                 val output = file.startWrite()
                 try { output.write(encrypted); output.fd.sync(); file.finishWrite(output) }
                 catch (error: Exception) { file.failWrite(output); throw error }
-                val directory = Os.open(file.baseFile.parentFile!!.path, OsConstants.O_RDONLY, 0)
-                try { Os.fsync(directory) } finally { Os.close(directory) }
+                syncDirectory()
                 saved = encrypted
                 if (!file.openRead().use { it.readBytesBounded() }.contentEquals(saved)) throw MobileDeviceIdentityFailure("storage")
             } finally { privateX.fill(0) }
@@ -157,6 +162,17 @@ internal class MobileDeviceIdentity private constructor(
         try {
             if (!X25519.publicFromPrivate(privateX).contentEquals(encryptionPublic)) throw MobileDeviceIdentityFailure("changed_key")
         } finally { privateX.fill(0) }
+        forgotten.delete()
+    }
+
+    private fun syncDirectory() {
+        val directory = Os.open(file.baseFile.parentFile!!.path, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(directory) } finally { Os.close(directory) }
+    }
+
+    /** A failed delete leaves keys that setup replaces; never fails the caller. */
+    private fun deleteKeys() {
+        for (alias in listOf(authAlias, wrappingAlias)) runCatching { keyStore.deleteEntry(alias) }
     }
 
     private fun actualAuthPublicKey(): ByteArray {
@@ -607,9 +623,10 @@ internal class MobileDeviceIdentity private constructor(
     fun forget() {
         checkStorage()
         uncertain = true
+        FileOutputStream(forgotten).use { it.fd.sync() }
+        syncDirectory()
         file.delete()
-        keyStore.deleteEntry(authAlias)
-        keyStore.deleteEntry(wrappingAlias)
+        deleteKeys()
     }
 
     @Synchronized

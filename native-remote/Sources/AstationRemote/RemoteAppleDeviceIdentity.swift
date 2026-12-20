@@ -208,10 +208,13 @@ public final class RemoteAppleDeviceIdentity {
         saved = bytes
     }
 
-    /// Stores a new identity, with a new device id, in place of this one; the next load uses it. Only for a
-    /// device the verified list removed: ids are never reused.
-    func replaceStoredIdentity() throws {
-        guard try read() == saved else { throw RemoteDeviceIdentityError.storageUncertain }
+    /// Stores a new identity, with a new device id, in place of `removed`'s; the next load uses it. Only for a
+    /// device the verified list removed: ids are never reused. Done already when the stored one is another device.
+    func replaceStoredIdentity(removed: String) throws {
+        if let stored = try read() {
+            guard stored.count <= 65_536 else { throw RemoteDeviceIdentityError.invalidIdentity }
+            guard try PropertyListDecoder().decode(Stored.self, from: stored).deviceID == removed else { return }
+        }
         let generated = try crypto.create()
         let keys = try crypto.validate(generated)
         let record = Stored(version: 1, issuer: issuer, accountID: accountID, deviceID: "astation-" + UUID().uuidString,
