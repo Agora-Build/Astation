@@ -386,12 +386,6 @@ public final class RemotePhoneEnrollment {
         return try authority(for: log).encryptionMode(in: log)
     }
 
-    public func hostStorageStatus(genesis: String, head: String, host: String, trust: UInt64) throws -> RemoteHostStorageStatus {
-        let log = try localMembership()
-        guard log.genesisHash() == genesis, log.head().hash == head else { throw RemoteRecoveryError.requiresReview }
-        return try authority(for: log).storageStatus(host: host, trust: trust, in: log)
-    }
-
     public func encryptionRecoveryKey(genesis: String, from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws -> String {
         let log = try localMembership()
@@ -1854,9 +1848,7 @@ public final class RemotePhoneEnrollment {
 
     public func beginHostPairing(code: String, label: String, current: @escaping () -> Bool,
         observe: @escaping (NativePairingState) -> Void, review: @escaping (RemotePhonePairing.Request) -> Void,
-        compare: @escaping (RemotePhonePairing.SafetyCode) -> Void,
-        storageChanged: @escaping (RemotePhonePairing.StorageStatus) -> Void,
-        confirmUnlock: @escaping (RemotePhoneUnlockRequest) async -> Bool
+        compare: @escaping (RemotePhonePairing.SafetyCode) -> Void
     ) throws -> RemotePhonePairing {
         guard current() else { throw AccountLoginError.changed }
         let pinned = try localMembership()
@@ -1881,8 +1873,7 @@ public final class RemotePhoneEnrollment {
                 throw RemoteDeviceEnrollmentError.wrongContext
             }
             return socket
-        }, current: current, observe: observe, review: review, compare: compare,
-           storageChanged: storageChanged, confirmUnlock: confirmUnlock)
+        }, current: current, observe: observe, review: review, compare: compare)
         activeHostPairing = pairing
         pairing.start(code: code)
         return pairing
@@ -1892,8 +1883,7 @@ public final class RemotePhoneEnrollment {
     /// `hostAuthenticated` names each host this link has authenticated. A host
     /// ends its agent channels when it answers, so open those after.
     public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
-        hostAuthenticated: @escaping (String) -> Void = { _ in },
-        confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool) async throws {
+        hostAuthenticated: @escaping (String) -> Void = { _ in }) async throws {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
@@ -1914,7 +1904,7 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            policyChanged: policyChanged, encryptionChanged: encryptionChanged, confirm: confirm, changed: { _, _ in },
+            policyChanged: policyChanged, encryptionChanged: encryptionChanged,
             authenticated: hostAuthenticated, custody: custody)
         homeLink = link
         homeEncryptionChanged = {

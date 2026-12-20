@@ -152,7 +152,7 @@ operation cannot complete a new one. Unsigned legacy packets fail closed.
   completion does not prove their erasure.
 
 Identity format 3 stores the migration journal and device verification
-epochs alongside pins and escrow. Formats 1 and 2 load without replacing
+epochs alongside pins. Formats 1 and 2 load without replacing
 keys and upgrade on write. Older readers refuse format 3 instead of erasing
 its security metadata.
 

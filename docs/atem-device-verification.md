@@ -3,9 +3,9 @@
 This work implements Astation's side of E2E build steps 0-1 and 2a from
 [Atem PR #38](https://github.com/Agora-Build/Atem/pull/38). The wire contract
 and known-answer vectors were taken from `bd77a4b6` and checked unchanged
-at `4e61b597`. Step 2a uses the storage-key/unlock contract and fixed
-vectors in the merged PR #38 design at `aedbb9d`. Atem also implements
-step 2b, keeping account keys in its key agent.
+at `4e61b597`. Step 2a's storage-key/unlock contract, from the merged PR #38
+design at `aedbb9d`, is retired with its vectors in favour of unlock custody.
+Atem also implements step 2b, keeping account keys in its key agent.
 
 Publication verification on 2026-10-10 compares all 48 named fixtures against
 Atem `main` at `b73add8a11eb1bac3946787646f5337ef87055be` (PR #41),
@@ -152,9 +152,9 @@ Station proxy for it.
 
 Each `unlock_id` gets its own window, and several can be open at once; they
 are shown one at a time. The window shows the host, the request time, when
-the key was made, the last release by this Mac and the boot ID. Touch ID or
-**Use Mac Password...** is the owner's fresh confirmation for this exact
-grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
+the key was made, the last release by this Mac and the boot ID. **Approve**,
+then Touch ID or **Use Mac Password...**, is the owner's fresh confirmation for
+this exact grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
 than 7 days also needs **Release Old Key** after the warning text. The grant
 goes out only after the release is logged. **Deny** answers `owner_denied`.
 **Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
@@ -172,6 +172,14 @@ request's `unlock_id`. If a later copy shows that this Mac released an older
 key after a newer one was made, Astation warns to reset the host and rotate
 its key.
 
+Touch ID starts only after **Approve**, so touching the sensor as the window
+opens releases nothing. After Approve, **Use Mac Password...** opens macOS's
+authentication dialog instead, and the window explains unavailable Touch ID, so a closed lid with an external display
+or a remote desktop session still works. Switching methods cancels the
+previous attempt; stale replies, a dismissed window or an unlock that ended
+elsewhere cannot approve. See [the unlock UI design](../designs/atem-unlock-ui.md)
+for the embedded-authentication invariants.
+
 When this Mac hands manager access to another device, the handoff also
 carries this Mac's copy of each host and the key it opened (the bridge), so
 the new manager can unlock a host that stays locked until then. Each copy is
@@ -181,79 +189,12 @@ the next time the manager window opens. If this Mac's key store can't open a
 copy, the whole handoff waits and is tried again. The new manager answers
 from a bridged copy until the host seals it its own.
 
-## Storage-Key Escrow And Unlock
-
-The authenticated connection also carries `unlockRequest`, `unlockGrant`,
-`unlockDenied`, `storageKeyRotate`, `storageKeyAck`, `storageKeyRejected`,
-`storageKeyConfirm`, and `storageKeyAbandon`. The relay forwards these
-opaque messages in order; it stores no keys or additional protocol state.
-
-Storage keys live in the same protected Keychain record as the device pins.
-Formats 1 and 2 load without changing key material and upgrade to version 3
-on their next write. Version 3 also stores migration journals and device
-verification epochs. Older builds refuse unsupported versions, retaining
-the record instead of dropping escrow, replay history or migration state.
-Each `(device_id, device_pub)` binding has at most one current and one pending
-key, the exact acknowledged rotate statement and signed acknowledgement,
-and a permanent set of acknowledged key IDs. A byte-identical retry returns
-the stored acknowledgement, including after a restart. A different rotate
-cannot replace an acknowledged pending key. A signed confirm, an unlock of
-the pending key, or a rotate naming it as the old key promotes it. An unlock
-of the current key retains pending. An exact signed abandon drops only the
-pending key and preserves its replay history. Reverification with a new
-device encryption key starts a separate binding without releasing old keys.
-
-Unlock validates the signature against the pinned unlock-auth Ed25519 key,
-the account and authenticated device ID, an empty ticket, a valid lowercase
-key ID, the ephemeral X25519 key, and a five-minute arrival-time window before
-opening a prompt. One window shows device name, boot ID, request time, last
-unlock and Apple's embedded Touch ID control. Touch ID starts when the window
-opens; there is no extra Approve click or separate authentication alert.
-Alternatively, **Use Mac Password...** opens macOS's authentication dialog.
-Approval requires fresh Touch ID or Mac-password authentication, without reuse
-of a recent biometric unlock. Deny and
-revoke removes the local E2E verification pin; the device must verify again
-before receiving further grants. Relay-wide signed device revocation is a
-later protocol step.
-
-The same window explains unavailable Touch ID and keeps the password button
-available. This supports a closed lid with an external display or a remote Mac
-desktop session, subject to macOS's authentication rules. Switching methods
-cancels the previous attempt; stale replies cannot approve. A cancelled or
-unsuccessful password attempt grants nothing and can be retried explicitly.
-See [the unlock UI design](../designs/atem-unlock-ui.md) for embedded
-authentication, cancellation and lifecycle invariants.
-
-Password-fallback lifecycle tests use injected authentication contexts and do
-not enter a real password. They cover separate policies, retries, stale replies,
-cancellation and comparison gating. See [the October 2026 validation record](https://github.com/Agora-Build/Astation/blob/9513fe3/docs/agent-chat.md#verification)
-for combined-build results and local environment limits. With an external display and closed lid, or while
-viewing the Mac remotely, use **Use Mac Password...** on a real request and
-authenticate in Apple's dialog to complete hardware/session acceptance.
-
-`unlockDenied` includes `revoked: true` after Deny and revoke has persisted,
-and when Astation no longer has a verification pin for the authenticated
-device in this account. Atem records this signal and verifies with fresh
-keys at its next `atem pair`, as implemented in
-[Atem PR #39](https://github.com/Agora-Build/Atem/pull/39). For a device with
-a current verification pin, ordinary denial, malformed requests, invalid
-signatures, and unavailable storage keys omit the flag. These errors do
-not claim revocation, including through the
-reason-text fallback used by older Atem builds. Missing flags decode as
-false for compatibility.
-
-Approvals expire after three minutes. Disconnects cancel the prompt;
-replaced connections, changed accounts or pins, and stale callbacks cannot
-release a key. Only one verification, recovery, or unlock prompt is shown
-at a time. Rotation and settlement need the device signing-key signature
-and no Touch ID. All replies use the request's captured connection generation.
-Persistence succeeds before an acknowledgement or unlock grant is sent.
-
-Unlock seals only the requested storage key with the specified
-`atem-unlock-info-v1` request-hash context and signs `atem-unlock-grant-v1`.
-Rotation opens `atem-storage-key-info-v1` and signs `atem-storage-ack-v1`.
-Both use RFC 9180 X25519/SHA-256/ChaCha20-Poly1305, empty AAD, and low-S
-P-256 signatures. No storage-key bytes appear in UI or logs.
+The v1 storage-key escrow (`storageKey*` messages, `unlockRequest` without an
+`unlock_id`) is retired: hosts paired before custody pair again. Device pins,
+epochs and migration journals stay in the protected Keychain record
+(format 3). It no longer has a `storageKeys` field: one a build before custody
+wrote is ignored on load and left out at the next save. A rollback to such a
+build is not supported.
 
 ## Keys And Recovery
 
@@ -379,9 +320,8 @@ testing the updated packaged build.
 
 The Swift known-answer suite checks every public key, encoding, commitment,
 safety code, transcript, statement, sealed-output digest, signature, and
-HPKE ciphertext listed in Atem's design, including every step 2a vector.
-Randomized signatures are verified and the fixed Rust HPKE outputs are
-opened to the specified account and storage keys.
+HPKE ciphertext listed in Atem's design. Randomized signatures are verified
+and the fixed Rust HPKE outputs are opened to the specified account keys.
 
 ```sh
 swift test
@@ -400,12 +340,10 @@ afterward. Controller tests cover approval denial,
 unsaved recovery, replay, expiry, abort, replacement, account changes,
 failed persistence/signing, and exact pinned-key grants. A real relay socket
 test verifies forwarding all new frames, ordered abandon/rotate delivery,
-and rejection of replies addressed to replaced sockets. Storage-key tests
-cover restart/re-ack, explicit and implicit confirmation, retained pending
-keys, abandonment, permanent replay history, fresh device bindings, strict
-parsing, invalid signatures/time/tickets, and stale approvals. A provisioned
-integration test escrows and reloads a real protected key, opens its unlock
-grant, and checks replay rejection through the Secure Enclave identity.
+and rejection of replies addressed to replaced sockets. Custody tests run the
+shared core's vectors through the Mac's keys: copy reads, the floor, the
+clock, the stale-key prompt, grants, concurrent unlocks, Deny and Deny and
+Revoke, and the Station client against a fake server.
 Migration tests cover immediate local/relay disconnect, delayed work,
 duplicates, restart, persistence/signing/key failures, reconnect, old-report
 replay after identical-key re-verification, and revocation around commit.
@@ -418,11 +356,10 @@ Before release, complete a real `atem pair` against an isolated account,
 confirm both codes, test Touch ID cancellation and success, relaunch the
 Mac app to check pins/epochs, and confirm a changed key cannot obtain K.
 
-For live step 2a verification, run `atem pair` and check `atem status`
-reports the storage key held by Astation. Then run `atem cred lock` and
-`atem cred unlock`, approve Touch ID on the Mac, and confirm storage-key
-rotation. Test Deny and a disconnected unlock before approving a fresh
-request. Relaunch Astation and repeat unlock to check persistence. Finally
+For live custody verification, pair a fresh host, run `atem cred lock` and
+`atem cred unlock`, and approve Touch ID on the Mac. Test Deny and a
+disconnected unlock before approving a fresh request. Relaunch Astation and
+repeat the unlock to check the floor and release log. Finally
 enable account encryption in Astation and run `atem cred unlock` to complete
 migration, then `atem sync` to verify that K stays in Atem's key agent.
 `atem sync` connects only to the relay; `atem cred unlock` or `atem pair`

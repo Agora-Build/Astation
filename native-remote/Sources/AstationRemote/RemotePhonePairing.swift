@@ -27,10 +27,6 @@ public final class RemotePhonePairing {
         public let includesAccountKey: Bool
     }
 
-    public enum StorageStatus {
-        case saved, confirmed, abandoned, disconnected, refused(String)
-    }
-
     private let context: NativePairingContext
     private let transport: RemoteRecoveryHTTP
     private let authority: RemotePhoneHostAuthority
@@ -39,12 +35,9 @@ public final class RemotePhonePairing {
     private let observe: (NativePairingState) -> Void
     private let review: (Request) -> Void
     private let compare: (SafetyCode) -> Void
-    private let storageChanged: (StorageStatus) -> Void
-    private let confirmUnlock: (RemotePhoneUnlockRequest) async -> Bool
     private lazy var home = RemotePhoneHomeLink(authority: authority, context: context,
         current: { [weak self] in self?.current() == true && self?.owner != nil },
-        room: { [weak self] in self?.owner }, confirm: confirmUnlock,
-        changed: { [weak self] _, state in self?.storageChanged(state) })
+        room: { [weak self] in self?.owner })
     private var owner: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var challengedConnection: String?
@@ -99,8 +92,7 @@ public final class RemotePhonePairing {
     init(context: NativePairingContext, transport: RemoteRecoveryHTTP, authority: RemotePhoneHostAuthority,
         register: @escaping () async throws -> URLSessionWebSocketTask, current: @escaping () -> Bool,
         observe: @escaping (NativePairingState) -> Void, review: @escaping (Request) -> Void,
-        compare: @escaping (SafetyCode) -> Void, storageChanged: @escaping (StorageStatus) -> Void,
-        confirmUnlock: @escaping (RemotePhoneUnlockRequest) async -> Bool) {
+        compare: @escaping (SafetyCode) -> Void) {
         self.context = context
         self.transport = transport
         self.authority = authority
@@ -109,8 +101,6 @@ public final class RemotePhonePairing {
         self.observe = observe
         self.review = review
         self.compare = compare
-        self.storageChanged = storageChanged
-        self.confirmUnlock = confirmUnlock
     }
 
     deinit {
@@ -187,10 +177,7 @@ public final class RemotePhonePairing {
     }
 
     private func ownerClosed() {
-        if introduction.state == .verified {
-            closeOwner()
-            storageChanged(.disconnected)
-        } else { introduction.ownerRoomClosed() }
+        if introduction.state == .verified { closeOwner() } else { introduction.ownerRoomClosed() }
     }
 
     private func receive(_ text: String, socket: URLSessionWebSocketTask) async throws {

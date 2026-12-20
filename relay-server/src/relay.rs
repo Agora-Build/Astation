@@ -274,6 +274,8 @@ struct TrackedHost {
     #[cfg(feature = "host-senders")]
     host_senders: host_mail::Announcement,
     #[cfg(feature = "host-senders")]
+    native_mail: bool,
+    #[cfg(feature = "host-senders")]
     mailbox_dirty: bool,
 }
 
@@ -379,6 +381,8 @@ impl RelayHub {
                 custody: Default::default(),
                 #[cfg(feature = "host-senders")]
                 host_senders: host_mail::Announcement::Pending,
+                #[cfg(feature = "host-senders")]
+                native_mail: false,
                 #[cfg(feature = "host-senders")]
                 mailbox_dirty: false,
             });

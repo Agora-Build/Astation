@@ -19,15 +19,33 @@ mod tests {
 
     #[test]
     fn host_mail_feature_claim_is_strict_and_unknown_names_are_ignored() {
+        let claim = |senders, native_mail| {
+            Some(Features {
+                senders,
+                native_mail,
+            })
+        };
         assert_eq!(
             features(
                 r#"{"op":"host_features","type":"relay","v":1,"features":["future","host.senders"]}"#
             ),
-            Some(true)
+            claim(true, false)
         );
         assert_eq!(
             features(r#"{"op":"host_features","type":"relay","v":1,"features":["future"]}"#),
-            Some(false)
+            claim(false, false)
+        );
+        assert_eq!(
+            features(
+                r#"{"op":"host_features","type":"relay","v":1,"features":["host.native_mail"]}"#
+            ),
+            claim(false, true)
+        );
+        assert_eq!(
+            features(
+                r#"{"op":"host_features","type":"relay","v":1,"features":["host.native_mail","host.senders"]}"#
+            ),
+            claim(true, true)
         );
         for text in [
             r#"{"op":"host_features","type":"relay","v":1,"features":["host.senders","host.senders"]}"#,
@@ -50,8 +68,9 @@ mod tests {
             .to_string()
         };
         let max_name = "a".repeat(64);
-        assert_eq!(features(&frame("future.v2_0-rc1")), Some(true));
-        assert_eq!(features(&frame(&max_name)), Some(true));
+        let senders = |text: &str| features(text).map(|f| f.senders);
+        assert_eq!(senders(&frame("future.v2_0-rc1")), Some(true));
+        assert_eq!(senders(&frame(&max_name)), Some(true));
         for invalid in [
             "",
             "Host.Senders",
@@ -68,7 +87,7 @@ mod tests {
         }
         let mut padded = frame(&max_name);
         padded.push_str(&" ".repeat(1024 - padded.len()));
-        assert_eq!(features(&padded), Some(true));
+        assert_eq!(senders(&padded), Some(true));
         padded.push(' ');
         assert_eq!(features(&padded), None);
     }
@@ -114,7 +133,9 @@ mod tests {
             .is_ok());
         let features =
             r#"{"type":"relay","op":"host_features","v":1,"features":["host.native_mail"]}"#;
+        assert!(!hub.mailbox_echo(&binding));
         assert_eq!(hub.host_mail_frame("host", features).await, Ok(true));
+        assert!(hub.mailbox_echo(&binding));
         let heads = outbox
             .frames
             .try_recv()
@@ -127,6 +148,12 @@ mod tests {
         // A repeated announcement is still ignored.
         assert_eq!(hub.host_mail_frame("host", features).await, Ok(true));
         assert!(outbox.frames.try_recv().is_err());
+        // A suspension retires the announcement, and the echo with it.
+        hub.retire_mailbox_announcement(&binding);
+        assert!(!hub.mailbox_echo(&binding));
+        // A new route proof on the link waits for its own announcement.
+        hub.track_host_route(binding.clone());
+        assert!(!hub.mailbox_echo(&binding));
     }
 }
 
@@ -140,7 +167,13 @@ struct Header<'a> {
     op: Cow<'a, str>,
 }
 
-fn features(text: &str) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Features {
+    senders: bool,
+    native_mail: bool,
+}
+
+fn features(text: &str) -> Option<Features> {
     const MAX_HOST_FEATURES_BYTES: usize = 1024;
     let parsed = StrictValue::parse(text.as_bytes(), MAX_HOST_FEATURES_BYTES).ok()?;
     let o = parsed.value().as_object()?;
@@ -167,7 +200,10 @@ fn features(text: &str) -> Option<bool> {
             return None;
         }
     }
-    Some(names.contains("host.senders"))
+    Some(Features {
+        senders: names.contains("host.senders"),
+        native_mail: names.contains("host.native_mail"),
+    })
 }
 
 impl RelayHub {
@@ -217,6 +253,18 @@ impl RelayHub {
             })
     }
 
+    /// Sync and done refusals echo the refused call's `mailbox_id` only toward
+    /// a link that announced `host.native_mail` (agreed with Atem, #120
+    /// 7808168877).
+    pub(super) fn mailbox_echo(&self, binding: &HostBinding) -> bool {
+        self.inner
+            .host_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&binding.connection.conn)
+            .is_some_and(|route| route.binding == *binding && route.native_mail)
+    }
+
     pub(super) fn retire_mailbox_announcement(&self, binding: &HostBinding) {
         if let Some(route) = self
             .inner
@@ -227,6 +275,8 @@ impl RelayHub {
             .filter(|route| route.binding == *binding)
         {
             route.host_senders = Announcement::Retired;
+            // A retired announcement no longer asks for the echo either.
+            route.native_mail = false;
         }
     }
 
@@ -239,7 +289,8 @@ impl RelayHub {
         if !self.delegated_peer_current(binding).await {
             return false;
         }
-        let (reply, recipient, scope) = match store.mailbox_transaction(binding, call).await {
+        let echo = self.mailbox_echo(binding);
+        let (reply, recipient, scope) = match store.mailbox_transaction(binding, call, echo).await {
             Ok(Some(host_mailbox::MailboxResponse::RelayOnly(frame))) => {
                 (frame, None, FrameScope::DelegatedFeed)
             }
@@ -288,7 +339,7 @@ impl RelayHub {
         let store = self.inner.recovery.get().filter(|s| s.delegated_enabled());
         let binding = self.host_binding(conn);
         if header.op == "host_features" {
-            let Some(enabled) = features(text) else {
+            let Some(announced) = features(text) else {
                 tracing::debug!("Ignoring malformed host_features");
                 return Ok(true);
             };
@@ -310,12 +361,13 @@ impl RelayHub {
                     }) else {
                         return None;
                     };
-                    route.host_senders = if enabled {
+                    route.host_senders = if announced.senders {
                         Announcement::Advertised
                     } else {
                         Announcement::Retired
                     };
-                    Some(enabled)
+                    route.native_mail = announced.native_mail;
+                    Some(announced.senders)
                 })
                 .await
                 .flatten();
@@ -345,8 +397,9 @@ impl RelayHub {
             tracing::debug!("Dropping unreadable or wrong-direction mailbox frame");
             return Ok(true);
         };
+        let echo = binding.as_ref().is_some_and(|b| self.mailbox_echo(b));
         let (Some(store), Some(binding)) = (store, binding) else {
-            let reply = host_mailbox::forbidden(&call).map_err(|_| ())?;
+            let reply = host_mailbox::forbidden(&call, echo).map_err(|_| ())?;
             return self
                 .local()
                 .send_required(conn, reply.to_string())

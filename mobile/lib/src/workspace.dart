@@ -2228,24 +2228,11 @@ class _AccountHomeState extends State<AccountHome> {
                               !controller.busy &&
                               controller.canReviewPairedHost(state, host),
                           onSelected: (action) {
-                            if (action == 'storage') {
-                              unawaited(
-                                showHostStorageStatus(
-                                  context,
-                                  controller,
-                                  state,
-                                  host,
-                                ),
-                              );
-                            } else if (action == 'remove') {
+                            if (action == 'remove') {
                               unawaited(controller.removeHost(state, host));
                             }
                           },
                           itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'storage',
-                              child: Text('Storage key status'),
-                            ),
                             PopupMenuItem(
                               value: 'remove',
                               child: Text('Remove host'),

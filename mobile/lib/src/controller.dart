@@ -448,17 +448,6 @@ class WorkspaceController extends ChangeNotifier {
         host(machine.id)?.trustGeneration == machine.trustGeneration;
   }
 
-  Future<HostStorageStatus?> hostStorageStatus(
-    WorkspaceSnapshot reviewed,
-    HostSummary machine,
-  ) async {
-    if (busy || !canReviewPairedHost(reviewed, machine)) return null;
-    final result = await _result(
-      () => gateway.hostStorageStatus(reviewed, machine),
-    );
-    return canReviewPairedHost(reviewed, machine) ? result : null;
-  }
-
   Future<void> removeHost(
     WorkspaceSnapshot reviewed,
     HostSummary machine,

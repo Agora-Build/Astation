@@ -336,10 +336,6 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    fun storage(station: String, host: String, log: MembershipLog, state: JSONObject) =
-        MobileHostStorage(host, log, state, { homeCheckpoint(station, it) }, { enc, ct, info -> open(enc, ct, info, byteArrayOf()) },
-            { statement -> checkStorage(); sign(statement) }, authPublicKey)
-
     fun promptJournal(station: String, log: MembershipLog, host: String, trust: Long): MobilePromptJournal {
         checkStorage()
         require(log.host(host)?.hostTrustGen == trust.toULong())
@@ -390,9 +386,7 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
-        return checkpoint(homeSlot(station), next)
-    }
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
 
     @Synchronized
     fun transportPolicy(genesis: String, next: JSONObject? = null): JSONObject? {

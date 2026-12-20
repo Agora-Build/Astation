@@ -463,7 +463,7 @@ final class AtemCustodyControllerTests: XCTestCase {
         let id = "6f1c2b0e-4d1a-4c2b-9f3e-2a1b0c9d8e7f"
         guard case .custodyUnlockRequest(let custody) = try JSONDecoder().decode(AstationMessage.self, from: Data(
             #"{"type":"unlockRequest","data":{"request":"AQI=","signature":"AwQ=","unlock_id":"\#(id)"}}"#.utf8)) else {
-            return XCTFail("a request with unlock_id is custody's")
+            return XCTFail("a request with unlock_id")
         }
         XCTAssertEqual(custody, AtemCustodyUnlockRequest(request: Data([1, 2]), signature: Data([3, 4]), unlockID: id))
         guard case .custodyUnlockRequest(let unreadable) = try JSONDecoder().decode(AstationMessage.self, from: Data(
@@ -471,8 +471,10 @@ final class AtemCustodyControllerTests: XCTestCase {
             return XCTFail("an unreadable custody request still reaches the custodian")
         }
         XCTAssertEqual(unreadable, AtemCustodyUnlockRequest(request: Data(), signature: Data(), unlockID: id))
-        guard case .unlockRequest = try JSONDecoder().decode(AstationMessage.self, from: Data(
-            #"{"type":"unlockRequest","data":{"request":"AQI=","signature":"AwQ="}}"#.utf8)) else { return XCTFail("v1 stays v1") }
+        XCTAssertThrowsError(try JSONDecoder().decode(AstationMessage.self, from: Data(
+            #"{"type":"unlockRequest","data":{"request":"AQI=","signature":"AwQ="}}"#.utf8)), "a request without unlock_id")
+        XCTAssertThrowsError(try JSONDecoder().decode(AstationMessage.self, from: Data(
+            #"{"type":"storageKeyRotate","data":{}}"#.utf8)), "storage-key escrow is gone")
 
         let denied = AstationMessage.custodyUnlockDenied(.init(UnlockDenied(code: .storageKidNotCurrent, reason: "not current",
             revoked: nil, held: UnlockHeldKid(storageKid: "4e5f6a7b", epoch: 3)), unlockID: id))

@@ -3,10 +3,6 @@ import CryptoKit
 import Foundation
 import Security
 
-public enum RemoteHostStorageStatus: String {
-    case unpairedHere, awaitingKey, awaitingConfirmation, confirmed, replacementPending
-}
-
 /// The phone's protected journal for host verification. A signed append is saved before it leaves the phone.
 @MainActor
 final class RemotePhoneHostAuthority {
@@ -31,7 +27,6 @@ final class RemotePhoneHostAuthority {
         var sessions: [String: Session] = [:]
         var pins: [String: Pin] = [:]
         var publication: Data?
-        var storage: [String: AtemDeviceStorageKeys]?
         var encryption: RemotePhoneEncryptionRecord?
         var completion: AcceptedCompletion?
     }
@@ -97,7 +92,14 @@ final class RemotePhoneHostAuthority {
     }
 
     private func load() throws -> Saved {
-        try read().map { try PropertyListDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        guard let bytes = try read() else { return Saved() }
+        return try PropertyListDecoder().decode(Saved.self, from: bytes)
+    }
+
+    private static func encode(_ saved: Saved) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(saved)
     }
 
     func hasOutstanding(in log: MembershipLog) throws -> Bool {
@@ -111,9 +113,7 @@ final class RemotePhoneHostAuthority {
     private func update(_ change: (inout Saved) throws -> Void) throws {
         var next = try load()
         try change(&next)
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try write(encoder.encode(next))
+        try write(Self.encode(next))
     }
 
     static func nonce() throws -> Data {
@@ -166,30 +166,7 @@ final class RemotePhoneHostAuthority {
 
     func hasVerifiedPolicyPin(host: String, in log: MembershipLog) throws -> Bool {
         do { _ = try verifiedPin(in: log, host: host); return true }
-        catch AtemStorageKeyError.unverifiedDevice { return false }
-    }
-
-    func storageStatus(host: String, trust: UInt64, in log: MembershipLog) throws -> RemoteHostStorageStatus {
-        try requireManager(in: log)
-        guard let registered = log.host(hostId: host), registered.hostTrustGen == trust else {
-            throw RemoteRecoveryError.requiresReview
-        }
-        let saved = try load()
-        let pin: Pin
-        do { pin = try verifiedPin(in: log, host: host, saved: saved) }
-        catch AtemStorageKeyError.unverifiedDevice { return .unpairedHere }
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: host, devicePub: pin.deviceKey)
-        guard let keys = saved.storage?[binding] else { return .awaitingKey }
-        guard keys.account == account, keys.deviceId == host, keys.devicePub == pin.deviceKey else {
-            throw RemoteRecoveryError.invalidCheckpoint
-        }
-        try keys.validate(signingPublicKey: identity.publicIdentity.authKey.raw)
-        switch (keys.current, keys.pending) {
-        case (nil, nil): return .awaitingKey
-        case (nil, _?): return .awaitingConfirmation
-        case (_?, nil): return .confirmed
-        case (_?, _?): return .replacementPending
-        }
+        catch AtemStatementError.unverifiedDevice { return false }
     }
 
     func acceptedRoute(_ route: RemoteStationRoute.Context, _ receipt: RemoteStationRoute.Acceptance) throws -> Bool {
@@ -378,16 +355,11 @@ final class RemotePhoneHostAuthority {
         return wire
     }
 
-    private func storagePin(host: String, current: @escaping () -> Bool) async throws -> Pin {
-        let membership = try await log(current)
-        return try verifiedPin(in: membership, host: host)
-    }
-
-    private func verifiedPin(in membership: MembershipLog, host: String, saved: Saved? = nil) throws -> Pin {
-        guard let pin = try (saved ?? load()).pins[host], let registered = membership.host(hostId: host),
+    private func verifiedPin(in membership: MembershipLog, host: String) throws -> Pin {
+        guard let pin = try load().pins[host], let registered = membership.host(hostId: host),
               registered.hostTrustGen == pin.generation,
               registered.hostKey == PublicKeyData(alg: .ed25519, raw: pin.channelKey) else {
-            throw AtemStorageKeyError.unverifiedDevice
+            throw AtemStatementError.unverifiedDevice
         }
         return pin
     }
@@ -530,69 +502,5 @@ final class RemotePhoneHostAuthority {
         if mode == .on && (reported == "off" || reported == "on") { mode = .enabling }
         if mode == .off && reported == "on" { mode = .disabling }
         return try RemoteEnrollmentCoding.json(["type": "relayEncryptionSet", "mode": mode.rawValue, "kid": record.operationKid])
-    }
-
-    func rotate(_ wire: AtemStorageRotateWire, host: String, current: @escaping () -> Bool) async throws -> AtemSignedWire {
-        let pin = try await storagePin(host: host, current: current)
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: host, devicePub: pin.deviceKey)
-        var keys = try load().storage?[binding] ?? AtemDeviceStorageKeys(account: account, deviceId: host, devicePub: pin.deviceKey)
-        guard keys.account == account, keys.deviceId == host, keys.devicePub == pin.deviceKey else {
-            throw AtemStorageKeyError.identityChanged
-        }
-        try keys.validate(signingPublicKey: identity.publicIdentity.authKey.raw)
-        return try identity.receiveStorageKey(wire, signingKey: pin.signingKey, keys: &keys) { value in
-            try self.update {
-                if $0.storage == nil { $0.storage = [:] }
-                $0.storage?[binding] = value
-            }
-        }
-    }
-
-    func settle(_ signed: AtemSignedWire, host: String, abandoning: Bool, current: @escaping () -> Bool) async throws -> Bool {
-        let pin = try await storagePin(host: host, current: current)
-        try AtemStatementReader.verify(signed, publicKey: pin.signingKey)
-        let settlement = try AtemStorageSettlement(statement: signed.statement, abandoning: abandoning)
-        guard settlement.account == account, settlement.deviceId == host else { throw AtemStorageKeyError.wrongDevice }
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: host, devicePub: pin.deviceKey)
-        guard var keys = try load().storage?[binding], keys.pending?.held.kid == settlement.kid else { return false }
-        try keys.validate(signingPublicKey: identity.publicIdentity.authKey.raw)
-        if abandoning { keys.pending = nil } else { keys.promotePending() }
-        try update { $0.storage?[binding] = keys }
-        return true
-    }
-
-    func unlock(_ wire: AtemUnlockRequestWire, host: String, current: @escaping () -> Bool,
-        confirm: (RemotePhoneUnlockRequest) async -> Bool) async throws -> AtemUnlockGrantWire {
-        let pin = try await storagePin(host: host, current: current)
-        try AtemStatementReader.verify(wire.signed, publicKey: pin.unlockKey)
-        let request = try AtemUnlockRequest(statement: wire.request)
-        guard request.account == account, request.deviceId == host else { throw AtemStorageKeyError.wrongDevice }
-        let ephemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: request.ephemeralPublicKey)
-        _ = try Curve25519.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: ephemeral)
-        let binding = try AtemDeviceStorageKeys.binding(deviceId: host, devicePub: pin.deviceKey)
-        func keys() throws -> AtemDeviceStorageKeys {
-            guard let keys = try load().storage?[binding], keys.account == account, keys.deviceId == host,
-                  keys.devicePub == pin.deviceKey, keys.held(kid: request.storageKid) != nil else { throw AtemStorageKeyError.unavailableKey }
-            try keys.validate(signingPublicKey: identity.publicIdentity.authKey.raw)
-            return keys
-        }
-        let started = now()
-        func checkTime(_ clock: HostClock) throws {
-            let seconds = clock.wallMs / 1000
-            guard max(seconds, request.time) - min(seconds, request.time) <= 300, clock.bootId == started.bootId,
-                  clock.monoMs >= started.monoMs, clock.monoMs - started.monoMs < 180_000 else {
-                throw AtemStorageKeyError.staleRequest
-            }
-        }
-        try checkTime(started)
-        let review = try RemotePhoneUnlockRequest(host: host, bootID: request.bootId, previousUnlock: keys().lastUnlock)
-        guard await confirm(review), current(), !Task.isCancelled else { throw RemoteOwnerAuthenticationError.denied }
-        guard try await storagePin(host: host, current: current) == pin else { throw AtemStorageKeyError.identityChanged }
-        let clock = now()
-        try checkTime(clock)
-        var latest = try keys()
-        return try identity.grantStorageUnlock(wire, request: request, at: clock.wallMs / 1000, keys: &latest) { value in
-            try self.update { $0.storage?[binding] = value }
-        }
     }
 }

@@ -9,15 +9,17 @@ Revoke** uses the system's destructive-action styling.
 An accepted unlock request opens one modeless window with the device name,
 boot ID, request time and last successful unlock. Apple's
 `LAAuthenticationView` embeds the system Touch ID control in this window.
-Authentication starts after the window is visible, without an extra Approve
-click or a separate system authentication alert. The surrounding text states
-that a Touch ID match approves release of this device's sealed keys.
+Authentication starts when the owner clicks **Approve**, in the same window and
+without a separate system authentication alert. Until then a touch on the
+sensor does nothing, and **Use Mac Password...** is disabled. The surrounding
+text states that Approve and a Touch ID match release this host's storage key.
 
-The window keeps **Deny** and **Deny and Revoke**. Deny closes the request
-without changing verification. Deny and Revoke removes the local E2E pin
-through the existing storage-key controller and requires fresh verification.
-Closing the window or choosing Deny cancels the request. **Use Mac Password...**
-opens Apple's system authentication dialog using a separate context. This works
+The alert's buttons are **Approve** and **Deny**. **Deny and Revoke** sits
+above its note, with destructive styling, because a third alert button breaks
+the alert's layout. Deny closes the request without changing verification.
+Deny and Revoke also removes the host from the account (`remove_host`) after
+its own confirmation. Closing the window or choosing Deny cancels the request.
+After Approve, **Use Mac Password...** opens Apple's system authentication dialog using a separate context. This works
 when Touch ID is inaccessible, unavailable or locked out. If macOS still offers
 Touch ID, its Use Password option switches to password entry. Unsuccessful
 authentication grants nothing and leaves explicit password retry/deny controls.

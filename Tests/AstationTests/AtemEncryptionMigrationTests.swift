@@ -56,23 +56,7 @@ private final class MigrationFixture: @unchecked Sendable {
     }
 
     func revoke() throws {
-        let storageKid = "0a1b2c3d"
-        if try identity.storageKeyStatus(account: account, deviceId: deviceId) == nil {
-            let sealed = try AtemE2ECrypto.sealKey(Data(repeating: 0xee, count: 32), to: keys.encPub,
-                info: AtemStatements.storageKeyInfo(account: account, deviceId: deviceId, kid: storageKid))
-            let statement = try AtemStatements.storageRotate(account: account, deviceId: deviceId,
-                oldKid: "", newKid: storageKid, sealedHash: AtemE2ECrypto.sealedKeyDigest(sealed))
-            _ = try identity.rotateStorageKey(AtemStorageRotateWire(
-                rotate: AtemSignedWire(statement: statement, signature: try signing.signature(for: statement)),
-                encappedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext), account: account, deviceId: deviceId)
-        }
-        let now = Date()
-        let request = try AtemStatements.unlockRequest(account: account, deviceId: deviceId, bootId: "fixture",
-            ephemeralPublicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
-            nonce: Data(repeating: 2, count: 32), time: UInt64(now.timeIntervalSince1970), storageKid: storageKid)
-        let authorization = try identity.prepareUnlock(AtemUnlockRequestWire(request: request,
-            signature: unlockAuth.signature(for: request)), account: account, deviceId: deviceId, now: now)
-        try identity.revokeDevice(authorization)
+        try identity.revokeDevice(account: account, deviceId: deviceId)
     }
 }
 
@@ -652,7 +636,7 @@ final class AtemEncryptionMigrationTests: XCTestCase {
         _ = try f.identity.signedState(account: f.account, key: f.key)
         XCTAssertEqual(try f.identity.state(account: f.account)?.mode, "on")
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(f.storage.data)) as? [String: Any])
-        XCTAssertEqual(saved["version"] as? Int, 3)
+        XCTAssertEqual(saved["version"] as? Int, AtemE2EIdentity.storedVersion)
         XCTAssertEqual(saved["material"] as? NSDictionary, material)
         XCTAssertEqual(f.crypto.creates, 1)
     }
@@ -667,7 +651,7 @@ final class AtemEncryptionMigrationTests: XCTestCase {
         f.storage.data = try JSONSerialization.data(withJSONObject: record)
         _ = try f.accept(report)
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(f.storage.data)) as? [String: Any])
-        XCTAssertEqual(saved["version"] as? Int, 3)
+        XCTAssertEqual(saved["version"] as? Int, AtemE2EIdentity.storedVersion)
         XCTAssertEqual(saved["material"] as? NSDictionary, material)
         XCTAssertEqual(saved["devices"] as? NSDictionary, devices)
         XCTAssertEqual(f.crypto.creates, 1)

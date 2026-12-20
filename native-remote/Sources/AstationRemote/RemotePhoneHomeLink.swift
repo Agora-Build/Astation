@@ -1,14 +1,8 @@
 import AtemClient
 import Foundation
 
-public struct RemotePhoneUnlockRequest {
-    public let host: String
-    public let bootID: String
-    public let previousUnlock: UInt64?
-}
-
 /// Each authenticated host gets its own connection challenge. A replacement connection
-/// cancels any owner prompt that belonged to the previous one.
+/// ends the unlock requests that arrived on the previous one.
 @MainActor
 final class RemotePhoneHomeLink {
     typealias Peer = NativePairingSession.Peer
@@ -26,18 +20,14 @@ final class RemotePhoneHomeLink {
     private let room: () -> URLSessionWebSocketTask?
     private let policyChanged: (String) -> Void
     private let encryptionChanged: () -> Void
-    private let confirm: (RemotePhoneUnlockRequest) async -> Bool
-    private let changed: (String, RemotePhonePairing.StorageStatus) -> Void
     private let authenticated: (String) -> Void
     private weak var custody: RemotePhoneCustody?
     private var links: [String: Link] = [:]
     private var replicaRetry: Task<Void, Never>?
-    private var approval: (id: UUID, host: String, task: Task<Void, Never>)?
 
     init(authority: RemotePhoneHostAuthority, context: NativePairingContext, current: @escaping () -> Bool,
         room: @escaping () -> URLSessionWebSocketTask?,
-        policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {}, confirm: @escaping (RemotePhoneUnlockRequest) async -> Bool,
-        changed: @escaping (String, RemotePhonePairing.StorageStatus) -> Void,
+        policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
         authenticated: @escaping (String) -> Void = { _ in }, custody: RemotePhoneCustody? = nil) {
         self.authority = authority
         self.custody = custody
@@ -46,8 +36,6 @@ final class RemotePhoneHomeLink {
         self.room = room
         self.policyChanged = policyChanged
         self.encryptionChanged = encryptionChanged
-        self.confirm = confirm
-        self.changed = changed
         self.authenticated = authenticated
     }
 
@@ -57,14 +45,11 @@ final class RemotePhoneHomeLink {
         routes.invalidate()
         replicaRetry?.cancel()
         replicaRetry = nil
-        approval?.task.cancel()
-        approval = nil
     }
 
     private func remove(_ host: String) {
         if let link = links.removeValue(forKey: host) { custody?.linkLost(host: host, link: link.id.uuidString) }
         routes.disconnected(client: host)
-        if approval?.host == host { approval?.task.cancel(); approval = nil }
     }
 
     func adopt(_ peer: Peer) {
@@ -202,11 +187,6 @@ final class RemotePhoneHomeLink {
                 "astation_id": managerID, "hostname": "unknown"]]])
     }
 
-    private func deny(_ reason: String, _ peer: Peer) async throws {
-        let reply = try JSONSerialization.data(withJSONObject: ["type": "unlockDenied", "data": ["reason": reason, "revoked": false]])
-        try await send(reply, peer)
-    }
-
     private func send(_ bytes: Data, _ peer: Peer) async throws {
         let wrapped = try RemoteRelayEnvelope.wrap(bytes, host: peer.device, connection: peer.connection)
         try await station(String(decoding: wrapped, as: UTF8.self))
@@ -279,61 +259,14 @@ final class RemotePhoneHomeLink {
             guard current() else { return }
             do { try authority.acceptEncryption(signed, host: peer.device, mode: mode, kid: kid) }
             catch is AtemMigrationError { return }
-            catch is AtemStorageKeyError { return }
+            catch is AtemStatementError { return }
             if try await authority.finishAcceptedEncryption(current: self.current) { encryptionChanged() }
             guard self.current() else { return }
             try await synchronizeEncryption()
         case "unlockRequest":
-            if let request = RemoteCustodyLink.request(data) {
-                custody?.linkRequest(host: peer.device, link: link.uuidString, request)
-                return
-            }
-            guard approval == nil else {
-                try await deny("Another unlock request is being reviewed.", peer)
-                return
-            }
-            let id = UUID()
-            approval = (id, peer.device, Task { [weak self] in
-                guard let self else { return }
-                defer { if self.approval?.id == id { self.approval = nil } }
-                do {
-                    let wire = try JSONDecoder().decode(AtemUnlockRequestWire.self, from: data)
-                    let grant = try await self.authority.unlock(wire, host: peer.device, current: current, confirm: self.confirm)
-                    guard current(), !Task.isCancelled else { return }
-                    let bytes = try JSONEncoder().encode(grant)
-                    let payload = Data((#"{"type":"unlockGrant","data":"# + String(decoding: bytes, as: UTF8.self) + "}").utf8)
-                    try await self.send(payload, peer)
-                } catch {
-                    if current(), !Task.isCancelled { try? await self.deny(error.localizedDescription, peer) }
-                }
-            })
-        case "storageKeyRotate":
-            let ack: AtemSignedWire
-            do {
-                let wire = try JSONDecoder().decode(AtemStorageRotateWire.self, from: data)
-                ack = try await authority.rotate(wire, host: peer.device, current: current)
-            } catch {
-                guard current() else { return }
-                var detail = ["reason": error.localizedDescription]
-                detail["pending_kid"] = (error as? AtemStorageKeyError)?.pendingKid
-                let response = try JSONSerialization.data(withJSONObject: ["type": "storageKeyRejected", "data": detail])
-                try await send(response, peer)
-                changed(peer.device, .refused(error.localizedDescription))
-                return
-            }
-            guard current() else { return }
-            let body = try JSONEncoder().encode(["ack": ack])
-            let response = Data((#"{"type":"storageKeyAck","data":"# + String(decoding: body, as: UTF8.self) + "}").utf8)
-            try await send(response, peer)
-            if current() { changed(peer.device, .saved) }
-        case "storageKeyConfirm", "storageKeyAbandon":
-            let abandoning = type == "storageKeyAbandon"
-            guard let body = try? RawFields.read(data), let value = body.values[abandoning ? "abandon" : "confirm"],
-                  let signed = try? JSONDecoder().decode(AtemSignedWire.self, from: value) else { return }
-            // A settlement has no reply. Discard a stale or invalid one on this host's link.
-            if (try? await authority.settle(signed, host: peer.device, abandoning: abandoning, current: current)) == true, current() {
-                changed(peer.device, abandoning ? .abandoned : .confirmed)
-            }
+            // A request must name its unlock_id; one without it is dropped.
+            guard let request = RemoteCustodyLink.request(data) else { return }
+            custody?.linkRequest(host: peer.device, link: link.uuidString, request)
         default: return
         }
     }

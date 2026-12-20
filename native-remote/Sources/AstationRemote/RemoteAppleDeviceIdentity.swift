@@ -496,34 +496,6 @@ public final class RemoteAppleDeviceIdentity {
         return try crypto.sign(request.input, material: material)
     }
 
-    func receiveStorageKey(_ wire: AtemStorageRotateWire, signingKey: Data, keys: inout AtemDeviceStorageKeys,
-        persist: (AtemDeviceStorageKeys) throws -> Void) throws -> AtemSignedWire {
-        try checkStorage()
-        return try keys.rotate(wire, signingKey: signingKey, open: { sealed, info in
-            try self.open(enc: sealed.encapsulatedKey, ciphertext: sealed.ciphertext, info: info, aad: Data())
-        }, sign: { statement in
-            try self.checkStorage()
-            let signature = try self.crypto.sign(statement, material: self.material)
-            return try AtemSignedWire(statement: statement, signature: RemoteP256Signature.normalize(signature))
-        }, persist: { value in
-            try self.checkStorage()
-            try persist(value)
-        })
-    }
-
-    func grantStorageUnlock(_ wire: AtemUnlockRequestWire, request: AtemUnlockRequest, at time: UInt64,
-        keys: inout AtemDeviceStorageKeys, persist: (AtemDeviceStorageKeys) throws -> Void) throws -> AtemUnlockGrantWire {
-        try checkStorage()
-        return try keys.unlock(request, signedRequest: wire.request, at: time, sign: { statement in
-            try self.checkStorage()
-            return try AtemSignedWire(statement: statement,
-                signature: RemoteP256Signature.normalize(self.crypto.sign(statement, material: self.material)))
-        }, persist: { value in
-            try self.checkStorage()
-            try persist(value)
-        })
-    }
-
     func recoveryMember() throws -> String {
         try checkStorage()
         let device = publicIdentity

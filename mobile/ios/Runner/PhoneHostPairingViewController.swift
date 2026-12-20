@@ -15,7 +15,6 @@ final class PhoneHostPairingViewController: UIViewController {
   private var auth: LAContext?
   private var foreground = true
   private var verificationSent = false
-  private var storageStatus: RemotePhonePairing.StorageStatus?
 
   init(applicant: RemotePhoneEnrollment, current: @escaping () -> Bool) {
     self.applicant = applicant
@@ -71,7 +70,6 @@ final class PhoneHostPairingViewController: UIViewController {
 
   private func entry(_ error: String? = nil) {
     verificationSent = false
-    storageStatus = nil
     let station = applicant.station.replacingOccurrences(of: "'", with: "'\\''")
     let instructions = """
       If Atem uses a different Station, set it on the host first.
@@ -96,7 +94,6 @@ final class PhoneHostPairingViewController: UIViewController {
   private func reset() {
     generation = UUID()
     verificationSent = false
-    storageStatus = nil
     auth?.invalidate()
     auth = nil
     pairing?.cancel()
@@ -173,21 +170,6 @@ final class PhoneHostPairingViewController: UIViewController {
             code.isHidden = false
             action.setTitle("Codes match", for: .normal)
             action.isHidden = false
-          }, storageChanged: { [weak self] state in
-            guard let self, valid(id) else { return }
-            if case .disconnected = state, case .confirmed? = storageStatus { return }
-            storageStatus = state
-            if verificationSent { renderStorage() }
-          }, confirmUnlock: { [weak self] review in
-            guard let self, valid(id) else { return false }
-            let context = LAContext()
-            auth = context
-            defer { if auth === context { auth = nil } }
-            return await withTaskCancellationHandler {
-              let accepted = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
-                localizedReason: "Allow " + review.host + " to unlock its Atem credentials?")) == true
-              return accepted && self.valid(id) && !Task.isCancelled
-            } onCancel: { context.invalidate() }
           })
       } catch { entry(error.localizedDescription) }
     }
@@ -205,30 +187,14 @@ final class PhoneHostPairingViewController: UIViewController {
     case .verifying: message.text = "Waiting for Atem's safety code..."
     case .verified:
       verificationSent = true
-      renderStorage()
+      message.text = "Verification sent. Finish confirmation in Atem, then tap Done."
+      action.setTitle("Done", for: .normal)
+      action.isHidden = false
     case .failed(let text):
       auth?.invalidate()
       auth = nil
       entry(text)
     @unknown default: entry("Open pairing again to continue.")
-    }
-  }
-
-  private func renderStorage() {
-    action.isHidden = true
-    switch storageStatus {
-    case nil: message.text = "Verification sent. Finish confirmation in Atem and keep this screen open while Atem sets up its storage key."
-    case .saved: message.text = "Storage key saved on this phone. Waiting for Atem to confirm."
-    case .confirmed:
-      message.text = "Pairing complete. Atem confirmed that this phone holds its storage key."
-      action.setTitle("Done", for: .normal)
-      action.isHidden = false
-    case .abandoned: message.text = "Atem cancelled its pending storage key."
-    case .disconnected:
-      message.text = "The connection closed. Open Account → Paired hosts and choose Storage key status from the host’s menu."
-      action.setTitle("Close", for: .normal)
-      action.isHidden = false
-    case .refused(let reason): message.text = "Could not save Atem's storage key. " + reason
     }
   }
 }
