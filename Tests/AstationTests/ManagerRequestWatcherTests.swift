@@ -21,6 +21,9 @@ private final class FakeManagerRequestSource: ManagerRequestSource {
     var pollError: Error?
     /// Holds an `active: false` report until cancelled, like a Station that doesn't answer.
     var hangAway = false
+    /// Holds each inbox read until `release()`, like a Station slow to answer.
+    var stallPolls = false
+    private var stalled: [CheckedContinuation<Void, Never>] = []
 
     init(name: String = "account-a", journal: PresenceJournal? = nil) {
         self.name = name
@@ -40,8 +43,57 @@ private final class FakeManagerRequestSource: ManagerRequestSource {
     func managerRequestPoll(current: () -> Bool) async throws -> ManagerRequestPoll {
         guard manager else { return .notManager }
         polls += 1
+        if stallPolls { await withCheckedContinuation { stalled.append($0) } }
         if let pollError { throw pollError }
         return next
+    }
+
+    func release() {
+        stallPolls = false
+        let held = stalled
+        stalled = []
+        for read in held { read.resume() }
+    }
+}
+
+/// Virtual time for the watcher's loops: a sleep ends only when a test moves the clock past it.
+@MainActor
+private final class ManualClock {
+    private(set) var now: Duration = .zero
+    private var sleepers: [Int: (deadline: Duration, wake: CheckedContinuation<Void, Error>)] = [:]
+    private var nextID = 0
+
+    var sleeping: Int { sleepers.count }
+
+    func sleep(_ duration: Duration) async throws {
+        let id = nextID
+        nextID += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (wake: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled { wake.resume(throwing: CancellationError()) }
+                else { sleepers[id] = (now + duration, wake) }
+            }
+        } onCancel: {
+            Task { @MainActor in self.end(id, throwing: CancellationError()) }
+        }
+    }
+
+    func advance(by duration: Duration) {
+        now += duration
+        for (id, sleeper) in sleepers where sleeper.deadline <= now { end(id, throwing: nil) }
+    }
+
+    private func end(_ id: Int, throwing error: Error?) {
+        guard let sleeper = sleepers.removeValue(forKey: id) else { return }
+        if let error { sleeper.wake.resume(throwing: error) } else { sleeper.wake.resume() }
+    }
+}
+
+private extension ManagerRequestWatcher {
+    /// One presence report, then one inbox read.
+    func poll() async {
+        _ = await reportPresence()
+        _ = await checkInbox()
     }
 }
 
@@ -70,7 +122,7 @@ final class ManagerRequestWatcherTests: XCTestCase {
         scope = "account-a"
     }
 
-    /// Rounds run only when a test calls `poll()`, or once per start or resume: the loop's sleep never ends.
+    /// Rounds run only when a test calls them, or once per loop for each start or resume: the loops' sleep never ends.
     private func watcher(sleep: @escaping (Duration) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) })
         -> ManagerRequestWatcher {
         ManagerRequestWatcher(context: { [unowned self] in
@@ -86,24 +138,24 @@ final class ManagerRequestWatcherTests: XCTestCase {
     func testEachDueRequestIsNotifiedOnceAndClosedWhenItLeavesTheInbox() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id, tablet.id])
-        let wait = await watcher.poll()
-        XCTAssertEqual(wait, .seconds(10))
+        let presence = await watcher.reportPresence(), inbox = await watcher.checkInbox()
+        XCTAssertEqual([presence, inbox], [.seconds(10), .seconds(10)])
         XCTAssertEqual(notifier.shown, [phone], "a listed request that isn't due for desktops has no notice yet")
         XCTAssertEqual(source.presence, [true])
 
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.shown, [phone], "no second notice on a later poll")
 
         source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.shown, [phone, tablet])
 
         // Decided, cancelled, expired or the list changed: it leaves the inbox and its notice closes.
         source.next = .inbox(due: [tablet], listed: [tablet.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.removed, [[phone.id]])
         source.next = .inbox(due: [], listed: [])
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.removed, [[phone.id], [tablet.id]])
         XCTAssertEqual(notifier.shown, [phone, tablet])
         XCTAssertEqual(source.presence, Array(repeating: true, count: 5))
@@ -123,7 +175,7 @@ final class ManagerRequestWatcherTests: XCTestCase {
         XCTAssertFalse(watcher.isPresent)
         XCTAssertNil(watcher.pause(.asleep), "already away: no second report")
         let polls = source.polls
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(source.polls, polls, "no polling while locked")
         XCTAssertEqual(source.presence, [true, false])
 
@@ -152,25 +204,25 @@ final class ManagerRequestWatcherTests: XCTestCase {
     func testNothingIsReportedOrPolledWhenSignedOutOrNotAManager() async {
         let watcher = watcher()
         scope = nil
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(source.presence, [])
         XCTAssertEqual(source.polls, 0)
 
         scope = "account-a"
         source.manager = false
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(source.presence, [])
         XCTAssertEqual(source.polls, 0)
         XCTAssertFalse(watcher.isPresent)
 
         source.manager = true
         source.next = .inbox(due: [phone], listed: [phone.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.shown, [phone])
 
         // No longer a manager: it can't review, so its notices close.
         source.manager = false
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.removedAll, 1)
         XCTAssertFalse(watcher.isPresent)
     }
@@ -178,80 +230,117 @@ final class ManagerRequestWatcherTests: XCTestCase {
     func testABusyCoordinatorSkipsTheRoundQuietly() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         source.next = .busy
-        let wait = await watcher.poll()
+        let wait = await watcher.checkInbox()
         XCTAssertEqual(wait, .seconds(10), "a skipped round isn't a failure")
         XCTAssertEqual(notifier.shown, [phone])
         XCTAssertEqual(notifier.removed, [])
         XCTAssertEqual(notifier.removedAll, 0)
     }
 
-    func testWhenBothFailTheRoundsBackOffAndKeepNotices() async {
+    func testWhenBothFailEachBacksOffAndNoticesStay() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         source.presenceError = URLError(.notConnectedToInternet)
         source.pollError = URLError(.notConnectedToInternet)
-        var waits: [Duration] = []
-        for _ in 0..<5 { waits.append(await watcher.poll()) }
-        XCTAssertEqual(waits, [.seconds(20), .seconds(40), .seconds(80), .seconds(80), .seconds(80)])
-        XCTAssertEqual(source.presence.count, 6, "each wait ends in a round that tries both")
+        var presence: [Duration] = [], inbox: [Duration] = []
+        for _ in 0..<5 {
+            presence.append(await watcher.reportPresence())
+            inbox.append(await watcher.checkInbox())
+        }
+        let backoff: [Duration] = [.seconds(20), .seconds(40), .seconds(80), .seconds(80), .seconds(80)]
+        XCTAssertEqual(presence, backoff)
+        XCTAssertEqual(inbox, backoff)
+        XCTAssertEqual(source.presence.count, 6)
         XCTAssertEqual(source.polls, 6)
         XCTAssertEqual(notifier.removed, [])
         XCTAssertEqual(notifier.removedAll, 0)
         source.presenceError = nil
         source.pollError = nil
-        let recovered = await watcher.poll()
-        XCTAssertEqual(recovered, .seconds(10))
+        let recovered = [await watcher.reportPresence(), await watcher.checkInbox()]
+        XCTAssertEqual(recovered, [.seconds(10), .seconds(10)])
         XCTAssertEqual(notifier.shown, [phone])
     }
 
-    func testARefusedPresenceReportBacksOffAloneWhileTheInboxIsReadEveryRound() async {
-        let watcher = watcher()
-        // Station refusing presence, such as 400 manager_clock_skew or 409 manager_presence_stale.
+    /// Station refusing presence, such as 400 manager_clock_skew or 409 manager_presence_stale, never holds up the
+    /// inbox: on the loops' own clock the inbox is read every 10 s while presence retries 20, 40, then 80 s apart.
+    func testARefusedPresenceReportBacksOffAloneWhileTheInboxIsReadEvery10Seconds() async {
+        let clock = ManualClock()
+        let watcher = watcher(sleep: { try await clock.sleep($0) })
         source.presenceError = URLError(.badServerResponse)
         source.next = .inbox(due: [phone], listed: [phone.id])
-        var waits: [Duration] = [], reported: [Int] = []
-        for round in 1...16 {
-            if round == 5 { source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id]) }
-            if round == 9 { source.presenceError = nil }
+        watcher.start()
+        await waitUntil { source.presence.count == 1 && source.polls == 1 && clock.sleeping == 2 }
+        XCTAssertTrue(watcher.isPresent, "a refused report may still have reached Station")
+        var reported: [Int] = []
+        for second in stride(from: 10, through: 160, by: 10) {
+            if second == 50 { source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id]) }
+            if second == 140 { source.presenceError = nil }
             let reports = source.presence.count
-            waits.append(await watcher.poll())
-            if source.presence.count > reports { reported.append(round) }
-            XCTAssertEqual(source.polls, round, "the inbox is read in round \(round)")
-            if round == 1 { XCTAssertTrue(watcher.isPresent, "a refused report may still have reached Station") }
+            clock.advance(by: .seconds(10))
+            await waitUntil { source.polls == second / 10 + 1 && clock.sleeping == 2 }
+            if source.presence.count > reports { reported.append(second) }
         }
-        XCTAssertEqual(reported, [1, 3, 7, 15, 16], "presence retries 20, 40, then 80 s apart, then every round again")
-        XCTAssertEqual(waits, Array(repeating: .seconds(10), count: 16))
+        XCTAssertEqual(reported, [20, 60, 140, 150, 160], "presence retries 20, 40, then 80 s apart, then every 10 s again")
         XCTAssertEqual(notifier.shown, [phone, tablet])
+        await watcher.pause(.locked)?.value
     }
 
-    func testAFailingInboxBacksOffAloneWhilePresenceIsReportedEveryRound() async {
-        let watcher = watcher()
+    func testAFailingInboxBacksOffAloneWhilePresenceIsReportedEvery10Seconds() async {
+        let clock = ManualClock()
+        let watcher = watcher(sleep: { try await clock.sleep($0) })
         source.next = .inbox(due: [phone], listed: [phone.id])
-        _ = await watcher.poll()
+        watcher.start()
+        await waitUntil { source.presence.count == 1 && notifier.shown == [phone] && clock.sleeping == 2 }
         source.pollError = URLError(.timedOut)
         source.next = .inbox(due: [phone, tablet], listed: [phone.id, tablet.id])
-        var waits: [Duration] = [], read: [Int] = []
-        for round in 1...16 {
-            if round == 9 { source.pollError = nil }
+        var read: [Int] = []
+        for second in stride(from: 10, through: 170, by: 10) {
+            if second == 150 { source.pollError = nil }
             let polls = source.polls
-            waits.append(await watcher.poll())
-            if source.polls > polls { read.append(round) }
-            XCTAssertEqual(source.presence.count, round + 1, "presence is reported in round \(round)")
+            clock.advance(by: .seconds(10))
+            await waitUntil { source.presence.count == second / 10 + 1 && clock.sleeping == 2 }
+            if source.polls > polls { read.append(second) }
         }
-        XCTAssertEqual(read, [1, 3, 7, 15, 16], "the inbox retries 20, 40, then 80 s apart, then every round again")
-        XCTAssertEqual(waits, Array(repeating: .seconds(10), count: 16))
+        XCTAssertEqual(read, [10, 30, 70, 150, 160, 170], "the inbox retries 20, 40, then 80 s apart, then every 10 s again")
         XCTAssertEqual(notifier.removed, [], "a failing read keeps its notices")
-        XCTAssertEqual(notifier.removedAll, 0)
+        XCTAssertEqual(notifier.removedAll, 1, "only the start's sweep of notices a previous run left")
         XCTAssertEqual(notifier.shown, [phone, tablet])
+        await watcher.pause(.locked)?.value
+    }
+
+    /// Station keeps presence 30 s after a report. A read stuck for longer than that never lets it lapse: presence
+    /// goes on every 10 s while the read is outstanding.
+    func testAStalledInboxReadNeverHoldsUpPresence() async {
+        let clock = ManualClock()
+        let watcher = watcher(sleep: { try await clock.sleep($0) })
+        source.stallPolls = true
+        source.next = .inbox(due: [phone], listed: [phone.id])
+        watcher.start()
+        await waitUntil { source.presence == [true] && source.polls == 1 && clock.sleeping == 1 }
+        for second in stride(from: 10, through: 60, by: 10) {
+            clock.advance(by: .seconds(10))
+            await waitUntil { source.presence.count == second / 10 + 1 && clock.sleeping == 1 }
+        }
+        XCTAssertEqual(source.polls, 1, "the first read is still outstanding")
+        XCTAssertTrue(watcher.isPresent)
+        XCTAssertEqual(notifier.shown, [])
+
+        source.release()
+        await waitUntil { notifier.shown == [phone] && clock.sleeping == 2 }
+        clock.advance(by: .seconds(10))
+        await waitUntil { source.polls == 2 && source.presence.count == 8 && clock.sleeping == 2 }
+        await watcher.pause(.locked)?.value
+        XCTAssertEqual(source.presence, Array(repeating: true, count: 8) + [false])
+        await waitUntil { clock.sleeping == 0 }
     }
 
     func testAnAccountChangeClosesEveryNoticeAndEndsTheOldPresence() async {
         let watcher = watcher()
         source.next = .inbox(due: [phone], listed: [phone.id])
-        _ = await watcher.poll()
+        await watcher.poll()
         // A token refresh posts the same notification without changing the account.
         watcher.accountChanged()
         XCTAssertEqual(notifier.removedAll, 0)
@@ -261,7 +350,7 @@ final class ManagerRequestWatcherTests: XCTestCase {
         XCTAssertEqual(notifier.removedAll, 1)
         await watcher.away?.value
         XCTAssertEqual(source.presence, [true, false])
-        _ = await watcher.poll()
+        await watcher.poll()
         XCTAssertEqual(notifier.shown, [phone, phone], "shown again for the account now signed in")
 
         scope = nil
@@ -292,12 +381,12 @@ final class ManagerRequestWatcherTests: XCTestCase {
 
     func testFinishEndsPresenceOrGivesUpWithinTheLimit() async {
         let watcher = watcher(sleep: { try await Task.sleep(for: $0) })
-        _ = await watcher.poll()
+        await watcher.poll()
         await watcher.finish(within: .seconds(5))
         XCTAssertEqual(source.presence, [true, false])
         XCTAssertFalse(watcher.isPresent)
 
-        _ = await watcher.poll()
+        await watcher.poll()
         source.hangAway = true
         let started = ContinuousClock.now
         await watcher.finish(within: .milliseconds(50))

@@ -53,38 +53,32 @@ final class ManagerRequestWatcher {
 
     enum Pause: Hashable { case locked, asleep, resigned }
 
-    /// Presence and the inbox back off separately, so a refused presence report never holds up notices and a
-    /// failing inbox never lets presence lapse. Retries come 20 s, 40 s, then every 80 s.
+    /// Presence and the inbox run as separate loops with their own backoff, so a slow or failing inbox read never
+    /// lets presence lapse and a refused presence report never holds up notices. Retries come 20 s, 40 s, then
+    /// every 80 s.
     private struct Backoff {
         let name: String
         private var failures = 0
-        /// Rounds of `interval` to sit out before the next try.
-        var rest = 0
 
         init(_ name: String) { self.name = name }
 
-        /// Whether this round tries; otherwise it sits the round out.
-        mutating func due() -> Bool {
-            guard rest > 0 else { return true }
-            rest -= 1
-            return false
-        }
-
-        mutating func succeeded() {
+        /// The wait before the next try.
+        mutating func succeeded() -> Duration {
             if failures > 0 { Log.info("[Manager] \(name) resumed") }
-            reset()
+            failures = 0
+            return ManagerRequestWatcher.interval
         }
 
-        mutating func failed(_ error: Error) {
+        mutating func failed(_ error: Error) -> Duration {
             if failures == 0 { Log.warn("[Manager] \(name) failing; retrying quietly: \(error.localizedDescription)") }
             failures += 1
-            rest = (1 << min(failures, 3)) - 1
+            return ManagerRequestWatcher.interval * (1 << min(failures, 3))
         }
 
-        mutating func reset() { failures = 0; rest = 0 }
+        mutating func reset() { failures = 0 }
     }
 
-    static let interval: Duration = .seconds(10)
+    nonisolated static let interval: Duration = .seconds(10)
     /// How long a round waits for the previous `active: false` before it reports `active: true`.
     static let awayLimit: Duration = .seconds(3)
 
@@ -93,7 +87,8 @@ final class ManagerRequestWatcher {
     private let sleep: (Duration) async throws -> Void
     private(set) var pauses: Set<Pause>
     private var started = false
-    private var loop: Task<Void, Never>?
+    /// The presence and inbox loops, started and stopped together.
+    private var loops: [Task<Void, Never>] = []
     private var generation = 0
     private var scope: String?
     private var notified: Set<String> = []
@@ -115,7 +110,7 @@ final class ManagerRequestWatcher {
     }
 
     deinit {
-        loop?.cancel()
+        for loop in loops { loop.cancel() }
         for (center, observer) in observers { center.removeObserver(observer) }
     }
 
@@ -161,7 +156,7 @@ final class ManagerRequestWatcher {
         let running = pauses.isEmpty
         pauses.insert(reason)
         guard running else { return nil }
-        stopLoop()
+        stopLoops()
         return endPresence()
     }
 
@@ -176,7 +171,7 @@ final class ManagerRequestWatcher {
         if next != scope {
             enter(scope: next)
             restart()
-        } else if loop == nil {
+        } else if loops.isEmpty {
             // Stopped by `finish` for a sign-out that didn't complete.
             restart()
         }
@@ -185,66 +180,64 @@ final class ManagerRequestWatcher {
     /// Before quit or before sign-out clears the session: ends presence while it can still be signed and sent.
     /// Polling resumes with the next account change.
     func finish(within limit: Duration) async {
-        stopLoop()
+        stopLoops()
         guard let task = endPresence() else { return }
         await settle(task, within: limit)
     }
 
-    /// One round: presence, then the inbox, each unless it is backing off. Answers the wait before the next round.
-    func poll() async -> Duration {
-        guard pauses.isEmpty else { return Self.interval }
-        guard let context = context() else {
-            enter(scope: nil)
-            return Self.interval
-        }
-        enter(scope: context.scope)
-        let round = generation
-        let current = { [weak self] in
-            guard let self else { return false }
-            return self.pauses.isEmpty && self.generation == round && self.scope == context.scope && context.current()
-        }
+    /// One presence report, unless paused or signed out. Answers the wait before the next.
+    func reportPresence() async -> Duration {
+        guard let round = enterRound() else { return Self.interval }
+        let (context, current) = (round.context, round.current)
         if let ending = away {
             away = nil
             await settle(ending, within: Self.awayLimit)
             guard current() else { return Self.interval }
         }
-        // A lock, sign-out or account change can stop a round mid-flight. That isn't a Station failure, so a stale
-        // round leaves the backoff alone.
-        if presenceBackoff.due() {
-            // Set before sending, so a lock while the report is in flight still ends it.
-            present = context
-            do {
-                guard try await context.source.reportManagerPresence(active: true, current: current) else {
-                    if present?.scope == context.scope { present = nil }
-                    closeAll()
-                    return Self.interval
-                }
-                if current() { presenceBackoff.succeeded() }
-            } catch where current() {
-                presenceBackoff.failed(error)
-            } catch {}
-        }
-        if inboxBackoff.due() {
-            do {
-                switch try await context.source.managerRequestPoll(current: current) {
-                case .busy: break
-                case .notManager: if current() { closeAll() }
-                case .inbox(let due, let listed): if current() { update(due: due, listed: listed) }
-                }
-                if current() { inboxBackoff.succeeded() }
-            } catch where current() {
-                inboxBackoff.failed(error)
-            } catch {}
-        }
-        return current() ? nextRound() : Self.interval
+        // Set before sending, so a lock while the report is in flight still ends it.
+        present = context
+        do {
+            guard try await context.source.reportManagerPresence(active: true, current: current) else {
+                if present?.scope == context.scope { present = nil }
+                if current() { closeAll() }
+                return Self.interval
+            }
+            return current() ? presenceBackoff.succeeded() : Self.interval
+        } catch where current() {
+            return presenceBackoff.failed(error)
+        } catch { return Self.interval }
     }
 
-    /// The wait until a round where either is due, skipping the rounds both would sit out.
-    private func nextRound() -> Duration {
-        let skipped = min(presenceBackoff.rest, inboxBackoff.rest)
-        presenceBackoff.rest -= skipped
-        inboxBackoff.rest -= skipped
-        return Self.interval * (skipped + 1)
+    /// One inbox read, unless paused or signed out. Answers the wait before the next.
+    func checkInbox() async -> Duration {
+        guard let round = enterRound() else { return Self.interval }
+        let (context, current) = (round.context, round.current)
+        do {
+            switch try await context.source.managerRequestPoll(current: current) {
+            case .busy: break
+            case .notManager: if current() { closeAll() }
+            case .inbox(let due, let listed): if current() { update(due: due, listed: listed) }
+            }
+            return current() ? inboxBackoff.succeeded() : Self.interval
+        } catch where current() {
+            return inboxBackoff.failed(error)
+        } catch { return Self.interval }
+    }
+
+    /// The context for one round and its live check. A lock, sign-out or account change can stop a round
+    /// mid-flight. That isn't a Station failure, so a stale round leaves the backoff alone.
+    private func enterRound() -> (context: Context, current: () -> Bool)? {
+        guard pauses.isEmpty else { return nil }
+        guard let context = context() else {
+            enter(scope: nil)
+            return nil
+        }
+        enter(scope: context.scope)
+        let round = generation
+        return (context, { [weak self] in
+            guard let self else { return false }
+            return self.pauses.isEmpty && self.generation == round && self.scope == context.scope && context.current()
+        })
     }
 
     /// Waits for an `active: false` report, cancelling it after `limit`.
@@ -259,25 +252,36 @@ final class ManagerRequestWatcher {
         }
     }
 
+    /// After a wake, unlock or account change, both loops try at once.
     private func restart() {
-        stopLoop()
+        stopLoops()
         guard started, pauses.isEmpty else { return }
-        // After a wake, unlock or account change, both try at once.
-        presenceBackoff.rest = 0
-        inboxBackoff.rest = 0
+        loops = [repeating(.presence), repeating(.inbox)]
+    }
+
+    private enum Loop { case presence, inbox }
+
+    private func repeating(_ loop: Loop) -> Task<Void, Never> {
         let sleep = self.sleep
-        loop = Task { [weak self] in
+        return Task { [weak self] in
             while !Task.isCancelled {
-                guard let delay = await self?.poll() else { return }
+                guard let delay = await self?.round(loop) else { return }
                 do { try await sleep(delay) } catch { return }
             }
         }
     }
 
-    private func stopLoop() {
+    private func round(_ loop: Loop) async -> Duration {
+        switch loop {
+        case .presence: return await reportPresence()
+        case .inbox: return await checkInbox()
+        }
+    }
+
+    private func stopLoops() {
         generation += 1
-        loop?.cancel()
-        loop = nil
+        for loop in loops { loop.cancel() }
+        loops = []
     }
 
     @discardableResult

@@ -423,10 +423,11 @@ Every client then closes its notices for that request, so one decision clears
 them everywhere.
 
 - A **desktop manager** reports presence and polls the inbox every 10
-  seconds. It shows an OS notification once for each listed request, or an
-  in-app banner without notification permission. Clicking it opens Review
-  Manager Requests. The window reports seen for the request it displays
-  while it is key and the app is active.
+  seconds, each on its own schedule and backoff, so a slow inbox read never
+  lets presence lapse. It shows an OS notification once for each listed
+  request, or an in-app banner without notification permission. Clicking it
+  opens Review Manager Requests. The window reports seen for the request it
+  displays while it is key and the app is active.
 - A **phone manager** polls every 10 seconds while the app is in front. While
   `now >= mobile`, it shows an in-app card for the request. Before that, it
   polls again when `mobile` falls due, so the 60-second boundary holds to
