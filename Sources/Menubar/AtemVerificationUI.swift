@@ -68,9 +68,8 @@ enum AtemVerificationUI {
     static func custodyUnlockAlert() -> NSAlert {
         let alert = authenticationAlert(title: "Unlock Atem Storage Key",
             message: "This host asks for its storage key. Approve only if you just started this unlock.")
+        alert.addButton(withTitle: "Approve")
         alert.addButton(withTitle: "Deny")
-        alert.addButton(withTitle: "Deny and Revoke")
-        alert.buttons[1].hasDestructiveAction = true
         return alert
     }
 

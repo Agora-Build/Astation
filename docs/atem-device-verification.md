@@ -152,9 +152,9 @@ Station proxy for it.
 
 Each `unlock_id` gets its own window, and several can be open at once; they
 are shown one at a time. The window shows the host, the request time, when
-the key was made, the last release by this Mac and the boot ID. Touch ID or
-**Use Mac Password...** is the owner's fresh confirmation for this exact
-grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
+the key was made, the last release by this Mac and the boot ID. **Approve**,
+then Touch ID or **Use Mac Password...**, is the owner's fresh confirmation for
+this exact grant (`atem-unlock-grant-v2`, signed only with its `body_json`). A copy older
 than 7 days also needs **Release Old Key** after the warning text. The grant
 goes out only after the release is logged. **Deny** answers `owner_denied`.
 **Deny and Revoke** answers `owner_denied` with `revoked`, then removes the
@@ -172,9 +172,9 @@ request's `unlock_id`. If a later copy shows that this Mac released an older
 key after a newer one was made, Astation warns to reset the host and rotate
 its key.
 
-The window starts Touch ID when it opens; there is no extra Approve click.
-**Use Mac Password...** opens macOS's authentication dialog instead, and the
-window explains unavailable Touch ID, so a closed lid with an external display
+Touch ID starts only after **Approve**, so touching the sensor as the window
+opens releases nothing. After Approve, **Use Mac Password...** opens macOS's
+authentication dialog instead, and the window explains unavailable Touch ID, so a closed lid with an external display
 or a remote desktop session still works. Switching methods cancels the
 previous attempt; stale replies, a dismissed window or an unlock that ended
 elsewhere cannot approve. See [the unlock UI design](../designs/atem-unlock-ui.md)
