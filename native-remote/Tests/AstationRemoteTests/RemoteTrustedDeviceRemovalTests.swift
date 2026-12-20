@@ -15,14 +15,19 @@ final class RemoteTrustedDeviceRemovalTests: XCTestCase {
         }
         XCTAssertEqual(listed(by: "manager-a"), ["phone-ios"])
         XCTAssertEqual(listed(by: "phone-ios"), ["manager-a"])
-        XCTAssertThrowsError(try draft(removing: "manager-a", as: "manager-a"))
+        func refusal(_ draft: () throws -> String) -> RemoteTrustedDeviceRemoval.Refusal? {
+            do { _ = try draft(); return nil } catch { return error as? RemoteTrustedDeviceRemoval.Refusal }
+        }
+        XCTAssertEqual(refusal { try draft(removing: "manager-a", as: "manager-a") }, .thisDevice, "phone-ios manages too")
         XCTAssertTrue(try draft(removing: "phone-ios", as: "manager-a").contains("\"device_id\":\"phone-ios\""))
 
         try f.append(["action": "remove", "device_id": "phone-ios"])
         XCTAssertEqual(listed(by: "manager-a"), [])
         XCTAssertEqual(f.log.member(deviceId: "phone-ios")?.status, .removed)
         // The removed phone keeps its key, but it is no longer a signer, nor a target.
-        XCTAssertThrowsError(try draft(removing: "manager-a", as: "phone-ios"))
-        XCTAssertThrowsError(try draft(removing: "phone-ios", as: "manager-a"))
+        XCTAssertEqual(refusal { try draft(removing: "manager-a", as: "phone-ios") }, .notManager)
+        XCTAssertEqual(refusal { try draft(removing: "phone-ios", as: "manager-a") }, .notListed)
+        XCTAssertEqual(refusal { try draft(removing: "manager-a", as: "manager-a") }, .lastManager)
+        XCTAssertTrue(RemoteTrustedDeviceRemoval.Refusal.lastManager.localizedDescription.contains("Recovery Kit"))
     }
 }

@@ -2044,6 +2044,49 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(after, signed)
     }
 
+    func testRemovingANativeDeviceRefusesThisMacAndResumesALostReplyWithoutAskingAgain() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        do { try await coordinator.removeTrustedDevice("manager-a", current: { true }) { XCTFail("refused first") }; XCTFail("only manager") }
+        catch { XCTAssertEqual(error as? RemoteTrustedDeviceRemoval.Refusal, .lastManager) }
+        _ = try await addSecondManager(harness: h)
+        let devices = try await coordinator.removableDevices(current: { true })
+        XCTAssertEqual(devices.map(\.device), ["manager-b"], "this Mac isn't offered")
+        do { try await coordinator.removeTrustedDevice("manager-a", current: { true }) { XCTFail("refused first") }; XCTFail("self") }
+        catch { XCTAssertEqual(error as? RemoteTrustedDeviceRemoval.Refusal, .thisDevice) }
+        do { try await coordinator.removeTrustedDevice("phone-x", current: { true }) { XCTFail("refused first") }; XCTFail("unknown") }
+        catch { XCTAssertEqual(error as? RemoteTrustedDeviceRemoval.Refusal, .notListed) }
+        let before = await h.relay.appends.count
+
+        do {
+            try await coordinator.removeTrustedDevice("manager-b", current: { true }) { throw RemoteRecoveryError.confirmationRequired }
+            XCTFail("declined")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .confirmationRequired) }
+        XCTAssertNil(try checkpoint(h.store)["deviceRemoval"], "an unsigned draft leaves nothing behind")
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+
+        var confirmations = 0
+        await h.relay.dropNextAppendReply()
+        do { try await coordinator.removeTrustedDevice("manager-b", current: { true }) { confirmations += 1 }; XCTFail("reply lost") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        let signed = await h.relay.appends.count
+        XCTAssertEqual(signed, before + 1)
+        XCTAssertNotNil(try checkpoint(h.store)["deviceRemoval"], "the signed draft is kept")
+        do { try await coordinator.removeTrustedDevice("phone-x", current: { true }) { XCTFail("pending") }; XCTFail("another") }
+        catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
+
+        try await coordinator.removeTrustedDevice("manager-b", current: { true }) { XCTFail("asked once") }
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertFalse(h.ownerRequests.contains { $0.purpose == .remove }, "the explicit confirmation signs")
+        let after = await h.relay.appends.count
+        XCTAssertEqual(after, signed, "the Station kept the signed removal")
+        XCTAssertEqual(try coordinator.custodyMembership().member(deviceId: "manager-b")?.status, .removed)
+        XCTAssertNil(try checkpoint(h.store)["deviceRemoval"])
+        XCTAssertNil(try checkpoint(h.store)["publication"])
+        let remaining = try await coordinator.removableDevices(current: { true })
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testARetriedRemovalKeepsAHostPairedAgainAfterItsLostReply() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()

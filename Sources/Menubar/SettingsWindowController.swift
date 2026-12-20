@@ -49,6 +49,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var recoverySetupButton: NSButton?
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
     private var managerAccessWindow: ManagerAccessWindowController?
+    private var removeDeviceButton: NSButton?
+    private var trustedDeviceStatusLabel: NSTextField?
     private var hostSenderAccessWindow: HostSenderAccessWindowController?
     private var controlActivityWindow: ControlActivityWindowController?
     private var relayIdentityKeyStatusLabel: NSTextField?
@@ -646,6 +648,17 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let managerRequests = NSButton(title: "Review Manager Requests...", target: self, action: #selector(showManagerRequests))
         managerRequests.bezelStyle = .rounded
         content.addArrangedSubview(managerRequests)
+        let removeDevice = NSButton(title: "Remove a Device...", target: self, action: #selector(removeTrustedDevice))
+        removeDevice.bezelStyle = .rounded
+        removeDeviceButton = removeDevice
+        content.addArrangedSubview(removeDevice)
+        let deviceStatus = NSTextField(wrappingLabelWithString: "")
+        deviceStatus.font = .systemFont(ofSize: 11)
+        deviceStatus.textColor = .secondaryLabelColor
+        deviceStatus.translatesAutoresizingMaskIntoConstraints = false
+        deviceStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        trustedDeviceStatusLabel = deviceStatus
+        content.addArrangedSubview(deviceStatus)
         content.addArrangedSubview(separator())
 
         content.addArrangedSubview(sectionTitle("Host Sending Access"))
@@ -1232,6 +1245,67 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     @MainActor @objc private func showManagerRequests() {
         if managerAccessWindow == nil { managerAccessWindow = ManagerAccessWindowController(hub: hubManager) }
         managerAccessWindow?.showWindow(nil)
+    }
+
+    private func setTrustedDeviceStatus(_ message: String, isError: Bool) {
+        trustedDeviceStatusLabel?.stringValue = message
+        trustedDeviceStatusLabel?.textColor = isError ? .systemRed : .secondaryLabelColor
+    }
+
+    /// Removes a lost or stolen phone, tablet or other desktop from the signed device list.
+    @MainActor @objc private func removeTrustedDevice() {
+        removeDeviceButton?.isEnabled = false
+        setTrustedDeviceStatus("Loading this account's trusted devices...", isError: false)
+        Task { @MainActor in
+            defer { removeDeviceButton?.isEnabled = true }
+            do {
+                try await hubManager.prepareAccountSecurityAccess()
+                let epoch = hubManager.integrationAccountGeneration, origin = hubManager.stationRelayUrl
+                let current = { [weak self] in
+                    self?.hubManager.integrationAccountGeneration == epoch && self?.hubManager.stationRelayUrl == origin
+                }
+                let coordinator = try hubManager.recoveryCoordinator()
+                let devices = try await coordinator.removableDevices(current: current)
+                guard current() else { throw AccountLoginError.changed }
+                guard !devices.isEmpty else {
+                    setTrustedDeviceStatus("There are no other trusted devices. This Mac can't remove itself.", isError: false)
+                    return
+                }
+                guard let device = Self.chooseDeviceToRemove(devices) else { setTrustedDeviceStatus("", isError: false); return }
+                setTrustedDeviceStatus("Removing \(device)...", isError: false)
+                try await coordinator.removeTrustedDevice(device, current: current) {
+                    guard current() else { throw AccountLoginError.changed }
+                    let authenticated = await withCheckedContinuation { continuation in
+                        DeviceOwnerAuth.authenticate(reason: "remove \(device) from your trusted devices") {
+                            continuation.resume(returning: $0)
+                        }
+                    }
+                    guard authenticated, current() else { throw RemoteRecoveryError.confirmationRequired }
+                }
+                guard current() else { return }
+                setTrustedDeviceStatus("Removed \(device). It can no longer reach this account's agents or approve changes.",
+                    isError: false)
+            } catch { setTrustedDeviceStatus(error.localizedDescription, isError: true) }
+        }
+    }
+
+    /// The owner's explicit choice; nil when cancelled.
+    private static func chooseDeviceToRemove(_ devices: [RemotePhoneTrustedDevice]) -> String? {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Remove a trusted device?"
+        alert.informativeText = "Choose a lost or stolen device. It loses access to this account's agents, approvals and "
+            + "device list at once; hosts refuse it as soon as they see the updated list. To use it again, it must be set up "
+            + "as a new device."
+        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26), pullsDown: false)
+        for device in devices {
+            menu.addItem(withTitle: device.device + " (" + device.roles.joined(separator: ", ") + ")")
+        }
+        alert.accessoryView = menu
+        alert.addButton(withTitle: "Remove Device")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, devices.indices.contains(menu.indexOfSelectedItem) else { return nil }
+        return devices[menu.indexOfSelectedItem].device
     }
 
     @MainActor @objc private func showHostSenderAccess() {

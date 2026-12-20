@@ -49,11 +49,45 @@ public struct RemotePhoneTrustedDevice: Sendable {
     public let genesis: String
     public let head: String
 
-    static func active(in log: MembershipLog, excluding manager: String) -> [Self] {
+    public static func active(in log: MembershipLog, excluding manager: String) -> [Self] {
         guard log.frozen() == nil else { return [] }
         return log.members().filter { $0.kind == "native" && $0.status == .active && $0.deviceId != manager }
             .map { Self(device: $0.deviceId, roles: $0.roles.sorted(), genesis: log.genesisHash(), head: log.head().hash) }
             .sorted { $0.device < $1.device }
+    }
+}
+
+/// Removing a native member: the refusals a manager sees before anything is signed. The core's
+/// `last_manager` stays the backstop.
+public enum RemoteTrustedDeviceRemoval {
+    public enum Refusal: LocalizedError, Equatable {
+        case thisDevice, lastManager, notListed, notManager
+
+        public var errorDescription: String? {
+            switch self {
+            case .thisDevice: return "A device can't remove itself. Remove it from another manager."
+            case .lastManager:
+                return "This is the account's only manager, so it can't be removed. Add another manager first. "
+                    + "If every manager is lost, restore from the Recovery Kit on a replacement device."
+            case .notListed: return "That device is no longer an active member. Refresh the device list."
+            case .notManager: return "Only a current manager can remove devices. Refresh the device list."
+            }
+        }
+    }
+
+    /// The `remove` action `signer` may sign for `device`, or why not.
+    public static func action(removing device: String, signer: String, in log: MembershipLog) throws -> String {
+        guard log.frozen() == nil, let manager = log.member(deviceId: signer), manager.kind == "native",
+              manager.status == .active, manager.roles.contains("manage") else { throw Refusal.notManager }
+        if device == signer {
+            let managers = log.members().filter { $0.kind == "native" && $0.status == .active && $0.roles.contains("manage") }
+            throw managers.count == 1 ? Refusal.lastManager : Refusal.thisDevice
+        }
+        guard let member = log.member(deviceId: device), member.kind == "native", member.status == .active else {
+            throw Refusal.notListed
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: ["action": "remove", "device_id": device],
+            options: [.sortedKeys]), as: UTF8.self)
     }
 }
 
@@ -160,6 +194,7 @@ enum RemotePhoneMemberDecision: Equatable {
                   roles == Array(Set(roles)).sorted() else { throw RemoteRecoveryError.requiresReview }
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
+            _ = try RemoteTrustedDeviceRemoval.action(removing: device, signer: manager, in: log)
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeService(let removal):
             guard try RemoteServiceRemoval.activeServices(in: log)[removal.fingerprint] == [removal.device] else {
