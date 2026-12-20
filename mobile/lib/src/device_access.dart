@@ -7,6 +7,85 @@ import 'reveal.dart';
 
 const deviceSetupUnavailable =
     'Device setup is not available in this build yet.';
+const removedDeviceTitle = 'Removed from trusted devices';
+const removedDeviceMessage =
+    'This phone was removed from the account’s trusted devices, so it can’t reach your agents or approve changes. '
+    'To use it again, set it up as a new device and ask a manager to add it.';
+const lostManagersHelp =
+    'If every manager is lost, restore from your Recovery Kit on a replacement phone or Mac: '
+    'sign in there and choose Restore from Recovery Kit.';
+const managerOnlyHelp =
+    'Only a manager can add devices, pair hosts or approve changes.';
+
+class RemovedDeviceCard extends StatelessWidget {
+  const RemovedDeviceCard({super.key, required this.controller});
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) => QuietCard(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Row(
+          children: [
+            Icon(Icons.block_outlined, size: 18),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                removedDeviceTitle,
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 9),
+        const Text(
+          '$removedDeviceMessage $lostManagersHelp',
+          style: TextStyle(fontSize: 12, height: 1.6, color: AppColors.muted),
+        ),
+        const SizedBox(height: 12),
+        SetUpAsNewDeviceButton(controller: controller),
+      ],
+    ),
+  );
+}
+
+class SetUpAsNewDeviceButton extends StatelessWidget {
+  const SetUpAsNewDeviceButton({super.key, required this.controller});
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => OutlinedButton(
+      onPressed: !controller.canForgetRemovedDevice
+          ? null
+          : () async {
+              final approved = await showDialog<bool>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  title: const Text('Set up as a new device?'),
+                  content: const Text(
+                    'This phone forgets its removed identity and starts setup with a new one. A manager must add it again.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialog, true),
+                      child: const Text('Set up again'),
+                    ),
+                  ],
+                ),
+              );
+              if (approved == true) await controller.forgetRemovedDevice();
+            },
+      child: const Text('Set up as a new device'),
+    ),
+  );
+}
 
 class DeviceAccessButton extends StatelessWidget {
   const DeviceAccessButton({super.key, required this.controller});
@@ -86,7 +165,7 @@ Future<void> showDeviceAccess(
                           : verified
                           ? 'This device is verified.'
                           : state.access == DeviceAccess.revoked
-                          ? 'Access to this device has been revoked.'
+                          ? removedDeviceMessage
                           : state.enrollmentAvailable
                           ? 'Open device setup to manage access for this phone.'
                           : deviceSetupUnavailable,
@@ -153,6 +232,10 @@ Future<void> showDeviceAccess(
                         icon: const Icon(Icons.add_link_rounded),
                         label: const Text('Pair an Atem'),
                       ),
+                    ],
+                    if (state.access == DeviceAccess.revoked) ...[
+                      const SizedBox(height: 20),
+                      SetUpAsNewDeviceButton(controller: controller),
                     ],
                     if (setupError != null) ...[
                       const SizedBox(height: 16),

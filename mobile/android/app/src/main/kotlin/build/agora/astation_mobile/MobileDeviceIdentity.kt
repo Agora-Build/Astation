@@ -599,6 +599,19 @@ internal class MobileDeviceIdentity private constructor(
         finally { privateX.fill(0) }
     }
 
+    /**
+     * Once the verified list removed this device, drop its record and keys so the next setup creates a new device:
+     * ids are never reused. The record goes first, so an interrupted forget never pairs old keys with a new record.
+     */
+    @Synchronized
+    fun forget() {
+        checkStorage()
+        uncertain = true
+        file.delete()
+        keyStore.deleteEntry(authAlias)
+        keyStore.deleteEntry(wrappingAlias)
+    }
+
     @Synchronized
     override fun close() {
         if (!closed) {

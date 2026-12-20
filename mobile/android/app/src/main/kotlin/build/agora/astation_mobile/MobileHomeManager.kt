@@ -126,6 +126,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun isActiveDevice(log: MembershipLog): Boolean = log.frozen() == null &&
         MobileMemberStatus.active(log.member(identity.deviceId), identity.authPublicKey, identity.encryptionPublicKey)
 
+    /** The verified list on this phone removed it, read without refreshing. */
+    suspend fun removed(current: () -> Boolean): Boolean = try {
+        withList(current, managerRequired = false, refresh = false) { _, _ -> false }
+    } catch (failure: MobileDeviceIdentityFailure) {
+        if (failure.reason != "device_removed") throw failure
+        true
+    }
+
     suspend fun restore(kitText: String?, current: () -> Boolean, confirm: suspend (String) -> Boolean): MobileReplacementRecovery.Status {
         val job = currentCoroutineContext()
         fun check() {
@@ -166,6 +174,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
         return MembershipLog.fromStored(state.getString("account"), genesis, state.getString("membership"), now()).use { log ->
             if (refresh) refreshMembership(state, log, ::check)
+            if (MobileMemberStatus.removed(log.member(identity.deviceId), identity.authPublicKey)) {
+                throw MobileDeviceIdentityFailure("device_removed")
+            }
             if (managerRequired) requireManager(log)
             else if (!isActiveDevice(log)) {
                 if (state.has("restore_kit") && log.member(identity.deviceId)?.status == MemberStatusKind.PENDING) {

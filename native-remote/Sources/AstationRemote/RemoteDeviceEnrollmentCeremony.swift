@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
-    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled, approvalPending
+    case invalidMessage, expired, wrongContext, invalidProof, alreadyUsed, cancelled, approvalPending, removed, notManager
 
     public var errorDescription: String? {
         switch self {
@@ -14,7 +14,20 @@ public enum RemoteDeviceEnrollmentError: LocalizedError, Equatable {
         case .alreadyUsed: return "This setup code is already being used by another device. Start a new setup."
         case .cancelled: return "Device setup was cancelled."
         case .approvalPending: return "Check the signed device approval before closing this invitation."
+        case .removed: return "This phone was removed from the account's trusted devices."
+        case .notManager:
+            return "Only a manager of this account can do this. Ask a manager, or if every manager is lost, "
+                + "restore from the Recovery Kit on a replacement device."
         }
+    }
+}
+
+extension RemoteDeviceEnrollmentError {
+    /// `removed` when the verified list removed this exact device, so the phone can say so.
+    static func removedOrWrongContext(_ log: MembershipLog, device: String, auth: PublicKeyData) -> Self {
+        guard let member = log.member(deviceId: device), member.kind == "native", member.status == .removed,
+              member.authKey == auth else { return .wrongContext }
+        return .removed
     }
 }
 

@@ -216,10 +216,11 @@ public struct RemoteEnrolledDevice {
     }
 
     private func requireActiveMember(in log: MembershipLog) throws {
+        let auth = try PublicKeyData(alg: .p256, raw: RemoteEnrollmentCoding.bytes(saved.auth, count: 65))
         guard log.frozen() == nil, let member = log.member(deviceId: saved.device), member.kind == "native", member.status == .active,
-              member.authKey == (try PublicKeyData(alg: .p256, raw: RemoteEnrollmentCoding.bytes(saved.auth, count: 65))),
+              member.authKey == auth,
               member.encKey == (try PublicKeyData(alg: .x25519, raw: RemoteEnrollmentCoding.bytes(saved.encryption, count: 32))) else {
-            throw RemoteDeviceEnrollmentError.wrongContext
+            throw RemoteDeviceEnrollmentError.removedOrWrongContext(log, device: saved.device, auth: auth)
         }
     }
 }

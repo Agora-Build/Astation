@@ -29,9 +29,13 @@ enum AstationHostEnrollmentError: LocalizedError {
 
 enum DeviceRemovalError: LocalizedError, Equatable {
     case otherPending(String)
+    case notManager
 
     var errorDescription: String? {
         switch self {
+        case .notManager:
+            return "This Mac isn't a current manager of this account, so it can't remove devices. Ask a manager to remove it. "
+                + "If every manager is lost, use Restore Account… with your Recovery Kit."
         case .otherPending(let device):
             return "The removal of \(device) was signed but not yet confirmed by the Station. Remove \(device) again to finish it first."
         }
@@ -1848,7 +1852,7 @@ final class AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
         let log = try await refreshedLog(genesis: kit.genesisHash)
-        try requireManager(log, createKeys: false)
+        try requireRemovingManager(log)
         guard current() else { throw AccountLoginError.changed }
         return RemotePhoneTrustedDevice.active(in: log, excluding: managerID)
     }
@@ -1868,7 +1872,7 @@ final class AstationRecoveryCoordinator {
         if saved.deviceRemoval == nil {
             guard saved.publication == nil else { throw RemoteRecoveryError.busy }
             let log = try await refreshedLog(genesis: kit.genesisHash)
-            try requireManager(log, createKeys: false)
+            try requireRemovingManager(log)
             guard current() else { throw AccountLoginError.changed }
             let action = try RemoteTrustedDeviceRemoval.action(removing: device, signer: managerID, in: log)
             let signedAt = now().wallMs
@@ -1930,6 +1934,13 @@ final class AstationRecoveryCoordinator {
             try archiveSupersededDeviceRemoval(removal)
             guard settled.member(deviceId: device)?.status != .active else { throw RemoteRecoveryError.requiresReview }
         }
+    }
+
+    private func requireRemovingManager(_ log: MembershipLog) throws {
+        guard let me = log.member(deviceId: managerID), me.status == .active, me.roles.contains("manage") else {
+            throw DeviceRemovalError.notManager
+        }
+        try requireManager(log, createKeys: false)
     }
 
     /// The removal of a device that is no longer active: our draft was stored, or another manager removed it.

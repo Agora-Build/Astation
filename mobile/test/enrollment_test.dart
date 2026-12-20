@@ -142,6 +142,58 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a removed phone says so and starts over as a new device', (
+    tester,
+  ) async {
+    final gateway = EnrollmentGateway(available: true)
+      ..access = DeviceAccess.revoked;
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    expect(find.text(removedDeviceTitle), findsOneWidget);
+    expect(
+      find.text('$removedDeviceMessage $lostManagersHelp'),
+      findsOneWidget,
+    );
+    expect(find.text('Set up access'), findsNothing);
+
+    await tester.ensureVisible(find.text('Set up as a new device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set up as a new device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.forgetCalls, 0);
+
+    await tester.ensureVisible(find.text('Set up as a new device'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set up as a new device'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('A manager must add it again.'), findsOneWidget);
+    await tester.tap(find.text('Set up again'));
+    await tester.pumpAndSettle();
+    expect(gateway.forgetCalls, 1);
+    expect(find.text(removedDeviceTitle), findsNothing);
+    expect(find.text('Set up access'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a phone without manager access points to the Recovery Kit', (
+    tester,
+  ) async {
+    final gateway = EnrollmentGateway()..access = DeviceAccess.view;
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Open account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Devices & security'));
+    await tester.pumpAndSettle();
+    expect(find.text('$managerOnlyHelp $lostManagersHelp'), findsOneWidget);
+    expect(lostManagersHelp, contains('Restore from Recovery Kit'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
   testWidgets(
     'enrollment errors stay visible above the account sheet on resume',
     (tester) async {

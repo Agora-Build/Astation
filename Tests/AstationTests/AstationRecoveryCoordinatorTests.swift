@@ -2087,6 +2087,18 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func testAMacRemovedFromTheListIsPointedToAnotherManagerOrTheRecoveryKit() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let other = try await addSecondManager(harness: h)
+        try await append(["action": "remove", "device_id": "manager-a"], harness: h, signer: "manager-b", identity: other)
+        do { _ = try await coordinator.removableDevices(current: { true }); XCTFail("removed") }
+        catch {
+            XCTAssertEqual(error as? DeviceRemovalError, .notManager)
+            XCTAssertTrue(error.localizedDescription.contains("Restore Account… with your Recovery Kit"))
+        }
+    }
+
     func testARetriedRemovalKeepsAHostPairedAgainAfterItsLostReply() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()

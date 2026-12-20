@@ -604,13 +604,28 @@ public final class RemotePhoneEnrollment {
         guard log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
               member.kind == "native", member.status == .active,
               member.authKey == device.authKey, member.encKey == device.encryptionKey else {
-            throw RemoteDeviceEnrollmentError.wrongContext
+            throw RemoteDeviceEnrollmentError.removedOrWrongContext(log, device: device.deviceID, auth: device.authKey)
         }
         return member.roles
     }
 
+    /// The verified list this phone last saw removed it: it stays signed in, but can't act or connect.
+    public func wasRemoved() -> Bool {
+        do { _ = try localMembership(); return false }
+        catch { return error as? RemoteDeviceEnrollmentError == .removed }
+    }
+
+    /// Once removed, forget this phone's enrollment and device identity so setup starts over as a new device:
+    /// ids are never reused, so a manager must add it again.
+    public func forgetRemovedDevice() throws {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        guard wasRemoved() else { throw RemoteRecoveryError.requiresReview }
+        try save(.idle)
+        try identity.replaceStoredIdentity()
+    }
+
     private func requireHomeManager(in log: MembershipLog) throws {
-        guard try activeMemberRoles(in: log).contains("manage") else { throw RemoteDeviceEnrollmentError.wrongContext }
+        guard try activeMemberRoles(in: log).contains("manage") else { throw RemoteDeviceEnrollmentError.notManager }
     }
 
     private func refreshHome(_ home: Home, check: () throws -> Void) async throws -> MembershipLog {

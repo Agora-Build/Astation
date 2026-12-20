@@ -147,6 +147,7 @@ public final class RemoteAppleDeviceIdentity {
     private let material: RemoteAppleIdentityMaterial
     private let crypto: RemoteAppleIdentityCryptography
     private let read: () throws -> Data?
+    private let write: (Data) throws -> Void
     private let saved: Data
     public private(set) var storageUncertain = false
 
@@ -167,7 +168,7 @@ public final class RemoteAppleDeviceIdentity {
     }
 
     init(issuer: String, accountID: String, crypto: RemoteAppleIdentityCryptography,
-        read: @escaping () throws -> Data?, write: (Data) throws -> Void, existingOnly: Bool = false) throws {
+        read: @escaping () throws -> Data?, write: @escaping (Data) throws -> Void, existingOnly: Bool = false) throws {
         _ = try Self.scope(issuer: issuer, accountID: accountID)
         let record: Stored
         let bytes: Data
@@ -203,7 +204,23 @@ public final class RemoteAppleDeviceIdentity {
         material = record.material
         self.crypto = crypto
         self.read = read
+        self.write = write
         saved = bytes
+    }
+
+    /// Stores a new identity, with a new device id, in place of this one; the next load uses it. Only for a
+    /// device the verified list removed: ids are never reused.
+    func replaceStoredIdentity() throws {
+        guard try read() == saved else { throw RemoteDeviceIdentityError.storageUncertain }
+        let generated = try crypto.create()
+        let keys = try crypto.validate(generated)
+        let record = Stored(version: 1, issuer: issuer, accountID: accountID, deviceID: "astation-" + UUID().uuidString,
+            authPublicKey: keys.auth, material: generated)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let bytes = try encoder.encode(record)
+        try write(bytes)
+        guard try read() == bytes else { throw RemoteDeviceIdentityError.storageUncertain }
     }
 
     /// Uses the existing five-minute owner gate, invalidated by the caller on lock/background.
