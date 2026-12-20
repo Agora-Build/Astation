@@ -332,7 +332,7 @@ the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
 **Settings → Security → Review Manager Requests**. On a manager phone, open
 **Account → Review Manager Requests**. Select the requesting device, enter its
-code and approve. Confirm with Touch ID, Face ID or the device passcode.
+code and approve. Confirm with biometrics or the device passcode.
 Either device can read the signed decision again after a lost reply. Physical
 acceptance is tracked in
 [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
@@ -341,8 +341,8 @@ acceptance is tracked in
 
 Notices for an open request go to an active desktop manager first, then to
 phones. Phones show them only inside the app in this release: while Astation
-is open in front, they show an in-app card and a local notification. Provider
-push (APNs and FCM) comes later; its dispatcher stays off. The terms follow
+is open in front, they show an in-app card. Provider push (APNs and FCM) and
+phone notifications come later; the push dispatcher stays off. The terms follow
 [the approval schedule](approval-push-proof.md#approved-schedule-and-active-user-seen):
 
 - **Active desktop manager.** A desktop manager (the Mac app today, and future
@@ -413,11 +413,12 @@ them everywhere.
   in-app banner without notification permission. Clicking it opens Review
   Manager Requests. The window reports seen for the request it displays
   while it is key and the app is active.
-- A **phone manager** polls every 10 seconds while the app is in front. Once
-  `now >= mobile`, it shows an in-app card and a local notification once for
-  each request. Before that, it polls again when `mobile` falls due, so the
-  60-second boundary holds to within one poll. Its reviewer reports seen for
-  the request on screen. Android shows the card only, with no notification.
+- A **phone manager** polls every 10 seconds while the app is in front. While
+  `now >= mobile`, it shows an in-app card for the request. Before that, it
+  polls again when `mobile` falls due, so the 60-second boundary holds to
+  within one poll. Its reviewer reports seen for the request on screen. Once
+  any manager has seen the request, `mobile` is null and the card goes away;
+  the reviewer still lists every open request.
 
 Only an explicit, owner-authenticated decision in a reviewer answers a
 request. The approval opening needs the six-digit code. An agent's
@@ -434,11 +435,13 @@ when it is signed within 25 seconds. Otherwise the Mac asks again. The
 manager saves the drafted entry before it submits the decision. If a reply is
 lost, reopening the window republishes the same entry and the handoff.
 
-An Android manager saves the approved request before it submits the decision.
-It publishes the role entry under the same 25-second rule, or after asking
-again when it reopens the reviewer. It publishes only for an approval it
-verifies at the current list head. It doesn't send the handoff yet. A manager
-Mac sends it the next time its Review Manager Requests window opens.
+A phone manager publishes the role entry under the same 25-second rule and
+asks again after that. Android saves the approved request before it submits
+the decision; a reopened reviewer finishes only an approval it verifies at the
+current list head. If an iPhone's role entry fails, the target requests a new
+code. Phones don't send the handoff yet. A manager Mac sends it the next time
+its Review Manager Requests window opens, so an account without a Mac manager
+can't finish a promotion a phone approved.
 
 The manager then seals the account keys and its custody copies (the bridge,
 below) to the target. Station keeps the latest copy for each target:
@@ -536,9 +539,14 @@ change; a locked host is covered by the bridge until its next unlock.
 - Physically exercise manager promotion. A Mac approves an enrolled iPhone.
   The iPhone finishes setup, pairs a new host, launches an agent and reads its
   reply.
+- Physically exercise manager request routing: a Mac notice first, phone
+  cards at once without an active Mac and at 60 seconds when unseen, and one
+  decision closing every notice. Then approve from each phone and finish the
+  promotion with a Mac handoff.
 - Existing-host unlock custody for every manager, the manager-selected device
-  flow, desktop-first notifications, revoking a lost manager, and Android
-  manager requests. [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
+  flow, phone-sealed manager handoffs, requesting manager access from Android,
+  provider push for manager request notices, and revoking a lost manager.
+  [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
   will make custody follow the device list. Atem defers a kit-restored manager
   until `recovery_add` is approved or 24 hours have passed.
 - Verify both mobile OAuth registrations after production Auth launches. On
