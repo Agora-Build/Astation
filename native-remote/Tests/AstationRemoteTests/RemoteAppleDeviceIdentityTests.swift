@@ -211,6 +211,32 @@ final class RemoteAppleDeviceIdentityTests: XCTestCase {
     }
 
     @MainActor
+    func testForgettingARemovedIdentityReplacesARecordThatWontDecodeButNeverAnotherDevices() throws {
+        for damaged in [Data("corrupt".utf8), Data(repeating: 7, count: 65_537)] {
+            let f = DeviceIdentityFixture(), removed = try f.load()
+            let id = removed.publicIdentity.deviceID
+            f.stored = damaged
+            XCTAssertThrowsError(try f.load(), "a plain load never replaces it")
+            XCTAssertEqual(f.stored, damaged)
+
+            try removed.replaceStoredIdentity(removed: id)
+            XCTAssertEqual(f.crypto.creations, 2)
+            let fresh = try f.load()
+            XCTAssertNotEqual(fresh.publicIdentity.deviceID, id, "ids are never reused")
+
+            let replaced = f.stored
+            try removed.replaceStoredIdentity(removed: id)
+            XCTAssertEqual(f.stored, replaced, "another device's record is kept")
+            XCTAssertEqual(f.crypto.creations, 2)
+
+            f.locked = true
+            XCTAssertThrowsError(try removed.replaceStoredIdentity(removed: id), "an unreadable store isn't overwritten")
+            f.locked = false
+            XCTAssertEqual(f.stored, replaced)
+        }
+    }
+
+    @MainActor
     func testAccountOrIssuerSubstitutionCannotReadAnotherIdentity() throws {
         let f = DeviceIdentityFixture()
         _ = try f.load()
