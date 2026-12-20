@@ -452,10 +452,14 @@ lost, reopening the window republishes the same entry and the handoff.
 A phone manager publishes the role entry under the same 25-second rule and
 asks again after that. Android saves the approved request before it submits
 the decision; a reopened reviewer finishes only an approval it verifies at the
-current list head. If an iPhone's role entry fails, the target requests a new
-code. Phones don't send the handoff yet. A manager Mac sends it the next time
-its Review Manager Requests window opens, so an account without a Mac manager
-can't finish a promotion a phone approved.
+current list head. An iPhone that approves a request already approved, after a
+lost reply or by a manager whose role entry never arrived, finishes it the same
+way after asking the owner. A denial never publishes the role. The iPhone
+reports the device added only once the role is on the list. When the list has
+moved or the entry fails, the target requests a new code. Phones don't send the
+handoff yet. A manager Mac sends it the next time its Review Manager Requests
+window opens, so an account without a Mac manager can't finish a promotion a
+phone approved.
 
 The manager then seals the account keys and its custody copies (the bridge,
 below) to the target. Station keeps the latest copy for each target:

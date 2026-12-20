@@ -28,6 +28,14 @@ private final class PhoneManagerFixture {
             "enc_key": ["alg": "x25519", "pub": RemoteRecoveryKit.base64URL(tabletEnc.publicKey.rawRepresentation)]]])
     }
 
+    /// Another native device, added by manager-a.
+    func add(_ device: String, roles: [String]) throws {
+        try list.append(["action": "add", "member": ["device_id": device, "kind": "native", "roles": roles,
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(P256.Signing.PrivateKey().publicKey.x963Representation)],
+            "enc_key": ["alg": "x25519",
+                        "pub": RemoteRecoveryKit.base64URL(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)]]])
+    }
+
     /// The tablet's signed request, committing `code` to every current manager.
     func request(station: String, created: UInt64? = nil) throws -> RemoteManagerAccessRequest.Envelope {
         let id = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
@@ -53,17 +61,24 @@ private final class PhoneManagerFixture {
             manager: phone, log: log, now: clock.wallMs)
     }
 
-    /// manager-a's signed decision on `envelope`, as Station would serve the winner.
+    /// manager-a's signed decision on `envelope`, as Station would serve the winner. An approval opens manager-a's
+    /// commitment with the code.
     func managerADecision(_ envelope: RemoteManagerAccessRequest.Envelope, action: String) throws -> String {
+        var opening: String?
+        if action == "approve" {
+            let shared = try list.managerEnc.sharedSecretFromKeyAgreement(with: tabletEnc.publicKey).withUnsafeBytes { Data($0) }
+            opening = RemoteEnrollmentCoding.text(try RemoteManagerAccessRequest.opening(code: code, id: envelope.body.id,
+                station: envelope.body.station, log: log, target: "tablet", manager: "manager-a", sharedSecret: shared))
+        }
         let body = try RemoteManagerAccessRequest.Decision.Body(request: envelope.digest, signer: "manager-a",
-            answer: .init(action: action, opening: nil))
+            answer: .init(action: action, opening: opening))
         let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.decisionLabel, body)
         return try RemoteEnrollmentCoding.json(RemoteManagerAccessRequest.Decision(body: body,
             sig: RemoteEnrollmentCoding.text(list.manager.signRaw(input))))
     }
 
     /// The phone's own publication path, with the Station append applied to this list.
-    func publish(_ change: RemotePhoneMemberDecision, _ reviewed: MembershipLog, _ confirmation: HostClock,
+    func publish(_ change: RemotePhoneMemberDecision, _ reviewed: MembershipLog, _ confirmation: HostClock?,
         confirm: () async -> Bool) async throws {
         let publisher = RemotePhoneDecisionPublisher(identity: identity, appendEntry: { [self] _, request in
             appended.append(request.entryJson)
@@ -88,11 +103,13 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
             "https://" + host, host)
     }
 
-    /// Serves one request's record and records the decisions posted to it.
+    /// Serves one request's record and records the decisions posted to it. `lost` drops a reply after Station acted.
     private final class RequestStation {
         var envelope: RemoteManagerAccessRequest.Envelope?
         var winner: String?
         var posted: [[String: Any]] = []
+        var reads = 0
+        var lost: (_ method: String) -> Bool = { _ in false }
 
         func handle(_ request: URLRequest, genesis: String) throws -> (Int, Data) {
             let envelope = try XCTUnwrap(envelope)
@@ -102,7 +119,11 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
                 let body = try RemoteRecoveryHTTPTests.requestBody(request)
                 posted.append(body)
                 winner = String(decoding: try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]), as: UTF8.self)
-            } else { XCTAssertEqual(request.httpMethod, "GET") }
+            } else {
+                XCTAssertEqual(request.httpMethod, "GET")
+                reads += 1
+            }
+            if lost(request.httpMethod ?? "") { return (503, Data()) }
             return (200, Data("{\"request\":\(try RemoteEnrollmentCoding.json(envelope)),\"decision\":\(winner ?? "null")}".utf8))
         }
     }
@@ -169,7 +190,8 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
                     membership: { f.log.snapshot() }, publish: { _, _, _ in throw RemoteRecoveryError.busy })
             XCTFail("an unpublished role was reported as done")
         } catch let error as RemotePhoneManagerReviewError {
-            XCTAssertEqual(error, .roleNotPublished(name: "Hai's iPad", reason: RemoteRecoveryError.busy.localizedDescription))
+            XCTAssertEqual(error, .notFinished(name: "Hai's iPad", reason: RemoteRecoveryError.busy.localizedDescription))
+            XCTAssertTrue(error.localizedDescription.contains("couldn't be finished"))
             XCTAssertTrue(error.localizedDescription.contains("request a new code"))
         }
         XCTAssertEqual(state.posted.count, 1, "the approval itself was recorded")
@@ -178,14 +200,18 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
 
     func testOnlyGrantingManageMayAddControlWithIt() throws {
         let f = try PhoneManagerFixture()
-        func body(_ roles: [String], _ role: RemotePhoneTrustedDevice.Role) throws -> String {
-            try RemotePhoneMemberDecision.setRoles(device: "tablet", roles: roles, changing: role)
+        try f.add("laptop", roles: ["control", "view"])
+        func body(_ roles: [String], _ role: RemotePhoneTrustedDevice.Role, device: String = "tablet") throws -> String {
+            try RemotePhoneMemberDecision.setRoles(device: device, roles: roles, changing: role)
                 .body(in: f.log, manager: f.phone, signedAt: f.clock.wallMs, now: f.clock)
         }
         XCTAssertNoThrow(try body(["control", "manage", "view"], .manage))
         XCTAssertNoThrow(try body(["manage", "view"], .manage))
         XCTAssertThrowsError(try body(["control", "manage", "view"], .control))
         XCTAssertThrowsError(try body(["control", "view"], .manage))
+        XCTAssertNoThrow(try body(["control", "manage", "view"], .manage, device: "laptop"))
+        // Adds manage and drops control: the same two roles change, but it isn't a promotion.
+        XCTAssertThrowsError(try body(["manage", "view"], .manage, device: "laptop"))
     }
 
     func testDenialPostsOnlyTheDecision() async throws {
@@ -244,6 +270,121 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         XCTAssertEqual(f.device.crypto.signatures, 0)
     }
 
+    func testALostApprovalIsFinishedOnRetryAndReportedAddedOnlyOnceTheRoleIsListed() async throws {
+        let f = try PhoneManagerFixture()
+        let (http, state, review, _) = try setUp(f)
+        let decider = RemotePhoneManagerReview(identity: f.identity, transport: http, now: { f.clock })
+        var confirmations = 0
+        func publish(_ change: RemotePhoneMemberDecision, _ reviewed: MembershipLog, _ confirmation: HostClock?) async throws {
+            try await f.publish(change, reviewed, confirmation) { confirmations += 1; return true }
+        }
+        // Station records the approval, but its reply and the read-back after it are both lost.
+        state.lost = { $0 == "POST" || state.reads > 2 }
+        do {
+            let result = try await decider.decide(review, code: f.code, current: { true },
+                confirm: { confirmations += 1; return true }, membership: { f.log.snapshot() }, publish: publish)
+            XCTFail("reported \(result) with no role on the list")
+        } catch {
+            XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable)
+        }
+        XCTAssertEqual(state.posted.count, 1)
+        XCTAssertTrue(f.appended.isEmpty)
+        XCTAssertEqual(f.log.member(deviceId: "tablet")?.roles, ["view"])
+
+        // The owner approves again: the recorded approval is finished, not decided twice.
+        state.lost = { _ in false }
+        let result = try await decider.decide(review, code: f.code, current: { true },
+            confirm: { confirmations += 1; return true }, membership: { f.log.snapshot() }, publish: publish)
+        XCTAssertEqual(result, .approved)
+        XCTAssertEqual(state.posted.count, 1)
+        XCTAssertEqual(confirmations, 2, "finishing asks the owner once")
+        XCTAssertEqual(f.appended.count, 1)
+        XCTAssertEqual(f.log.member(deviceId: "tablet")?.roles.sorted(), ["control", "manage", "view"])
+    }
+
+    func testAnotherManagersUnpublishedApprovalIsFinishedOnlyByAnApprovingPhone() async throws {
+        let f = try PhoneManagerFixture()
+        let (http, state, review, _) = try setUp(f)
+        state.winner = try f.managerADecision(XCTUnwrap(state.envelope), action: "approve")
+        let decider = RemotePhoneManagerReview(identity: f.identity, transport: http, now: { f.clock })
+        var confirmations = 0
+        do {
+            let result = try await decider.decide(review, code: nil, current: { true },
+                confirm: { confirmations += 1; return true }, membership: { f.log.snapshot() },
+                publish: { _, _, _ in XCTFail("a denial published a role") })
+            XCTFail("reported \(result) with no role on the list")
+        } catch {
+            XCTAssertEqual(error as? RemotePhoneManagerReviewError, .alreadyApproved(name: "Hai's iPad"))
+        }
+        XCTAssertEqual(confirmations, 0)
+
+        let result = try await decider.decide(review, code: f.code, current: { true },
+            confirm: { confirmations += 1; return true }, membership: { f.log.snapshot() },
+            publish: { change, reviewed, confirmation in
+                XCTAssertNil(confirmation, "the owner hasn't confirmed anything yet")
+                try await f.publish(change, reviewed, confirmation) { confirmations += 1; return true }
+            })
+        XCTAssertEqual(result, .approved)
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertTrue(state.posted.isEmpty, "manager-a's decision stands")
+        let entry = try signedObjectInfo(json: XCTUnwrap(f.appended.first))
+        let action = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(entry.bodyJcs.utf8)) as? [String: Any])
+        XCTAssertEqual(action["signer"] as? String, f.phone)
+        XCTAssertEqual(f.log.member(deviceId: "tablet")?.roles.sorted(), ["control", "manage", "view"])
+    }
+
+    func testAnApprovalCantBeFinishedOnceTheListMoves() async throws {
+        let f = try PhoneManagerFixture()
+        let (http, state, review, _) = try setUp(f)
+        do {
+            let result = try await RemotePhoneManagerReview(identity: f.identity, transport: http, now: { f.clock })
+                .decide(review, code: f.code, current: { true }, confirm: { true }, membership: { f.log.snapshot() },
+                    publish: { change, reviewed, confirmation in
+                        // Another manager changes the list between the approval and its role entry.
+                        try f.add("laptop", roles: ["view"])
+                        try await f.publish(change, reviewed, confirmation) { true }
+                    })
+            XCTFail("reported \(result) with no role on the list")
+        } catch let error as RemotePhoneManagerReviewError {
+            XCTAssertEqual(error, .notFinished(name: "Hai's iPad",
+                reason: "The device list changed before its manager access was added."))
+            XCTAssertTrue(error.localizedDescription.contains("couldn't be finished"))
+            XCTAssertTrue(error.localizedDescription.contains("request a new code"))
+        }
+        XCTAssertEqual(state.posted.count, 1)
+        XCTAssertTrue(f.appended.isEmpty)
+        XCTAssertEqual(f.log.member(deviceId: "tablet")?.roles, ["view"])
+    }
+
+    func testARoleAlreadyOnTheListIsReportedAddedWithoutPublishing() async throws {
+        let f = try PhoneManagerFixture()
+        let (http, state, review, _) = try setUp(f)
+        let decider = RemotePhoneManagerReview(identity: f.identity, transport: http, now: { f.clock })
+        // This phone's approval wins, but manager-a publishes the role first, so this phone's entry is refused.
+        let result = try await decider.decide(review, code: f.code, current: { true }, confirm: { true },
+            membership: { f.log.snapshot() }, publish: { change, reviewed, confirmation in
+                try f.list.append(["action": "set_roles", "device_id": "tablet", "roles": ["control", "manage", "view"]])
+                try await f.publish(change, reviewed, confirmation) { true }
+            })
+        XCTAssertEqual(result, .approved)
+        XCTAssertTrue(f.appended.isEmpty)
+
+        // Reviewed again later: the listed role answers before anything is read, confirmed or signed.
+        let reads = state.reads
+        let signatures = f.device.crypto.signatures
+        var confirmations = 0
+        for code in [f.code, nil] {
+            let again = try await decider.decide(review, code: code, current: { true },
+                confirm: { confirmations += 1; return true }, membership: { f.log.snapshot() },
+                publish: { _, _, _ in XCTFail("published") })
+            XCTAssertEqual(again, .approved)
+        }
+        XCTAssertEqual(confirmations, 0)
+        XCTAssertEqual(state.reads, reads)
+        XCTAssertEqual(state.posted.count, 1)
+        XCTAssertEqual(f.device.crypto.signatures, signatures)
+    }
+
     func testSeenIsARoutineSignatureByThisManager() async throws {
         let f = try PhoneManagerFixture()
         var posted: [String: Any]?
@@ -288,15 +429,18 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         let created = f.clock.wallMs - 1_000
         let deskFirst = try f.review(f.request(station: origin, created: created))
         let noDesk = try f.review(f.request(station: origin, created: created))
+        // Seen on a desktop before it fell due on phones: it never does.
+        let seenEarly = try f.review(f.request(station: origin, created: created))
         var replies = [
             // A desktop manager was active for one request; the other has none.
-            inbox(f, now: created + 1_000, [(deskFirst, created + 60_000), (noDesk, created)]),
-            inbox(f, now: created + 55_000, [(deskFirst, created + 60_000), (noDesk, created)]),
-            inbox(f, now: created + 60_000, [(deskFirst, created + 60_000), (noDesk, created)]),
+            inbox(f, now: created + 1_000, [(deskFirst, created + 60_000), (noDesk, created), (seenEarly, nil)]),
+            inbox(f, now: created + 55_000, [(deskFirst, created + 60_000), (noDesk, created), (seenEarly, nil)]),
+            inbox(f, now: created + 60_000, [(deskFirst, created + 60_000), (noDesk, created), (seenEarly, nil)]),
             // Decided elsewhere: it leaves the inbox.
-            inbox(f, now: created + 61_000, [(deskFirst, created + 60_000)]),
-            // A manager saw it.
-            inbox(f, now: created + 62_000, [(deskFirst, nil)])
+            inbox(f, now: created + 61_000, [(deskFirst, created + 60_000), (seenEarly, nil)]),
+            // Seen once due on phones: it stays due until it closes.
+            inbox(f, now: created + 62_000, [(deskFirst, created + 60_000), (seenEarly, nil)]),
+            inbox(f, now: created + 63_000, [(seenEarly, nil)])
         ]
         var changes = 0
         let notices = RemotePhoneManagerNotices(read: { replies.removeFirst() }, changed: { changes += 1 })
@@ -311,6 +455,8 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         delay = await notices.poll()
         XCTAssertEqual(Set(notices.due.map(\.id)), [deskFirst.id, noDesk.id])
         XCTAssertEqual(delay, RemotePhoneManagerNotices.pollInterval)
+        await notices.poll()
+        XCTAssertEqual(notices.due.map(\.id), [deskFirst.id])
         await notices.poll()
         XCTAssertEqual(notices.due.map(\.id), [deskFirst.id])
         await notices.poll()

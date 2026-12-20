@@ -160,8 +160,8 @@ enum RemotePhoneMemberDecision: Equatable {
                 throw RemoteRecoveryError.requiresReview
             }
             let changed = Set(member.roles).symmetricDifference(roles)
-            // An approved manager request promotes as the Mac does: manage comes with control.
-            let promotion = role == .manage && roles.contains("manage") && changed == ["control", "manage"]
+            // An approved manager request promotes as the Mac does: manage comes with control, and nothing is dropped.
+            let promotion = role == .manage && changed == ["control", "manage"] && Set(roles).isSuperset(of: member.roles)
             guard changed == [role.rawValue] || promotion else { throw RemoteRecoveryError.requiresReview }
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):

@@ -273,7 +273,8 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
     operation = Task { [weak self] in
       guard let self else { return }
       let active = { self.visible && self.generation == id && !Task.isCancelled }
-      // A second prompt only when the role entry is signed too long after the decision's.
+      // A second prompt only when the role entry is signed too long after the decision's. Finishing an approval
+      // already recorded asks once, as an approval.
       var prompts = 0
       defer { if generation == id { operation = nil; authentication = nil; updateButtons() } }
       do {
@@ -289,7 +290,10 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
         }
         guard active() else { return }
         reviews = []
+        // Approved comes back only once the device's manager role is on the list.
         switch result {
+        case .approved where entered == nil:
+          show("\(review.name) is already a manager of this account, so it wasn't denied.", again: "Check for other requests")
         case .approved:
           show("Manager added. \(review.name) can now manage this account. To finish its setup, a Mac manager sends it the account keys: on the Mac, open Settings > Security > Review Manager Requests.",
             again: "Check for other requests")
