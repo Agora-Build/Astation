@@ -34,10 +34,9 @@ enum DeviceRemovalError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notManager:
-            return "This Mac isn't a current manager of this account, so it can't remove devices. Ask a manager to remove it. "
-                + "If every manager is lost, use Restore Account… with your Recovery Kit."
+            return "This Mac isn't a manager of this account, so ask a manager to remove the device. If every manager is lost, use Restore Account… with your Recovery Kit."
         case .otherPending(let device):
-            return "The removal of \(device) was signed but not yet confirmed by the Station. Remove \(device) again to finish it first."
+            return "Removing \(device) is still waiting for the Station. In Settings, click Finish Removing \(device)... first."
         }
     }
 }
@@ -554,7 +553,8 @@ final class AstationRecoveryCoordinator {
     func prepareHost(commit: RemotePairingCommit, reveal: RemotePairingReveal, keys: AtemVerifyKeys) async throws -> SignRequest {
         try begin(); defer { busy = false }
         try reveal.verifyHostKey(commit: commit, keys: keys.remote())
-        guard saved.serviceApproval == nil, saved.serviceRemoval == nil, saved.deviceRemoval == nil else { throw RemoteRecoveryError.busy }
+        try requireNoPendingDeviceRemoval()
+        guard saved.serviceApproval == nil, saved.serviceRemoval == nil else { throw RemoteRecoveryError.busy }
         guard let genesis = keys.genesisHash else { throw AtemIdentityError.invalidState }
         let log = try await refreshedLog(genesis: genesis)
         try requireManager(log)
@@ -1327,7 +1327,8 @@ final class AstationRecoveryCoordinator {
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
         if approval.sdkPublicKeyJSON != nil, !sdkVerifierEnrollmentAvailable { throw AstationDelegatedControlError.notVerified }
-        guard saved.hostBody == nil, saved.serviceRemoval == nil, saved.deviceRemoval == nil,
+        try requireNoPendingDeviceRemoval()
+        guard saved.hostBody == nil, saved.serviceRemoval == nil,
               let kit = try currentKit(), kit.genesisHash == approval.genesisHash else {
             throw RemoteRecoveryError.busy
         }
@@ -1552,9 +1553,10 @@ final class AstationRecoveryCoordinator {
     func removeRevokedService(_ record: PortalIntegrationRecord, ownerAccount: String,
         portal: PortalIntegrationHTTP, current: @escaping () -> Bool) async throws {
         try begin(); defer { busy = false }
+        try requireNoPendingDeviceRemoval()
         guard current(), portal.ownerAccount == ownerAccount,
               record.stationOrigin == relayURL, ["revoking", "revoked"].contains(record.state),
-              let fingerprint = record.r9Svc, saved.hostBody == nil, saved.serviceApproval == nil, saved.deviceRemoval == nil,
+              let fingerprint = record.r9Svc, saved.hostBody == nil, saved.serviceApproval == nil,
               let kit = try currentKit() else { throw RemoteRecoveryError.requiresReview }
         let records = try await portal.owned(stationOrigin: relayURL)
         guard current(), let fresh = records.first(where: { $0.id == record.id }),
@@ -1847,14 +1849,33 @@ final class AstationRecoveryCoordinator {
         }
     }
 
-    /// The other native members (phones, tablets and desktops) this Mac can remove, at the refreshed head.
-    func removableDevices(current: () -> Bool) async throws -> [RemotePhoneTrustedDevice] {
+    struct RemovableDevices {
+        /// A removal a lost reply left waiting, finished first: the device, and whether it is now removed.
+        var finished: (device: String, removed: Bool)?
+        var devices: [RemotePhoneTrustedDevice]
+    }
+
+    /// The device whose signed removal still waits for the Station's answer; Settings offers to finish it.
+    func pendingDeviceRemoval() throws -> String? {
+        guard let data = saved.deviceRemoval else { return nil }
+        return try JSONDecoder().decode(DeviceRemoval.self, from: data).deviceID
+    }
+
+    /// The other native members (phones, tablets and desktops) this Mac can remove, at the refreshed head. A
+    /// removal a lost reply left waiting is finished first, without asking again.
+    func removableDevices(current: () -> Bool) async throws -> RemovableDevices {
         try begin(); defer { busy = false }
         guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+        try discardUnsignedDeviceRemoval()
+        var finished: (device: String, removed: Bool)?
+        if let data = saved.deviceRemoval {
+            let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
+            finished = (removal.deviceID, try await sendDeviceRemoval(removal, confirmedAt: nil, current: current))
+        }
         let log = try await refreshedLog(genesis: kit.genesisHash)
         try requireRemovingManager(log)
         guard current() else { throw AccountLoginError.changed }
-        return RemotePhoneTrustedDevice.active(in: log, excluding: managerID)
+        return RemovableDevices(finished: finished, devices: RemotePhoneTrustedDevice.active(in: log, excluding: managerID))
     }
 
     /// Publishes `remove` for another native member after `confirm`, the owner's explicit approval with device
@@ -1888,32 +1909,43 @@ final class AstationRecoveryCoordinator {
             try await confirm()
             confirmedAt = Self.clock().monoMs
         }
-        guard let data = saved.deviceRemoval, let checkpoint = saved.publication else { throw RemoteRecoveryError.requiresReview }
+        guard let data = saved.deviceRemoval else { throw RemoteRecoveryError.requiresReview }
         let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
-        guard removal.stationOrigin == relayURL, removal.genesisHash == kit.genesisHash else { throw RemoteRecoveryError.requiresReview }
         guard removal.deviceID == device else { throw DeviceRemovalError.otherPending(removal.deviceID) }
+        guard try await sendDeviceRemoval(removal, confirmedAt: confirmedAt, current: current) else {
+            throw RemoteRecoveryError.requiresReview
+        }
+    }
+
+    /// Sends the saved removal and settles its draft. Signs only a draft the owner confirmed in this call. True once
+    /// the device is no longer active; false when the signed draft lost its place, kept as evidence.
+    private func sendDeviceRemoval(_ removal: DeviceRemoval, confirmedAt: UInt64?, current: () -> Bool) async throws -> Bool {
+        guard let checkpoint = saved.publication, removal.stationOrigin == relayURL,
+              try removal.genesisHash == currentKit()?.genesisHash else { throw RemoteRecoveryError.requiresReview }
         let publisher = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
             genesisHash: removal.genesisHash, now: now(), persist: { [unowned self] bytes in
                 try self.persist { $0.publication = bytes }
             })
         publication = publisher
         let latest = try await refreshedLog(genesis: removal.genesisHash)
-        try requireManager(latest, createKeys: false)
+        try requireRemovingManager(latest)
         guard current() else { throw RemoteChannelError.staleLink }
         if try latest.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == removal.bodyJSON })
-            || latest.member(deviceId: device)?.status != .active {
+            || latest.member(deviceId: removal.deviceID)?.status != .active {
             try clearDeviceRemoval(removal, settled: latest)
-            return
+            return true
         }
         let append: AppendRequest
-        if let retry = try publisher.outstanding() {
+        if let retry = try publisher.requiresRefresh ? nil : publisher.outstanding() {
             guard latest.head() == publisher.head else {
                 try archiveSupersededDeviceRemoval(removal)
-                throw RemoteRecoveryError.requiresReview
+                return false
             }
             append = retry
         } else {
-            guard let confirmedAt, !publisher.requiresRefresh, latest.head() == publisher.head, latest.frozen() == nil else {
+            // A saved draft without a request was signed and answered already: never sign it again.
+            guard let confirmedAt, try publisher.unsigned(), latest.head() == publisher.head, latest.frozen() == nil else {
+                if try !publisher.unsigned() { try archiveSupersededDeviceRemoval(removal) }
                 throw RemoteRecoveryError.requiresReview
             }
             let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: removal.bodyJSON, keyID: managerID)
@@ -1927,13 +1959,19 @@ final class AstationRecoveryCoordinator {
             guard case .committed = try publisher.relayStored(now: now()) else { throw RemoteRecoveryError.requiresReview }
             try commitLog(publisher.committedLog()) { $0.publication = nil; $0.deviceRemoval = nil }
             publication = nil
+            return true
         case .conflict(let page):
             _ = try publisher.relayConflict(head: page.head, entries: page.entries, more: page.more, now: now())
             let settled = try publisher.committedLog()
             try commitLog(settled)
             try archiveSupersededDeviceRemoval(removal)
-            guard settled.member(deviceId: device)?.status != .active else { throw RemoteRecoveryError.requiresReview }
+            return settled.member(deviceId: removal.deviceID)?.status != .active
         }
+    }
+
+    /// Other list changes wait until a removal that lost its answer is finished from Settings.
+    private func requireNoPendingDeviceRemoval() throws {
+        if let device = try pendingDeviceRemoval() { throw DeviceRemovalError.otherPending(device) }
     }
 
     private func requireRemovingManager(_ log: MembershipLog) throws {
@@ -1943,10 +1981,19 @@ final class AstationRecoveryCoordinator {
         try requireManager(log, createKeys: false)
     }
 
+    /// Any list read that holds the pending removal settles it, whatever the read was for.
+    private func settleStoredDeviceRemoval(_ log: MembershipLog) throws {
+        guard let data = saved.deviceRemoval else { return }
+        let removal = try JSONDecoder().decode(DeviceRemoval.self, from: data)
+        guard try log.entries().contains(where: { try signedObjectInfo(json: $0).bodyJcs == removal.bodyJSON }) else { return }
+        try persist { $0.publication = nil; $0.deviceRemoval = nil }
+        publication = nil
+    }
+
     /// The removal of a device that is no longer active: our draft was stored, or another manager removed it.
     private func clearDeviceRemoval(_ removal: DeviceRemoval, settled log: MembershipLog) throws {
         let stored = try log.entries().contains { try signedObjectInfo(json: $0).bodyJcs == removal.bodyJSON }
-        if !stored, try publication?.outstanding() != nil { try archiveSupersededDeviceRemoval(removal); return }
+        if !stored, let publication, try !publication.unsigned() { try archiveSupersededDeviceRemoval(removal); return }
         try persist { $0.publication = nil; $0.deviceRemoval = nil }
         publication = nil
     }
@@ -1955,18 +2002,17 @@ final class AstationRecoveryCoordinator {
         guard saved.deviceRemoval != nil, let checkpoint = saved.publication, let kit = try currentKit() else { return }
         let draft = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
             genesisHash: kit.genesisHash, now: now(), persist: { _ in })
-        guard try draft.outstanding() == nil else { return }
+        guard try draft.unsigned() else { return }
         try persist { $0.publication = nil; $0.deviceRemoval = nil }
         publication = nil
     }
 
+    /// Keeps the 16 newest. An archived draft can never be appended, so the oldest goes first rather than block.
     private func archiveSupersededDeviceRemoval(_ removal: DeviceRemoval) throws {
-        guard let checkpoint = saved.publication, (saved.supersededDeviceRemovals?.count ?? 0) < 16 else {
-            throw RemoteRecoveryError.requiresReview
-        }
+        guard let checkpoint = saved.publication else { throw RemoteRecoveryError.requiresReview }
         let evidence = try PropertyListEncoder().encode(["publication": checkpoint, "removal": removal.checkpoint()])
         try persist {
-            $0.supersededDeviceRemovals = ($0.supersededDeviceRemovals ?? []) + [evidence]
+            $0.supersededDeviceRemovals = Array(($0.supersededDeviceRemovals ?? []).suffix(15)) + [evidence]
             $0.publication = nil; $0.deviceRemoval = nil
         }
         publication = nil
@@ -2087,6 +2133,7 @@ final class AstationRecoveryCoordinator {
         if let pending = saved.pendingPairingKey {
             try await reconcilePairingKey(pending, log: log)
         }
+        try settleStoredDeviceRemoval(log)
         return log
     }
 
