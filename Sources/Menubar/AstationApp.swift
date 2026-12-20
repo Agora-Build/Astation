@@ -53,6 +53,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
     private var transcriptionToast: TranscriptionToastController?
     private var voiceDictationManager: VoiceDictationManager?
     private var approvalNotifications: ApprovalNotifications?
+    private var managerRequestWatcher: ManagerRequestWatcher?
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("Initializing Astation components...")
@@ -253,7 +254,16 @@ class AstationApp: NSObject, NSApplicationDelegate {
         hubManager.controlReviewNotificationsEnabled = { [weak notifications] in notifications?.inAppEnabled == true }
         statusBarController.approvalNotificationSettings = { [weak notifications] in notifications?.showPreferences() }
         statusBarController.approvalPendingCount = { [weak notifications] in notifications?.inbox.pendingCount ?? 0 }
+        notifications.openManagerRequests = { [weak self] in self?.statusBarController.showManagerRequests() }
         notifications.start()
+
+        let watcher = ManagerRequestWatcher(context: { [weak hubManager] in hubManager?.managerRequestContext() },
+            notifier: ManagerRequestNotices(open: { [weak self] in self?.statusBarController.showManagerRequests() }),
+            pauses: ManagerRequestWatcher.sessionPauses)
+        hubManager.accountWillClear = { [weak watcher] in await watcher?.finish(within: .seconds(3)) }
+        watcher.observeSession()
+        watcher.start()
+        managerRequestWatcher = watcher
 
         Log.info("Astation fully operational!")
         Log.info("Global hotkeys: \(shortcuts.shortcutLabel(for: .voice)) (PTT voice dictation), \(shortcuts.shortcutLabel(for: .video)) (video)")
@@ -323,6 +333,16 @@ class AstationApp: NSObject, NSApplicationDelegate {
     
     func applicationDidBecomeActive(_ notification: Notification) {
         hubManager?.refreshHostOutcomeAlerts()
+    }
+
+    /// Ends this Mac's manager presence at once, so phones are told without waiting for it to lapse.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let watcher = managerRequestWatcher, watcher.isPresent else { return .terminateNow }
+        Task { @MainActor in
+            await watcher.finish(within: .seconds(2))
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

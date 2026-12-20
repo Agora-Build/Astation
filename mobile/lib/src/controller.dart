@@ -403,6 +403,31 @@ class WorkspaceController extends ChangeNotifier {
     await _perform(() => gateway.requestManagerAccess(state.context, owner));
   }
 
+  Future<void> reviewManagerRequests(
+    WorkspaceSnapshot reviewed, {
+    String? request,
+  }) async {
+    final state = snapshot;
+    final owner = reviewed.account?.id;
+    if (!foreground ||
+        busy ||
+        state == null ||
+        owner == null ||
+        state.context != reviewed.context ||
+        state.account?.id != owner ||
+        state.deviceId != reviewed.deviceId ||
+        !state.enrolled ||
+        !state.managesDeviceList ||
+        (request != null &&
+            !state.managerRequests.any((row) => row.id == request))) {
+      return;
+    }
+    await _perform(
+      () =>
+          gateway.reviewManagerRequests(state.context, owner, request: request),
+    );
+  }
+
   Future<void> inviteDevice(WorkspaceSnapshot reviewed) async {
     final state = snapshot;
     final owner = reviewed.account?.id;

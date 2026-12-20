@@ -334,6 +334,14 @@ abstract class AstationGateway {
     String station,
   );
   Future<void> requestManagerAccess(String context, String account);
+
+  /// Opens the native reviewer, where the owner checks the requesting device,
+  /// enters its code and approves or denies. [request] selects one first.
+  Future<void> reviewManagerRequests(
+    String context,
+    String account, {
+    String? request,
+  });
   Future<void> inviteDevice(String context, String account);
   Future<void> showRecoveryKit(String context, String account, String genesis);
   Future<void> showEncryptionRecoveryKey(
@@ -1118,6 +1126,17 @@ class NativeGateway implements AstationGateway {
         'context': context,
         'account': account,
       });
+
+  @override
+  Future<void> reviewManagerRequests(
+    String context,
+    String account, {
+    String? request,
+  }) => _invoke<void>('reviewManagerRequests', {
+    'context': context,
+    'account': account,
+    'request': ?request,
+  });
 
   @override
   Future<void> inviteDevice(String context, String account) =>

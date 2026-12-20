@@ -66,6 +66,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var custodySigner: (applicant: ObjectIdentifier, signer: RemoteRoutineChannelSigner)?
   /// The custody signer's last confirmation couldn't ask the owner, so its `denied` isn't the owner's No.
   private var custodyOwnerUnavailable = false
+  /// Other devices' manager requests due on this manager phone, for the account and context it polls for.
+  private var managerNotices: (owner: String, context: String, notices: RemotePhoneManagerNotices)?
   private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
   private var recentChatStore: PhoneRecentChats?
@@ -174,6 +176,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var hosts: [[String: Any]] = []
     var savedChats: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
+    var managerRequests: [[String: Any]] = []
     var live: PhoneAgentWorkspace?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
@@ -193,6 +196,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           }
           recoveries = try device.recoveryRequests().map {
             ["genesis": $0.genesis, "head": $0.head, "target": $0.target, "device": $0.device, "roles": $0.roles]
+          }
+          if trustedDevices != nil, let polled = managerNotices, polled.owner == owner, polled.context == contextID {
+            managerRequests = polled.notices.due.filter {
+              $0.manager == localDeviceID && $0.station == login.configuration.resource
+            }.prefix(32).map { ["id": $0.id, "name": $0.name, "device": $0.target, "expires": Int($0.expires)] }
           }
           encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
@@ -271,6 +279,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         canRequestManager = false
         canExportKit = false
         recoveries = []
+        managerRequests = []
         localDeviceID = ""
         deviceListGenesis = nil
         deviceListHead = nil
@@ -304,6 +313,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "transportPolicy": transportPolicy as Any? ?? NSNull(),
      "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
+     "managerRequests": managerRequests,
      "savedChats": savedChats,
      "conversations": live?.conversations ?? [], "rules": live?.rules ?? [],
      "notice": status as Any? ?? NSNull()]
@@ -358,6 +368,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     custodySigner = nil
     managerPrompt?.invalidate()
     managerPrompt = nil
+    managerNotices?.notices.stop()
   }
 
   /// Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
@@ -370,6 +381,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func resumeHome() {
+    defer { resumeManagerNotices() }
     guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
           let login = accountLogin, !login.authorizing, let owner = login.subject else { return }
@@ -426,6 +438,40 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       custody.startPolling()
     } catch { notice = error.localizedDescription }
+  }
+
+  /// Polls other devices' manager requests while Astation is in front on a manager phone. Notices are in-app only:
+  /// Home shows a card per due request. Polling uses an applicant that already holds the protected store, never a
+  /// new one, so it can't lock the owner out of their own actions.
+  private func resumeManagerNotices() {
+    guard !changingServer, !pairingVisible, enrollmentAvailable, UIApplication.shared.applicationState == .active,
+          UIApplication.shared.isProtectedDataAvailable, let login = accountLogin, !login.authorizing,
+          let owner = login.subject, let applicant = activeApplicant(owner),
+          (try? applicant.trustedDevices()) != nil else {
+      managerNotices?.notices.stop()
+      return
+    }
+    if let polled = managerNotices, polled.owner == owner, polled.context == contextID {
+      polled.notices.start()
+      return
+    }
+    managerNotices?.notices.stop()
+    let context = contextID
+    let current = { [weak self, weak login] () -> Bool in
+      guard let self, let login else { return false }
+      return self.contextID == context && self.accountLogin === login && login.subject == owner
+        && UIApplication.shared.applicationState != .background && UIApplication.shared.isProtectedDataAvailable
+    }
+    let notices = RemotePhoneManagerNotices(read: { [weak self] in
+      guard let self, current(), let applicant = self.activeApplicant(owner) else { throw AccountLoginError.changed }
+      return try await applicant.managerRequestNotices(current: current)
+    }, changed: { [weak self] in
+      guard let self else { return }
+      revision += 1
+      sink?(snapshot())
+    })
+    managerNotices = (owner, context, notices)
+    notices.start()
   }
 
   /// The applicant whose home link is up: the phone answers unlocks only for the signed-in owner.
@@ -1309,6 +1355,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       presentEnrollment(reply, destination: .managerAccess)
+    case "reviewManagerRequests":
+      let request = args["request"]
+      guard let owner = accountLogin?.subject, args["account"] as? String == owner,
+            args["context"] as? String == contextID, request == nil || request is NSNull || request is String else {
+        reply(FlutterError(code: "context_changed", message: "Reopen manager requests for this account.", details: nil))
+        return
+      }
+      presentEnrollment(reply, destination: .managerRequests(request as? String))
     case "inviteDevice":
       guard let owner = accountLogin?.subject, args["account"] as? String == owner,
             args["context"] as? String == contextID else {
@@ -1534,7 +1588,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     }
   }
 
-  private enum Destination: Equatable { case setup, tasks, pairHost, inviteDevice, managerAccess, recoveryKit(String, RemoteAccountEncryptionMode?) }
+  private enum Destination: Equatable {
+    case setup, tasks, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, RemoteAccountEncryptionMode?)
+  }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {
     enrollment.flatMap { $0.isCurrent ? $0.applicant : nil }
@@ -1613,6 +1669,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             self?.custody?.receiveBridge()
           }
           navigation.setViewControllers([screen, access], animated: false)
+        } else if case .managerRequests(let request) = destination {
+          guard try applicant.trustedDevices() != nil else { throw RemoteRecoveryError.requiresReview }
+          let review = PhoneManagerReviewViewController(applicant: applicant, request: request, current: current)
+          review.onDecision = { [weak self] in
+            guard current() else { return }
+            self?.managerNotices?.notices.refresh()
+          }
+          navigation.setViewControllers([screen, review], animated: false)
         } else if destination == .inviteDevice {
           guard try applicant.canInviteDevice() else { throw RemoteRecoveryError.requiresReview }
           let manager = try applicant.deviceInvitations()

@@ -7,12 +7,30 @@ import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.HostSenderStateInfo
 import uniffi.atem_client_ffi.hostSenderReadmitAction
 import uniffi.atem_client_ffi.hostSenderRevokeAction
+import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.signedObjectInfo
+
+/** One owner confirmation's reach, as on the Mac: a follow-up list change reuses it for 25 s and signs within 30 s of it. */
+internal object MobileOwnerConfirmation {
+    private fun within(confirmation: HostClock, now: HostClock, ms: ULong) = now.bootId == confirmation.bootId &&
+        now.monoMs >= confirmation.monoMs && now.monoMs - confirmation.monoMs < ms
+
+    fun covers(confirmation: HostClock, now: HostClock) = within(confirmation, now, 25_000uL)
+
+    fun signable(confirmation: HostClock, now: HostClock) = within(confirmation, now, 30_000uL)
+
+    /** [reusing] itself while it covers the change, so signing stays within 30 s of it; otherwise [ask] the owner again. */
+    suspend fun confirm(reusing: HostClock?, now: () -> HostClock, ask: suspend () -> Boolean): HostClock {
+        if (reusing != null && covers(reusing, now())) return reusing
+        if (!ask()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return now()
+    }
+}
 
 internal sealed interface MobileMemberReview {
     val genesis: String
@@ -58,6 +76,42 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
         fun active(log: MembershipLog, manager: String) = log.members()
             .filter { it.kind == "native" && it.status == MemberStatusKind.ACTIVE && it.deviceId != manager }
             .map { MobileTrustedDevice(log.genesisHash(), log.head().hash, it.deviceId, it.roles.sorted()) }.sortedBy { it.device }
+    }
+}
+
+/** `set_roles` adding control, manage and view for a device whose manager request was approved. */
+internal data class MobileManagerPromotion(override val genesis: String, override val head: String, val device: String,
+    val roles: List<String>) : MobileMemberReview {
+    override val purpose = SigningPurpose.ROLES
+
+    private val promoted get() = (roles + listOf("control", "manage", "view")).distinct().sorted()
+
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.optString("action") == "set_roles" &&
+        fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == promoted
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        require(allow && of(list, manager, device) == this)
+        val roles = keeping(requireNotNull(list.member(device)).roles)
+        val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(roles))
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
+    }
+
+    /** The roles it sets, refused unless they keep every role the member holds in [current]. */
+    fun keeping(current: List<String>): List<String> = promoted.also { require(it.containsAll(current)) { "promotion drops a role" } }
+
+    companion object {
+        fun promoted(log: MembershipLog, device: String) = log.member(device)?.let {
+            it.kind == "native" && it.status == MemberStatusKind.ACTIVE && "manage" in it.roles
+        } == true
+
+        fun of(log: MembershipLog, manager: String, device: String): MobileManagerPromotion {
+            val signer = requireNotNull(log.member(manager))
+            val member = requireNotNull(log.member(device))
+            require(log.frozen() == null && manager != device && signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE &&
+                "manage" in signer.roles && member.kind == "native" && member.status == MemberStatusKind.ACTIVE &&
+                "manage" !in member.roles && member.authKey.alg == KeyAlg.P256 && member.encKey?.alg == KeyAlg.X25519)
+            return MobileManagerPromotion(log.genesisHash(), log.head().hash, device, member.roles.sorted())
+        }
     }
 }
 

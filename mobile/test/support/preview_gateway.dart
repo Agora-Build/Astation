@@ -644,6 +644,16 @@ class PreviewGateway implements AstationGateway {
       );
 
   @override
+  Future<void> reviewManagerRequests(
+    String context,
+    String account, {
+    String? request,
+  }) async => throw const GatewayFailure(
+    'preview',
+    'Manager requests need an enrolled manager.',
+  );
+
+  @override
   Future<void> inviteDevice(String context, String account) async =>
       throw const GatewayFailure(
         'preview',

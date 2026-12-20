@@ -1270,6 +1270,31 @@ class TrustedDevice {
   }
 }
 
+/// A same-account device asking to manage this account. Native code verified the
+/// request's own signature and shows it once Station's schedule says a phone is due.
+@immutable
+class ManagerRequestNotice {
+  const ManagerRequestNotice(this.id, this.name, this.device, this.expires);
+  final String id, name, device;
+  final DateTime expires;
+
+  factory ManagerRequestNotice.fromJson(Map<String, Object?> json) {
+    final id = _string(json, 'id');
+    if (!RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(id)) {
+      throw const FormatException('Invalid manager request.');
+    }
+    return ManagerRequestNotice(
+      id,
+      _string(json, 'name', maximum: 80),
+      _string(json, 'device', maximum: 128),
+      DateTime.fromMillisecondsSinceEpoch(
+        _integer(json, 'expires'),
+        isUtc: true,
+      ),
+    );
+  }
+}
+
 @immutable
 class DeviceRecoveryRequest {
   const DeviceRecoveryRequest(
@@ -1659,6 +1684,7 @@ class WorkspaceSnapshot {
     this.savedChats = const [],
     this.approvals = const [],
     this.recoveryRequests = const [],
+    this.managerRequests = const [],
     this.profiles = const [],
     this.conversations = const [],
     this.rules = const [],
@@ -1707,6 +1733,9 @@ class WorkspaceSnapshot {
   final List<RecentChat> savedChats;
   final List<ApprovalRequest> approvals;
   final List<DeviceRecoveryRequest> recoveryRequests;
+
+  /// Manager requests this phone shows a notice for now; only a manager gets any.
+  final List<ManagerRequestNotice> managerRequests;
   final List<LaunchProfile> profiles;
   final List<Conversation> conversations;
   final List<SessionRule> rules;
@@ -1794,6 +1823,11 @@ class WorkspaceSnapshot {
         json['recoveryRequests'] ?? [],
         DeviceRecoveryRequest.fromJson,
         maximum: 256,
+      ),
+      managerRequests: _list(
+        json['managerRequests'] ?? const [],
+        ManagerRequestNotice.fromJson,
+        maximum: 32,
       ),
       agents: _list(json['agents'], AgentSummary.fromJson, maximum: 1024),
       savedChats: _list(
@@ -1911,6 +1945,12 @@ class WorkspaceSnapshot {
             result.trustedDevices.length ||
         (!result.managesDeviceList && result.trustedDevices.isNotEmpty)) {
       throw const FormatException('Invalid trusted device list.');
+    }
+    if (result.managerRequests.map((row) => row.id).toSet().length !=
+            result.managerRequests.length ||
+        (!(result.enrolled && result.managesDeviceList) &&
+            result.managerRequests.isNotEmpty)) {
+      throw const FormatException('Invalid manager requests.');
     }
     return result;
   }

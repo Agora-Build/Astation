@@ -160,6 +160,7 @@ fn root(f: &Fixture) -> Root {
         routes: Default::default(),
         enrollments: Default::default(),
         manager_requests: Default::default(),
+        manager_presence: Default::default(),
         manager_handoffs: Default::default(),
         verifier_reports: Default::default(),
         delegated: Default::default(),

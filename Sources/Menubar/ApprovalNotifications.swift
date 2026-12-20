@@ -37,6 +37,8 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     private var controlBannerGeneration = UUID()
     private var controlBannerOrigin: String?
     private var controlActivityWindow: ControlActivityWindowController?
+    /// Opens Review Manager Requests; a manager request notice can do nothing else.
+    var openManagerRequests: (() -> Void)?
     var supportsPush: Bool { pushPlatform != nil }
 
     init(defaults: UserDefaults = .standard, platform: ApprovalPushPlatform? = ApprovalNotifications.platform,
@@ -318,6 +320,11 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
+            if ManagerRequestNotification.isManagerRequest(response.notification.request.content.userInfo) {
+                if response.actionIdentifier == UNNotificationDefaultActionIdentifier { self?.openManagerRequests?() }
+                completionHandler()
+                return
+            }
             if response.actionIdentifier == UNNotificationDefaultActionIdentifier, let self {
                 let info = response.notification.request.content.userInfo
                 if let hint = self.verifyPush(info, true) {
@@ -333,6 +340,9 @@ final class ApprovalNotifications: NSObject, ObservableObject, UNUserNotificatio
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         DispatchQueue.main.async { [weak self] in
+            if ManagerRequestNotification.isManagerRequest(notification.request.content.userInfo) {
+                completionHandler([.banner, .list, .sound]); return
+            }
             guard let self, self.inAppEnabled, self.pushEnabled else {
                 completionHandler([]); return
             }

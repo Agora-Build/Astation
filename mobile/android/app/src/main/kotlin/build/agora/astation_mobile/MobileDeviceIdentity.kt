@@ -476,6 +476,39 @@ internal class MobileDeviceIdentity private constructor(
         return sign(request.input)
     }
 
+    private fun requireManager(log: MembershipLog) {
+        val member = log.member(deviceId)
+        if (log.frozen() != null || member == null || member.kind != "native" || member.status != MemberStatusKind.ACTIVE ||
+            "manage" !in member.roles || member.authKey.alg != KeyAlg.P256 || !member.authKey.raw.contentEquals(authPublic) ||
+            member.encKey?.alg != KeyAlg.X25519 || member.encKey?.raw?.contentEquals(encryptionPublic) != true)
+            throw MobileDeviceIdentityFailure("context_changed")
+    }
+
+    /** The X25519 secret a manager request's code opening derives from, only while this device is a current manager. */
+    @Synchronized
+    fun managerOpeningSecret(peer: ByteArray, log: MembershipLog): ByteArray {
+        checkStorage()
+        requireManager(log)
+        return sharedSecret(peer)
+    }
+
+    /** A manager request decision the owner just confirmed in the reviewer. */
+    @Synchronized
+    fun signManagerDecision(decision: MobileManagerDecision, log: MembershipLog): ByteArray {
+        checkStorage()
+        requireManager(log)
+        if (decision.manager != deviceId) throw MobileDeviceIdentityFailure("context_changed")
+        return sign(decision.signingInput)
+    }
+
+    /** The routine signature of a manager presence or seen report (only those inputs); neither can decide a request. */
+    @Synchronized
+    fun signManagerReport(input: ByteArray): ByteArray {
+        if (!MobileManagerReports.isReportInput(input)) throw MobileDeviceIdentityFailure("invalid_input")
+        checkStorage()
+        return sign(input)
+    }
+
     private val custodyReadPrefix: ByteArray get() {
         val label = custodyReadLabel().toByteArray(Charsets.UTF_8)
         return java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label

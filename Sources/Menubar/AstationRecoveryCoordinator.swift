@@ -835,13 +835,81 @@ final class AstationRecoveryCoordinator {
         return (station, log)
     }
 
-    func managerAccessInbox(current: () -> Bool) async throws -> (requests: [RemoteManagerAccessReview], recentlyExpired: Bool) {
+    func managerAccessInbox(current: () -> Bool) async throws -> RemoteManagerInbox {
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
-        return try await station.managerAccessInbox(log: log, manager: managerID, now: { self.now().wallMs }) {
+        return try await station.managerAccessInbox(log: log, manager: managerID) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
+    }
+
+    /// The committed list when it names this Mac a current manager. Reads no network and needs no `busy`. An
+    /// unreadable identity throws, so a locked key store isn't taken for a demotion.
+    private func committedManagerLog() throws -> MembershipLog? {
+        guard !uncertain, let log = membershipLog?.snapshot() else { return nil }
+        return try managingLog(log)
+    }
+
+    /// `log` when it is this account's list and names this Mac a current manager.
+    private func managingLog(_ log: MembershipLog) throws -> MembershipLog? {
+        guard let kit = try currentKit(), log.genesisHash() == kit.genesisHash, log.frozen() == nil,
+              let member = log.member(deviceId: managerID), member.kind == "native", member.status == .active,
+              member.roles.contains("manage") else { return nil }
+        try identity.requireVerifierManager(log: log, memberID: managerID)
+        return log
+    }
+
+    /// Presence and seen are routing hints that Station checks against its own list, so they're signed at the
+    /// committed list without holding `busy`.
+    func reportManagerPresence(active: Bool, current: () -> Bool) async throws -> Bool {
+        guard let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog() else { return false }
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try await station.reportManagerPresence(log: log, device: managerID, active: active, at: now().wallMs) { input in
+            try self.identity.signManagerReport(input, log: log, managerID: self.managerID)
+        }
+        return true
+    }
+
+    func reportManagerSeen(_ review: RemoteManagerAccessReview, current: () -> Bool) async throws {
+        guard let station = http as? RemoteRecoveryHTTP, review.manager == managerID,
+              let log = try committedManagerLog() else { throw RemoteRecoveryError.requiresReview }
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try await station.reportManagerSeen(review, log: log, at: now().wallMs) { input in
+            try self.identity.signManagerReport(input, log: log, managerID: self.managerID)
+        }
+    }
+
+    /// The watcher's inbox read. Requests name the list head, so only a request at a newer head than the committed
+    /// one needs the list read again. That read is optional work and never takes `busy`, so an operation the owner
+    /// starts never waits for it or fails as busy. It reads into a copy and commits it only when no operation holds
+    /// `busy` and the checkpoint still holds the list it started from. A round that needs it while an operation
+    /// holds `busy` skips.
+    func managerRequestPoll(current: () -> Bool) async throws -> ManagerRequestPoll {
+        guard let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog() else { return .notManager }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        do {
+            return .init(try await station.managerAccessInbox(log: log, manager: managerID, check: check))
+        } catch RemoteRecoveryError.requiresReview {}
+        guard !busy else { return .busy }
+        let (entries, membership) = (saved.entries, saved.membership)
+        try await RemoteMembershipCheckpoint.refresh(log, from: http, now: now, check: {
+            try check()
+            try requireDurableRecoveryCheckpoint()
+        }, commit: { _ in })
+        try check()
+        // Synchronous from the last check on, so no operation can start before the commit.
+        if !busy, !uncertain, saved.entries == entries, saved.membership == membership, saved.pendingPairingKey == nil,
+           saved.deviceReview == nil, saved.hostSenderReview == nil {
+            try commitLog(log)
+        }
+        guard let latest = try managingLog(log) else { return .notManager }
+        return .init(try await station.managerAccessInbox(log: latest, manager: managerID, check: check))
     }
 
     /// Approval also publishes `manage` and the sealed handoff, under the same owner confirmation when it is still fresh.
@@ -850,7 +918,10 @@ final class AstationRecoveryCoordinator {
         try begin(); defer { busy = false }
         let (station, log) = try await managerAccessContext(current: current)
         guard review.manager == managerID else { throw AccountLoginError.changed }
-        if let winner = try await station.managerAccessResult(for: review, log: log) { return winner }
+        if let winner = try await station.managerAccessResult(for: review, log: log) {
+            return try await finishApproval(winner, review: review, approving: code != nil, log: log, confirmedAt: nil,
+                current: current)
+        }
         guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
         let decision = try review.prepare(code: code, log: log, now: now().wallMs) { peer in
             try self.identity.managerRequestOpeningSecret(peer: peer, managerID: self.managerID, log: log)
@@ -864,17 +935,53 @@ final class AstationRecoveryCoordinator {
         guard latest.head() == log.head(), latest.genesisHash() == log.genesisHash() else {
             throw RemoteRecoveryError.requiresReview
         }
-        if let winner = try await station.managerAccessResult(for: review, log: latest) { return winner }
-        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-        guard now().wallMs < review.expires else { throw RemoteDeviceEnrollmentTransportError.closed }
-        let signature = try identity.signManagerAccessDecision(decision, log: latest)
-        guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
-        let result = try await station.submitManagerDecision(decision, for: review, signature: signature, log: latest)
+        var result: RemoteManagerAccessState
+        if let winner = try await station.managerAccessResult(for: review, log: latest) { result = winner }
+        else {
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            guard now().wallMs < review.expires else { throw RemoteDeviceEnrollmentTransportError.closed }
+            let signature = try identity.signManagerAccessDecision(decision, log: latest)
+            guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+            result = try await station.submitManagerDecision(decision, for: review, signature: signature, log: latest)
+        }
         // Any current manager may publish the role once a request is approved, whichever manager won.
-        guard result == .approved, code != nil else { return result }
+        guard result == .approved, code != nil, !Self.promoted(review.target, in: latest) else {
+            return try finishedApproval(result, review: review, log: latest)
+        }
         finished = true
         try await completePromotion(confirmedAt: confirmedAt, current: current)
         return result
+    }
+
+    private static func promoted(_ target: String, in log: MembershipLog) -> Bool {
+        guard let member = log.member(deviceId: target) else { return false }
+        return member.kind == "native" && member.status == .active && member.roles.contains("manage")
+    }
+
+    /// An approval can win without its role entry: a reply lost on the way back, or another manager whose
+    /// publish failed. An approving owner adds the role here, so the reviewer never reports a manager the list
+    /// doesn't name.
+    private func finishApproval(_ winner: RemoteManagerAccessState, review: RemoteManagerAccessReview, approving: Bool,
+        log: MembershipLog, confirmedAt: UInt64?, current: () -> Bool) async throws -> RemoteManagerAccessState {
+        guard winner == .approved, approving, !Self.promoted(review.target, in: log) else {
+            return try finishedApproval(winner, review: review, log: log)
+        }
+        if saved.managerPromotion?.target != review.target {
+            guard review.head == log.head().hash else {
+                throw RemoteManagerReviewError.notFinished(name: review.name,
+                    reason: "The device list changed before its manager access was added.")
+            }
+            try preparePromotion(target: review.target, log: log)
+        }
+        try await completePromotion(confirmedAt: confirmedAt, current: current)
+        return winner
+    }
+
+    /// A denial never adds the role, so losing to an approval without it is reported, not called a new manager.
+    private func finishedApproval(_ result: RemoteManagerAccessState, review: RemoteManagerAccessReview,
+        log: MembershipLog) throws -> RemoteManagerAccessState {
+        guard result == .approved, !Self.promoted(review.target, in: log) else { return result }
+        throw RemoteManagerReviewError.alreadyApproved(name: review.name)
     }
 
     var pendingManagerPromotion: String? { saved.managerPromotion?.target }
@@ -4612,3 +4719,5 @@ private extension Data {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 }
+
+extension AstationRecoveryCoordinator: ManagerRequestSource {}

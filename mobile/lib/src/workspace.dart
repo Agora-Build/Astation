@@ -211,10 +211,13 @@ class ChatsHome extends StatelessWidget {
               ),
             if (controller.snapshot!.recoveryRequests.isNotEmpty)
               _RecoveryRequests(controller: controller),
+            if (state.managerRequests.isNotEmpty)
+              ManagerRequestNotices(controller: controller),
             if (controller.pendingApprovals.isNotEmpty)
               ApprovalDeck(controller: controller)
             else if (controller.snapshot!.recoveryRequests.isEmpty &&
-                state.unlockRequests.isEmpty)
+                state.unlockRequests.isEmpty &&
+                state.managerRequests.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 26, bottom: 8),
                 child: Row(
@@ -1923,6 +1926,89 @@ Future<void> showLaunchAgent(
   }
 }
 
+/// Due manager requests. Only the native reviewer, after the owner enters the
+/// code and confirms on the device, can answer one; this card just opens it.
+class ManagerRequestNotices extends StatelessWidget {
+  const ManagerRequestNotices({super.key, required this.controller});
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = controller.snapshot!;
+    final dates = MaterialLocalizations.of(context);
+    final enabled = controller.foreground && !controller.busy;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionLabel(
+          'Manager requests',
+          trailing: Text(
+            '${state.managerRequests.length}',
+            style: const TextStyle(color: AppColors.amber, fontSize: 12),
+          ),
+        ),
+        for (final request in state.managerRequests)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: QuietCard(
+              key: ValueKey('manager-request-${request.id}'),
+              color: AppColors.sage,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          request.name,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    request.device,
+                    style: const TextStyle(
+                      fontFamily: 'PlexMono',
+                      fontSize: 11,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 9),
+                  Text(
+                    'Asks to manage this account. Code expires at '
+                    '${dates.formatTimeOfDay(TimeOfDay.fromDateTime(request.expires.toLocal()))}.',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.6,
+                      color: AppColors.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    key: ValueKey('manager-request-review-${request.id}'),
+                    onPressed: enabled
+                        ? () => unawaited(
+                            controller.reviewManagerRequests(
+                              state,
+                              request: request.id,
+                            ),
+                          )
+                        : null,
+                    child: const Text('Review'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _RecoveryRequests extends StatelessWidget {
   const _RecoveryRequests({required this.controller});
   final WorkspaceController controller;
@@ -2115,6 +2201,22 @@ class _AccountHomeState extends State<AccountHome> {
                       ? null
                       : () => controller.requestManagerAccess(state),
                 ),
+              ),
+            if (state.enrolled && state.managesDeviceList && !state.preview)
+              ListTile(
+                key: const ValueKey('review-manager-requests'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.admin_panel_settings_outlined),
+                title: const Text('Review Manager Requests'),
+                trailing: state.managerRequests.isEmpty
+                    ? null
+                    : Text(
+                        '${state.managerRequests.length}',
+                        style: const TextStyle(color: AppColors.amber),
+                      ),
+                onTap: controller.busy || !controller.foreground
+                    ? null
+                    : () => controller.reviewManagerRequests(state),
               ),
             if (state.deviceInvitationAvailable)
               ListTile(

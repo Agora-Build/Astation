@@ -7663,15 +7663,40 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         private let log: MembershipLog
         private var requests: [String: (request: String, decision: String?)] = [:]
         private var handoffs: [String: Data] = [:]
+        private var reports: [(path: String, body: Data)] = []
         private(set) var appends = 0
         var loseAppendReplies = 0
+        /// Commits the next decision, then loses its reply and the read-back after it.
+        private var loseDecision = false
+        private var failRecordRead = false
 
         init(log: MembershipLog) { self.log = log }
         func snapshot() throws -> MembershipLog { try lock.withLock { try log.snapshot() } }
         func handoff(_ target: String) -> Data? { lock.withLock { handoffs[target] } }
         func appendCount() -> Int { lock.withLock { appends } }
         func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
+        func loseNextDecisionAndReadBack() { lock.withLock { loseDecision = true } }
         func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
+        /// Presence and seen bodies, by the path's last component.
+        func reports(_ last: String) -> [Data] { lock.withLock { reports.filter { $0.path == last }.map(\.body) } }
+        private var holdEntries: DispatchSemaphore?
+        private var heldEntries = 0
+        func heldEntryReads() -> Int { lock.withLock { heldEntries } }
+        /// Answers the next list read at once but holds the reply until the returned release runs, like a slow link.
+        func holdNextEntriesRead() -> @Sendable () -> Void {
+            let gate = DispatchSemaphore(value: 0)
+            lock.withLock { holdEntries = gate }
+            return { gate.signal() }
+        }
+        func hold(_ request: URLRequest) -> DispatchSemaphore? {
+            lock.withLock {
+                guard let gate = holdEntries, request.httpMethod ?? "GET" == "GET",
+                      request.url?.pathComponents.last == "entries" else { return nil }
+                holdEntries = nil
+                heldEntries += 1
+                return gate
+            }
+        }
 
         private func page(after: UInt64) throws -> Data {
             let entries = try log.entriesAfter(seq: after).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
@@ -7710,15 +7735,26 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                     if loseAppendReplies > 0 { loseAppendReplies -= 1; throw URLError(.networkConnectionLost) }
                     return (200, try JSONSerialization.data(withJSONObject: ["entry": entry]))
                 case ("manager-requests", 7, "GET"):
-                    return (200, try JSONSerialization.data(withJSONObject: ["requests": requests.keys.sorted().map { ["id": $0] },
-                        "recently_expired": false] as [String: Any]))
+                    let now = AstationRecoveryCoordinator.clock().wallMs
+                    return (200, try JSONSerialization.data(withJSONObject: ["now": now, "requests": requests.keys.sorted().map {
+                        ["id": $0, "notify": ["desktop": now, "mobile": now + 60_000]] as [String: Any]
+                    }, "recently_expired": false] as [String: Any]))
                 case ("manager-requests", 8, "GET"):
+                    if failRecordRead { failRecordRead = false; throw URLError(.networkConnectionLost) }
                     guard let row = record(parts[7]) else { return try notFound("manager_request_not_found") }
                     return (200, row)
                 case ("manager-requests", 8, "POST"):
                     guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
                     if requests[parts[7]]?.decision == nil { requests[parts[7]]?.decision = String(decoding: body, as: UTF8.self) }
+                    if loseDecision { loseDecision = false; failRecordRead = true; throw URLError(.networkConnectionLost) }
                     return (200, try XCTUnwrap(record(parts[7])))
+                case ("manager-presence", 7, "POST"):
+                    reports.append(("manager-presence", body))
+                    return (200, try JSONSerialization.data(withJSONObject: ["until": AstationRecoveryCoordinator.clock().wallMs + 30_000]))
+                case ("manager-requests", 9, "POST") where parts[8] == "seen":
+                    guard requests[parts[7]] != nil else { return try notFound("manager_request_not_found") }
+                    reports.append(("seen", body))
+                    return (200, try JSONSerialization.data(withJSONObject: ["seen": AstationRecoveryCoordinator.clock().wallMs]))
                 case ("manager-handoffs", 8, "PUT"):
                     handoffs[parts[7]] = body
                     return (200, body)
@@ -7752,7 +7788,16 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                 }
             }
             let station = try XCTUnwrap(Self.lock.withLock { Self.station })
-            let (status, reply) = try station.respond(request, body: bytes)
+            let answer = Result { try station.respond(request, body: bytes) }
+            if let gate = station.hold(request) {
+                DispatchQueue.global().async { gate.wait(); self.deliver(answer) }
+            } else { deliver(answer) }
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+
+    private func deliver(_ answer: Result<(Int, Data), Error>) {
+        do {
+            let (status, reply) = try answer.get()
             let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -7802,7 +7847,8 @@ extension AstationRecoveryCoordinatorTests {
     }
 
     /// The phone's signed request with a commitment to `code` for the Mac manager.
-    private func managerRequest(_ station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, code: String) throws -> String {
+    private func managerRequest(_ station: ManagerPromotionHTTPStub.Station, phone: PromotionPhone, code: String,
+        head: String? = nil) throws -> String {
         let log = try station.snapshot(), origin = "https://configured.example"
         let id = RemoteEnrollmentCoding.text(RemoteEnrollmentCoding.random())
         let peer = try XCTUnwrap(log.member(deviceId: "manager-a")?.encKey?.raw)
@@ -7811,7 +7857,7 @@ extension AstationRecoveryCoordinatorTests {
             manager: "manager-a", sharedSecret: shared)
         let now = AstationRecoveryCoordinator.clock().wallMs
         let body = RemoteManagerAccessRequest.Body(station: origin, account: log.accountId(), genesis: log.genesisHash(),
-            head: log.head().hash, id: id, target: phone.id, name: "Test phone", created: now, expires: now + 300_000,
+            head: head ?? log.head().hash, id: id, target: phone.id, name: "Test phone", created: now, expires: now + 300_000,
             commitments: ["manager-a": RemoteManagerAccessRequest.commitment(opening)])
         let input = try RemoteManagerAccessRequest.input(RemoteManagerAccessRequest.requestLabel, body)
         let sig = try RemoteP256Signature.normalize(phone.key.signature(for: input).rawRepresentation)
@@ -7988,6 +8034,184 @@ extension AstationRecoveryCoordinatorTests {
         try await handoffs.value
         let refreshedLog = try await list.value
         XCTAssertEqual(refreshedLog.head(), try station.snapshot().head())
+    }
+
+    /// Presence, the inbox round and seen are routine: no owner prompt and no interactive signature, signed by this
+    /// Mac's manager key. The routine signer refuses a decision and anything else, and signs only for a manager.
+    /// An approval whose reply and read-back were both lost has won without its role. Denying can't call it a new
+    /// manager; approving again adds the role before the window says so.
+    func testAnApprovalThatWonWithoutItsRoleIsFinishedBeforeItIsReported() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        station.loseNextDecisionAndReadBack()
+        do {
+            _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+            XCTFail("a lost reply and read-back must not report a result")
+        } catch {}
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "view"])
+
+        do {
+            _ = try await coordinator.decideManagerAccess(request, code: nil, current: { true }) {
+                XCTFail("the approval already won, so there is nothing to deny")
+            }
+            XCTFail("a denial must not report the unfinished approval as a manager")
+        } catch {
+            XCTAssertEqual(error as? RemoteManagerReviewError, .alreadyApproved(name: "Test phone"))
+        }
+        XCTAssertEqual(station.appendCount(), 0)
+
+        let prompts = h.ownerRequests.count
+        let result = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {
+            XCTFail("the approval is already signed; only the role entry needs the owner")
+        }
+        XCTAssertEqual(result, .approved)
+        XCTAssertEqual(h.ownerRequests.count, prompts + 1, "the role entry asks the owner again")
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+        XCTAssertEqual(station.appendCount(), 1)
+        XCTAssertNotNil(station.handoff(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+    }
+
+    func testManagerRequestReportsAreRoutineAndTheirSignerCannotSignADecision() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let prompts = h.ownerRequests.count, interactive = h.identityCryptography.signingCalls
+
+        let reported = try await coordinator.reportManagerPresence(active: true, current: { true })
+        XCTAssertTrue(reported)
+        let poll = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(poll, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let request = try await review(coordinator, id: id)
+        try await coordinator.reportManagerSeen(request, current: { true })
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
+        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
+
+        let log = try station.snapshot()
+        let key = try XCTUnwrap(log.member(deviceId: "manager-a")?.authKey)
+        let presence = try JSONDecoder().decode(RemoteManagerReport.Signed<RemoteManagerReport.Presence>.self,
+            from: XCTUnwrap(station.reports("manager-presence").first))
+        XCTAssertEqual(presence.body.device, "manager-a")
+        XCTAssertTrue(presence.body.active)
+        XCTAssertEqual(presence.body.station, "https://configured.example")
+        XCTAssertEqual(presence.body.genesis, log.genesisHash())
+        try RemoteManagerAccessRequest.verify(key: key, sig: presence.sig,
+            input: RemoteManagerAccessRequest.input(RemoteManagerReport.presenceLabel, presence.body))
+        let seen = try JSONDecoder().decode(RemoteManagerReport.Signed<RemoteManagerReport.Seen>.self,
+            from: XCTUnwrap(station.reports("seen").first))
+        XCTAssertEqual(seen.body.request, try request.envelope.digest)
+        XCTAssertEqual(seen.body.device, "manager-a")
+        try RemoteManagerAccessRequest.verify(key: key, sig: seen.sig,
+            input: RemoteManagerAccessRequest.input(RemoteManagerReport.seenLabel, seen.body))
+
+        let decision = try request.prepare(code: "012345", log: log, now: AstationRecoveryCoordinator.clock().wallMs) { peer in
+            try h.identity.managerRequestOpeningSecret(peer: peer, managerID: "manager-a", log: log)
+        }
+        XCTAssertThrowsError(try h.identity.signManagerReport(decision.signingInput, log: log, managerID: "manager-a"))
+        XCTAssertThrowsError(try h.identity.signManagerReport(Data("astation-manager-presence-v1".utf8), log: log,
+            managerID: "manager-a"))
+        let phoneReport = try RemoteManagerAccessRequest.input(RemoteManagerReport.presenceLabel,
+            RemoteManagerReport.presence(station: "https://configured.example", log: log, device: phone.id,
+                at: AstationRecoveryCoordinator.clock().wallMs, active: true))
+        XCTAssertThrowsError(try h.identity.signManagerReport(phoneReport, log: log, managerID: phone.id))
+        XCTAssertEqual(h.identityCryptography.signingCalls, interactive)
+        XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
+
+        // A locked key store is a failure to retry, not a demotion that would close the notices.
+        h.identityStorage.failRead = true
+        do {
+            _ = try await coordinator.managerRequestPoll(current: { true })
+            XCTFail("the identity is unreadable")
+        } catch {
+            guard case .keychain(errSecInteractionNotAllowed) = error as? AtemIdentityError else { return XCTFail("\(error)") }
+        }
+    }
+
+    /// A round never waits on or interrupts the reviewer: at the current list it needs no `busy`, and one that
+    /// must read a newer list skips while the reviewer holds it.
+    func testManagerRequestPollSkipsQuietlyWhileTheReviewerHoldsTheList() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        var confirming = false, released = false
+        let decision = Task {
+            try await coordinator.decideManagerAccess(request, code: nil, current: { true }) {
+                confirming = true
+                while !released { try await Task.sleep(nanoseconds: 2_000_000) }
+            }
+        }
+        for _ in 0..<500 where !confirming { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertTrue(confirming)
+        let current = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(current, .inbox(due: [.init(id: id, name: "Test phone", device: phone.id)], listed: [id]))
+        let presence = try await coordinator.reportManagerPresence(active: true, current: { true })
+        XCTAssertTrue(presence)
+
+        _ = try managerRequest(station, phone: phone, code: "654321", head: String(repeating: "0", count: 64))
+        let skipped = try await coordinator.managerRequestPoll(current: { true })
+        XCTAssertEqual(skipped, .busy)
+        released = true
+        let answer = try await decision.value
+        XCTAssertEqual(answer, .denied)
+
+        // Free now: the round reads the list once and lets it go, and the request still doesn't match it.
+        do {
+            _ = try await coordinator.managerRequestPoll(current: { true })
+            XCTFail("a request at another head never verifies")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        _ = try await coordinator.credentialLog()
+    }
+
+    /// The watcher's list read is optional work: an operation the owner starts while it is outstanding runs at once,
+    /// never waiting for it or failing as busy, and the read's older list never replaces the one the operation
+    /// committed.
+    func testTheOwnersOperationsNeverWaitForTheWatchersListRead() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        // A request at a head this Mac hasn't read makes the round read the list.
+        _ = try managerRequest(station, phone: phone, code: "654321", head: String(repeating: "0", count: 64))
+        let release = station.holdNextEntriesRead()
+        defer { release() }
+        var polled = false
+        let poll = Task {
+            defer { polled = true }
+            return try await coordinator.managerRequestPoll(current: { true })
+        }
+        for _ in 0..<500 where station.heldEntryReads() == 0 { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(station.heldEntryReads(), 1)
+
+        let started = ContinuousClock.now
+        let answer = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+        XCTAssertEqual(answer, .approved)
+        _ = try await coordinator.credentialLog()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        XCTAssertFalse(polled, "the list read is still outstanding")
+        let promoted = try XCTUnwrap(checkpoint(h.store)["entries"] as? [String])
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+
+        release()
+        do {
+            _ = try await poll.value
+            XCTFail("a request at another head never verifies")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertEqual(try XCTUnwrap(checkpoint(h.store)["entries"] as? [String]), promoted,
+            "the read answered before the role entry and isn't committed over it")
+        _ = try await coordinator.credentialLog()
     }
 
     func testDeniedRequestPublishesNothingAndALostRoleReplyResumesWithoutAnotherPrompt() async throws {

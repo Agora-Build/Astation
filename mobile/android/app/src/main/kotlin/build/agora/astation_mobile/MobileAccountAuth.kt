@@ -701,6 +701,18 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         require(current() && subject == owner)
         response
     }
+    fun managerRequests(owner: String, current: () -> Boolean) = MobileManagerRequestStation(config.station) { method, path, body ->
+        val epoch = generation
+        require(current() && subject == owner)
+        require(Regex("/api/remote/v1/logs/[0-9a-f]{64}/manager-requests(/[A-Za-z0-9_-]{43}(/seen)?)?").matches(path))
+        val token = accessToken()
+        checked(epoch)
+        require(current() && subject == owner)
+        val response = http(config.station + path, token = token, jsonBody = body, method = method, maximumBytes = 131_072)
+        checked(epoch)
+        require(current() && subject == owner)
+        response
+    }
     suspend fun ownedIntegrations(owner: String, current: () -> Boolean, station: String = config.station) =
         MobilePortalIntegrations.owned(integrationList(owner, current), station)
 

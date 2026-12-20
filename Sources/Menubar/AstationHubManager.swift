@@ -408,6 +408,22 @@ class AstationHubManager: ObservableObject {
     }
     var controlReviewsDidChange: (@MainActor (ControlReviewNotice) -> Void)?
     var controlReviewNotificationsEnabled: (@MainActor () -> Bool)?
+    /// Awaited before sign-out or an account switch clears the session, while presence can still be ended.
+    var accountWillClear: (@MainActor () async -> Void)?
+
+    /// What the manager request watcher polls: nothing while signed out or before account security is set up.
+    @MainActor func managerRequestContext() -> ManagerRequestWatcher.Context? {
+        guard !needsAccountSignIn, let owner = signedInAccount, portalSettings != nil,
+              let coordinator = try? recoveryCoordinator(), coordinator.committedGenesis != nil else { return nil }
+        let epoch = accountGeneration, origin = stationRelayUrl, account = e2eDataAccount
+        return .init(scope: [owner, account, origin, epoch.uuidString].joined(separator: "\n"), source: coordinator,
+            current: { [weak self, weak coordinator] in
+                guard let self, let coordinator else { return false }
+                return self.accountRecovery === coordinator && self.accountGeneration == epoch &&
+                    self.e2eDataAccount == account && self.stationRelayUrl == origin &&
+                    self.signedInAccount == owner && !self.needsAccountSignIn
+            })
+    }
 
     @MainActor private func updateVerifierPolling() {
         verifierReportTasks.values.forEach { $0.cancel() }
@@ -1468,6 +1484,7 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func clearAccountSessions() async throws -> UUID {
+        await accountWillClear?()
         accountGeneration = UUID()
         stationRouteAccountDuringTransition = nil
         stationRoutes?.invalidate(); closeRetainedRouteRelays()

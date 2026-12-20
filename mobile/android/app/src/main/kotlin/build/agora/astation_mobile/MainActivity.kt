@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -97,6 +98,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
     private var custodyKnown: MobileCustody.Scope? = null
     private var foreground = false
+    /** In front and interactive: when a manager request on screen counts as seen and the inbox is polled. */
+    private var resumed = false
+    private val managerRequests = MobileManagerRequestPoller(::managerRequestInbox) { revision++; events?.success(snapshot()) }
+    private var managerRequestJob: Job? = null
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
 
@@ -198,6 +203,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             recentChats.filter { hostDirectory[it.target.host] == it.target.trust }.map { it.presentation(owner) }
         }.orEmpty(),
         "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
+        "managerRequests" to if (managesList && managerAccess == "enrolled") managerRequests.due.map { it.presentation() } else emptyList(),
         "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
         "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
     ) + custody.presentation()
@@ -222,6 +228,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             custody.reset()
             custodyApprovedAt = null
             custodyLog = null
+            managerRequestJob?.cancel()
+            managerRequestJob = null
+            managerRequests.clear()
             hostDirectory = emptyMap()
             deviceListGenesis = null
             deviceListHead = null
@@ -262,9 +271,40 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (foreground && managerAccess == "enrolled" && deviceListGenesis != null) updateRecentChats()
         if (tasksHead != null && (managerAccess != "enrolled" || tasksHead != deviceListHead)) tasksJob?.cancel()
         tasksHost?.let { if (it !== agentWorkspace || !it.online || hostDirectory[it.host] != it.trust) tasksJob?.cancel() }
+        updateManagerRequestPolling()
         revision++
         events?.success(snapshot())
         if (changed) refreshHosts()
+    }
+
+    /** Polls the manager request inbox while a manager phone is resumed; otherwise stops and closes the cards.
+     * True when cards closed, for a caller that doesn't publish anyway. */
+    private fun updateManagerRequestPolling(): Boolean {
+        if (resumed && managerSetupAvailable && managerAccess == "enrolled" && managesList && account?.subject != null) {
+            if (managerRequestJob?.isActive != true) managerRequestJob = accountScope.launch {
+                // A manager operation holds the device list; the reviewer reads the inbox itself meanwhile.
+                while (isActive) delay(if (managerJob != null) MobileManagerRequestPoller.POLL_MS else managerRequests.poll())
+            }
+            return false
+        }
+        managerRequestJob?.cancel()
+        managerRequestJob = null
+        return managerRequests.clear()
+    }
+
+    private suspend fun managerRequestInbox(): MobileManagerInbox {
+        val active = account
+        val owner = active?.subject
+        val context = contextId
+        fun current() = resumed && contextId == context && account === active && active?.subject == owner && managesList &&
+            managerAccess == "enrolled" && !isFinishing && !isDestroyed
+        if (active == null || owner == null || !current()) throw MobileDeviceIdentityFailure("context_changed")
+        return identityLock.withLock {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+            MobileDeviceIdentity.open(this, active.config.issuer, owner, existingOnly = true).use { identity ->
+                MobileHomeManager(this, active, owner, identity).managerInbox(::current)
+            }
+        }
     }
 
     private fun refreshHosts(refreshProfiles: Boolean = false) {
@@ -494,6 +534,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
+            "reviewManagerRequests" -> reviewManagerRequests(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
@@ -1256,6 +1297,73 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
+    private fun reviewManagerRequests(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val request = call.argument<String>("request")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || !managesList || managerJob != null ||
+            (request != null && MobileManagerCoding.bytes(request, 32) == null)) {
+            result.error("context_changed", "Refresh Account to review manager requests.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        // The identity is opened per step, so custody keeps polling while the owner reads a request.
+        suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                operation(MobileHomeManager(this@MainActivity, active, owner, identity))
+            }
+        }
+        val reviewer = object : MobileManagerReviewFlow.Reviewer {
+            override suspend fun owed() = withManager { it.owedManagerPromotion(::current) }
+
+            override suspend fun publish(promotion: MobileManagerPendingPromotion) = withManager { manager ->
+                manager.publishManagerPromotion(promotion, ::current) {
+                    current() && foreground && confirmOwner("Add manager",
+                        "Publish manager access for ${promotion.name} (${promotion.device}).")
+                }
+            }
+
+            override suspend fun discard(promotion: MobileManagerPendingPromotion) =
+                withManager { it.discardManagerPromotion(promotion, ::current) }
+
+            override suspend fun inbox() = withManager { it.managerInbox(::current) }
+
+            override suspend fun seen(review: MobileManagerReview) = withManager { it.reportManagerSeen(review, ::current) }
+
+            override suspend fun decide(review: MobileManagerReview, code: String?) = withManager { manager ->
+                val action = if (code == null) "Deny" else "Approve"
+                manager.decideManagerRequest(review, code, ::current, confirm = {
+                    current() && foreground && confirmOwner("$action manager access",
+                        "$action manager access for ${review.name} (${review.target}).")
+                }, confirmRole = {
+                    current() && foreground && confirmOwner("Add manager", "Publish manager access for ${review.name} (${review.target}).")
+                })
+            }
+        }
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                MobileManagerReviewScreen(this@MainActivity, reviewer) { resumed && current() }.run(request)
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (_: Exception) {
+                result.error("manager_review", "Check the Station connection and reopen Review Manager Requests.", null)
+            } finally {
+                managerJob = null
+                // Read the inbox again at once: a decision closes its card.
+                managerRequestJob?.cancel()
+                managerRequestJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
     private fun stationCompatibility(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -1896,6 +2004,18 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         super.onStart()
         foreground = true
         refreshHosts()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        updateManagerRequestPolling()
+    }
+
+    override fun onPause() {
+        resumed = false
+        if (updateManagerRequestPolling()) { revision++; events?.success(snapshot()) }
+        super.onPause()
     }
 
     override fun onPostResume() {

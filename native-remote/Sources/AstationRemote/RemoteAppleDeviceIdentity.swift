@@ -288,6 +288,25 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteEnrollmentCoding.text(RemoteP256Signature.normalize(crypto.sign(input, material: material)))
     }
 
+    /// A manager request decision the owner confirmed in the reviewer, by this device as a current manager of `log`.
+    func signManagerDecision(_ decision: RemoteManagerAccessReview.Decision, log: MembershipLog) throws -> Data {
+        let device = publicIdentity
+        guard decision.manager == device.deviceID, log.frozen() == nil, let member = log.member(deviceId: device.deviceID),
+              member.kind == "native", member.status == .active, member.roles.contains("manage"),
+              member.authKey == device.authKey, member.encKey == device.encryptionKey else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: material))
+    }
+
+    /// The routine signature of a manager presence or seen report (`RemoteManagerReport` inputs only). Never prompts.
+    func signManagerReport(_ input: Data) throws -> Data {
+        guard RemoteManagerReport.isReportInput(input) else { throw RemoteChannelError.invalidInput }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(crypto.signWithoutInteraction(input, material: material))
+    }
+
     func cancelManagerAccess(_ pending: RemoteManagerAccessRequest) throws -> RemoteManagerAccessRequest.Decision {
         guard pending.request.body.target == publicIdentity.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
         try checkStorage()

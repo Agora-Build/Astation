@@ -738,10 +738,15 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         return try await perform(url: url, method: method, body: body, enrollmentErrors: true).1
     }
 
-    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String, now: () -> UInt64,
-        check: () throws -> Void) async throws -> (requests: [RemoteManagerAccessReview], recentlyExpired: Bool) {
+    /// Open requests verified against `log`, with times judged on Station's clock from the same reply. A row that isn't
+    /// a signed request or fails verification is left out rather than hiding the others. A request made at a list head
+    /// `log` doesn't have throws `requiresReview`, so the caller refreshes the list and asks again.
+    @MainActor public func managerAccessInbox(log: MembershipLog, manager: String,
+        check: () throws -> Void) async throws -> RemoteManagerInbox {
         struct Listing: Decodable {
-            struct Item: Decodable { let id: String }
+            struct Notify: Decodable { let desktop: UInt64?; let mobile: UInt64? }
+            struct Item: Decodable { let id: String; let notify: Notify }
+            let now: UInt64
             let requests: [Item]
             let recently_expired: Bool?
         }
@@ -757,18 +762,62 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         // Inbox names are discovery hints. Only display a device after verifying its own signature.
         for id in ids {
             try check()
+            guard let url = try? managerRequestURL(genesis: genesis, id: id) else { continue }
+            let bytes: Data
+            do { bytes = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
+            catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true; continue }
+            catch RemoteDeviceEnrollmentTransportError.conflict { continue }
+            catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+            try check()
+            guard let record = try? RemoteManagerAccessRequest.Record(bytes) else { continue }
+            let body = record.request.body
+            // A head this list never had may be newer. One it has passed belongs to a request that closed then.
+            if body.account == log.accountId(), body.genesis == genesis, body.head != log.head().hash,
+               !log.entries().contains(where: { (try? signedObjectInfo(json: $0).entryHash) == body.head }) {
+                throw RemoteRecoveryError.requiresReview
+            }
             do {
-                let record = try await readManagerRecord(genesis: genesis, id: id)
-                try check()
                 if try record.resolution(in: log) != nil { continue }
-                let review = try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
-                    manager: manager, log: log, now: now())
-                reviews.append(review)
+                reviews.append(try RemoteManagerAccessReview(request: record.request, id: id, station: stationOrigin,
+                    manager: manager, log: log, now: listing.now))
             } catch RemoteDeviceEnrollmentTransportError.closed { recentlyExpired = true }
-              catch RemoteDeviceEnrollmentTransportError.conflict { continue }
-              catch RemoteDeviceEnrollmentTransportError.notFound { continue }
+              catch {}
         }
-        return (reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) }, recentlyExpired)
+        let schedule = Dictionary(uniqueKeysWithValues: listing.requests.map {
+            ($0.id, RemoteManagerNoticeSchedule(desktop: $0.notify.desktop, mobile: $0.notify.mobile))
+        })
+        return RemoteManagerInbox(now: listing.now, requests: reviews.sorted { ($0.expires, $0.id) < ($1.expires, $1.id) },
+            recentlyExpired: recentlyExpired, schedule: schedule)
+    }
+
+    /// A desktop manager's presence: `active` while its user session is unlocked and awake. Answers the
+    /// Station time it lasts until. A report Station already has a newer one for is not an error.
+    @MainActor @discardableResult
+    public func reportManagerPresence(log: MembershipLog, device: String, active: Bool, at: UInt64,
+        sign: (Data) throws -> Data) async throws -> UInt64? {
+        guard RemoteManagerHandoff.isManager(device, in: log), let key = log.member(deviceId: device)?.authKey else {
+            throw RemoteRecoveryError.requiresReview
+        }
+        let body = RemoteManagerReport.presence(station: stationOrigin, log: log, device: device, at: at, active: active)
+        let signed = try RemoteManagerReport.signed(body, label: RemoteManagerReport.presenceLabel, key: key, sign: sign)
+        let url = path(log.genesisHash(), "manager-presence")
+        let (status, data) = try await perform(url: url, method: "POST", body: JSONEncoder().encode(signed), allowConflict: true)
+        guard status == 200 else { return nil }
+        return try Self.dictionary(data)["until"] as? UInt64
+    }
+
+    /// Reports that this manager showed `review` to its active user. A request already decided or expired is not
+    /// an error: its notices close anyway.
+    @MainActor public func reportManagerSeen(_ review: RemoteManagerAccessReview, log: MembershipLog, at: UInt64,
+        sign: (Data) throws -> Data) async throws {
+        guard review.station == stationOrigin, let key = log.member(deviceId: review.manager)?.authKey,
+              RemoteManagerHandoff.isManager(review.manager, in: log) else { throw RemoteRecoveryError.requiresReview }
+        let body = try RemoteManagerReport.seen(review, log: log, at: at)
+        let signed = try RemoteManagerReport.signed(body, label: RemoteManagerReport.seenLabel, key: key, sign: sign)
+        let url = try managerRequestURL(genesis: log.genesisHash(), id: review.id).appendingPathComponent("seen")
+        do { _ = try await perform(url: url, method: "POST", body: JSONEncoder().encode(signed), enrollmentErrors: true) }
+        catch RemoteDeviceEnrollmentTransportError.conflict { return }
+        catch RemoteDeviceEnrollmentTransportError.closed { return }
     }
 
     private func readManagerRecord(genesis: String, id: String) async throws -> RemoteManagerAccessRequest.Record {
