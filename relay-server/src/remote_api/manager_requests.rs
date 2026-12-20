@@ -126,13 +126,18 @@ impl Desk {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Routing {
-    /// An active desktop manager was present when the request was created.
+    /// Station's time when it accepted the request. The schedule never uses the requester's clock.
+    received: u64,
+    /// An active desktop manager was present when Station accepted the request.
     desktop: bool,
+    /// When the request fell due on phones, fixed before a presence report or a seen could
+    /// move it: phones that showed the notice keep it until the request closes.
+    mobile: Option<u64>,
     /// Managers that showed the request to an active user, with Station's first time.
     seen: BTreeMap<String, u64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Record {
     request: Signed<Request>,
     decision: Option<Signed<Decision>>,
@@ -185,21 +190,32 @@ fn desktop_until(presence: &BTreeMap<String, Desk>, log: &Membership) -> Option<
         .max()
 }
 
-/// The Station time from which a phone shows the notice, or none after a seen.
+/// The Station time from which a phone shows the notice, or none after a seen that came first.
 fn mobile_due(record: &Record, desktop: Option<u64>, now: u64) -> Option<u64> {
-    if !record.routing.seen.is_empty() {
+    let routing = &record.routing;
+    if routing.mobile.is_some() {
+        return routing.mobile;
+    }
+    if !routing.seen.is_empty() {
         return None;
     }
-    let created = record.request.body.created;
-    if !record.routing.desktop {
-        return Some(created);
+    if !routing.desktop {
+        return Some(routing.received);
     }
-    let escalate = created.saturating_add(MOBILE_DELAY_MS);
+    let escalate = routing.received.saturating_add(MOBILE_DELAY_MS);
     Some(match desktop {
         Some(until) if until > now => escalate,
-        Some(until) => until.clamp(created, escalate),
-        None => created,
+        Some(until) => until.clamp(routing.received, escalate),
+        None => routing.received,
     })
+}
+
+/// Between reports the schedule only moves earlier, so fixing the due time before a
+/// presence report or a seen keeps a phone notice from being withdrawn.
+fn settle(record: &mut Record, desktop: Option<u64>, now: u64) {
+    if record.routing.mobile.is_none() {
+        record.routing.mobile = mobile_due(record, desktop, now).filter(|due| *due <= now);
+    }
 }
 
 fn digest(signed: &Signed<Request>) -> Result<String, Reply> {
@@ -249,7 +265,7 @@ pub(super) async fn database(
     .bind(only_id)
     .fetch_all(&mut *connection)
     .await?;
-    let mut records = rows
+    let mut records: BTreeMap<String, Record> = rows
         .into_iter()
         .map(|(id, record)| (id, record.0))
         .collect();
@@ -265,10 +281,7 @@ pub(super) async fn database(
         .into_iter()
         .map(|(device, at, until)| (device, Desk { at: at as u64, until: until as u64 }))
         .collect();
-    let write_id = match &command {
-        Command::Create(id, _) | Command::Decide(id, _) | Command::Seen(id, _) => Some(id.clone()),
-        _ => None,
-    };
+    let before = records.clone();
     let reporter = match &command {
         Command::Presence(signed) => Some(signed.body.device.clone()),
         _ => None,
@@ -286,13 +299,12 @@ pub(super) async fn database(
             .bind(&genesis).bind(&device).bind(desk.at as i64).bind(desk.until as i64)
             .bind(desk.retain_until() as i64).execute(&mut *connection).await?;
     }
-    if let Some(id) = write_id {
-        let record = &records[&id];
+    for (id, record) in records.iter().filter(|(id, record)| before.get(*id) != Some(*record)) {
         sqlx::query("INSERT INTO station_manager_requests (genesis_hash, request_id, retain_until_ms, record)
             VALUES ($1,$2,$3,$4) ON CONFLICT (genesis_hash, request_id) DO UPDATE
             SET retain_until_ms=EXCLUDED.retain_until_ms, record=EXCLUDED.record
             WHERE station_manager_requests.record IS DISTINCT FROM EXCLUDED.record")
-            .bind(genesis).bind(id).bind((record.request.body.expires + LIFETIME_MS) as i64)
+            .bind(&genesis).bind(id).bind((record.request.body.expires + LIFETIME_MS) as i64)
             .bind(sqlx::types::Json(record)).execute(&mut *connection).await?;
     }
     Ok(reply)
@@ -304,6 +316,7 @@ fn receipt(record: &Record) -> Result<Reply, Reply> {
 }
 
 fn presence_report(
+    records: &mut BTreeMap<String, Record>,
     presence: &mut BTreeMap<String, Desk>,
     log: &Membership,
     origin: &str,
@@ -317,11 +330,23 @@ fn presence_report(
     let key = log.current_manager_key(&p.device).ok_or_else(invalid)?;
     signed.verify(PRESENCE, &key)?;
     fresh(p.at, now)?;
-    if presence.get(&p.device).is_some_and(|desk| p.at <= desk.at) {
+    let last = presence.get(&p.device).cloned();
+    // Only an active report must be newer, so a replay can't extend presence. An away
+    // report ends it even after the desktop's clock stepped back.
+    if p.active && last.as_ref().is_some_and(|desk| p.at <= desk.at) {
         return Err(error(StatusCode::CONFLICT, "manager_presence_stale"));
     }
-    let until = if p.active { now + PRESENCE_MS } else { now };
-    presence.insert(p.device.clone(), Desk { at: p.at, until });
+    let desktop = desktop_until(presence, log);
+    for record in records.values_mut().filter(|r| r.decision.is_none() && current(&r.request.body, log, origin, now)) {
+        settle(record, desktop, now);
+    }
+    let until = match (&last, p.active) {
+        (_, true) => now + PRESENCE_MS,
+        (Some(desk), false) => desk.until.min(now),
+        (None, false) => now,
+    };
+    let at = last.map_or(p.at, |desk| desk.at.max(p.at));
+    presence.insert(p.device.clone(), Desk { at, until });
     Ok((StatusCode::OK, Json(json!({"until": until}))))
 }
 
@@ -338,7 +363,7 @@ fn listing(records: &BTreeMap<String, Record>, presence: &BTreeMap<String, Desk>
         if now >= b.expires {
             recently_expired = true;
         } else {
-            let notify = json!({"desktop": b.created, "mobile": mobile_due(record, desktop, now)});
+            let notify = json!({"desktop": record.routing.received, "mobile": mobile_due(record, desktop, now)});
             requests.push(json!({"id":b.id,"target":b.target,"name":b.name,"created":b.created,
                 "expires":b.expires,"notify":notify}));
         }
@@ -357,7 +382,7 @@ pub(super) fn apply(
     collect(records, presence, now);
     let id = match command {
         Command::Inbox => return Ok(listing(records, presence, log, origin, now)),
-        Command::Presence(signed) => return presence_report(presence, log, origin, signed, now),
+        Command::Presence(signed) => return presence_report(records, presence, log, origin, signed, now),
         Command::Get(ref id) | Command::Create(ref id, _) | Command::Decide(ref id, _) | Command::Seen(ref id, _) => {
             id.clone()
         }
@@ -393,6 +418,7 @@ pub(super) fn apply(
         let key = log.current_manager_key(&s.device).ok_or_else(invalid)?;
         signed.verify(SEEN, &key)?;
         fresh(s.at, now)?;
+        settle(record, desktop_until(presence, log), now);
         let first = *record.routing.seen.entry(s.device.clone()).or_insert(now);
         return Ok((StatusCode::OK, Json(json!({"seen": first}))));
     }
@@ -437,7 +463,7 @@ fn create_request(
         || b.name.trim() != b.name
         || b.name.is_empty()
         || b.name.len() > 80
-        || b.name.chars().any(char::is_control)
+        || b.name.chars().any(|c| c.is_control() || is_format(c))
         || b.expires <= b.created
         || b.expires > MAX_INTEGER
         || b.expires - b.created > LIFETIME_MS
@@ -485,8 +511,18 @@ fn create_request(
     receipt(records.entry(id).or_insert(Record {
         request: signed,
         decision: None,
-        routing: Routing { desktop, seen: BTreeMap::new() },
+        routing: Routing { received: now, desktop, mobile: None, seen: BTreeMap::new() },
     }))
+}
+
+/// Unicode general category Cf, which clients also refuse in names: these characters
+/// can hide or reorder text.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}'
+        | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+        | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}'
+        | '\u{e0020}'..='\u{e007f}')
 }
 
 async fn parse<T: DeserializeOwned>(body: Body) -> Result<T, Reply> {

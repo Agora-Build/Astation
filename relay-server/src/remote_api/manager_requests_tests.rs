@@ -218,6 +218,91 @@ fn phones_take_over_when_every_desktop_goes_away_before_sixty_seconds() {
 }
 
 #[test]
+fn a_phone_notice_stays_due_when_the_desktop_returns_or_sees_it() {
+    let f = fixture();
+    let mut station = Station::default();
+    station.run(&f, presence(&f, DESKTOP, T0 - 1_000, true), T0 - 1_000).unwrap();
+    let r = request(&f, ("tablet", TABLET), T0);
+    let quiet = request(&f, ("laptop", LAPTOP), T0);
+    station.create(&f, &r, T0);
+    station.create(&f, &quiet, T0);
+    // Presence lapsed at T0 + 29 s, so phones are due; the desktop is back at 40 s.
+    assert!(station.phone_due(&f, &r, T0 + 35_000));
+    station.run(&f, presence(&f, DESKTOP, T0 + 40_000, true), T0 + 40_000).unwrap();
+    assert_eq!(station.notify(&f, &r, T0 + 40_000).unwrap().1["mobile"], json!(T0 + 29_000));
+    assert_eq!(station.notify(&f, &quiet, T0 + 40_000).unwrap().1["mobile"], json!(T0 + 29_000));
+    station.run(&f, seen(&f, &r, DESKTOP, T0 + 41_000), T0 + 41_000).unwrap();
+    assert!(station.phone_due(&f, &r, T0 + 41_000));
+    assert_eq!(station.records[&r.body.id].routing.mobile, Some(T0 + 29_000));
+
+    // A request accepted while the desktop is active again waits the full 60 s.
+    let later = request(&f, ("tablet", TABLET), T0 + 400_000);
+    station.run(&f, presence(&f, DESKTOP, T0 + 399_000, true), T0 + 399_000).unwrap();
+    station.create(&f, &later, T0 + 400_000);
+    assert_eq!(station.notify(&f, &later, T0 + 400_000).unwrap().1["mobile"], json!(T0 + 460_000));
+}
+
+#[test]
+fn the_schedule_starts_when_station_accepts_the_request() {
+    let f = fixture();
+    // The requester's clock runs 20 s behind Station's.
+    let behind = request(&f, ("tablet", TABLET), T0 - 20_000);
+    let mut station = Station::default();
+    station.run(&f, presence(&f, DESKTOP, T0 - 1_000, true), T0 - 1_000).unwrap();
+    station.create(&f, &behind, T0);
+    station.run(&f, presence(&f, DESKTOP, T0 + 20_000, true), T0 + 20_000).unwrap();
+    station.run(&f, presence(&f, DESKTOP, T0 + 40_000, true), T0 + 40_000).unwrap();
+    assert_eq!(station.notify(&f, &behind, T0 + 40_000).unwrap().1, json!({"desktop": T0, "mobile": T0 + 60_000}));
+    assert!(!station.phone_due(&f, &behind, T0 + 59_999));
+    assert!(station.phone_due(&f, &behind, T0 + 60_000));
+
+    let mut station = Station::default();
+    station.create(&f, &behind, T0);
+    assert_eq!(station.notify(&f, &behind, T0).unwrap().1, json!({"desktop": T0, "mobile": T0}));
+}
+
+#[test]
+fn an_away_report_ends_presence_after_the_desktop_clock_steps_back() {
+    let f = fixture();
+    let mut station = Station::default();
+    // The desktop's clock ran 20 s fast, then was corrected.
+    station.run(&f, presence(&f, DESKTOP, T0 + 19_000, true), T0 - 1_000).unwrap();
+    let r = request(&f, ("tablet", TABLET), T0);
+    station.create(&f, &r, T0);
+    assert_eq!(station.run(&f, presence(&f, DESKTOP, T0 + 5_000, false), T0 + 5_000).unwrap(), json!({"until": T0 + 5_000}));
+    assert_eq!(station.notify(&f, &r, T0 + 5_000).unwrap().1["mobile"], json!(T0 + 5_000));
+    // An older active report is still refused, and a later away report can't move the end.
+    let stale = (StatusCode::CONFLICT, json!("manager_presence_stale"));
+    assert_eq!(station.run(&f, presence(&f, DESKTOP, T0 + 9_000, true), T0 + 9_000).unwrap_err(), stale);
+    station.run(&f, presence(&f, DESKTOP, T0 + 10_000, false), T0 + 10_000).unwrap();
+    assert_eq!(station.presence["desk"], Desk { at: T0 + 19_000, until: T0 + 5_000 });
+    assert_eq!(station.notify(&f, &r, T0 + 10_000).unwrap().1["mobile"], json!(T0 + 5_000));
+    station.run(&f, presence(&f, DESKTOP, T0 + 20_000, true), T0 + 20_000).unwrap();
+    assert!(station.phone_due(&f, &r, T0 + 20_000));
+}
+
+#[test]
+fn names_with_control_or_format_characters_are_refused() {
+    let f = fixture();
+    let mut station = Station::default();
+    for name in ["Hai\u{200b}", "\u{202e}iaH", "Hai\u{e0001}", "Hai\u{1d173}", "Hai\u{7}", "Hai\u{ad}s"] {
+        let mut body = request(&f, ("tablet", TABLET), T0).body;
+        body.name = name.into();
+        let signed = sign(REQUEST, body, TABLET);
+        let refused = station.run(&f, Command::Create(signed.body.id.clone(), signed), T0).unwrap_err();
+        assert_eq!(refused, (StatusCode::BAD_REQUEST, json!("invalid_manager_request")), "{name:?}");
+    }
+    // ZWJ is Cf too, so emoji sequences joined by it are refused as on the clients.
+    let mut body = request(&f, ("tablet", TABLET), T0).body;
+    body.name = "Hai’s iPhone 👩\u{200d}💻".into();
+    let signed = sign(REQUEST, body, TABLET);
+    assert!(station.run(&f, Command::Create(signed.body.id.clone(), signed), T0).is_err());
+    let mut body = request(&f, ("tablet", TABLET), T0).body;
+    body.name = "Hai’s iPhone 📱".into();
+    station.create(&f, &sign(REQUEST, body, TABLET), T0);
+}
+
+#[test]
 fn a_seen_before_sixty_seconds_keeps_the_request_off_phones() {
     let f = fixture();
     let mut station = Station::default();
@@ -232,9 +317,9 @@ fn a_seen_before_sixty_seconds_keeps_the_request_off_phones() {
     // Seen is not a decision: the request stays listed and every desktop still notifies.
     assert_eq!(station.notify(&f, &r, T0 + 60_000).unwrap().1, json!({"desktop": T0, "mobile": null}));
     assert!(station.phone_due(&f, &late, T0 + 60_000));
-    // A seen at 60 s comes after phones were due. Those that showed it keep it; the rest stay quiet.
+    // A seen at 60 s comes after phones were due, so it doesn't withdraw their notice.
     station.run(&f, seen(&f, &late, DESKTOP, T0 + 60_000), T0 + 60_000).unwrap();
-    assert_eq!(station.notify(&f, &late, T0 + 60_001).unwrap().1["mobile"], Value::Null);
+    assert_eq!(station.notify(&f, &late, T0 + 60_001).unwrap().1["mobile"], json!(T0 + 60_000));
     // A phone's seen counts too, and a repeat keeps the first time.
     assert_eq!(station.run(&f, seen(&f, &r, ("phone", PHONE), T0 + 61_000), T0 + 61_000).unwrap(), json!({"seen": T0 + 61_000}));
     assert_eq!(station.run(&f, seen(&f, &r, DESKTOP, T0 + 62_000), T0 + 62_000).unwrap(), json!({"seen": T0 + 59_999}));
@@ -441,7 +526,17 @@ async fn postgres_routing_is_shared_by_replicas_and_survives_restart() {
         .fetch_one(&restarted)
         .await
         .unwrap();
-    assert_eq!(saved, json!({"desktop": true, "seen": {"desk": T0 + 59_999, "phone": T0 + 59_999}}));
+    assert_eq!(saved, json!({"received": T0, "desktop": true, "mobile": null,
+        "seen": {"desk": T0 + 59_999, "phone": T0 + 59_999}}));
+    // A presence report fixes, on every open request, a due time phones may have shown.
+    at(&restarted, &f, presence(&f, DESKTOP, T0 + 60_500, true), T0 + 60_500).await.unwrap();
+    let saved: Value = sqlx::query_scalar(
+        "SELECT record->'routing'->'mobile' FROM station_manager_requests WHERE request_id=$1")
+        .bind(&unseen.body.id)
+        .fetch_one(&restarted)
+        .await
+        .unwrap();
+    assert_eq!(saved, json!(T0 + 60_000));
 
     // A decision closes the request on every replica; an away desktop sends the next one to phones at once.
     at(&restarted, &f, decision(&unseen, ("phone", PHONE), approve("phone")), T0 + 61_000).await.unwrap();

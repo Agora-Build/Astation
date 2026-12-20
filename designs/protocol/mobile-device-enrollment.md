@@ -310,6 +310,12 @@ Managers independently verify the signed request and their commitment against
 the current device list before confirming. The target stores its code and exact
 request in device-only storage for the lifetime of the operation.
 
+`name` is 1 to 80 UTF-8 bytes with no surrounding whitespace and no Unicode
+control (Cc) or format (Cf) characters, which also rules out zero-width joiners;
+Station refuses any other. A reviewer lists only requests that verify and skips
+any other row, so one bad request can't empty a manager's inbox. It judges
+`created` and `expires` by the inbox's `now`.
+
 A decision signs `enc(["astation-manager-decision-v1", JCS(body)])`. Its body
 contains `request` (the request digest), `signer` (a device ID), and `answer`.
 To approve, a current manager supplies `{"action":"approve","opening":"<base64url>"}`.
@@ -374,15 +380,19 @@ wall clock in Unix milliseconds. Station accepts a report only when:
 - `station`, `account` and `genesis` match the list and the Station origin
 - the signature verifies and `at` is within 30 seconds of Station's clock
   (`400 manager_clock_skew` otherwise)
-- a presence report is newer than that device's previous one
-  (`409 manager_presence_stale` otherwise), so a replay can't extend it
+- an active presence report is newer than that device's previous one
+  (`409 manager_presence_stale` otherwise), so a replay can't extend it. A
+  report with `active: false` is accepted even when its `at` is older, so a
+  desktop whose clock stepped back still ends its presence
 - a seen names an open request for the current list. A decided request
   answers `409 manager_request_changed` and an expired one
   `410 manager_request_expired`. A repeated seen keeps the first time.
 
 Station keeps presence in `station_manager_presence`, one row per list and
-device. A request's record also holds its routing: whether an active desktop
-manager was present at creation, and which managers have seen it. Station
+device. A request's record also holds its routing: Station's time when it
+accepted the request (`received`), whether an active desktop manager was
+present then, when it fell due on phones, and which managers have seen it. The
+schedule starts at `received`, never at the requester's `created`. Station
 writes both under the list's transaction lock, as it does decisions, so
 replicas agree and a restart keeps them. Any change to the signed list closes
 open requests, so a seen from a removed or demoted manager never outlives its
@@ -395,11 +405,15 @@ notice. `null` means it doesn't show one:
 
 | Request state | `desktop` | `mobile` |
 | --- | --- | --- |
-| No active desktop manager at creation | `created` | `created` |
-| An active desktop manager at creation | `created` | `created + 60000` |
-| The last desktop's presence ended before 60 s | `created` | the time it ended |
-| Seen by any manager | `created` | `null` |
+| No active desktop manager when received | `received` | `received` |
+| An active desktop manager when received | `received` | `received + 60000` |
+| The last desktop's presence ended before 60 s | `received` | the time it ended |
+| Seen by any manager before `mobile` | `received` | `null` |
 | Decided, cancelled, expired or list changed | not listed | not listed |
+
+Once `mobile` is reached it never moves: a desktop that comes back or a seen
+afterwards leaves the phones' notice in place, because they were already told.
+Station fixes the time before it applies a presence report or a seen.
 
 Clients compare these times with `now` from the same reply, never with their
 own clock. A request seen at 59.999 seconds never reaches a phone that was not
@@ -416,9 +430,9 @@ them everywhere.
 - A **phone manager** polls every 10 seconds while the app is in front. While
   `now >= mobile`, it shows an in-app card for the request. Before that, it
   polls again when `mobile` falls due, so the 60-second boundary holds to
-  within one poll. Its reviewer reports seen for the request on screen. Once
-  any manager has seen the request, `mobile` is null and the card goes away;
-  the reviewer still lists every open request.
+  within one poll. Its reviewer reports seen for the request on screen. A
+  seen before `mobile` keeps the card off phones; the reviewer still lists
+  every open request.
 
 Only an explicit, owner-authenticated decision in a reviewer answers a
 request. The approval opening needs the six-digit code. An agent's
