@@ -7467,6 +7467,24 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
         /// Presence and seen bodies, by the path's last component.
         func reports(_ last: String) -> [Data] { lock.withLock { reports.filter { $0.path == last }.map(\.body) } }
+        private var holdEntries: DispatchSemaphore?
+        private var heldEntries = 0
+        func heldEntryReads() -> Int { lock.withLock { heldEntries } }
+        /// Answers the next list read at once but holds the reply until the returned release runs, like a slow link.
+        func holdNextEntriesRead() -> @Sendable () -> Void {
+            let gate = DispatchSemaphore(value: 0)
+            lock.withLock { holdEntries = gate }
+            return { gate.signal() }
+        }
+        func hold(_ request: URLRequest) -> DispatchSemaphore? {
+            lock.withLock {
+                guard let gate = holdEntries, request.httpMethod ?? "GET" == "GET",
+                      request.url?.pathComponents.last == "entries" else { return nil }
+                holdEntries = nil
+                heldEntries += 1
+                return gate
+            }
+        }
 
         private func page(after: UInt64) throws -> Data {
             let entries = try log.entriesAfter(seq: after).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) }
@@ -7558,7 +7576,16 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                 }
             }
             let station = try XCTUnwrap(Self.lock.withLock { Self.station })
-            let (status, reply) = try station.respond(request, body: bytes)
+            let answer = Result { try station.respond(request, body: bytes) }
+            if let gate = station.hold(request) {
+                DispatchQueue.global().async { gate.wait(); self.deliver(answer) }
+            } else { deliver(answer) }
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+
+    private func deliver(_ answer: Result<(Int, Data), Error>) {
+        do {
+            let (status, reply) = try answer.get()
             let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                 headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -7931,6 +7958,47 @@ extension AstationRecoveryCoordinatorTests {
             _ = try await coordinator.managerRequestPoll(current: { true })
             XCTFail("a request at another head never verifies")
         } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        _ = try await coordinator.credentialLog()
+    }
+
+    /// The watcher's list read is optional work: an operation the owner starts while it is outstanding runs at once,
+    /// never waiting for it or failing as busy, and the read's older list never replaces the one the operation
+    /// committed.
+    func testTheOwnersOperationsNeverWaitForTheWatchersListRead() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let id = try managerRequest(station, phone: phone, code: "012345")
+        let request = try await review(coordinator, id: id)
+        // A request at a head this Mac hasn't read makes the round read the list.
+        _ = try managerRequest(station, phone: phone, code: "654321", head: String(repeating: "0", count: 64))
+        let release = station.holdNextEntriesRead()
+        defer { release() }
+        var polled = false
+        let poll = Task {
+            defer { polled = true }
+            return try await coordinator.managerRequestPoll(current: { true })
+        }
+        for _ in 0..<500 where station.heldEntryReads() == 0 { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(station.heldEntryReads(), 1)
+
+        let started = ContinuousClock.now
+        let answer = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
+        XCTAssertEqual(answer, .approved)
+        _ = try await coordinator.credentialLog()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        XCTAssertFalse(polled, "the list read is still outstanding")
+        let promoted = try XCTUnwrap(checkpoint(h.store)["entries"] as? [String])
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+
+        release()
+        do {
+            _ = try await poll.value
+            XCTFail("a request at another head never verifies")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertEqual(try XCTUnwrap(checkpoint(h.store)["entries"] as? [String]), promoted,
+            "the read answered before the role entry and isn't committed over it")
         _ = try await coordinator.credentialLog()
     }
 
