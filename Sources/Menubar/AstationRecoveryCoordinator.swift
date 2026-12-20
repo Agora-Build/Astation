@@ -785,6 +785,7 @@ final class AstationRecoveryCoordinator {
     func approveHostMessaging(_ change: HostMessagingChange, expected: LogHead, collect: CollectMembershipCheck,
         review: (SignRequest) -> Bool, current: @escaping () -> Bool) async throws {
         try begin(); defer { busy = false }
+        try requireNoPendingRemoval()
         guard current(), let kit = try currentKit(),
               saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.requiresReview }
         var log = try await refreshedLog(genesis: kit.genesisHash)
@@ -1023,6 +1024,7 @@ final class AstationRecoveryCoordinator {
     }
 
     private func preparePromotion(target: String, log: MembershipLog) throws {
+        try requireNoPendingRemoval()
         guard saved.publication == nil, saved.managerPromotion == nil, publication == nil,
               saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil else {
             throw RemoteRecoveryError.busy
@@ -1195,6 +1197,7 @@ final class AstationRecoveryCoordinator {
     func startDeviceEnrollment(issuer: String, owner: String, roles: [String],
         current: () -> Bool) async throws -> RemoteDeviceEnrollmentInvitation {
         try begin(nativeDevice: true); defer { busy = false }
+        try requireNoPendingRemoval()
         guard current(), let kit = try currentKit(), saved.hostBody == nil,
               saved.serviceApproval == nil, saved.serviceRemoval == nil,
               saved.publication == nil || saved.deviceReview != nil else { throw RemoteRecoveryError.busy }
@@ -1253,6 +1256,7 @@ final class AstationRecoveryCoordinator {
             }
             return review
         }
+        try requireNoPendingRemoval()
         guard saved.publication == nil else { throw RemoteRecoveryError.busy }
         let log = try await refreshedLog(genesis: session.invitation.genesis)
         guard current(), !Task.isCancelled else { throw RemoteChannelError.staleLink }
@@ -1383,6 +1387,7 @@ final class AstationRecoveryCoordinator {
     /// Signed replay is idempotent, so a lost reply can resume from its verified prefix.
     func connectAccountSecurity(current: () -> Bool, confirm: () async -> Bool) async throws {
         try begin(); defer { busy = false }
+        try requireNoPendingRemoval()
         guard current(), let kit = try currentKit(), let retained = membershipLog,
               saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.requiresReview }
         var log = retained.snapshot()
@@ -2145,8 +2150,8 @@ final class AstationRecoveryCoordinator {
         }
     }
 
-    /// Other list changes wait until a removal that didn't finish is finished from Settings: they would replace
-    /// its saved draft.
+    /// Other list changes wait, naming it, until a removal that didn't finish is finished from Settings. Pairing
+    /// and integration changes would otherwise replace its saved draft.
     private func requireNoPendingRemoval() throws {
         if let device = try pendingDeviceRemoval() { throw DeviceRemovalError.otherPending(device) }
         if let host = try pendingHostRemoval() { throw HostRemovalError.pending(host.hostID) }
@@ -3425,6 +3430,7 @@ extension AstationRecoveryCoordinator {
             guard pending.hostID == hostID, pending.operation == operation else { throw RemoteRecoveryError.requiresReview }
             return pending
         }
+        try requireNoPendingRemoval()
         guard saved.publication == nil, saved.restore == nil else { throw RemoteRecoveryError.busy }
         let log = try await refreshedLog(genesis: kit.genesisHash)
         guard expected == nil || expected == log.head() else { throw RemoteRecoveryError.requiresReview }

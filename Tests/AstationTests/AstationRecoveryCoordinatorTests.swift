@@ -2284,14 +2284,29 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
         do { try await coordinator.removeHost("host-b", generation: 1, current: { true }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
+        // Changes that refused any waiting draft now say which one.
+        do {
+            _ = try await coordinator.startDeviceEnrollment(issuer: "https://auth.dev.agora.build", owner: "login-owner",
+                roles: ["control", "view"], current: { true })
+            XCTFail("pending")
+        } catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
+        do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
+        catch { XCTAssertEqual(error as? HostRemovalError, .pending("host-a")) }
         XCTAssertEqual(try checkpoint(h.store)["publication"] as? Data, draft)
 
-        // And Deny and Revoke names a device removal that waits.
+        // And Deny and Revoke names a device removal that waits, as do the others.
         XCTAssertTrue(try coordinator.cancelHostRemoval("host-a", generation: 1))
         await h.relay.failNextAppend()
         do { try await coordinator.removeTrustedDevice("manager-b", current: { true }) {}; XCTFail("not sent") }
         catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
         do { try await coordinator.removeHost("host-a", generation: 1, current: { true }); XCTFail("pending") }
+        catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
+        do {
+            _ = try await coordinator.startDeviceEnrollment(issuer: "https://auth.dev.agora.build", owner: "login-owner",
+                roles: ["control", "view"], current: { true })
+            XCTFail("pending")
+        } catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
+        do { try await coordinator.connectAccountSecurity(current: { true }, confirm: { XCTFail("pending"); return false }); XCTFail("pending") }
         catch { XCTAssertEqual(error as? DeviceRemovalError, .otherPending("manager-b")) }
     }
 
