@@ -98,6 +98,8 @@ struct Root {
     #[serde(skip)]
     manager_requests: BTreeMap<String, manager_requests::Record>,
     #[serde(skip)]
+    manager_presence: BTreeMap<String, manager_requests::Desk>,
+    #[serde(skip)]
     manager_handoffs: BTreeMap<String, manager_handoffs::Handoff>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
@@ -839,6 +841,8 @@ impl RecoveryStore {
         };
         sqlx::query("DELETE FROM station_manager_requests WHERE retain_until_ms <= $1")
             .bind(now().wall_ms as i64).execute(pool).await?;
+        sqlx::query("DELETE FROM station_manager_presence WHERE retain_until_ms <= $1")
+            .bind(now().wall_ms as i64).execute(pool).await?;
         crate::credentials::collect_fetch_log(pool, now().wall_ms as i64).await?;
         #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
@@ -1189,6 +1193,7 @@ fn apply(
                 routes: Default::default(),
                 enrollments: Default::default(),
                 manager_requests: Default::default(),
+                manager_presence: Default::default(),
                 manager_handoffs: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
@@ -1212,8 +1217,8 @@ fn apply(
             }
         }
         Operation::DeviceEnrollment(command) => device_enrollment::apply(&mut root.enrollments, command, clock.wall_ms)?,
-        Operation::ManagerRequest { origin, command } =>
-            manager_requests::apply(&mut root.manager_requests, &log, &origin, command, clock.wall_ms)?,
+        Operation::ManagerRequest { origin, command } => manager_requests::apply(
+            &mut root.manager_requests, &mut root.manager_presence, &log, &origin, command, clock.wall_ms)?,
         Operation::ManagerHandoff(command) => manager_handoffs::apply(&mut root.manager_handoffs, &log, command)?,
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
@@ -1233,7 +1238,7 @@ fn apply(
         Operation::Collect => {
             root.push.collect(clock.wall_ms);
             device_enrollment::collect(&mut root.enrollments, clock.wall_ms);
-            manager_requests::collect(&mut root.manager_requests, clock.wall_ms);
+            manager_requests::collect(&mut root.manager_requests, &mut root.manager_presence, clock.wall_ms);
             verifier_reports::collect(&mut root.verifier_reports, clock.wall_ms);
             (StatusCode::OK, Json(json!({})))
         }

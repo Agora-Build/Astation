@@ -45,6 +45,8 @@ pub fn routes() -> Router<AppState> {
         .route("/logs/:genesis/manager-requests", get(recovery::manager_requests::inbox))
         .route("/logs/:genesis/manager-requests/:id", get(recovery::manager_requests::get)
             .put(recovery::manager_requests::create).post(recovery::manager_requests::decide))
+        .route("/logs/:genesis/manager-requests/:id/seen", axum::routing::post(recovery::manager_requests::seen))
+        .route("/logs/:genesis/manager-presence", axum::routing::post(recovery::manager_requests::presence))
         .route("/logs/:genesis/manager-handoffs/:target", get(recovery::manager_handoffs::get)
             .put(recovery::manager_handoffs::put))
         .route("/logs/:genesis/custody/challenges", axum::routing::post(recovery::custody::challenge))

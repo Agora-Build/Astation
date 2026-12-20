@@ -319,23 +319,111 @@ list. The winning receipt and the ordinary membership update are distinct.
 The app must verify that receipt, the signed role publication, and the sealed
 handoff before presenting a working home manager.
 
-An active desktop receives the first notification. Mobile receives it
-immediately when no desktop manager is active, or after 60 seconds from creation
-while a request is open and unseen. Device priority affects notification
-delivery. Every current manager can decide, and adding a manager always
-requires explicit consent. The reverse flow starts when a manager selects a
-specific device on the same account. The target accepts on-device and completes
-verification if needed. A surviving manager can revoke a lost device. Losing
-the last manager requires the Recovery Kit. Station implements the enrolled
-requester's inbox and decision receipt. An enrolled iPhone can open
-**Account → Request Manager Access**, confirm locally, and show the six-digit
-code. On reopening the screen, it reconciles the saved signed request with
-Station and verifies the winning decision against the reviewed device list.
-On a Mac manager, open **Settings → Security → Review Manager Requests**.
-Select the requesting device, enter its code and click **Approve**. Confirm
-with Touch ID or the Mac password. Either device can read the signed decision
-again after a lost reply. Phone review, notifications and physical acceptance
-are tracked in [Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+Every current manager can decide, and adding a manager always requires
+explicit consent. Notices reach an active desktop manager first and phones
+later ([routing](#routing-manager-request-notices)). The reverse flow starts
+when a manager selects a specific device on the same account. The target
+accepts on-device and completes verification if needed. A surviving manager
+can revoke a lost device. Losing the last manager requires the Recovery Kit.
+Station implements the enrolled requester's inbox and decision receipt. An
+enrolled iPhone can open **Account → Request Manager Access**, confirm
+locally, and show the six-digit code. On reopening the screen, it reconciles
+the saved signed request with Station and verifies the winning decision
+against the reviewed device list. On a Mac manager, open
+**Settings → Security → Review Manager Requests**. On a manager phone, open
+**Account → Review Manager Requests**. Select the requesting device, enter its
+code and approve. Confirm with Touch ID, Face ID or the device passcode.
+Either device can read the signed decision again after a lost reply. Physical
+acceptance is tracked in
+[Astation #327](https://github.com/Agora-Build/Astation/issues/327).
+
+### Routing manager request notices
+
+Notices for an open request go to an active desktop manager first, then to
+phones. Phones show them only inside the app in this release: while Astation
+is open in front, they show an in-app card and a local notification. Provider
+push (APNs and FCM) comes later; its dispatcher stays off. The terms follow
+[the approval schedule](approval-push-proof.md#approved-schedule-and-active-user-seen):
+
+- **Active desktop manager.** A desktop manager (the Mac app today, and future
+  Linux and Windows clients) whose app is running and signed in to the
+  account while its user session is unlocked and awake. It reports presence
+  every 10 seconds. Presence lasts 30 seconds after the latest report. A
+  report with `active: false` ends it at once, on screen lock, sleep,
+  sign-out or quit. Phones never report presence. Presence is a routing hint,
+  never authority.
+- **Seen.** A manager showed that exact request in its reviewer, in a focused
+  foreground window with an active user or in the unlocked foreground phone
+  app. A delivered or listed notification, an unfocused window and a
+  backgrounded app don't count. Seen is not a decision and never closes a
+  request.
+
+Each report is `{body, sig}`, signed by the device's enrolled `auth_key`
+(low-S P-256, 64 raw bytes in base64url) over the SDK's length-prefixed
+encoding. Paths are under `/api/remote/v1/logs/{genesis}`:
+
+| Report | Path | Body | Signed input |
+| --- | --- | --- | --- |
+| Presence | `POST manager-presence` | `{station, account, genesis, device, at, active}` | `enc(["astation-manager-presence-v1", JCS(body)])` |
+| Seen | `POST manager-requests/{id}/seen` | `{station, account, genesis, request, device, at}` | `enc(["astation-manager-seen-v1", JCS(body)])` |
+
+`request` is the request digest that decisions name, and `at` is the device's
+wall clock in Unix milliseconds. Station accepts a report only when:
+
+- `device` is a current native manager of the signed list
+- `station`, `account` and `genesis` match the list and the Station origin
+- the signature verifies and `at` is within 30 seconds of Station's clock
+  (`400 manager_clock_skew` otherwise)
+- a presence report is newer than that device's previous one
+  (`409 manager_presence_stale` otherwise), so a replay can't extend it
+- a seen names an open request for the current list. A decided request
+  answers `409 manager_request_changed` and an expired one
+  `410 manager_request_expired`. A repeated seen keeps the first time.
+
+Station keeps presence in `station_manager_presence`, one row per list and
+device. A request's record also holds its routing: whether an active desktop
+manager was present at creation, and which managers have seen it. Station
+writes both under the list's transaction lock, as it does decisions, so
+replicas agree and a restart keeps them. Any change to the signed list closes
+open requests, so a seen from a removed or demoted manager never outlives its
+authority. Presence from a device that is no longer a manager doesn't count.
+
+The inbox carries the schedule. `GET manager-requests` adds Station's `now`,
+and each open request gets `notify: {desktop, mobile}`. Each value is the
+Station time, in Unix milliseconds, from which that kind of device shows the
+notice. `null` means it doesn't show one:
+
+| Request state | `desktop` | `mobile` |
+| --- | --- | --- |
+| No active desktop manager at creation | `created` | `created` |
+| An active desktop manager at creation | `created` | `created + 60000` |
+| The last desktop's presence ended before 60 s | `created` | the time it ended |
+| Seen by any manager | `created` | `null` |
+| Decided, cancelled, expired or list changed | not listed | not listed |
+
+Clients compare these times with `now` from the same reply, never with their
+own clock. A request seen at 59.999 seconds never reaches a phone that was not
+yet notified. At 60 seconds without a seen, it is due. A request leaves the
+inbox once it is decided, cancelled or expired, or the list head changes.
+Every client then closes its notices for that request, so one decision clears
+them everywhere.
+
+- A **desktop manager** reports presence and polls the inbox every 10
+  seconds. It shows an OS notification once for each listed request, or an
+  in-app banner without notification permission. Clicking it opens Review
+  Manager Requests. The window reports seen for the request it displays
+  while it is key and the app is active.
+- A **phone manager** polls every 10 seconds while the app is in front. Once
+  `now >= mobile`, it shows an in-app card and a local notification once for
+  each request. Before that, it polls again when `mobile` falls due, so the
+  60-second boundary holds to within one poll. Its reviewer reports seen for
+  the request on screen.
+
+Only an explicit, owner-authenticated decision in a reviewer answers a
+request. The approval opening needs the six-digit code. An agent's
+**Always allow** rule applies to tool approvals on a host channel, never to a
+manager request. Notices for a manager request have no answer actions; they
+only open the reviewer.
 
 ### Activating a promoted manager
 
