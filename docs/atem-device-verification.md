@@ -147,8 +147,7 @@ runs (backing off to once a minute while the Station fails) and checks when a
 push arrives. The request is then fetched with
 `unlock_get` on that host's encrypted channel. Astation can fetch only from
 hosts it has a channel to; a hint for another host waits until one opens.
-A host advertises this with `host.unlock`, which also opens the local
-Station proxy for it.
+A host advertises this with `host.unlock`.
 
 Each `unlock_id` gets its own window, and several can be open at once; they
 are shown one at a time. The window shows the host, the request time, when

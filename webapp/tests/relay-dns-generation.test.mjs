@@ -127,9 +127,8 @@ test('DNS replacement during a stalled connection preserves every request remain
       return Promise.all(Array.from({ length: 6 }, () => {
         const probe = randomUUID();
         const calls = [call(origin, `/health?probe=${probe}`).then(status => ({ status, expected: 200,
-          path: `/health?probe=${probe}` })), ...['/ws', '/ws/proxy'].map(route =>
-          call(origin, `${route}?probe=${probe}`).then(status => ({ status, expected: 101,
-            path: `${route}?probe=${probe}` }))), ...postRoutes.map(route => {
+          path: `/health?probe=${probe}` })), call(origin, `/ws?probe=${probe}`).then(status => ({ status,
+          expected: 101, path: `/ws?probe=${probe}` })), ...postRoutes.map(route => {
           const id = randomUUID(); ids.push(id); recordIDs?.push(id);
           const path = `${route}?probe=${id}`;
           return call(origin, path, id).then(status => ({ status, expected: 200, path }));

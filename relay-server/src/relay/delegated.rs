@@ -116,10 +116,6 @@ impl RelayHub {
     }
 
     pub(super) async fn delegated_peer_current(&self, binding: &HostBinding) -> bool {
-        if binding.proxy.is_some() {
-            return self.local().contains(&binding.connection.conn)
-                && self.proxy_current(&binding.connection.conn).await;
-        }
         self.local().contains(&binding.connection.conn)
             && matches!(self.room(&binding.room).await, Ok(Some(room))
                 if room.atems.get(&binding.atem_id) == Some(&binding.connection))
@@ -149,10 +145,9 @@ impl RelayHub {
         };
         #[cfg(feature = "host-senders")]
         if self.mailbox_announced(binding) {
-            let sent = self.send_mailbox_frame(store, binding, None).await;
-            return sent || self.hold_suspended_proxy(binding, None).await;
+            return self.send_mailbox_frame(store, binding, None).await;
         }
-        let sent = store
+        store
             .with_delegated_response(binding, None, |response| {
                 if matches!(response, Ok(Some(_))) {
                     self.heads_sent(binding);
@@ -160,8 +155,7 @@ impl RelayHub {
                 self.queue_delegated(binding, response)
             })
             .await
-            == Some(true);
-        sent || self.hold_suspended_proxy(binding, None).await
+            == Some(true)
     }
 
     /// Marked before the frame is queued, so a put answering it is never early.

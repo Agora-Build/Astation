@@ -423,8 +423,8 @@ from another Station.
 
 With built-in Station reporting configured, the same transaction includes
 `root.route_ownership` for the room migration. It checks each retained relay
-and native proxy proof against the stored list head and trust generation.
-The result identifies the carrier and host, whether the registered room owner
+route proof against the stored list head and trust generation.
+The result identifies the host, whether the registered room owner
 matches the root's issuer-scoped identity, and the ownership source from the
 last observed Portal binding. If another credential for the same Station has a
 newer binding, or disagrees at the same version, room ownership stays unresolved
@@ -1297,7 +1297,7 @@ clock verification and atomic publication.
    gate. Old feed requests are refused; delayed old responses cannot cross the
    new socket/trust association. Execution remains subject to the rollout gate.
 
-When a relay or local proxy proves a host, Station binds that connection to
+When a host proves its relay route, Station binds that connection to
 the active Station origin and feed ID in the same transaction. A replacement
 feed requires a fresh proof before the host can fetch control data or acknowledge
 effects. Station checks the feed again when writing queued control frames.

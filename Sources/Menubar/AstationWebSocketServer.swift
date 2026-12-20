@@ -19,13 +19,6 @@ class AstationWebSocketServer {
     private var authenticatedSessionIds: [String: String] = [:]
     private var pendingAuthentication: [String: DirectAuthenticationContext] = [:]
     private var pairingClients: Set<String> = []
-    private final class SocketIdentity {
-        let id = UUID().uuidString
-        let scope: DirectConnectionScope
-        init(scope: DirectConnectionScope) { self.scope = scope }
-    }
-    private var socketIdentities: [String: SocketIdentity] = [:]
-    private var proxyChallenged: Set<String> = []
     private var channelHandles: [String: Set<String>] = [:]
     private var localControlAPI: LocalControlAPI?
 
@@ -99,9 +92,7 @@ class AstationWebSocketServer {
     
     private func handleWebSocketConnection(_ ws: WebSocket, scope: DirectConnectionScope) {
         preconditionOnStateEventLoop()
-        let identity = SocketIdentity(scope: scope)
-        let clientId = identity.id
-        socketIdentities[clientId] = identity
+        let clientId = UUID().uuidString
         connectedClients[clientId] = ws
         let challenge = DeviceAuthentication.makeChallenge()
         pendingAuthentication[clientId] = DirectAuthenticationContext(
@@ -113,7 +104,7 @@ class AstationWebSocketServer {
 
         // Handle incoming messages
         ws.onText { ws, text in
-            self.handleIncomingMessage(text, from: identity.id, ws: ws)
+            self.handleIncomingMessage(text, from: clientId, ws: ws)
         }
 
         ws.onBinary { ws, buffer in
@@ -122,14 +113,11 @@ class AstationWebSocketServer {
 
         // Handle connection close
         ws.onClose.whenComplete { _ in
-            let clientId = identity.id
             self.connectedClients.removeValue(forKey: clientId)
             self.authenticatedClients.remove(clientId)
             self.authenticatedSessionIds.removeValue(forKey: clientId)
             self.pendingAuthentication.removeValue(forKey: clientId)
             self.pairingClients.remove(clientId)
-            self.socketIdentities.removeValue(forKey: clientId)
-            self.proxyChallenged.remove(clientId)
             self.channelHandles.removeValue(forKey: clientId)
             self.hubManager.removeClient(withId: clientId)
             Log.info("WebSocket connection closed: \(clientId.prefix(8))")
@@ -150,11 +138,6 @@ class AstationWebSocketServer {
     }
     
     private func handleIncomingMessage(_ text: String, from clientId: String, ws: WebSocket) {
-        if let fields = try? AtemSessionJSON.validatePacket(Data(text.utf8)), fields["type"]?.string == "relay" {
-            guard hasCurrentSession(clientId) else { return }
-            Task { @MainActor in self.hubManager.receiveLocalStationProxy(Data(text.utf8), clientID: clientId) }
-            return
-        }
         if RemoteStationRoute.isEnvelope(Data(text.utf8)) {
             guard hasCurrentSession(clientId) else { _ = ws.close(code: .policyViolation); return }
             let bytes = Data(text.utf8)
@@ -186,12 +169,6 @@ class AstationWebSocketServer {
         if !authenticatedClients.contains(clientId) {
             // Client not authenticated - check if this is an auth message
             handleAuthMessage(message, from: clientId, ws: ws)
-            return
-        }
-
-        if let context = pendingAuthentication[clientId], case .statusUpdate(let status, let authInfo) = message,
-           status == "auth", authInfo["proof"] != nil {
-            finishReauthentication(authInfo, context: context, clientId: clientId, ws: ws)
             return
         }
 
@@ -509,74 +486,6 @@ class AstationWebSocketServer {
             }
             ws.send(text, promise: promise)
         }
-    }
-
-    func sendStationProxy(_ bytes: Data, clientID: String, retryChallenge: Bool = false,
-                          completion: @escaping (Error?) -> Void) {
-        executeOnStateEventLoop {
-            guard self.hasCurrentSession(clientID) else { completion(RemoteChannelError.staleLink); return }
-            if let fields = try? AtemSessionJSON.validatePacket(bytes), fields["type"]?.string == "relay",
-               fields["op"]?.string == "host_challenge" {
-                // A delivered suspension verdict permits one paced fresh
-                // challenge on this authenticated socket.
-                if !self.proxyChallenged.insert(clientID).inserted && !retryChallenge {
-                    self.reauthenticate(clientID)
-                    completion(RemoteChannelError.staleLink); return
-                }
-            }
-            self.sendChannel(bytes, clientID: clientID, completion: completion)
-        }
-    }
-
-    /// An unchanged re-authentication keeps the link's channels (session-v1 R9.7a item 6), so the
-    /// handle table, session and registration stay, and channel traffic is served while the proof is
-    /// pending. Only operations bound to the earlier proof end, as at a disconnect.
-    private func reauthenticate(_ clientID: String) {
-        guard let ws = connectedClients[clientID], !ws.isClosed, let identity = socketIdentities[clientID],
-              pendingAuthentication[clientID] == nil else { return }
-        let challenge = DeviceAuthentication.makeChallenge()
-        pendingAuthentication[clientID] = DirectAuthenticationContext(scope: identity.scope, challenge: challenge)
-        hubManager.endProofBoundOperations(clientId: clientID)
-        sendMessage(.statusUpdate(status: "auth_required", data: ["clientId": clientID,
-            "astation_id": AstationIdentity.shared.id, "challenge": challenge,
-            "transport": identity.scope.rawValue, "protocol": DeviceAuthentication.protocolVersion]), to: clientID)
-        ws.eventLoop.scheduleTask(in: .seconds(10)) {
-            if self.pendingAuthentication[clientID]?.challenge == challenge { _ = ws.close(code: .policyViolation) }
-        }
-    }
-
-    /// Only the same session's proof keeps the link; anything else ends it, and with it its channels.
-    private func finishReauthentication(_ authInfo: [String: String], context: DirectAuthenticationContext,
-                                        clientId: String, ws: WebSocket) {
-        pendingAuthentication.removeValue(forKey: clientId)
-        let current = authenticatedSessionIds[clientId]
-        var reply: AstationMessage?
-        if context.scope == .loopback {
-            // The link's own session, never a lookup by Atem id, which could resolve to another session.
-            if authInfo["method"] == "local_proof", let store = localBootstrapStore, let atemId = authInfo["atem_id"],
-               let proof = authInfo["proof"], let current, let session = sessionStore.get(sessionId: current),
-               session.isValid, session.atemId == atemId,
-               DeviceAuthentication.verify(proof: proof, token: store.token, challenge: context.challenge,
-                   astationId: AstationIdentity.shared.id, atemId: atemId, sessionId: "local") {
-                sessionStore.refresh(sessionId: current)
-                reply = .auth(info: ["status": "granted", "method": "local_proof", "session_id": current,
-                    "token": session.token, "protocol": DeviceAuthentication.protocolVersion])
-            }
-        } else if let sessionId = authInfo["session_id"], sessionId == current, let atemId = authInfo["atem_id"],
-                  let proof = authInfo["proof"], sessionStore.authenticate(sessionId: sessionId, atemId: atemId,
-                      challenge: context.challenge, proof: proof, astationId: AstationIdentity.shared.id) != nil {
-            reply = .statusUpdate(status: "authenticated", data: ["method": "session_proof", "session_id": sessionId,
-                "protocol": DeviceAuthentication.protocolVersion])
-        }
-        guard let reply else {
-            Log.warn("Re-authentication of \(clientId.prefix(8)) failed; closing its link")
-            sendMessage(.error(message: "Re-authentication failed"), to: clientId)
-            _ = ws.close(code: .policyViolation)
-            return
-        }
-        proxyChallenged.remove(clientId)
-        sendMessage(reply, to: clientId)
-        Log.info("Client \(clientId.prefix(8)) re-authenticated on the same link; channels kept")
     }
 
     func disconnectClients(authenticatedWith sessionIds: [String]) {

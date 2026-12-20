@@ -118,8 +118,7 @@ async fn apply(
     // the policy read because this transaction already holds the root.
     let retired: Option<Value> = sqlx::query_scalar(
         "SELECT (SELECT COALESCE(jsonb_agg(connection ORDER BY connection), '[]'::jsonb)
-           FROM (SELECT value->'connection' AS connection FROM jsonb_each(state->'routes')
-                 UNION SELECT value->'connection' FROM jsonb_each(state->'proxies')) links)
+           FROM (SELECT DISTINCT value->'connection' AS connection FROM jsonb_each(state->'routes')) links)
          FROM remote_recovery_roots WHERE genesis_hash=$1 AND state->>'account'=$2 FOR UPDATE",
     )
     .bind(&genesis_hex)
@@ -223,7 +222,7 @@ async fn apply(
         .bind(&genesis_hex).bind(version as i64).bind(nonce).bind(proof_hash).bind(&receipt).bind(&retired)
         .execute(&mut *db).await?;
     sqlx::query(
-        "UPDATE remote_recovery_roots SET state=state || '{\"routes\":{},\"proxies\":{}}'::jsonb,
+        "UPDATE remote_recovery_roots SET state=state || '{\"routes\":{}}'::jsonb,
         updated_at=now() WHERE genesis_hash=$1",
     )
     .bind(&genesis_hex)

@@ -46,7 +46,6 @@ mod host_suspension;
 mod owner_channels;
 #[cfg(feature = "host-senders")]
 mod host_mail;
-pub(crate) mod proxy;
 
 /// A room code as it may appear in logs: the first 4 characters plus "…".
 /// Astation room codes are bearer-like identifiers (whoever presents one joins
@@ -260,7 +259,6 @@ struct HubInner {
     owner_channels: owner_channels::OwnerChannels,
     recovery: std::sync::OnceLock<Arc<crate::remote_api::recovery::RecoveryStore>>,
     host_routes: std::sync::Mutex<HashMap<String, TrackedHost>>,
-    proxy_authorities: std::sync::Mutex<HashMap<String, Arc<proxy::NativeAuthority>>>,
     verifications: std::sync::Mutex<HashMap<String, verification::VerificationWindow>>,
     delegated_updates: tokio::sync::Notify,
     custody_puts: tokio::sync::Semaphore,
@@ -333,7 +331,6 @@ impl RelayHub {
                 owner_channels: owner_channels::OwnerChannels::default(),
                 recovery: std::sync::OnceLock::new(),
                 host_routes: std::sync::Mutex::new(HashMap::new()),
-                proxy_authorities: std::sync::Mutex::new(HashMap::new()),
                 verifications: std::sync::Mutex::new(HashMap::new()),
                 delegated_updates: tokio::sync::Notify::new(),
                 custody_puts: tokio::sync::Semaphore::new(crate::remote_api::recovery::custody::STORE_PUTS),
@@ -431,8 +428,7 @@ impl RelayHub {
         let binding = self.host_binding(connection);
         let send = || async {
             if let Some(binding) = &binding {
-                if binding.proxy.is_some() && !self.proxy_current(connection).await { return false; }
-                if binding.proxy.is_some() || (required && self.inner.recovery.get().is_some_and(|s| s.delegated_enabled())) {
+                if required && self.inner.recovery.get().is_some_and(|s| s.delegated_enabled()) {
                     return self.local().send_scoped(binding, crate::cluster::local::FrameScope::HostRoute, frame);
                 }
             }
@@ -447,7 +443,7 @@ impl RelayHub {
                 return false;
             };
             let sent = store.with_host_route(binding, send).await;
-            if sent.is_none() && !self.hold_suspended_proxy(binding, None).await && !self.keep_verification(connection).await {
+            if sent.is_none() && !self.keep_verification(connection).await {
                 self.local()
                     .close_with(connection, CLOSE_TRY_AGAIN, "host route changed");
             }
@@ -463,15 +459,7 @@ impl RelayHub {
                 return false;
             };
             store
-                .with_host_route(&binding, || async {
-                    let current = match &binding.proxy {
-                        None => true,
-                        Some(_) if source.replica == self.replica_id() => self.proxy_current(&source.conn).await,
-                        Some(proxy) => matches!(self.room(&binding.room).await, Ok(Some(room))
-                            if room.verified && room.owner.as_ref() == Some(&proxy.native)),
-                    };
-                    current && self.channels().reply(handle, source, frame)
-                })
+                .with_host_route(&binding, || async { self.channels().reply(handle, source, frame) })
                 .await
                 .unwrap_or(false)
         } else if let Some(route) = self.channels().owner_route(handle) {
@@ -942,12 +930,6 @@ impl RelayHub {
                         let _ = hub.inner.bus.send_inbox(&reply_to, InboxMessage::ChannelDelivered { delivery, accepted }).await;
                     }
                     BusEvent::Inbox(InboxMessage::ChannelDelivered { delivery, accepted }) => hub.channels().delivered(&delivery, accepted),
-                    BusEvent::Inbox(InboxMessage::CheckChannelProxy { connection_id, generation, reply_to, delivery }) => {
-                        let same = hub.host_binding(&connection_id).and_then(|b| b.proxy)
-                            .is_some_and(|proxy| proxy.generation == generation);
-                        let accepted = same && hub.local().contains(&connection_id) && hub.proxy_current(&connection_id).await;
-                        let _ = hub.inner.bus.send_inbox(&reply_to, InboxMessage::ChannelDelivered { delivery, accepted }).await;
-                    }
                     BusEvent::Inbox(InboxMessage::RetireChannels { source, handles }) => hub.channels().retire_channels(&source, &handles),
                     BusEvent::Inbox(InboxMessage::OwnerChannelClosed { owner, host, handle }) => {
                         hub.inner.owner_channels.closed(&owner, &host, handle.as_deref());
@@ -1187,7 +1169,7 @@ impl RelayHub {
         for binding in &bindings {
             if let Some(store) = self.inner.recovery.get() {
                 let current = store.with_host_route(binding, || async { () }).await.is_some();
-                if !current && !self.hold_suspended_proxy(binding, None).await && !self.keep_verification(&binding.connection.conn).await {
+                if !current && !self.keep_verification(&binding.connection.conn).await {
                     self.local().close_with(&binding.connection.conn, CLOSE_TRY_AGAIN, "host route changed");
                 }
             }
@@ -1204,7 +1186,6 @@ impl RelayHub {
         // Rebuild only projections whose durable generation is still current. This
         // also repairs Redis TTL expiry/loss without relying on a cached room.
         for binding in bindings {
-            if binding.proxy.is_some() { continue; }
             let present = matches!(self.directory().get(&binding.room).await,
                 Ok(Some(room)) if room.atems.get(&binding.atem_id) == Some(&binding.connection));
             if !present {
@@ -2743,15 +2724,6 @@ where S: futures_util::Sink<Message> + Unpin {
 async fn write_host_frame<S>(sink: &mut S, frame: crate::cluster::local::SocketFrame, hub: Option<&RelayHub>, channels: Option<&host_suspension::RoutedHostChannels>) -> bool
 where S: futures_util::Sink<Message> + Unpin {
     use crate::cluster::local::FrameScope;
-    if let Some((FrameScope::ProxySuspension, binding)) = &frame.route {
-        let (Some(hub), Some(channels)) = (hub, channels) else { return false };
-        if channels.binding.get() != Some(binding) || binding.proxy.is_none() { return false; }
-        // The policy can recover between queue admission and dispatch.
-        return channels.notify(hub, sink, &frame.text).await.unwrap_or(true);
-    }
-    let proxy_heads = frame.route.as_ref().is_some_and(|(scope, binding)|
-        *scope != FrameScope::HostRoute && binding.proxy.is_some())
-        && serde_json::from_str::<serde_json::Value>(&frame.text).is_ok_and(|v| v["op"] == "heads");
     #[cfg(feature = "host-senders")]
     let mailbox_head = if matches!(&frame.route, Some((FrameScope::MailboxHeads, _))) {
         use atem_client::control::{relay::Accept, Heads};
@@ -2771,11 +2743,7 @@ where S: futures_util::Sink<Message> + Unpin {
             || !hub.delegated_peer_current(&binding).await { return None; }
         #[cfg(feature = "host-senders")]
         if scope == FrameScope::MailboxHeads && !hub.mailbox_announced(&binding) { return None; }
-        let sent = send(text).await;
-        if sent && proxy_heads {
-            if let Some(channels) = channels { channels.served_heads(); }
-        }
-        Some(sent)
+        Some(send(text).await)
     };
     let written = match scope {
         FrameScope::HostRoute => store.with_host_route(&binding, || write(frame.text)).await,
@@ -2787,7 +2755,6 @@ where S: futures_util::Sink<Message> + Unpin {
         },
         #[cfg(feature = "host-senders")]
         FrameScope::MailboxReply => store.with_mailbox_route(&binding, || write(frame.text)).await,
-        FrameScope::ProxySuspension => unreachable!("handled before ordinary route writes"),
     }.flatten();
     match written {
         Some(sent) => sent,
@@ -4443,7 +4410,7 @@ pub(crate) mod tests {
         async fn replace_all(&self, _: &str, _: &std::collections::BTreeMap<String, crate::identity_store::SessionHost>, _: i64) -> Result<ReplaceOutcome, StoreError> {
             unreachable!()
         }
-        async fn lookup_binding(&self, _: &str, _: i64, _: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, StoreError> {
+        async fn resolve(&self, _: &str, _: i64) -> Result<Option<String>, StoreError> {
             unreachable!()
         }
     }
@@ -6073,9 +6040,9 @@ pub(crate) mod tests {
             self.check()?;
             self.inner.replace_all(id, hosts, now).await
         }
-        async fn lookup_binding(&self, s: &str, now: i64, usage: crate::identity_store::BindingUse<'_>) -> Result<Option<String>, StoreError> {
+        async fn resolve(&self, s: &str, now: i64) -> Result<Option<String>, StoreError> {
             self.check()?;
-            self.inner.lookup_binding(s, now, usage).await
+            self.inner.resolve(s, now).await
         }
     }
 

@@ -1,25 +1,18 @@
 use super::*;
 use crate::cluster::{local::SocketRole, ConnRef, SINGLE_REPLICA_ID};
 use crate::remote_api::push_ingress::tests::Fixture;
-use crate::remote_api::recovery::{HostBinding, HostRouteError, ProxyBinding, RecoveryStore};
-use crate::station_integrations::tests::{fixture_at_station, ID, OWNER, PRINCIPAL};
+use crate::remote_api::recovery::{HostBinding, HostRouteError, RecoveryStore};
+use crate::station_integrations::tests::{fixture_at_station, ID, OWNER};
 use atem_client::control::ToStation;
-use atem_client::host_route::{
-    host_route_message, sign_host_route_as, HostChallenge, HostRouteBody, RouteKind,
-};
+use atem_client::host_route::{host_route_message, sign_host_route, HostChallenge, HostRouteBody};
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use tower::ServiceExt;
 
-async fn admit(
-    store: &RecoveryStore,
-    f: &Fixture,
-    kind: RouteKind,
-) -> Result<HostBinding, HostRouteError> {
+async fn admit(store: &RecoveryStore, f: &Fixture) -> Result<HostBinding, HostRouteError> {
     let challenge = HostChallenge::new("phone");
     let proof = host_route_message(
-        &sign_host_route_as(
-            kind,
+        &sign_host_route(
             &f.keys,
             &f.host_key,
             &HostRouteBody::at(&f.log, "host-a", "host-a", &challenge),
@@ -28,31 +21,10 @@ async fn admit(
     )
     .to_string();
     let connection = ConnRef::new(&uuid::Uuid::new_v4().to_string(), SINGLE_REPLICA_ID);
-    match kind {
-        RouteKind::Relay => {
-            store
-                .admit_host(&proof, challenge.nonce, "phone", "host-a", connection)
-                .await
-        }
-        RouteKind::Proxy => {
-            store
-                .admit_proxy(
-                    &proof,
-                    challenge.nonce,
-                    "phone",
-                    "host-a",
-                    connection,
-                    ProxyBinding {
-                        session: "session".into(),
-                        generation: "epoch".into(),
-                        native: ConnRef::new("native", "replica"),
-                    },
-                    PRINCIPAL,
-                )
-                .await
-        }
-    }
-    .map(|(binding, _)| binding)
+    store
+        .admit_host(&proof, challenge.nonce, "phone", "host-a", connection)
+        .await
+        .map(|(binding, _)| binding)
 }
 
 async fn ack(
@@ -235,8 +207,7 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
     let peer = RecoveryStore::postgres(replica.clone());
     peer.set_verifier_portal(&runtime.binding).unwrap();
     peer.configure_delegated(origin, 1).await.unwrap();
-    let old_relay = admit(&peer, &fixture, RouteKind::Relay).await.unwrap();
-    let old_proxy = admit(&peer, &fixture, RouteKind::Proxy).await.unwrap();
+    let old_relay = admit(&peer, &fixture).await.unwrap();
     // A proved room appeared after review. The old proof must be refused even
     // when it belongs to the same owner. Add two offline rooms on a peer.
     assert_eq!(send("commit", &proof, &owner).await, refusal);
@@ -430,9 +401,6 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
             atem_id: "host-a".into(),
         },
     );
-    let proxy_socket =
-        hub.local()
-            .register(&old_proxy.connection.conn, "phone", SocketRole::NativeProxy);
     let consumer = crate::relay::RelayHub::new();
     let (_, _frames, host_closed) = consumer
         .channels()
@@ -443,7 +411,7 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
         .channels()
         .register("consumer", "alice", other, "two")
         .unwrap();
-    let old_routes = [old_relay.clone(), old_proxy.clone()];
+    let old_routes = [old_relay.clone()];
     let updates = runtime.app.recovery.delegated_changes();
     let before_commit = *updates.borrow();
     sqlx::raw_sql("CREATE FUNCTION reject_bind_commit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -464,12 +432,10 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
     hub.close_retired_binding_connections(&peer, &old_routes)
         .await;
     consumer.close_retired_binding_connections(&peer, &[]).await;
-    assert!(relay_socket.close.borrow().is_none() && proxy_socket.close.borrow().is_none());
+    assert!(relay_socket.close.borrow().is_none());
     assert!(!*host_closed.borrow());
-    for route in [&old_relay, &old_proxy] {
-        assert!(peer.prepare_delegated(route).await);
-        assert_eq!(ack(&peer, &fixture, route, origin).await, StatusCode::OK);
-    }
+    assert!(peer.prepare_delegated(&old_relay).await);
+    assert_eq!(ack(&peer, &fixture, &old_relay, origin).await, StatusCode::OK);
     sqlx::query("DROP TRIGGER reject_bind_commit ON station_native_binding_transitions")
         .execute(&replica)
         .await
@@ -498,31 +464,25 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
     .await
     .unwrap()
     .0;
-    assert_eq!(retired.len(), 2);
-    assert!(retired.contains(&old_relay.connection));
-    assert!(retired.contains(&old_proxy.connection));
+    assert_eq!(retired, [old_relay.connection.clone()]);
     hub.close_retired_binding_connections(&peer, &old_routes)
         .await;
     consumer.close_retired_binding_connections(&peer, &[]).await;
-    for outbox in [&relay_socket, &proxy_socket] {
-        assert_eq!(
-            outbox.close.borrow().as_ref().map(|v| v.0),
-            Some(crate::relay::CLOSE_TRY_AGAIN)
-        );
-    }
+    assert_eq!(
+        relay_socket.close.borrow().as_ref().map(|v| v.0),
+        Some(crate::relay::CLOSE_TRY_AGAIN)
+    );
     assert!(*host_closed.borrow());
     assert!(!*other_closed.borrow());
-    for route in [&old_relay, &old_proxy] {
-        assert!(peer
-            .with_host_route(route, || std::future::ready(()))
-            .await
-            .is_none());
-        assert_eq!(
-            ack(&peer, &fixture, route, origin).await,
-            StatusCode::FORBIDDEN
-        );
-    }
-    let owner_route = admit(&peer, &fixture, RouteKind::Relay).await.unwrap();
+    assert!(peer
+        .with_host_route(&old_relay, || std::future::ready(()))
+        .await
+        .is_none());
+    assert_eq!(
+        ack(&peer, &fixture, &old_relay, origin).await,
+        StatusCode::FORBIDDEN
+    );
+    let owner_route = admit(&peer, &fixture).await.unwrap();
     assert_eq!(send("commit", &broken, &owner).await, refusal);
     assert_eq!(send("challenge", &intent, &owner).await, refusal);
 
@@ -548,8 +508,7 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
     assert_eq!(send("receipt", &signed_transfer, &new_owner).await, moved);
     assert_eq!(counts().await, (2, 2));
     assert!(!peer.prepare_delegated(&owner_route).await);
-    let moved_relay = admit(&peer, &fixture, RouteKind::Relay).await.unwrap();
-    let moved_proxy = admit(&peer, &fixture, RouteKind::Proxy).await.unwrap();
+    let moved_relay = admit(&peer, &fixture).await.unwrap();
     let pending_disable = async |account: &str| {
         sqlx::query(
             "INSERT INTO station_delegated_availability_fences
@@ -564,10 +523,8 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
         .unwrap();
     };
     pending_disable(OWNER).await;
-    for route in [&moved_relay, &moved_proxy] {
-        assert!(peer.prepare_delegated(route).await);
-        assert_eq!(ack(&peer, &fixture, route, origin).await, StatusCode::OK);
-    }
+    assert!(peer.prepare_delegated(&moved_relay).await);
+    assert_eq!(ack(&peer, &fixture, &moved_relay, origin).await, StatusCode::OK);
     // A disable of the new owner on a different credential fences the actual
     // write and the ledger, even with an already admitted route.
     pending_disable(new_owner["sub"].as_str().unwrap()).await;
@@ -581,16 +538,14 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
         .unwrap()
     };
     let before_disable = retained_state().await;
-    for route in [&moved_relay, &moved_proxy] {
-        assert!(peer
-            .with_host_route(route, || std::future::ready(()))
-            .await
-            .is_none());
-        assert_eq!(
-            ack(&peer, &fixture, route, origin).await,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
+    assert!(peer
+        .with_host_route(&moved_relay, || std::future::ready(()))
+        .await
+        .is_none());
+    assert_eq!(
+        ack(&peer, &fixture, &moved_relay, origin).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(retained_state().await, before_disable);
     sqlx::query("DELETE FROM station_delegated_availability_fences WHERE account=$1")
         .bind(new_owner["sub"].as_str().unwrap())
@@ -619,16 +574,12 @@ async fn postgres_delegated_binding_commit_rechecks_both_logins_and_retains_one_
     assert_eq!(stopped.1["version"], 3);
     assert_eq!(stopped.1["bindingState"], "unbound");
     assert_eq!(counts().await, (3, 2));
-    for route in [&moved_relay, &moved_proxy] {
-        assert!(!peer.prepare_delegated(route).await);
-        assert_eq!(
-            ack(&peer, &fixture, route, origin).await,
-            StatusCode::FORBIDDEN
-        );
-    }
-    for kind in [RouteKind::Relay, RouteKind::Proxy] {
-        assert!(admit(&peer, &fixture, kind).await.is_err());
-    }
+    assert!(!peer.prepare_delegated(&moved_relay).await);
+    assert_eq!(
+        ack(&peer, &fixture, &moved_relay, origin).await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(admit(&peer, &fixture).await.is_err());
     assert_eq!(send("commit", &proof, &owner).await, a);
     replica.close().await;
     db.cleanup().await;

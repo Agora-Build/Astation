@@ -34,5 +34,5 @@ limit, whichever comes first. A signed entry is never truncated.
 
 The shared fixtures run through the actual Rust and Swift bindings. Real
 WebSocket, Postgres and replica tests cover the Station handlers; this does
-not establish the remaining native proxy or real host/Portal joint flow.
+not establish the real host/Portal joint flow.
 See [implementation status](delegated-station-implementation.md).

@@ -58,7 +58,6 @@ impl Default for QueueLimits {
 pub enum SocketRole {
     Atem { atem_id: String },
     HostCandidate,
-    NativeProxy,
     Astation,
 }
 
@@ -103,7 +102,6 @@ pub(crate) enum FrameScope {
     MailboxHeads,
     #[cfg(feature = "host-senders")]
     MailboxReply,
-    ProxySuspension,
 }
 
 /// Keep the exact authorization checked at enqueue through the socket write.
