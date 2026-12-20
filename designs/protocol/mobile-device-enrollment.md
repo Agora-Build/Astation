@@ -417,7 +417,7 @@ them everywhere.
   `now >= mobile`, it shows an in-app card and a local notification once for
   each request. Before that, it polls again when `mobile` falls due, so the
   60-second boundary holds to within one poll. Its reviewer reports seen for
-  the request on screen.
+  the request on screen. Android shows the card only, with no notification.
 
 Only an explicit, owner-authenticated decision in a reviewer answers a
 request. The approval opening needs the six-digit code. An agent's
@@ -433,6 +433,12 @@ Touch ID or password confirmation covers both the decision and the role entry
 when it is signed within 25 seconds. Otherwise the Mac asks again. The
 manager saves the drafted entry before it submits the decision. If a reply is
 lost, reopening the window republishes the same entry and the handoff.
+
+An Android manager saves the approved request before it submits the decision.
+It publishes the role entry under the same 25-second rule, or after asking
+again when it reopens the reviewer. It publishes only for an approval it
+verifies at the current list head. It doesn't send the handoff yet. A manager
+Mac sends it the next time its Review Manager Requests window opens.
 
 The manager then seals the account keys and its custody copies (the bridge,
 below) to the target. Station keeps the latest copy for each target:

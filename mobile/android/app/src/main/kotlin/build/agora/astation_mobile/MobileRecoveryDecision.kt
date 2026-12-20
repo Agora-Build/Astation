@@ -7,6 +7,7 @@ import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.HostSenderStateInfo
 import uniffi.atem_client_ffi.hostSenderReadmitAction
 import uniffi.atem_client_ffi.hostSenderRevokeAction
+import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.MemberStatusKind
@@ -58,6 +59,38 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
         fun active(log: MembershipLog, manager: String) = log.members()
             .filter { it.kind == "native" && it.status == MemberStatusKind.ACTIVE && it.deviceId != manager }
             .map { MobileTrustedDevice(log.genesisHash(), log.head().hash, it.deviceId, it.roles.sorted()) }.sortedBy { it.device }
+    }
+}
+
+/** `set_roles` adding control, manage and view for a device whose manager request was approved. */
+internal data class MobileManagerPromotion(override val genesis: String, override val head: String, val device: String,
+    val roles: List<String>) : MobileMemberReview {
+    override val purpose = SigningPurpose.ROLES
+
+    private val promoted get() = (roles + listOf("control", "manage", "view")).distinct().sorted()
+
+    override fun matches(fields: JSONObject, allow: Boolean) = allow && fields.optString("action") == "set_roles" &&
+        fields.optString("device_id") == device && MobileDeviceEnrollment.strings(fields.getJSONArray("roles")) == promoted
+
+    override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
+        require(allow && of(list, manager, device) == this)
+        val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(promoted))
+        return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
+    }
+
+    companion object {
+        fun promoted(log: MembershipLog, device: String) = log.member(device)?.let {
+            it.kind == "native" && it.status == MemberStatusKind.ACTIVE && "manage" in it.roles
+        } == true
+
+        fun of(log: MembershipLog, manager: String, device: String): MobileManagerPromotion {
+            val signer = requireNotNull(log.member(manager))
+            val member = requireNotNull(log.member(device))
+            require(log.frozen() == null && manager != device && signer.kind == "native" && signer.status == MemberStatusKind.ACTIVE &&
+                "manage" in signer.roles && member.kind == "native" && member.status == MemberStatusKind.ACTIVE &&
+                "manage" !in member.roles && member.authKey.alg == KeyAlg.P256 && member.encKey?.alg == KeyAlg.X25519)
+            return MobileManagerPromotion(log.genesisHash(), log.head().hash, device, member.roles.sorted())
+        }
     }
 }
 
