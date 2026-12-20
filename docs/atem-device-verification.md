@@ -162,7 +162,13 @@ is the revocation, since other custodians release only to listed hosts. Once
 it commits, the host's verification pin on this Mac goes too. A removal that
 doesn't finish (declined, another account change in progress, the Station
 unreachable) is shown with **Retry**, and a saved draft also with **Cancel
-Removal**; it is offered again when Astation next starts custody. Automatic
+Removal**; it is offered again when Astation next starts custody, and from
+**Finish Removing *host*...** in Settings. Until then, pairing a host, changing
+an integration or removing a device names it instead of replacing its draft. A
+removal the Station stored but whose reply was lost is finished by the next
+read of the device list, and the pin goes then; one never stored is sent again
+without asking. A signed draft that already had an answer is never signed
+again: it is kept as evidence and the owner starts over. Automatic
 refusals (no copy, a stale key ID, clock skew, a bad request) are answered
 without a window and don't end the unlock. Checks that fail for a passing
 reason (the Station, the list or the key store) run again until the request

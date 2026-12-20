@@ -823,8 +823,8 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    /// A removal a failure left saved, offered again when the custodian starts.
-    @MainActor private func offerPendingHostRemoval() {
+    /// A removal a failure left saved, offered again when the custodian starts and from Settings.
+    @MainActor func offerPendingHostRemoval() {
         guard let pending = try? recoveryCoordinator().pendingHostRemoval() else { return }
         offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
     }
@@ -888,6 +888,15 @@ class AstationHubManager: ObservableObject {
             self.updateVerifierPolling()
             self.resendSkippedRelaySessions()
             NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
+        }
+        coordinator.onHostRemoved = { [weak self] host in
+            guard let self else { return }
+            do { try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host) } catch {
+                Log.warn("[Custody] \(host) was removed, but its pin on this Mac wasn't dropped: \(error.localizedDescription)")
+                return
+            }
+            Log.info("[Custody] Removed \(host) from the account after Deny and Revoke")
+            self.remoteTrustDidChange()
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }
