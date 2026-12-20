@@ -1398,6 +1398,32 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
     }
 
+    /// Host Sending Access follows the committed list without the lock, and a process review pins to the
+    /// list it fetches rather than an older one a window still shows.
+    func testCommittedHostSenderListFollowsWhatThisMacCommittedAndPinsProcessReviews() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        let shown = try await coordinator.hostSenderMembership().head()
+        XCTAssertEqual(coordinator.committedHead, shown)
+        XCTAssertEqual(try coordinator.committedHostSenderMembership().head(), shown)
+        var heads: [LogHead] = []
+        coordinator.onMembershipCommit = { heads.append($0) }
+        defer { coordinator.onMembershipCommit = nil }
+        _ = try await addSecondManager(harness: h)
+        XCTAssertEqual(coordinator.committedHead, shown, "Another manager's entry isn't committed here until it is fetched")
+        XCTAssertTrue(heads.isEmpty)
+
+        let review = try await coordinator.prepareProcessReview(member: coordinator.managerID, current: { true })
+        XCTAssertEqual(review.head.seq, shown.seq + 1)
+        XCTAssertEqual(coordinator.committedHead, review.head)
+        XCTAssertEqual(heads, [review.head], "The window hears of the new list once the review's fetch commits it")
+        let followed = try coordinator.committedHostSenderMembership()
+        XCTAssertEqual(followed.head(), review.head)
+        XCTAssertNotNil(followed.member(deviceId: "manager-b"))
+        try await coordinator.acceptProcessReview(review, lines: ["truck " + verifierReportProcess()], current: { true })
+        XCTAssertEqual(try coordinator.reviewedProcessSlots(member: coordinator.managerID, log: followed).map(\.slot), ["truck"])
+    }
+
     func testProcessReviewRefusesDeniedStaleOrSupersededConfirmation() async throws {
         for fault in ["denied", "head", "selection", "expiry", "superseded"] {
             let h = RecoveryCoordinatorHarness()

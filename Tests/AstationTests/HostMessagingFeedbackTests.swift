@@ -1,4 +1,5 @@
 import XCTest
+import AtemClient
 import AstationRemote
 @testable import Menubar
 
@@ -96,6 +97,35 @@ final class HostMessagingFeedbackTests: XCTestCase {
             XCTAssertEqual(hints.enroll == nil, enrollEnabled, "\(hasKey) \(hostReady) \(peerReady) \(revoked)")
             XCTAssertEqual(hints.project == nil, projectEnabled, "\(hasKey) \(hostReady) \(peerReady) \(revoked)")
         }}}}
+    }
+
+    /// The owner's case: the window showed seq 50 after another window committed seq 51.
+    func testAChangeFromAnEarlierDeviceListIsRefusedAndSaysWhy() {
+        typealias R = HostSenderAccessWindowController.Refusal
+        let shown = LogHead(seq: 50, hash: String(repeating: "a", count: 64))
+        let committed = LogHead(seq: 51, hash: String(repeating: "b", count: 64))
+        XCTAssertNil(R.change(busy: false, reviewed: shown, committed: shown, savedChange: false))
+        XCTAssertEqual(R.change(busy: false, reviewed: shown, committed: committed, savedChange: false), .listChanged)
+        XCTAssertEqual(R.change(busy: false, reviewed: shown, committed: nil, savedChange: false), .listChanged)
+        XCTAssertEqual(R.change(busy: false, reviewed: shown, committed: committed, savedChange: true), .listChanged,
+                       "Following the list comes before the saved change")
+        XCTAssertEqual(R.change(busy: false, reviewed: shown, committed: shown, savedChange: true), .savedChange)
+        XCTAssertEqual(R.change(busy: false, reviewed: nil, committed: committed, savedChange: false), .notLoaded)
+        XCTAssertEqual(R.change(busy: true, reviewed: shown, committed: committed, savedChange: true), .busy)
+        XCTAssertEqual(R.listChanged.message, "The device list changed. Review member processes again, then try again.")
+    }
+
+    func testEveryRefusalSaysWhatToDo() {
+        typealias R = HostSenderAccessWindowController.Refusal
+        XCTAssertEqual(R.waiting(["Brents-Stati-491a943f"]).message,
+            "Waiting for Brents-Stati-491a943f to connect at the current device list. Keep it online and choose Refresh.")
+        XCTAssertEqual(R.waiting(["truck", "genie"]).message,
+            "Waiting for truck and genie to connect at the current device list. Keep them online and choose Refresh.")
+        XCTAssertTrue(R.busy.message.contains("still running"))
+        for refusal in [R.busy, .notLoaded, .inactive, .savedChange, .listChanged] {
+            XCTAssertTrue(refusal.message.hasSuffix("."), "\(refusal)")
+        }
+        XCTAssertTrue(HostSenderAccessWindowController.listChangedNotice.contains("Review member processes again"))
     }
 
     func testDisabledMessagingButtonsSayWhy() {
