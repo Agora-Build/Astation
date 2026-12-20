@@ -12,7 +12,6 @@ import android.util.Base64
 import com.google.crypto.tink.subtle.X25519
 import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.URI
@@ -74,8 +73,7 @@ internal class MobileDeviceIdentity private constructor(
     private val authAlias = "build.agora.astation.device.auth.$scope"
     private val wrappingAlias = "build.agora.astation.device.wrap.$scope"
     private val aad = "astation-native-device-key-v1|$scope".toByteArray(Charsets.UTF_8)
-    /** Written before a removed device's record and keys are deleted: keys left beside no record are then leftovers. */
-    private val forgotten = File(file.baseFile.path + ".forgotten")
+    private val forgotten = MobileForgottenIdentity(file.baseFile, ::syncDirectory, ::deleteKeys)
     private var saved = byteArrayOf()
     private var closed = false
     private var uncertain = false
@@ -116,12 +114,13 @@ internal class MobileDeviceIdentity private constructor(
 
     private fun initialize(existingOnly: Boolean) {
         requireUnlocked()
+        val leftovers = forgotten.settle()
         if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) saved = file.openRead().use { it.readBytesBounded() }
         else {
             if (existingOnly) throw MobileDeviceIdentityFailure("missing_identity")
             // A missing record beside existing aliases can be an interrupted or lost save. Never replace those keys,
-            // unless a forgotten device's delete left them: generating below replaces them.
-            if ((keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) && !forgotten.exists())
+            // unless they are a forgotten device's leftovers: generating below replaces them.
+            if ((keyStore.containsAlias(authAlias) || keyStore.containsAlias(wrappingAlias)) && !leftovers)
                 throw MobileDeviceIdentityFailure("incomplete_setup")
             deleteKeys()
             val authSpec = KeyGenParameterSpec.Builder(authAlias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
@@ -149,6 +148,7 @@ internal class MobileDeviceIdentity private constructor(
                 syncDirectory()
                 saved = encrypted
                 if (!file.openRead().use { it.readBytesBounded() }.contentEquals(saved)) throw MobileDeviceIdentityFailure("storage")
+                forgotten.clear()
             } finally { privateX.fill(0) }
         }
         val record = decryptRecord()
@@ -162,7 +162,6 @@ internal class MobileDeviceIdentity private constructor(
         try {
             if (!X25519.publicFromPrivate(privateX).contentEquals(encryptionPublic)) throw MobileDeviceIdentityFailure("changed_key")
         } finally { privateX.fill(0) }
-        forgotten.delete()
     }
 
     private fun syncDirectory() {
@@ -617,16 +616,13 @@ internal class MobileDeviceIdentity private constructor(
 
     /**
      * Once the verified list removed this device, drop its record and keys so the next setup creates a new device:
-     * ids are never reused. The record goes first, so an interrupted forget never pairs old keys with a new record.
+     * ids are never reused. See `MobileForgottenIdentity` for the order and how an interrupted forget finishes.
      */
     @Synchronized
     fun forget() {
         checkStorage()
         uncertain = true
-        FileOutputStream(forgotten).use { it.fd.sync() }
-        syncDirectory()
-        file.delete()
-        deleteKeys()
+        forgotten.forget(saved)
     }
 
     @Synchronized
