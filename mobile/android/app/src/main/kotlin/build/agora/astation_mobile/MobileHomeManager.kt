@@ -22,6 +22,7 @@ import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.BindingAction
 import uniffi.atem_client_ffi.EntryPublisher
+import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.RecoveryKitHandle
@@ -122,11 +123,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return isActiveDevice(log) && "manage" in member.roles
     }
 
-    private fun isActiveDevice(log: MembershipLog): Boolean {
-        val member = log.member(identity.deviceId) ?: return false
-        return log.frozen() == null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
-            member.authKey.raw.contentEquals(identity.authPublicKey) && member.encKey?.raw?.contentEquals(identity.encryptionPublicKey) == true
-    }
+    private fun isActiveDevice(log: MembershipLog): Boolean = log.frozen() == null &&
+        MobileMemberStatus.active(log.member(identity.deviceId), identity.authPublicKey, identity.encryptionPublicKey)
 
     suspend fun restore(kitText: String?, current: () -> Boolean, confirm: suspend (String) -> Boolean): MobileReplacementRecovery.Status {
         val job = currentCoroutineContext()
@@ -1059,7 +1057,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         withList(current, managerRequired = false) { _, log -> log.snapshot() }
 
     suspend fun agentMembership(host: String, trust: Long, current: () -> Boolean): MembershipLog = withList(current, managerRequired = false) { _, log ->
-        require("view" in requireNotNull(log.member(identity.deviceId)).roles && trust >= 0 && log.host(host)?.hostTrustGen == trust.toULong())
+        require(isActiveDevice(log) && "view" in requireNotNull(log.member(identity.deviceId)).roles && trust >= 0 &&
+            log.host(host)?.hostTrustGen == trust.toULong())
         MembershipLog.fromStored(log.accountId(), log.genesisHash(), log.storedJson(), now())
     }
 
@@ -1197,4 +1196,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             else -> null
         }
     }
+}
+
+/** This phone's own member row: active with its exact keys, or removed with its auth key. */
+internal object MobileMemberStatus {
+    fun active(member: MemberInfo?, auth: ByteArray, encryption: ByteArray): Boolean =
+        member != null && member.status == MemberStatusKind.ACTIVE && member.kind == "native" &&
+            member.authKey.raw.contentEquals(auth) && member.encKey?.raw?.contentEquals(encryption) == true
+
+    fun removed(member: MemberInfo?, auth: ByteArray): Boolean =
+        member != null && member.status == MemberStatusKind.REMOVED && member.kind == "native" && member.authKey.raw.contentEquals(auth)
 }
