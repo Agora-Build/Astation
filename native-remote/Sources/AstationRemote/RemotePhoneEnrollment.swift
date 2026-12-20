@@ -355,6 +355,52 @@ public final class RemotePhoneEnrollment {
             log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
     }
 
+    /// Other devices' open manager requests, each verified against the refreshed list this phone manages.
+    public func managerRequestInbox(current: () -> Bool) async throws -> RemoteManagerInbox {
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        return try await managerRequestInbox(log: log, current: current)
+    }
+
+    /// The notice poller's read. A request made at the saved list's head verifies against it, so only one made at
+    /// another head refreshes the list, and polling seldom holds the list while the owner acts.
+    public func managerRequestNotices(current: () -> Bool) async throws -> RemoteManagerInbox {
+        do { return try await managerRequestInbox(log: localMembership(), current: current) }
+        catch RemoteRecoveryError.requiresReview { return try await managerRequestInbox(current: current) }
+    }
+
+    private func managerRequestInbox(log: MembershipLog, current: () -> Bool) async throws -> RemoteManagerInbox {
+        try requireHomeManager(in: log)
+        return try await transport.managerAccessInbox(log: log, manager: deviceID, now: { self.now().wallMs }) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    /// Approves `review` with the code shown on the requesting device, or denies it when `code` is nil, after
+    /// `confirm`. An approval also publishes the device's manager roles; its account keys come from a Mac's handoff.
+    public func decideManagerRequest(_ review: RemoteManagerAccessReview, code: String?, current: () -> Bool,
+        confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
+        try await RemotePhoneManagerReview(identity: identity, transport: transport, now: now).decide(review, code: code,
+            current: current, confirm: confirm, membership: {
+                let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+                try requireHomeManager(in: log)
+                return log
+            }, publish: { change, reviewed, confirmation in
+                // The approval is already recorded, so a background list refresh mustn't make this fail as busy.
+                try await waitForMembershipRefresh(current: current)
+                try await publishDecision(change, genesis: reviewed.genesisHash(), head: reviewed.head().hash,
+                    current: current, reusing: confirmation) { _ in await confirm() }
+            })
+    }
+
+    /// This manager showed `review` to its owner in the unlocked foreground app.
+    public func reportManagerRequestSeen(_ review: RemoteManagerAccessReview, current: () -> Bool) async throws {
+        let log = try localMembership()
+        try requireHomeManager(in: log)
+        guard review.manager == deviceID, current() else { throw AccountLoginError.changed }
+        try await transport.reportManagerSeen(review, log: log, at: now().wallMs, sign: identity.signManagerReport)
+    }
+
     public func canPairHost() throws -> Bool {
         if try promotedCheckpoint() {
             guard case .ready = try promotedReadiness(in: localMembership()) else { return false }
@@ -632,13 +678,17 @@ public final class RemotePhoneEnrollment {
         return log
     }
 
-    func currentMembership(current: () -> Bool, waitForPreviousRefresh: Bool = false) async throws -> MembershipLog {
-        // A newly paired host can reconnect and refresh its list as the owner opens Agents.
-        while waitForPreviousRefresh, let previous = membershipRefresh {
+    private func waitForMembershipRefresh(current: () -> Bool) async throws {
+        while let previous = membershipRefresh {
             await withCheckedContinuation { done in previous.notify(queue: .main) { done.resume() } }
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
+    }
+
+    func currentMembership(current: () -> Bool, waitForPreviousRefresh: Bool = false) async throws -> MembershipLog {
+        // A newly paired host can reconnect and refresh its list as the owner opens Agents.
+        if waitForPreviousRefresh { try await waitForMembershipRefresh(current: current) }
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         let refresh = DispatchGroup()
@@ -1589,7 +1639,7 @@ public final class RemotePhoneEnrollment {
 
     private func publishDecision(_ change: RemotePhoneMemberDecision, genesis: String, head: String,
         current: () -> Bool, collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
-        confirm: (MembershipLog) async throws -> Bool) async throws {
+        reusing confirmation: HostClock? = nil, confirm: (MembershipLog) async throws -> Bool) async throws {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -1645,7 +1695,8 @@ public final class RemotePhoneEnrollment {
                 throw RemoteRecoveryError.notCommitted
             }
         } else {
-            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect, confirm: confirm)
+            try await decision.publish(head: head, decision: change, verified: verified, check: check, collect: collect,
+                reusing: confirmation, confirm: confirm)
         }
     }
 

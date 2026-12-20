@@ -156,8 +156,13 @@ enum RemotePhoneMemberDecision: Equatable {
             }
             return try row.body(in: log, manager: manager, allow: allow, signedAt: signedAt)
         case .setRoles(let device, let roles, let role):
-            guard let member = log.member(deviceId: device), Set(member.roles).symmetricDifference(roles) == [role.rawValue],
-                  roles == Array(Set(roles)).sorted() else { throw RemoteRecoveryError.requiresReview }
+            guard let member = log.member(deviceId: device), roles == Array(Set(roles)).sorted() else {
+                throw RemoteRecoveryError.requiresReview
+            }
+            let changed = Set(member.roles).symmetricDifference(roles)
+            // An approved manager request promotes as the Mac does: manage comes with control.
+            let promotion = role == .manage && roles.contains("manage") && changed == ["control", "manage"]
+            guard changed == [role.rawValue] || promotion else { throw RemoteRecoveryError.requiresReview }
             return try deviceBody(["action": "set_roles", "roles": roles], for: device, manager: manager, log: log, signedAt: signedAt)
         case .removeDevice(let device):
             return try deviceBody(["action": "remove"], for: device, manager: manager, log: log, signedAt: signedAt)
@@ -399,10 +404,18 @@ struct RemotePhoneDecisionPublisher {
         return false
     }
 
+    /// An owner confirmation of the action an entry completes also covers the entry within 25 seconds, as on the Mac.
+    /// Signing must still follow it within 30.
+    static func covers(_ confirmation: HostClock, now: HostClock) -> Bool {
+        now.bootId == confirmation.bootId && now.monoMs >= confirmation.monoMs && now.monoMs - confirmation.monoMs < 25_000
+    }
+
+    /// `reusing`: the owner's confirmation of the action this entry completes, asked again once it no longer `covers`.
     func publish(head: String, decision: RemotePhoneMemberDecision,
         verified: () async throws -> MembershipLog, check: () throws -> Void,
         collect: ((SignRequest, MembershipLog) async throws -> RemoteHostMembershipEvidence)? = nil,
         validatePolicy: () async throws -> Void = {},
+        reusing confirmation: HostClock? = nil,
         confirm: (MembershipLog) async throws -> Bool) async throws {
         let deviceID = identity.publicIdentity.deviceID
         var log = try await verified()
@@ -442,8 +455,12 @@ struct RemotePhoneDecisionPublisher {
             } else { before = nil }
             try check()
             try await validatePolicy()
-            guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
-            let confirmed = now()
+            let confirmed: HostClock
+            if let confirmation, Self.covers(confirmation, now: now()) { confirmed = confirmation }
+            else {
+                guard try await confirm(log) else { throw RemoteRecoveryError.confirmationRequired }
+                confirmed = now()
+            }
             log = try await verified()
             let authorize = try await before?.refresh(log)
             try await validatePolicy()
