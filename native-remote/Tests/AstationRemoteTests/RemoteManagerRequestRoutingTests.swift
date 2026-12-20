@@ -30,6 +30,18 @@ final class RemoteManagerRequestRoutingTests: XCTestCase {
         XCTAssertFalse(RemoteManagerReport.isReportInput(presenceInput + Data(count: 4096)))
     }
 
+    /// Android's reviewer pins the same opening and commitment.
+    func testCodeOpeningMatchesTheSharedVector() throws {
+        let opening = try RemoteManagerAccessRequest.opening(code: "012345",
+            id: RemoteEnrollmentCoding.text(Data(repeating: 0x22, count: 32)), station: "https://station.test",
+            account: "account-test", genesis: String(repeating: "ab", count: 32), head: String(repeating: "cd", count: 32),
+            target: "tablet", manager: "desk", sharedSecret: Data(repeating: 0x11, count: 32))
+        XCTAssertEqual(opening.map { String(format: "%02x", $0) }.joined(),
+            "05c81f4d234fb82a336ab5739200f7ac6e3285a397fd6b4d6f7df40cf7d79a41")
+        XCTAssertEqual(RemoteManagerAccessRequest.commitment(opening),
+            "db281723ab080c110bc090093b740a9923c45bb805764336cd9f05686df5f0c3")
+    }
+
     func testScheduleIsJudgedAgainstStationsClock() {
         let created: UInt64 = 1_700_000_000_000
         let schedule = RemoteManagerNoticeSchedule(desktop: created, mobile: created + 60_000)

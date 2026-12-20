@@ -45,11 +45,17 @@ struct RemoteManagerAccessRequest: Codable, Equatable {
 
     static func opening(code: String, id: String, station: String, log: MembershipLog, target: String,
         manager: String, sharedSecret: Data) throws -> Data {
+        try opening(code: code, id: id, station: station, account: log.accountId(), genesis: log.genesisHash(),
+            head: log.head().hash, target: target, manager: manager, sharedSecret: sharedSecret)
+    }
+
+    static func opening(code: String, id: String, station: String, account: String, genesis: String, head: String,
+        target: String, manager: String, sharedSecret: Data) throws -> Data {
         guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }),
               sharedSecret.count == 32, sharedSecret.contains(where: { $0 != 0 }) else {
             throw RemoteDeviceEnrollmentError.invalidProof
         }
-        let fields = ["astation-manager-code-v1", station, log.accountId(), log.genesisHash(), log.head().hash,
+        let fields = ["astation-manager-code-v1", station, account, genesis, head,
                       target, manager, code].map { Data($0.utf8) }
         let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: sharedSecret),
             salt: try RemoteEnrollmentCoding.bytes(id, count: 32), info: encodeFields(fields: fields), outputByteCount: 32)
