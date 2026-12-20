@@ -744,7 +744,7 @@ class AstationHubManager: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                // The coordinator owes the removed host's pin drop until `dropHostPin` succeeds.
+                // The coordinator's pin sweep drops the removed host's pin.
                 let removed = try await self.recoveryCoordinator(account: account).removeHost(host, generation: generation,
                     current: current)
                 Log.info(removed ? "[Custody] Removed \(host) from the account after Deny and Revoke"
@@ -912,11 +912,11 @@ class AstationHubManager: ObservableObject {
                 guard let self else { throw RemoteChannelError.staleLink }
                 let dropped: Bool
                 do { dropped = try self.atemE2EIdentity.revokeDevice(account: account, deviceId: host, keeping: listed) } catch {
-                    Log.warn("[Custody] \(host) was removed, but its pin on this Mac isn't dropped yet: \(error.localizedDescription)")
+                    Log.warn("[Custody] This Mac's pin of \(host) no longer matches the device list but isn't dropped yet: \(error.localizedDescription)")
                     throw error
                 }
                 guard dropped else { return }
-                Log.info("[Custody] Dropped this Mac's pin of \(host) from before Deny and Revoke")
+                Log.info("[Custody] Dropped this Mac's pin of \(host), which the device list no longer holds as verified")
                 self.remoteTrustDidChange()
             }
         }
