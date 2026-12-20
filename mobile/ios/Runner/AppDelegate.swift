@@ -265,11 +265,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         live = nil
         access = "unavailable"
         if error as? RemoteDeviceEnrollmentError == .removed {
-          // Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
           access = "revoked"
-          homeTask?.cancel()
-          homeTask = nil
-          custody?.stopPolling()
+          stopRemovedDevice()
         }
         canRequestManager = false
         canExportKit = false
@@ -363,6 +360,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     managerPrompt = nil
   }
 
+  /// Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
+  /// `resumeHome` won't start them again while the phone stays removed.
+  private func stopRemovedDevice() {
+    homeTask?.cancel()
+    homeTask = nil
+    custody?.stopPolling()
+    disconnectAgents()
+  }
+
   @objc private func resumeHome() {
     guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
@@ -377,7 +383,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             station: login.configuration.resource) == .enrolled else { return }
           applicant = try login.phoneEnrollment()
         }
-        guard try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
+        guard !applicant.wasRemoved(), try applicant.hasManagerSetup(), try applicant.hasEnrollmentCheckpoint() else { return }
         homeApplicant = applicant
         homeOwner = owner
       }
@@ -408,7 +414,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           } catch {
             guard current(), !Task.isCancelled else { return }
             if let reason = error as? RemoteDeviceEnrollmentError, [.wrongContext, .removed].contains(reason) {
-              if reason == .removed { self?.publish() }
+              if reason == .removed { self?.stopRemovedDevice(); self?.publish() }
               return
             }
           }
@@ -611,6 +617,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
                let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
           } catch RemoteRecoveryError.busy {
             // An active manager operation is already refreshing this same protected list.
+          } catch RemoteDeviceEnrollmentError.removed {
+            self.stopRemovedDevice()
           }
         }
         return nil
