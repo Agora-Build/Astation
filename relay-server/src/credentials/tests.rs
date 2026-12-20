@@ -677,9 +677,9 @@ fn a_certificate_binds_the_ceremony_to_the_hosts_newest_add_host() {
 }
 
 #[test]
-fn a_removed_manager_cannot_upload_a_certificate_for_a_host_it_added() {
+fn a_demoted_or_removed_manager_cannot_upload_a_certificate_for_a_host_it_added() {
     use crate::remote_api::push_ingress::tests::Fixture;
-    use atem_client::membership::{Action, HostRecord, Role};
+    use atem_client::membership::{Action, HostRecord, MemberStatus, Role, RolesChange};
     use atem_client::KeyProvider;
     const TABLET: [u8; 32] = [9; 32];
     let mut f = Fixture::new(1_700_000_000_000);
@@ -697,14 +697,24 @@ fn a_removed_manager_cannot_upload_a_certificate_for_a_host_it_added() {
         secret: TABLET,
     };
     assert!(check_certificate(&f.log, "host-b", &upload(ceremony.upload())).is_ok());
+    let refused = |log: &Membership| {
+        let refusal = check_certificate(log, "host-b", &upload(ceremony.upload())).err().unwrap();
+        let (status, _, detail) = refusal.parts();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(detail.unwrap().contains("signer_not_manager"), "{detail:?}");
+    };
 
-    // The host stays current; the tablet keeps its key and its account login.
+    // Demoted but still listed, then removed: the host stays current and the tablet keeps its key and login.
+    f.append("manager", "phone", Action::SetRoles {
+        device_id: "tablet".into(),
+        change: RolesChange::Native([Role::Control, Role::View].into()),
+    });
+    assert_eq!(f.log.member("tablet").unwrap().status, MemberStatus::Active);
+    assert!(f.log.host("host-b").is_some());
+    refused(&f.log);
     f.append("manager", "phone", Action::Remove { device_id: "tablet".into() });
     assert!(f.log.host("host-b").is_some());
-    let refused = check_certificate(&f.log, "host-b", &upload(ceremony.upload())).err().unwrap();
-    let (status, _, detail) = refused.parts();
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(detail.unwrap().contains("signer_not_manager"), "{detail:?}");
+    refused(&f.log);
 }
 
 #[test]
