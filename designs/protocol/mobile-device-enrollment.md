@@ -443,23 +443,26 @@ only open the reviewer.
 ### Activating a promoted manager
 
 When a decision wins, the approving manager publishes `set_roles` for the
-target, adding `control`, `manage` and `view` to its existing roles. One
-Touch ID or password confirmation covers both the decision and the role entry
-when it is signed within 25 seconds. Otherwise the Mac asks again. The
-manager saves the drafted entry before it submits the decision. If a reply is
-lost, reopening the window republishes the same entry and the handoff.
+target, adding `control`, `manage` and `view` to its existing roles and
+dropping none. One Touch ID or password confirmation covers both the decision
+and the role entry when it is signed within 25 seconds of it. Otherwise the
+manager asks again. The Mac saves the drafted entry before it submits the
+decision. If a reply is lost, reopening the window republishes the same entry
+and the handoff.
 
-A phone manager publishes the role entry under the same 25-second rule and
-asks again after that. Android saves the approved request before it submits
-the decision; a reopened reviewer finishes only an approval it verifies at the
-current list head. An iPhone that approves a request already approved, after a
-lost reply or by a manager whose role entry never arrived, finishes it the same
-way after asking the owner. A denial never publishes the role. The iPhone
-reports the device added only once the role is on the list. When the list has
-moved or the entry fails, the target requests a new code. Phones don't send the
-handoff yet. A manager Mac sends it the next time its Review Manager Requests
-window opens, so an account without a Mac manager can't finish a promotion a
-phone approved.
+An approval can still win without its role entry, when both the reply and the
+read-back after it are lost or another manager's entry never arrives. A
+manager that approves that request again publishes the role first, asking the
+owner if the earlier confirmation has lapsed. A denial never publishes the
+role. A reviewer reports the device added only once the role is on the list;
+when the list has moved since the request, the target requests a new code.
+
+A phone manager follows the same rules. Android saves the approved request
+before it submits the decision. Its reviewer shows a saved approval's device
+by name and ID, and finishes it only if the approval verifies at the current
+list head, or discards it. Phones don't send the handoff yet. A manager Mac
+sends it the next time its Review Manager Requests window opens, so an account
+without a Mac manager can't finish a promotion a phone approved.
 
 The manager then seals the account keys and its custody copies (the bridge,
 below) to the target. Station keeps the latest copy for each target:
