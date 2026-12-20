@@ -385,16 +385,8 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
-    /** Storage-key escrow left in `host_storage` by builds before custody is dropped when read and saved empty by the
-     * next write: reading never writes, so a failed write can't leave the identity uncertain. */
     @Synchronized
-    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? {
-        val slot = homeSlot(station)
-        if (next != null) return checkpoint(slot, next)
-        val saved = checkpoint(slot, null) ?: return null
-        if ((saved.optJSONObject("host_storage")?.length() ?: 0) > 0) saved.put("host_storage", JSONObject())
-        return saved
-    }
+    fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
 
     @Synchronized
     fun transportPolicy(genesis: String, next: JSONObject? = null): JSONObject? {

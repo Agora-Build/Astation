@@ -219,7 +219,9 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertEqual(storage.data, after)
     }
 
-    func testRetiredEscrowLeavesOnFirstLoadAndTheRecordStaysReadableToOlderBuilds() throws {
+    /// A record a build with v1 escrow wrote still holds `storageKeys`: it loads without a write, and the next save
+    /// leaves the field out.
+    func testARecordWithTheRetiredStorageKeysFieldLoadsAndAFormatOneRecordStillReads() throws {
         let storage = TestAtemStorage(), crypto = TestAtemCryptography()
         let id = identity(storage, crypto)
         let keys = try prepare(id)
@@ -227,25 +229,23 @@ final class AtemE2EIdentityTests: XCTestCase {
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, key: key)
         let current = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
         XCTAssertEqual(current["version"] as? Int, 3)
-        XCTAssertEqual(current["storageKeys"] as? NSDictionary, [:], "a build from before custody requires the field")
+        XCTAssertNil(current["storageKeys"])
         var stepOne = current
         stepOne["version"] = 1
         stepOne.removeValue(forKey: "deviceVerificationEpochs")
         stepOne.removeValue(forKey: "migrations")
-        stepOne.removeValue(forKey: "storageKeys")
         var escrowed = current
         escrowed["storageKeys"] = ["retired": ["acked": [], "unreadable": true]]
 
         storage.data = try JSONSerialization.data(withJSONObject: escrowed)
         let writes = storage.writes
-        let cleared = identity(storage, crypto)
-        XCTAssertTrue(try cleared.isVerified(account: account, deviceId: deviceId))
-        let loaded = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertEqual(loaded["storageKeys"] as? NSDictionary, [:], "the escrow left on first load")
-        XCTAssertEqual(loaded["version"] as? Int, 3)
-        XCTAssertEqual(storage.writes, writes + 1)
-        XCTAssertEqual(try cleared.verificationKeys(nonce: keys.nonce), keys)
-        XCTAssertEqual(storage.writes, writes + 1, "once")
+        let loaded = identity(storage, crypto)
+        XCTAssertTrue(try loaded.isVerified(account: account, deviceId: deviceId))
+        XCTAssertEqual(try loaded.verificationKeys(nonce: keys.nonce), keys)
+        XCTAssertEqual(storage.writes, writes, "loading writes nothing")
+        _ = try loaded.signedState(account: account, key: key)
+        let resaved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
+        XCTAssertNil(resaved["storageKeys"])
 
         storage.data = try JSONSerialization.data(withJSONObject: stepOne)
         let reloaded = identity(storage, crypto)
@@ -254,7 +254,6 @@ final class AtemE2EIdentityTests: XCTestCase {
         _ = try reloaded.signedState(account: account, key: key)
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
         XCTAssertEqual(saved["version"] as? Int, 3)
-        XCTAssertEqual(saved["storageKeys"] as? NSDictionary, [:])
         XCTAssertEqual(crypto.creates, 1)
     }
 

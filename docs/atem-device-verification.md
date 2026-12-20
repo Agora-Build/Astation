@@ -192,9 +192,9 @@ from a bridged copy until the host seals it its own.
 The v1 storage-key escrow (`storageKey*` messages, `unlockRequest` without an
 `unlock_id`) is retired: hosts paired before custody pair again. Device pins,
 epochs and migration journals stay in the protected Keychain record
-(format 3). Its `storageKeys` field is always written empty, so a build from
-before custody still loads the record after a rollback; escrow such a build
-left there is cleared on first load.
+(format 3). It no longer has a `storageKeys` field: one a build before custody
+wrote is ignored on load and left out at the next save. A rollback to such a
+build is not supported.
 
 ## Keys And Recovery
 

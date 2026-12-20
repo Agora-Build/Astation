@@ -244,20 +244,11 @@ final class AtemE2EIdentity {
         var devices: [String: AtemDevicePin] = [:]
         var deviceVerificationEpochs: [String: UInt64] = [:]
         var migrations: [String: AtemEncryptionMigration] = [:]
-        /// The record still holds retired v1 escrow, which `read` clears.
-        var leftoverEscrow = false
 
         init(material: AtemIdentityMaterial) { self.material = material }
 
         enum CodingKeys: String, CodingKey {
-            case version, material, recoverySaved, epoch, accounts, devices, storageKeys, deviceVerificationEpochs, migrations
-        }
-
-        private struct EscrowKey: CodingKey {
-            let stringValue: String
-            init?(stringValue: String) { self.stringValue = stringValue }
-            var intValue: Int? { nil }
-            init?(intValue: Int) { nil }
+            case version, material, recoverySaved, epoch, accounts, devices, deviceVerificationEpochs, migrations
         }
 
         init(from decoder: Decoder) throws {
@@ -271,9 +262,6 @@ final class AtemE2EIdentity {
             epoch = try values.decode(UInt64.self, forKey: .epoch)
             accounts = try values.decode([String: AtemAccountState].self, forKey: .accounts)
             devices = try values.decode([String: AtemDevicePin].self, forKey: .devices)
-            if values.contains(.storageKeys) {
-                leftoverEscrow = !(try values.nestedContainer(keyedBy: EscrowKey.self, forKey: .storageKeys).allKeys.isEmpty)
-            }
             if version < 3 {
                 deviceVerificationEpochs = [:]
                 migrations = [:]
@@ -291,8 +279,6 @@ final class AtemE2EIdentity {
             try values.encode(epoch, forKey: .epoch)
             try values.encode(accounts, forKey: .accounts)
             try values.encode(devices, forKey: .devices)
-            // Always empty: builds from before custody need the field to load the record after a rollback.
-            try values.encode([String: String](), forKey: .storageKeys)
             try values.encode(deviceVerificationEpochs, forKey: .deviceVerificationEpochs)
             try values.encode(migrations, forKey: .migrations)
         }
@@ -337,10 +323,6 @@ final class AtemE2EIdentity {
                     guard let state = record.accounts[account] else { throw AtemIdentityError.invalidStoredIdentity }
                     try migration.validate(account: account, state: state, signingPublicKey: publicKey)
                 }
-            }
-            if record.leftoverEscrow {
-                // Retired storage keys leave the Keychain on first load; a failed write tries again next load.
-                do { try save(record) } catch { Log.warn("[E2E] Clearing the retired storage-key escrow didn't complete: \(error.localizedDescription)") }
             }
             return record
         }

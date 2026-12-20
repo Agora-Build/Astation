@@ -27,25 +27,8 @@ final class RemotePhoneHostAuthority {
         var sessions: [String: Session] = [:]
         var pins: [String: Pin] = [:]
         var publication: Data?
-        /// Retired storage-key escrow: `load` drops keys still held, and the next change saves it empty.
-        var storage: RetiredEscrow?
         var encryption: RemotePhoneEncryptionRecord?
         var completion: AcceptedCompletion?
-    }
-
-    /// Reads only whether the escrow holds keys, and writes an empty one.
-    private struct RetiredEscrow: Codable {
-        private struct Key: CodingKey {
-            let stringValue: String
-            init?(stringValue: String) { self.stringValue = stringValue }
-            var intValue: Int? { nil }
-            init?(intValue: Int) { nil }
-        }
-
-        let empty: Bool
-        init() { empty = true }
-        init(from decoder: Decoder) throws { empty = try decoder.container(keyedBy: Key.self).allKeys.isEmpty }
-        func encode(to encoder: Encoder) throws { _ = encoder.container(keyedBy: Key.self) }
     }
 
     private struct AcceptedCompletion: Codable, Equatable {
@@ -110,10 +93,7 @@ final class RemotePhoneHostAuthority {
 
     private func load() throws -> Saved {
         guard let bytes = try read() else { return Saved() }
-        var saved = try PropertyListDecoder().decode(Saved.self, from: bytes)
-        // Dropped here and saved empty by the next change: loading never writes, so it can't fail the journal.
-        if saved.storage?.empty == false { saved.storage = RetiredEscrow() }
-        return saved
+        return try PropertyListDecoder().decode(Saved.self, from: bytes)
     }
 
     private static func encode(_ saved: Saved) throws -> Data {

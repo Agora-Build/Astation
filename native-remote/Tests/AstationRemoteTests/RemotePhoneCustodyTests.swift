@@ -771,9 +771,9 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(data["unlock_id"] as? String, first)
     }
 
-    /// Escrow a build before custody left in the host journal is dropped when the journal loads and saved empty by its
-    /// next change. Loading writes nothing, so a store that can't write keeps the journal readable.
-    func testRetiredEscrowIsDroppedOnLoadAndSavedEmptyByTheNextChange() throws {
+    /// A journal a build with v1 escrow wrote still holds `storage`: it loads without a write, and the next change
+    /// leaves the field out.
+    func testAJournalWithTheRetiredStorageFieldLoadsAndItsNextChangeLeavesItOut() throws {
         let held: [String: Any] = ["current": ["kid": "0a1b2c3d", "key": Data(repeating: 7, count: 32)]]
         let pin: [String: Any] = ["generation": 1, "deviceKey": Data(repeating: 1, count: 32),
             "signingKey": Data(repeating: 2, count: 32), "unlockKey": Data(repeating: 3, count: 32),
@@ -801,7 +801,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         XCTAssertEqual(backend.writes, 1)
         let stored = try XCTUnwrap(PropertyListSerialization.propertyList(from: XCTUnwrap(backend.data), format: nil)
             as? [String: Any])
-        XCTAssertEqual((stored["storage"] as? [String: Any])?.isEmpty, true, "the field stays for builds from before custody")
+        XCTAssertNil(stored["storage"])
         XCTAssertEqual(stored["epoch"] as? Int, 3)
         XCTAssertEqual((stored["pins"] as? [String: Any])?.keys.sorted(), ["host-a"])
         XCTAssertEqual(try authority.liveSessions().map(\.host), ["host-a", "host-b"])
