@@ -14,6 +14,8 @@ import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.CustodyStanding
 import uniffi.atem_client_ffi.KeyAlg
+import uniffi.atem_client_ffi.KeyGrantWire
+import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
@@ -58,7 +60,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         class Ready(val name: String?, val features: List<String>) : ChannelEvent()
         class Update(val op: String, val json: String) : ChannelEvent()
         /** An `error` answering the operation [re]. */
-        class Refused(val re: String) : ChannelEvent()
+        class Refused(val re: String, val code: String? = null) : ChannelEvent()
         object Closed : ChannelEvent()
     }
 
@@ -838,9 +840,9 @@ internal class MobileCustodyKeyProvider(override val keyId: String, private val 
         catch (error: Exception) { throw ProviderException.Failed(error.message ?: "The key store failed.") }
 }
 
-/** This phone's own channel to a host, used only for `unlock_get` and `unlock_answer`. */
+/** This phone's own channel to a host, used only for `unlock_get` and `unlock_answer`, and `key_get` and `key_put`. */
 internal class MobileCustodyChannel(private val relay: MobileMemberRelay, private val client: ClientConnection,
-    private val head: LogHead, private val elapsed: () -> Long = SystemClock::elapsedRealtime) : MobileUnlockChannel {
+    private val head: LogHead, private val elapsed: () -> Long = SystemClock::elapsedRealtime) : MobileUnlockChannel, MobileKeyChannel {
     private var closed = false
 
     override fun sendUnlockGet(unlockId: String, hinted: UnlockPlain) =
@@ -848,6 +850,11 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
 
     override fun sendUnlockAnswer(unlockId: String, body: UnlockAnswerBody) =
         send { client.sendUnlockAnswer(unlockId, body, elapsed().toULong()) } != null
+
+    override fun sendKeyGet() = send { client.sendKeyGet(elapsed().toULong()) }
+
+    override fun sendKeyPut(state: KeySignedState?, grants: List<KeyGrantWire>) =
+        send { client.sendKeyPut(state, grants, elapsed().toULong()) }
 
     private fun send(operation: () -> Outgoing): String? {
         if (closed || relay.ended) return null
@@ -867,7 +874,7 @@ internal class MobileCustodyChannel(private val relay: MobileMemberRelay, privat
                         val op = event.op
                         if (event.family == "session" && op != null) events(MobileCustody.ChannelEvent.Update(op, event.json))
                     }
-                    is ClientEvent.Error -> event.re?.let { events(MobileCustody.ChannelEvent.Refused(it)) }
+                    is ClientEvent.Error -> event.re?.let { events(MobileCustody.ChannelEvent.Refused(it, event.code)) }
                     else -> {}
                 }
             }

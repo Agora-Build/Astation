@@ -536,6 +536,17 @@ internal class MobileDeviceIdentity private constructor(
         return sign(input)
     }
 
+    /** K rotation v2's signer: routine, never prompts (owner decision), its own statements only. */
+    fun keySigner(): MobileKeySigner = MobileKeySigner(deviceId, primitive = ::signKeyStatement)
+
+    /** The routine signature of this device's own v2 state or grant ([MobileKeySigner.validate]). */
+    @Synchronized
+    fun signKeyStatement(request: SignRequest): ByteArray {
+        MobileKeySigner.validate(request, deviceId, deviceId)
+        checkStorage()
+        return sign(request.input)
+    }
+
     /** This device's own manager request, while [log] names it an active native member with these keys and no `manage`. */
     @Synchronized
     fun signManagerAccessRequest(body: MobileManagerRequestBody, log: MembershipLog): String {
