@@ -217,7 +217,7 @@ internal sealed interface MobileManagerOfferState {
         }
 
         fun message(state: MobileManagerOfferState): String = when (state) {
-            None -> "No manager offers. On a Mac manager, open Settings > Security > Offer Manager Access."
+            None -> "No manager offers. Ask a manager to offer this phone manager access."
             is Open -> "${state.review.name} offers to make this phone a manager of your account."
             is Accepted -> "Accepted. Waiting for ${state.name} to finish. Keep Astation open there."
             Declined -> "You declined the offer."
@@ -230,7 +230,7 @@ internal sealed interface MobileManagerOfferState {
 }
 
 /**
- * The manager offer routes under `/api/remote/v1/logs/{genesis}` for the offered device. [send] carries the account's
+ * The manager offer routes under `/api/remote/v1/logs/{genesis}`, for the offered device and the offering manager. [send] carries the account's
  * bearer token and answers the status and the reply's strictly parsed JSON. [log] gets the reason a listed offer was
  * skipped, never a name, ID or key.
  */
@@ -252,6 +252,8 @@ internal class MobileManagerOfferStation(private val station: String,
             404 to "manager_offer_not_found" -> MobileManagerRequestFailure.NOT_FOUND
             409 to "manager_offer_changed" -> MobileManagerRequestFailure.CHANGED
             410 to "manager_offer_expired" -> MobileManagerRequestFailure.EXPIRED
+            409 to "manager_request_open" -> MobileManagerRequestFailure.REQUEST_OPEN
+            429 to "manager_offer_limit" -> MobileManagerRequestFailure.LIMIT
             400 to "invalid_manager_offer" -> MobileManagerRequestFailure.INVALID
             else -> MobileManagerRequestFailure.UNAVAILABLE
         })
@@ -295,6 +297,30 @@ internal class MobileManagerOfferStation(private val station: String,
             winner
         }
         if (record.offer != answer.offer || record.decision == null) throw MobileManagerRequestFailure(MobileManagerRequestFailure.INVALID)
+        return record
+    }
+
+    /** Creates this manager's [offer], or after a lost reply finds the same one. */
+    suspend fun create(offer: MobileManagerOfferEnvelope): MobileManagerOfferRecord {
+        val body = offer.body
+        if (body.station != station) throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        val record = MobileManagerOfferRecord.parse(perform("PUT", path(body.genesis, body.id), JSONObject(MobileManagerCoding.jcs(offer.json()))))
+        if (record.offer != offer) throw MobileManagerRequestFailure(MobileManagerRequestFailure.INVALID)
+        return record
+    }
+
+    /** This manager's signed [cancel]. When another answer won first, that answer. */
+    suspend fun withdraw(offer: MobileManagerOfferEnvelope, cancel: MobileManagerOfferDecision): MobileManagerOfferRecord {
+        val body = offer.body
+        if (body.station != station || cancel.action != "cancel" || cancel.offer != offer.digest)
+            throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        val record = try {
+            MobileManagerOfferRecord.parse(perform("POST", path(body.genesis, body.id), JSONObject(MobileManagerCoding.jcs(cancel.json()))))
+        } catch (failure: MobileManagerRequestFailure) {
+            if (failure.reason != MobileManagerRequestFailure.CHANGED) throw failure
+            record(body.genesis, body.id).takeIf { it.decision != null } ?: throw failure
+        }
+        if (record.offer != offer || record.decision == null) throw MobileManagerRequestFailure(MobileManagerRequestFailure.INVALID)
         return record
     }
 

@@ -10,12 +10,15 @@ publishes `set_roles`, then the sealed handoff
 
 ## Who offers, and to which device
 
-Any current native manager can make an offer. In this release the offering side
-is the Mac: **Settings → Security → Offer Manager Access…**. It lists the
-active native members of the signed list that don't hold `manage`. A same-account
-device that isn't on the list yet has no keys to bind. It first completes
-device verification through **Add Phone or Tablet…** (QR scan and safety code),
-and then the manager offers to it.
+Any current native manager can make an offer. On the Mac, open **Settings →
+Security → Offer Manager Access…**. It lists the active native members of the
+signed list that don't hold `manage`. On a manager iPhone or Android phone, open
+**Account → Trusted devices** and turn on **Manage devices and account access**
+for that device. The switch no longer grants `manage` directly. Turning it off
+still removes `manage` after the owner confirms. A same-account device that isn't
+on the list yet has no keys to bind. It first completes device verification
+through **Add Phone or Tablet…** or **Add a trusted device** (QR scan and safety
+code), and then a manager offers to it.
 
 ## What an offer binds
 
@@ -40,6 +43,10 @@ per list.
 ## How the target accepts
 
 The target reads `GET manager-offers` while **Account → Manager Access** is open.
+While the app is in front, a phone that doesn't manage also reads it whenever it
+refreshes its device list (on opening the app, coming back to it, and pulling to
+refresh). When an offer to it verifies, the **Manager Access** tile on Account
+reads "A manager offered this phone manager access." There is no push notice.
 It refreshes its list and checks each offer against it: same Station, account,
 genesis and head, a current manager signer, and its own device ID. It shows only
 an offer that verifies: "{name} offers to make this phone a manager of your
@@ -68,12 +75,23 @@ to sign after acceptance. This one was picked because:
 - Flow (a)'s publication path does the rest: the same saved append, lost-reply retry
   and handoff.
 
-The cost is that the Mac holds a signed publication while the offer is open, so it
-makes no other list change for those five minutes. Any such change would end the offer
-anyway. **Withdraw Offer** ends it at once.
+The cost is that the offering manager holds a signed publication while the offer is
+open, so it makes no other list change for those five minutes. Any such change would
+end the offer anyway. **Withdraw Offer** ends it at once.
 
-After a verified acceptance the Mac saves `accepted` and appends the saved entry,
+After a verified acceptance the manager saves `accepted` and appends the saved entry,
 then seals the handoff as in flow (a). The target then uses **Finish Manager Setup**.
+
+A manager phone works the same way. One Face ID, fingerprint or passcode with the
+reason "Offer manager access to {device}." signs both the offer and the entry. Its
+offer screen checks every three seconds while it is in front. Reopening the offer
+from **Account** after a restart finishes an accepted offer without asking again.
+While the offer is open, the phone's other device-list changes are refused and
+**Trusted devices** disables those controls.
+
+After **Accept**, the target checks every three seconds while it is in front, on
+iPhone and Android, until its role arrives or the offer ends. It then opens the
+handoff.
 
 ## Expiry, cancellation and lost replies
 
@@ -82,12 +100,13 @@ then seals the handoff as in flow (a). The target then uses **Finish Manager Set
 - **Lost replies.** Each side saves its signed object before sending it.
   `GET manager-offers/{id}` returns `{offer, decision}`, and an exact retry gets the
   same receipt.
-- **The Mac.** It saves `accepted` before the first append, so a lost append reply
-  sends the same entry again. An offer that closed unaccepted is discarded; its entry
-  was never sent. One whose append lost its place to another list change is
-  discarded too, and the Mac asks for a new offer.
+- **The offering manager.** It saves `accepted` before the first append, so a lost
+  append reply sends the same entry again. An offer that closed unaccepted is
+  discarded; its entry was never sent. One whose append lost its place to another
+  list change is discarded too, and the manager asks for a new offer. An offer
+  Station never stored is sent again while it can still be answered.
 - **Withdraw.** If a withdrawal loses to an acceptance, the acceptance stands and the
-  Mac finishes the promotion.
+  manager finishes the promotion.
 
 ## Races with requests
 
@@ -99,9 +118,7 @@ closes whatever else is open.
 
 ## Not built yet
 
-- Offers from a manager phone. The phones' **Manage devices and account access**
-  switch still grants `manage` directly. Under the owner's rule it should make an
-  offer instead.
-- Opening a handoff on Android. An Android phone can accept, but it can't yet finish
-  manager setup.
-- Notices for an offer, and physical runs on Truck with Wraith and an Android phone.
+- Push notices for an offer. The target sees one only while the app is in front.
+- A manager phone finishes its accepted offer only from the offer screen.
+  **Review Manager Requests** doesn't do it, as the Mac's manager window does.
+- Physical runs on Truck with Wraith and an Android phone.

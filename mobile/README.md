@@ -149,9 +149,15 @@ original deadline.
 To change an enrolled native device's access, open **Account → Trusted devices**
 and match its ID to the one on the other device's Account screen. Turn
 **Control agents** on to let it send prompts and answer agent approvals, or off
-to return it to viewing agents. **Manage devices and account access** controls
-its manager role independently. Confirm the change on the managing phone.
+to return it to viewing agents. Confirm the change on the managing phone.
 Refresh Account on the other device to read its new permissions.
+
+Turning **Manage devices and account access** on offers that device manager
+access. Confirm on the managing phone, then on the other device open **Account →
+Manager Access** and accept within five minutes. Keep the offer screen open
+until it says **Manager added**. Until the offer ends, this phone makes no
+other device-list change; **Withdraw offer** ends it. Turning the switch off
+removes manager access after you confirm.
 To revoke the device's access entirely, choose **Remove device** under its
 ID and confirm on the managing phone. Each Atem enforces removal when it
 receives the updated signed list.

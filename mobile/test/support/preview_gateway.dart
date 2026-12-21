@@ -671,6 +671,25 @@ class PreviewGateway implements AstationGateway {
     'Changing device access requires a trusted manager.',
   );
   @override
+  Future<ManagerOfferProgress> offerManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+  ) async => throw const GatewayFailure(
+    'preview',
+    'Offering manager access requires a trusted manager.',
+  );
+  @override
+  Future<ManagerOfferProgress> checkManagerOffer(
+    String context,
+    String account,
+  ) async => const ManagerOfferProgress(ManagerOfferState.none);
+  @override
+  Future<ManagerOfferProgress> withdrawManagerOffer(
+    String context,
+    String account,
+  ) async => const ManagerOfferProgress(ManagerOfferState.none);
+  @override
   Future<void> removeTrustedDevice(
     String context,
     String account,

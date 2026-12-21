@@ -223,7 +223,7 @@ class MobileManagerOffersTest {
         assertEquals(MobileManagerRequestFailure.INVALID, reason { judge(MobileManagerOfferRecord(o, answer(o, laptop, "cancel"))) })
         assertEquals(MobileManagerRequestFailure.INVALID, reason { judge(MobileManagerOfferRecord(offer(body(name = "Genie")), null)) })
         for ((state, text) in listOf(
-            MobileManagerOfferState.None to "No manager offers. On a Mac manager, open Settings > Security > Offer Manager Access.",
+            MobileManagerOfferState.None to "No manager offers. Ask a manager to offer this phone manager access.",
             MobileManagerOfferState.Declined to "You declined the offer.",
             MobileManagerOfferState.Withdrawn to "The offer was withdrawn.",
             MobileManagerOfferState.Expired to "The offer expired. Ask for a new one.",
@@ -293,23 +293,39 @@ class MobileManagerOffersTest {
         assertEquals(MobileManagerRequestFailure.REVIEW, reason { runBlocking { lost.client.send(foreign) } })
     }
 
-    private inner class Flow(var states: MutableList<MobileManagerOfferState>) : MobileManagerOfferFlow.Target, MobileManagerOfferFlow.Ui {
+    /** A null state is a failed check. */
+    private inner class Flow(var states: MutableList<MobileManagerOfferState?>) : MobileManagerOfferFlow.Target, MobileManagerOfferFlow.Ui {
         val shown = mutableListOf<String>()
+        val prompts = mutableListOf<String>()
         val answers = mutableListOf<Boolean>()
         var choices = mutableListOf(MobileManagerOfferFlow.Choice.ACCEPT)
         var answerWith: () -> MobileManagerOfferState = { MobileManagerOfferState.Accepted("Truck") }
         var clock = 0L
         var stalls = false
+        var waits = 0
+        var closeWaiting = false
+        var closedDuringCheck = false
+        var onStatus: () -> Unit = {}
 
-        override suspend fun status() = states.removeAt(0)
+        override suspend fun status(): MobileManagerOfferState {
+            onStatus()
+            return states.removeAt(0) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE)
+        }
         override suspend fun answer(review: MobileManagerOfferReview, accept: Boolean, now: Long): MobileManagerOfferState {
             answers += accept
             return answerWith()
         }
         override suspend fun show(message: String, again: Boolean): Boolean {
             shown += message
+            prompts += message
             return again && states.isNotEmpty()
         }
+        override suspend fun waiting(message: String): Boolean {
+            shown += message
+            waits++
+            return !closeWaiting && states.isNotEmpty()
+        }
+        override fun waitingClosed() = closedDuringCheck
         override suspend fun offer(message: String, review: MobileManagerOfferReview, remaining: Long): MobileManagerOfferFlow.Choice {
             shown += message
             if (stalls) delay(remaining + 1_000)
@@ -360,5 +376,214 @@ class MobileManagerOffersTest {
         changed.answerWith = { throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED) }
         changed.run()
         assertEquals("The device list changed. Ask for a new offer.", changed.shown.last())
+    }
+
+    @Test fun anAcceptedOfferChecksAgainOnItsOwnUntilTheRoleArrives() = runBlocking {
+        val open = MobileManagerOfferState.Open(review(), now)
+        val accepted = MobileManagerOfferState.Accepted("Truck")
+        // A failed check while waiting keeps waiting rather than asking to check again.
+        val flow = Flow(mutableListOf(open, accepted, null, accepted, MobileManagerOfferState.Manager))
+        assertTrue(flow.run())
+        assertEquals(4, flow.waits)
+        assertTrue(flow.prompts.isEmpty())
+        assertEquals(listOf("Truck offers to make this phone a manager of your account.") +
+            List(4) { "Accepted. Waiting for Truck to finish. Keep Astation open there." }, flow.shown)
+    }
+
+    @Test fun closingWhileACheckRunsIgnoresWhatItFinds() = runBlocking {
+        val open = MobileManagerOfferState.Open(review(), now)
+        val accepted = MobileManagerOfferState.Accepted("Truck")
+        for (found in listOf(MobileManagerOfferState.Manager, MobileManagerOfferState.Expired)) {
+            val flow = Flow(mutableListOf(open, accepted, found))
+            var checks = 0
+            flow.onStatus = { if (++checks == 3) flow.closedDuringCheck = true }
+            assertFalse(flow.run())
+            assertTrue(flow.prompts.isEmpty())
+            assertEquals(2, flow.waits)
+        }
+    }
+
+    @Test fun closingWhileWaitingOrAnOfferEndingStopsTheChecks() = runBlocking {
+        val open = MobileManagerOfferState.Open(review(), now)
+        val closed = Flow(mutableListOf(open, MobileManagerOfferState.Manager))
+        closed.closeWaiting = true
+        assertFalse(closed.run())
+        assertEquals(1, closed.waits)
+        val ended = Flow(mutableListOf(open, MobileManagerOfferState.Changed))
+        assertFalse(ended.run())
+        assertEquals(1, ended.waits)
+        assertEquals("The device list changed. Ask for a new offer.", ended.prompts.single())
+    }
+
+    /** Station's manager-offer routes for the offering manager: the first valid answer wins. */
+    private inner class MadeStation {
+        var stored: MobileManagerOfferRecord? = null
+        var expired = false
+        var changed = false
+        var down = false
+        var requestOpen = false
+        val calls = mutableListOf<String>()
+        val posted = mutableListOf<MobileManagerOfferDecision>()
+        val client = MobileManagerOfferStation(station, {}) { method, _, body -> handle(method, body) }
+
+        private fun handle(method: String, body: JSONObject?): Pair<Int, JSONObject> {
+            calls += method
+            if (down) return 503 to error("recovery_storage_unavailable")
+            val record = stored
+            when (method) {
+                "PUT" -> if (requestOpen) return 409 to error("manager_request_open")
+                    else if (record == null) stored = MobileManagerOfferRecord(MobileManagerOfferEnvelope.parse(body!!), null)
+                "POST" -> {
+                    record ?: return 404 to error("manager_offer_not_found")
+                    val decision = MobileManagerOfferDecision.parse(body!!).also { posted += it }
+                    when {
+                        record.decision != null -> if (record.decision != decision) return 409 to error("manager_offer_changed")
+                        expired -> return 410 to error("manager_offer_expired")
+                        changed -> return 409 to error("manager_offer_changed")
+                        else -> stored = MobileManagerOfferRecord(record.offer, decision)
+                    }
+                }
+                else -> {
+                    record ?: return 404 to error("manager_offer_not_found")
+                    if (record.decision == null && expired) return 410 to error("manager_offer_expired")
+                    if (record.decision == null && changed) return 409 to error("manager_offer_changed")
+                }
+            }
+            val now = requireNotNull(stored)
+            return 200 to JSONObject(MobileManagerCoding.jcs(mapOf("offer" to now.offer.json(), "decision" to now.decision?.json())))
+        }
+
+        fun answer(action: String, signer: Device = tablet) {
+            val record = requireNotNull(stored)
+            stored = MobileManagerOfferRecord(record.offer, answer(record.offer, signer, action))
+        }
+    }
+
+    /** The phone's offer to the tablet, with a stand-in for its signed role entry (the native SDK signs the real one). */
+    private val made = MobileManagerOfferMade(offer(body(manager = phone, name = "Pixel")), "{}", "ee".repeat(32), 8)
+    private val promoted = MobileManagerList("account-test", genesis, "ef".repeat(32), false,
+        listOf(desk.info, phone.info, tablet.info.copy(roles = listOf("control", "manage", "view")), laptop.info))
+
+    private inner class Settling(var journal: MobileManagerOfferMade? = made, val station: MadeStation = MadeStation()) {
+        val appended = mutableListOf<MobileManagerOfferMade>()
+        var after = promoted
+        var saves = 0
+
+        suspend fun settle(withdraw: Boolean = false, list: MobileManagerList = members, at: Long = now) =
+            MobileManagerOfferMaking.settle(requireNotNull(journal), list, station.client, "phone", withdraw, at,
+                cancel = { phone.sign(it.signingInput) }, save = { saves++; journal = it },
+                append = { appended += it; after })
+    }
+
+    private fun progress(state: MobileManagerOfferProgress.State, expires: Long? = null) =
+        MobileManagerOfferProgress(state, "tablet", expires)
+
+    @Test fun anOfferWaitsThenItsRoleIsSentOnlyAfterTheDeviceAccepts() = runBlocking {
+        val run = Settling()
+        run.station.client.create(made.offer)
+        assertEquals(progress(MobileManagerOfferProgress.State.WAITING, made.offer.body.expires), run.settle())
+        assertTrue(run.appended.isEmpty())
+        assertEquals(made, run.journal)
+        assertEquals(0, run.saves)
+        run.station.answer("accept")
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), run.settle())
+        assertEquals(listOf(made.copy(accepted = true)), run.appended)
+        assertNull(run.journal)
+        assertEquals(mapOf("state" to "added", "device" to "tablet"), progress(MobileManagerOfferProgress.State.ADDED).presentation())
+    }
+
+    @Test fun anAcceptedOfferFinishesAfterARestartWithoutStationOrAMovedListDiscardsIt() = runBlocking {
+        val restarted = Settling(made.copy(accepted = true))
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), restarted.settle())
+        assertTrue(restarted.station.calls.isEmpty())
+        assertEquals(1, restarted.appended.size)
+        // Another change took the offer's head before the role was added: the entry can't apply.
+        val moved = Settling(made.copy(accepted = true))
+        assertEquals(progress(MobileManagerOfferProgress.State.CHANGED), moved.settle(list = list(desk, phone, tablet, laptop, head = "ef".repeat(32))))
+        assertTrue(moved.appended.isEmpty())
+        assertNull(moved.journal)
+        // Someone else added the role first: nothing is sent and the offer counts as done.
+        val already = Settling(made.copy(accepted = true))
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), already.settle(list = promoted))
+        assertTrue(already.appended.isEmpty())
+        // The append lost its slot: the refreshed list without the role says so.
+        val lost = Settling(made.copy(accepted = true)).apply { after = members }
+        assertEquals(progress(MobileManagerOfferProgress.State.CHANGED), lost.settle())
+    }
+
+    @Test fun declinedOrWithdrawnOffersAreDiscardedUnsent() = runBlocking {
+        for ((action, signer, state) in listOf(Triple("decline", tablet, MobileManagerOfferProgress.State.DECLINED),
+                Triple("cancel", desk, MobileManagerOfferProgress.State.WITHDRAWN))) {
+            val run = Settling()
+            run.station.client.create(made.offer)
+            run.station.answer(action, signer)
+            assertEquals(progress(state), run.settle())
+            assertNull(run.journal)
+            assertTrue(run.appended.isEmpty())
+        }
+    }
+
+    @Test fun withdrawingSignsACancelAndAnAcceptanceThatWonFirstStillFinishes() = runBlocking {
+        val run = Settling()
+        run.station.client.create(made.offer)
+        assertEquals(progress(MobileManagerOfferProgress.State.WITHDRAWN), run.settle(withdraw = true))
+        val cancel = run.station.posted.single()
+        assertEquals("phone" to "cancel", cancel.signer to cancel.action)
+        assertEquals(MobileManagerOfferOutcome.WITHDRAWN, MobileManagerOfferRecord(made.offer, cancel).resolution(members))
+        assertNull(run.journal)
+        val late = Settling()
+        late.station.client.create(made.offer)
+        late.station.answer("accept")
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), late.settle(withdraw = true))
+        assertEquals(listOf("PUT", "GET"), late.station.calls)
+    }
+
+    @Test fun stationsDeadlineAndAMovedListEndTheOfferAndAFailedReadKeepsIt() = runBlocking {
+        val expired = Settling().apply { station.client.create(made.offer); station.expired = true }
+        assertEquals(progress(MobileManagerOfferProgress.State.EXPIRED), expired.settle())
+        assertNull(expired.journal)
+        val changed = Settling().apply { station.client.create(made.offer); station.changed = true }
+        assertEquals(progress(MobileManagerOfferProgress.State.CHANGED), changed.settle(withdraw = true))
+        assertNull(changed.journal)
+        val down = Settling().apply { station.down = true }
+        assertEquals(MobileManagerRequestFailure.UNAVAILABLE, reason { runBlocking { down.settle() } })
+        assertEquals(made, down.journal)
+        assertEquals(0, down.saves)
+    }
+
+    @Test fun anOfferStationNeverStoredIsSentAgainWhileItCanBeAnswered() = runBlocking {
+        val lost = Settling()
+        assertEquals(progress(MobileManagerOfferProgress.State.WAITING, made.offer.body.expires), lost.settle())
+        assertEquals(listOf("GET", "PUT"), lost.station.calls)
+        assertEquals(made.offer, lost.station.stored?.offer)
+        val late = Settling()
+        assertEquals(progress(MobileManagerOfferProgress.State.EXPIRED), late.settle(at = made.offer.body.expires))
+        assertEquals(listOf("GET"), late.station.calls)
+    }
+
+    @Test fun aResendRefusedBesideTheDevicesOwnRequestEndsTheOffer() = runBlocking {
+        val run = Settling().apply { station.requestOpen = true }
+        assertEquals(MobileManagerRequestFailure.REQUEST_OPEN, reason { runBlocking { run.settle() } })
+        assertEquals(listOf("GET", "PUT"), run.station.calls)
+        assertNull(run.journal)
+    }
+
+    @Test fun theSavedOfferRoundTripsAndBlocksOnlyItsOwnHead() {
+        val state = JSONObject().put(MobileManagerOfferMade.KEY, made.json())
+        assertEquals(made, MobileManagerOfferMade.saved(state, "phone", station))
+        assertNull(MobileManagerOfferMade.saved(JSONObject(), "phone", station))
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileManagerOfferMade.saved(state, "desk", station) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileManagerOfferMade.saved(state, "phone", "https://other.test") })
+        assertTrue(made.blocks(head))
+        assertFalse(made.blocks("ef".repeat(32)))
+        assertEquals(7uL, made.request.expected.seq)
+        assertEquals(head, made.request.expected.hash)
+    }
+
+    @Test fun anOfferBesideTheDevicesOwnRequestIsRefused() = runBlocking {
+        val station = FakeStation { _, _, _ -> 409 to error("manager_request_open") }
+        assertEquals(MobileManagerRequestFailure.REQUEST_OPEN, reason { runBlocking { station.client.create(made.offer) } })
+        val limit = FakeStation { _, _, _ -> 429 to error("manager_offer_limit") }
+        assertEquals(MobileManagerRequestFailure.LIMIT, reason { runBlocking { limit.client.create(made.offer) } })
     }
 }

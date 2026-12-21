@@ -67,7 +67,8 @@ internal data class MobileTrustedDevice(override val genesis: String, override v
 
     override fun body(list: MembershipLog, manager: String, allow: Boolean, stamp: ULong): String {
         requireCurrent(list, manager)
-        require((changing.wire in roles) != allow)
+        // Manage is granted only through an offer the device accepts, or its own approved request.
+        require((changing.wire in roles) != allow && (changing != Role.MANAGE || !allow))
         val action = JSONObject().put("action", "set_roles").put("device_id", device).put("roles", JSONArray(changedRoles(allow)))
         return list.draftEntry(manager, stamp, action.toString()).also { require(membershipRequiredVersion(it) == null) }
     }

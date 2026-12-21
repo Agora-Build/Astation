@@ -1295,6 +1295,76 @@ class ManagerRequestNotice {
   }
 }
 
+/// The offer of manager access this manager phone made, while it's open or
+/// accepted and not yet finished. Other device-list changes wait for it.
+@immutable
+class SentManagerOffer {
+  const SentManagerOffer(this.device, this.expires, this.accepted);
+  final String device;
+  final DateTime expires;
+  final bool accepted;
+
+  factory SentManagerOffer.fromJson(Map<String, Object?> json) =>
+      SentManagerOffer(
+        _string(json, 'device', maximum: 128),
+        DateTime.fromMillisecondsSinceEpoch(
+          _integer(json, 'expires'),
+          isUtc: true,
+        ),
+        _bool(json, 'accepted'),
+      );
+}
+
+enum ManagerOfferState {
+  none,
+  waiting,
+  added,
+  declined,
+  withdrawn,
+  expired,
+  changed,
+}
+
+/// Where this phone's offer stands after a native step. [notice] says when a
+/// new manager's account keys weren't sent.
+@immutable
+class ManagerOfferProgress {
+  const ManagerOfferProgress(
+    this.state, {
+    this.device,
+    this.expires,
+    this.notice,
+  });
+  final ManagerOfferState state;
+  final String? device;
+  final DateTime? expires;
+  final String? notice;
+
+  factory ManagerOfferProgress.fromJson(Map<String, Object?> json) {
+    final state = _enum(json, 'state', ManagerOfferState.values);
+    final device = json['device'];
+    final expires = json['expires'];
+    final notice = json['notice'];
+    if ((state == ManagerOfferState.none) != (device == null) ||
+        (device != null && (device is! String || device.isEmpty)) ||
+        (state == ManagerOfferState.waiting) != (expires != null) ||
+        (notice != null && (notice is! String || notice.length > 512))) {
+      throw const FormatException('Invalid manager offer.');
+    }
+    return ManagerOfferProgress(
+      state,
+      device: device as String?,
+      expires: expires == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              _integer(json, 'expires'),
+              isUtc: true,
+            ),
+      notice: notice as String?,
+    );
+  }
+}
+
 @immutable
 class DeviceRecoveryRequest {
   const DeviceRecoveryRequest(
@@ -1649,6 +1719,8 @@ class WorkspaceSnapshot {
     this.managerRequestAvailable = false,
     this.managerRequestApproved = false,
     this.managerSetup,
+    this.managerOffer,
+    this.managerOfferReceived = false,
     this.recoveryKitAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
@@ -1697,6 +1769,12 @@ class WorkspaceSnapshot {
   final String? managerSetup;
   bool get managerSetupPending =>
       managerSetup != null && managerSetup != 'ready';
+
+  /// The offer this manager phone made; only a manager has one.
+  final SentManagerOffer? managerOffer;
+
+  /// A manager offered this phone manager access, as of the last refresh.
+  final bool managerOfferReceived;
   final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
@@ -1762,6 +1840,10 @@ class WorkspaceSnapshot {
           value,
         _ => null,
       },
+      managerOffer: json['managerOffer'] == null
+          ? null
+          : SentManagerOffer.fromJson(_object(json['managerOffer'])),
+      managerOfferReceived: json['managerOfferReceived'] == true,
       recoveryKitAvailable: json['recoveryKitAvailable'] == true,
       managesDeviceList: json['managesDeviceList'] == true,
       trustedDevices: _list(
@@ -1921,6 +2003,10 @@ class WorkspaceSnapshot {
         (!(result.enrolled && result.managesDeviceList) &&
             result.managerRequests.isNotEmpty)) {
       throw const FormatException('Invalid manager requests.');
+    }
+    if ((result.managerOffer != null && !result.managesDeviceList) ||
+        (result.managerOfferReceived && result.managesDeviceList)) {
+      throw const FormatException('Invalid manager offer.');
     }
     return result;
   }

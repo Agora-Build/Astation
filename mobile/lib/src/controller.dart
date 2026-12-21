@@ -42,6 +42,8 @@ class WorkspaceController extends ChangeNotifier {
   final AstationGateway gateway;
   final DateTime Function() now;
   WorkspaceSnapshot? snapshot;
+  (String, String, DateTime)? _settledOffer;
+  Timer? _settleRetry;
   WorkspaceCatalog? _catalog;
   int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
@@ -178,6 +180,7 @@ class WorkspaceController extends ChangeNotifier {
     _showOpenTarget();
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
                 request.state == ApprovalState.pending &&
@@ -219,6 +222,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    _settleEndedOffer(next);
     if (previous?.account != null &&
         previous?.account?.id != next.account?.id) {
       _dropOpenTarget();
@@ -280,6 +284,46 @@ class WorkspaceController extends ChangeNotifier {
           (!targets.contains(target) && !saved.contains(target)),
     );
     notifyListeners();
+  }
+
+  /// An unanswered offer past its expiry still holds Trusted devices until
+  /// Station's answer is read, so read it once, as opening the offer would.
+  void _settleEndedOffer(WorkspaceSnapshot next) {
+    final offer = next.managerOffer;
+    final account = next.account?.id;
+    if (offer == null ||
+        offer.accepted ||
+        account == null ||
+        !foreground ||
+        offer.expires.isAfter(now())) {
+      return;
+    }
+    final key = (next.context, offer.device, offer.expires);
+    if (_settledOffer == key) return;
+    _settledOffer = key;
+    unawaited(() async {
+      try {
+        final result = await gateway.checkManagerOffer(next.context, account);
+        if (_disposed || snapshot?.context != next.context) return;
+        // A finished promotion can owe the user a step, such as sending keys.
+        if (result.notice case final notice?) {
+          error = notice;
+          notifyListeners();
+        }
+        _accept(await gateway.readState());
+      } on Object {
+        // Asked again below.
+      } finally {
+        // Still shown 30 seconds on, it is asked again: Station's clock may be
+        // behind the phone's, or the check or the state read failed.
+        if (!_disposed) {
+          _settleRetry?.cancel();
+          _settleRetry = Timer(const Duration(seconds: 30), () {
+            if (_settledOffer == key) _settledOffer = null;
+          });
+        }
+      }
+    }());
   }
 
   Future<void> refresh() => _perform(() async {
@@ -450,7 +494,11 @@ class WorkspaceController extends ChangeNotifier {
     TrustedDeviceRole role,
     bool allow,
   ) async {
-    if (device.roles.contains(role.name) == allow) return;
+    // Manager access is offered instead (ManagerOfferScreen); the device accepts.
+    if (device.roles.contains(role.name) == allow ||
+        (role == TrustedDeviceRole.manage && allow)) {
+      return;
+    }
     await _changeTrustedDevice(
       reviewed,
       device,
@@ -505,6 +553,44 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
+  /// Whether [device] can be offered manager access from [reviewed] now: the
+  /// row is current, the device doesn't manage, and no offer is open.
+  bool canOfferManagerAccess(WorkspaceSnapshot reviewed, TrustedDevice device) {
+    final state = snapshot;
+    return !busy &&
+        !device.roles.contains(TrustedDeviceRole.manage.name) &&
+        _trustedDeviceCurrent(state, reviewed, device);
+  }
+
+  bool _trustedDeviceCurrent(
+    WorkspaceSnapshot? state,
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+  ) {
+    final account = reviewed.account?.id;
+    return foreground &&
+        account != null &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        // An open offer's role entry waits for that device's answer.
+        state.managerOffer == null &&
+        state.context == reviewed.context &&
+        state.account?.id == account &&
+        device.device != state.deviceId &&
+        state.deviceId == reviewed.deviceId &&
+        state.station == reviewed.station &&
+        state.deviceListGenesis == device.genesis &&
+        state.deviceListHead == device.head &&
+        state.trustedDevices.any(
+          (row) =>
+              row.device == device.device &&
+              row.genesis == device.genesis &&
+              row.head == device.head &&
+              listEquals(row.roles, device.roles),
+        );
+  }
+
   Future<void> _changeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
@@ -512,30 +598,13 @@ class WorkspaceController extends ChangeNotifier {
   ) async {
     final state = snapshot;
     final account = reviewed.account?.id;
-    if (!foreground ||
-        busy ||
+    if (busy ||
         account == null ||
-        state == null ||
-        !state.enrolled ||
-        !state.managesDeviceList ||
-        state.context != reviewed.context ||
-        state.account?.id != account ||
-        device.device == state.deviceId ||
-        state.deviceId != reviewed.deviceId ||
-        state.station != reviewed.station ||
-        state.deviceListGenesis != device.genesis ||
-        state.deviceListHead != device.head ||
-        !state.trustedDevices.any(
-          (row) =>
-              row.device == device.device &&
-              row.genesis == device.genesis &&
-              row.head == device.head &&
-              listEquals(row.roles, device.roles),
-        )) {
+        !_trustedDeviceCurrent(state, reviewed, device)) {
       return;
     }
     await _perform(() async {
-      await change(state.context, account);
+      await change(state!.context, account);
       _accept(await gateway.readState());
     });
   }
@@ -1818,6 +1887,7 @@ class WorkspaceController extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _expiry?.cancel();
+    _settleRetry?.cancel();
     _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
     super.dispose();

@@ -511,6 +511,8 @@ final class RemotePhoneCustodyTests: XCTestCase {
         custody.stopPolling()
         XCTAssertTrue(try XCTUnwrap(channels["host-a"]).closed)
         XCTAssertTrue(custody.requests.isEmpty)
+        // A call sent just before stopping may still be counted (the fake runs off the main actor); none starts after.
+        try await Task.sleep(nanoseconds: 20_000_000)
         let calls = station.hintCalls
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(station.hintCalls, calls, "the polling loop stopped")

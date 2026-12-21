@@ -136,6 +136,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
                     MobileManagerRequestFailure.WRONG_CODE -> notice = "That code doesn't match. Check the code on the requesting device."
                     "confirmation_required" -> notice = "The decision wasn't confirmed."
                     "approval_pending", "decision_pending" -> notice = "Finish the pending signed device-list change first."
+                    "offer_pending" -> notice = MobileManagerOfferMade.PENDING
                     MobileManagerRequestFailure.EXPIRED -> {
                         select = null
                         ui.inform("Request expired", "The code for ${review.name} expired. On that device, request manager access again.")

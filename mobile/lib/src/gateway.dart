@@ -362,6 +362,24 @@ abstract class AstationGateway {
     String account,
     TrustedDevice device,
   );
+
+  /// Offers [device] manager access once the owner confirms on this phone.
+  /// The device's role is added only after it accepts.
+  Future<ManagerOfferProgress> offerManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+  );
+
+  /// Where this phone's offer stands; an accepted one finishes here.
+  Future<ManagerOfferProgress> checkManagerOffer(
+    String context,
+    String account,
+  );
+  Future<ManagerOfferProgress> withdrawManagerOffer(
+    String context,
+    String account,
+  );
   Future<void> removeHost(
     String context,
     String account,
@@ -1175,6 +1193,50 @@ class NativeGateway implements AstationGateway {
     'role': role.name,
     'allow': allow,
   });
+  @override
+  Future<ManagerOfferProgress> offerManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+  ) => _managerOffer('offerManagerAccess', {
+    'context': context,
+    'account': account,
+    'genesis': device.genesis,
+    'head': device.head,
+    'device': device.device,
+  });
+  @override
+  Future<ManagerOfferProgress> checkManagerOffer(
+    String context,
+    String account,
+  ) => _managerOffer('checkManagerOffer', {
+    'context': context,
+    'account': account,
+  });
+  @override
+  Future<ManagerOfferProgress> withdrawManagerOffer(
+    String context,
+    String account,
+  ) => _managerOffer('withdrawManagerOffer', {
+    'context': context,
+    'account': account,
+  });
+
+  Future<ManagerOfferProgress> _managerOffer(
+    String method,
+    Map<String, Object?> args,
+  ) async {
+    final row = await _invoke<Map>(method, args);
+    try {
+      return ManagerOfferProgress.fromJson(Map<String, Object?>.from(row!));
+    } on Object {
+      throw const GatewayFailure(
+        'manager_offer_failed',
+        'Open Account again to review manager access.',
+      );
+    }
+  }
+
   @override
   Future<void> removeTrustedDevice(
     String context,
