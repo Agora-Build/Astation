@@ -483,7 +483,8 @@ below) to the target. Station keeps the latest copy for each target:
   `seq` returns `409 manager_handoff_superseded`.
 - Station stops serving a copy once a later entry adds, removes or changes the
   roles of its signer or target, or records a recovery decision. A device that
-  is demoted and promoted again needs a new handoff.
+  is demoted and promoted again needs a new handoff. A target keeps using a
+  copy it already opened (below).
 - Only `version: 2` is accepted or served. The ciphertext is at most 163,856
   bytes (a 160 KiB plaintext and the tag), and the request body at most
   224 KiB (`413 manager_handoff_too_large`).
@@ -552,20 +553,34 @@ record, while that copy is the floor.
 
 On the target (a promoted phone, or one restored from the Recovery Kit),
 **Account → Finish Manager Setup** refreshes the list, reads
-the handoff and verifies it against the device's own copy of the list. Before
-it first accepts manager authority, the device asks for Face ID. It saves the
-opened keys and state in device-only storage. It applies
+the handoff and verifies it against the device's own copy of the list. Its
+signer must be a current manager. Before it first accepts manager authority,
+the device asks for Face ID. It saves the opened keys and state in device-only
+storage, with the mode the state verified for then. A newer handoff from a
+current manager replaces the saved one.
+
+The device applies
 [Atem's interim rule](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7644188738)
-before pairing a host:
+before pairing a host, granting K or changing encryption. The saved handoff
+was verified when it was opened, so its use no longer depends on the signer
+staying a manager. A phone a Mac promoted can remove that Mac once it is lost,
+and still pair hosts as the only manager.
 
 - With no `k_backup`, the mode is `off` and the device can pair.
-- Otherwise, it needs the key for the newest `k_backup`'s first kid. A missing
-  key, a demoted signer or target, or a changed list makes the copy stale.
-  Another manager must then hand off again.
-- The state must be signed by a current manager's `auth_key`, name this
-  account, match that kid, and be `enabling` or `on`. Without such a state,
-  the device waits for a manager to turn encryption on. Station's unsigned
-  encryption status is never used.
+- Otherwise, the device must still be an active native manager under its own
+  auth and encryption keys. It must hold a key for every kid of the newest
+  `k_backup`. A kid is the first 4 bytes of its key's SHA-256, so the keys
+  verify themselves. A kid it doesn't hold, or losing its own manager role,
+  makes the copy stale. Another manager must then hand off again.
+- Once the device has signed its own account state for that `k_backup`'s
+  first kid, as pairing a host does, that state decides the mode.
+- Until then, the handed state decides it. When the device opened it, the
+  state had to be signed by the signer's `auth_key`, name this account, match
+  that kid, and be `enabling` or `on`. It is checked again while the signer
+  stays a manager. Once the signer is removed or demoted, the mode verified at
+  opening is used. A state that didn't verify at opening is never used.
+  Without one, the device waits for a manager to turn encryption on. Station's
+  unsigned encryption status is never used.
 
 A promoted manager starts its own policy from that inherited mode. Accounts
 never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),

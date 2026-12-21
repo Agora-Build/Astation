@@ -7,6 +7,8 @@ import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.KBackupInfo
 import uniffi.atem_client_ffi.KeyAlg
+import uniffi.atem_client_ffi.MemberInfo
+import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.NoHandle
 import uniffi.atem_client_ffi.PublicKeyData
@@ -76,6 +78,33 @@ class MobilePromotedManagerTest {
         // Only the newest k_backup's first kid can be granted.
         assertThrows(IllegalArgumentException::class.java) { encryption(source, kids = listOf("ffffffff", kid)) }
         assertThrows(IllegalArgumentException::class.java) { encryption(MobileAccountEncryption.Source("ffffffff", "on") { handed.copyOf() }) }
+    }
+
+    /**
+     * The handing manager left after this phone opened its handoff: the readiness still yields the key and the mode
+     * opened, and the encryption built from it as MobileHomeManager.encryptionSource does grants that key.
+     */
+    @Test fun aPromotedManagerStillGrantsTheOpenedKeyOnceItsSignerIsGone() {
+        fun member(id: String, roles: List<String>, status: MemberStatusKind = MemberStatusKind.ACTIVE, byte: Int) =
+            MemberInfo(id, "native", roles, status, null, PublicKeyData(KeyAlg.P256, ByteArray(65) { byte.toByte() }),
+                PublicKeyData(KeyAlg.X25519, ByteArray(32) { byte.toByte() }), null, null, "{}")
+        val list = MobileHandoffList(MobileManagerList(account, "ab".repeat(32), "ef".repeat(32), false, listOf(
+            member("desk", listOf("view"), MemberStatusKind.REMOVED, 1), member("phone", listOf("manage", "view"), byte = 2))),
+            4, listOf(kid)) { mapOf(3L to "cd".repeat(32), 4L to "ef".repeat(32))[it] }
+        val self = MobileManagerSelf("phone", ByteArray(65) { 2 }, ByteArray(32) { 2 })
+        val authority = MobileManagerAuthority(handoff(), listOf(AccountKey(kid, handed.copyOf())), null,
+            opened = MobileManagerAuthority.Opened("on", kid))
+        val ready = authority.readiness(list, self) as MobileManagerReadiness.Ready
+        assertEquals("on", ready.mode)
+        val key = requireNotNull(ready.key)
+        val source = MobileAccountEncryption.Source(key.kid, ready.mode) { authority.key(kid) }
+        key.k.fill(0)
+        val policy = encryption(source).policy()
+        assertEquals(MobileAccountEncryption.Policy("on", kid, 0, 0, null), policy)
+        assertTrue(policy.grantsKey)
+        assertArrayEquals(handed, source.key())
+        assertSame("without the mode opened it waits", MobileManagerReadiness.WaitingForEncryption,
+            MobileManagerAuthority(handoff(), listOf(AccountKey(kid, handed.copyOf())), null).readiness(list, self))
     }
 
     @Test fun aHomePhoneWithoutItsOwnStateIsOffAndShowsNoRecoveryKey() {

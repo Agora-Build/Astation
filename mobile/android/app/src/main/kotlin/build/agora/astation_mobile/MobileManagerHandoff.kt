@@ -3,6 +3,7 @@ package build.agora.astation_mobile
 import com.google.crypto.tink.hybrid.internal.sealManagerHandoff
 import com.google.crypto.tink.subtle.Base64
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
@@ -70,11 +71,13 @@ internal class MobileSignedState(val statement: ByteArray, val signature: ByteAr
     }
 }
 
-/** What a promoted manager may do with a verified handoff at the current list head. */
+/** What a promoted manager may do with its opened handoff at the current list head. */
 internal sealed class MobileManagerReadiness {
     /** [key] is null only for an account without a `k_backup`, whose mode is `off`. */
     class Ready(val mode: String, val key: AccountKey?) : MobileManagerReadiness()
+    /** Neither this device's own signed state nor a handed `enabling` or `on` state that verified at opening. */
     object WaitingForEncryption : MobileManagerReadiness()
+    /** A newer `k_backup` kid this device doesn't hold, or it no longer manages under its own keys. */
     object Stale : MobileManagerReadiness()
 }
 
@@ -117,13 +120,19 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
 
     /** The signer and the anchoring head, checked against [list]. */
     fun verify(list: MobileHandoffList) {
+        verifyAnchor(list)
+        if (!list.isManager(context.signer) || !list.isManager(context.target))
+            throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        val signer = list.list.member(context.signer) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        MobileManagerRequest.verify(signer.authKey, sig, signingInput(context, enc, ciphertext))
+    }
+
+    /** The account, genesis and anchoring head: what still holds once the signer stops managing. */
+    fun verifyAnchor(list: MobileHandoffList) {
         validateShape()
         val facts = list.list
         if (context.account != facts.account || context.genesis != facts.genesis || facts.frozen || context.seq > list.seq ||
-            list.entryHash(context.seq) != context.head || !list.isManager(context.signer) || !list.isManager(context.target))
-            throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
-        val signer = facts.member(context.signer) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
-        MobileManagerRequest.verify(signer.authKey, sig, signingInput(context, enc, ciphertext))
+            list.entryHash(context.seq) != context.head) throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
     }
 
     /**
@@ -157,7 +166,7 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
             checkKeys(parsed)
             val state = if ("state" in keys) MobileSignedState.parse(payload.get("state") as? JSONObject ?: throw MobileManagerCoding.invalid())
                 else null
-            return MobileManagerAuthority(this, parsed, state, bridges)
+            return MobileManagerAuthority(this, parsed, state, bridges, MobileManagerAuthority.handedMode(state, context.signer, list))
         } finally { plaintext.fill(0) }
     }
 
@@ -287,6 +296,11 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
         fun currentKeys(kids: List<String>, held: List<AccountKey>): List<AccountKey>? =
             kids.map { kid -> AccountKey(kid, (held.firstOrNull { it.kid == kid } ?: return null).k.copyOf()) }
 
+        /** The kid [key] stands for: the first 4 bytes of its SHA-256, in hex. */
+        fun kid(key: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(key).copyOf(4).joinToString("") {
+            "%02x".format(it.toInt() and 255)
+        }
+
         /** At most 32 distinct keys of 32 bytes. An account without a `k_backup` has none to hand off. */
         fun checkKeys(keys: List<AccountKey>) {
             if (keys.size > 32 || keys.map { it.kid }.distinct().size != keys.size ||
@@ -328,33 +342,38 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
 
 /**
  * Kept only in the promoted device's protected checkpoint. [custody] holds the bridge until this device's custodian
- * takes it ([withoutCustody]).
+ * takes it ([withoutCustody]). [opened] is what [state] vouched for when this device opened [handoff], its signer then a
+ * current manager; null when it didn't verify, and such a state is never used.
  */
 internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val keys: List<AccountKey>, val state: MobileSignedState?,
-    val custody: List<MobileCustodyBridge> = emptyList()) {
+    val custody: List<MobileCustodyBridge> = emptyList(), val opened: Opened? = null) {
+    data class Opened(val mode: String, val kid: String) {
+        fun json(): Map<String, Any?> = mapOf("mode" to mode, "kid" to kid)
+    }
+
     fun json(): JSONObject = JSONObject(MobileManagerCoding.jcs(mapOf("handoff" to handoff.json(),
         "keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) }, "state" to state?.json(),
-        "custody" to custody.map { it.json() })))
+        "custody" to custody.map { it.json() }, "opened" to opened?.json())))
 
-    fun withoutCustody() = MobileManagerAuthority(handoff, keys, state)
+    fun withoutCustody() = MobileManagerAuthority(handoff, keys, state, opened = opened)
 
     /**
-     * Atem's interim rule (Atem #120): with no `k_backup` the mode is `off`. Otherwise only the signer's signed state for
-     * the newest `k_backup`'s first kid, in `enabling` or `on`.
+     * Atem's interim rule (Atem #120), once opened. The handoff was verified then, so it doesn't depend on its signer
+     * staying a manager: this device must still manage under its own keys, and hold a key for every kid of the newest
+     * `k_backup`, each the first 4 bytes of its key's SHA-256. With no `k_backup` the mode is `off`. Otherwise it is this
+     * device's [own] signed mode for the first kid, or else the handed one from opening, while the state still verifies
+     * or its signer no longer manages.
      */
-    fun readiness(list: MobileHandoffList, self: MobileManagerSelf): MobileManagerReadiness {
-        try { handoff.verify(list) } catch (_: Exception) { return MobileManagerReadiness.Stale }
-        if (handoff.target != self.device || !self.listed(list.list)) return MobileManagerReadiness.Stale
+    fun readiness(list: MobileHandoffList, self: MobileManagerSelf, own: String? = null): MobileManagerReadiness {
+        try { handoff.verifyAnchor(list) } catch (_: Exception) { return MobileManagerReadiness.Stale }
+        if (handoff.target != self.device || !list.isManager(self.device) || !self.listed(list.list)) return MobileManagerReadiness.Stale
         val kids = list.backupKids ?: return MobileManagerReadiness.Ready("off", null)
         val kid = kids.firstOrNull() ?: return MobileManagerReadiness.Stale
-        val key = keys.firstOrNull { it.kid == kid } ?: return MobileManagerReadiness.Stale
-        val signed = state ?: return MobileManagerReadiness.WaitingForEncryption
-        val signer = list.list.member(handoff.signer) ?: return MobileManagerReadiness.WaitingForEncryption
-        val valid = runCatching {
-            MobileManagerRequest.verify(signer.authKey, MobileManagerCoding.text(signed.signature), signed.statement)
-        }.isSuccess
-        val mode = if (valid) MobileManagerHandoff.stateMode(signed.statement, list.list.account, kid) else null
-        return mode?.let { MobileManagerReadiness.Ready(it, AccountKey(kid, key.k.copyOf())) } ?: MobileManagerReadiness.WaitingForEncryption
+        if (!kids.all { held -> keys.any { it.kid == held && MobileManagerHandoff.kid(it.k) == held } }) return MobileManagerReadiness.Stale
+        val mode = own ?: opened?.takeIf {
+            it.kid == kid && (!list.isManager(handoff.signer) || handedMode(state, handoff.signer, list) == it)
+        }?.mode
+        return mode?.let { MobileManagerReadiness.Ready(it, AccountKey(kid, key(kid))) } ?: MobileManagerReadiness.WaitingForEncryption
     }
 
     /** A copy of the handed key [kid]. The caller clears it. */
@@ -373,8 +392,21 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
 
         fun saved(state: JSONObject): MobileManagerAuthority? = state.optJSONObject(KEY)?.let(::parse)
 
+        /**
+         * What [state] vouches for under [signer]'s `auth_key` on [list]: this account and the newest `k_backup`'s first
+         * kid, in `enabling` or `on`.
+         */
+        fun handedMode(state: MobileSignedState?, signer: String, list: MobileHandoffList): Opened? {
+            val kid = list.backupKids?.firstOrNull() ?: return null
+            val member = list.list.member(signer) ?: return null
+            if (state == null || runCatching {
+                    MobileManagerRequest.verify(member.authKey, MobileManagerCoding.text(state.signature), state.statement)
+                }.isFailure) return null
+            return MobileManagerHandoff.stateMode(state.statement, list.list.account, kid)?.let { Opened(it, kid) }
+        }
+
         fun parse(value: JSONObject): MobileManagerAuthority {
-            if (MobileManagerCoding.keys(value) - "state" != setOf("handoff", "keys", "custody")) throw MobileManagerCoding.invalid()
+            if (MobileManagerCoding.keys(value) - "state" - "opened" != setOf("handoff", "keys", "custody")) throw MobileManagerCoding.invalid()
             val rows = value.getJSONArray("keys")
             val keys = (0 until rows.length()).map { index ->
                 val row = rows.getJSONObject(index)
@@ -385,7 +417,13 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
             val state = if (value.isNull("state")) null else MobileSignedState.parse(value.getJSONObject("state"))
             val custody = value.getJSONArray("custody").let { rows -> (0 until rows.length()).map { MobileCustodyBridge.parse(rows.getJSONObject(it)) } }
             if (custody.size > MobileManagerHandoff.MAXIMUM_HOSTS) throw MobileManagerCoding.invalid()
-            return MobileManagerAuthority(MobileManagerHandoff.parse(value.getJSONObject("handoff")), keys, state, custody)
+            val opened = if (value.isNull("opened")) null else value.getJSONObject("opened").let { row ->
+                if (MobileManagerCoding.keys(row) != setOf("mode", "kid")) throw MobileManagerCoding.invalid()
+                Opened(MobileManagerCoding.string(row, "mode"), MobileManagerCoding.string(row, "kid")).also {
+                    if (it.mode !in setOf("enabling", "on") || !MobileManagerHandoff.validID(it.kid)) throw MobileManagerCoding.invalid()
+                }
+            }
+            return MobileManagerAuthority(MobileManagerHandoff.parse(value.getJSONObject("handoff")), keys, state, custody, opened)
         }
     }
 }

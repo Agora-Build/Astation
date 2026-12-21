@@ -290,12 +290,18 @@ public final class RemotePhoneEnrollment {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try managerAuthorityStore(for: log).write(encoder.encode(RemoteManagerAuthority(handoff: authority.handoff,
-            keys: authority.keys, state: authority.state, custody: [])))
+            keys: authority.keys, state: authority.state, custody: [], opened: authority.opened)))
     }
 
     private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
-        guard (try? requireHomeManager(in: log)) != nil, let authority = try promotedAuthority(in: log) else { return nil }
-        return authority.readiness(in: log, identity: identity.publicIdentity)
+        guard (try? requireHomeManager(in: log)) != nil, let handed = try promotedAuthority(in: log) else { return nil }
+        return try readiness(of: handed, in: log)
+    }
+
+    /// `handed`'s readiness, with this phone's own signed mode for the newest `k_backup`'s first kid, if it has one.
+    private func readiness(of handed: RemoteManagerAuthority, in log: MembershipLog) throws -> RemoteManagerReadiness {
+        let own = try log.kBackup()?.kids.first.flatMap { try authority(for: log).ownMode(kid: $0) }
+        return handed.readiness(in: log, identity: identity.publicIdentity, own: own)
     }
 
     private func inheritedEncryption(for log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
@@ -327,7 +333,7 @@ public final class RemotePhoneEnrollment {
         try check()
         guard let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 else {
             guard let saved else { return .waitingForHandoff }
-            return RemoteManagerActivation(saved.readiness(in: log, identity: identity.publicIdentity))
+            return try RemoteManagerActivation(readiness(of: saved, in: log))
         }
         try latest.verify(in: log)
         if saved == nil {
@@ -340,7 +346,7 @@ public final class RemotePhoneEnrollment {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try store.write(encoder.encode(authority))
-        return RemoteManagerActivation(authority.readiness(in: log, identity: identity.publicIdentity))
+        return try RemoteManagerActivation(readiness(of: authority, in: log))
     }
 
     public func hasManagerSetup() throws -> Bool {

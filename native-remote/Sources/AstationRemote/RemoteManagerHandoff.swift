@@ -137,21 +137,30 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
             AtemSignedWire(statement: try RemoteEnrollmentCoding.bytes($0.statement, maximum: 8192),
                 signature: try RemoteEnrollmentCoding.bytes($0.signature, count: 64))
         }
-        return RemoteManagerAuthority(handoff: self, keys: payload.keys, state: state, custody: payload.custody)
+        return RemoteManagerAuthority(handoff: self, keys: payload.keys, state: state, custody: payload.custody,
+            opened: RemoteManagerAuthority.handedMode(state, signer: context.signer, in: log))
     }
 
     @MainActor
     func verify(in log: MembershipLog) throws {
-        try validateShape()
-        guard context.account == log.accountId(), context.genesis == log.genesisHash(), log.frozen() == nil,
-              context.seq <= log.head().seq,
-              try signedObjectInfo(json: log.entries()[Int(context.seq) - 1]).entryHash == context.head,
-              Self.isManager(context.signer, in: log), Self.isManager(context.target, in: log),
+        try verifyAnchor(in: log)
+        guard Self.isManager(context.signer, in: log), Self.isManager(context.target, in: log),
               let signer = log.member(deviceId: context.signer) else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
         try RemoteManagerAccessRequest.verify(key: signer.authKey, sig: sig,
             input: Self.signingInput(context, enc, ciphertext))
+    }
+
+    /// The account, genesis and anchoring head: what still holds once the signer stops managing.
+    @MainActor
+    func verifyAnchor(in log: MembershipLog) throws {
+        try validateShape()
+        guard context.account == log.accountId(), context.genesis == log.genesisHash(), log.frozen() == nil,
+              context.seq <= log.head().seq,
+              try signedObjectInfo(json: log.entries()[Int(context.seq) - 1]).entryHash == context.head else {
+            throw RemoteDeviceEnrollmentError.wrongContext
+        }
     }
 
     private func validateShape() throws {
@@ -201,13 +210,15 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
     }
 }
 
-/// What a promoted manager may do with a verified handoff at the current list head.
+/// What a promoted manager may do with its opened handoff at the current list head.
 public enum RemoteManagerReadiness: Equatable {
     /// `key` is nil only for an account without a `k_backup`, whose mode is `off`.
     case ready(mode: RemoteAccountEncryptionMode, key: AccountKey?)
-    /// The keys are current, but no current manager's signed `enabling` or `on` state is held.
+    /// The keys are current, but this device holds neither its own signed state nor a handed `enabling` or `on`
+    /// state that verified when it opened the handoff.
     case waitingForEncryption
-    /// A newer `k_backup`, a removed signer or a changed list: a new handoff is required.
+    /// A newer `k_backup` kid this device doesn't hold, or it no longer manages under its own keys: a new handoff
+    /// is required.
     case stale
 }
 
@@ -218,7 +229,7 @@ public enum RemoteManagerActivation: Equatable {
     case waitingForHandoff
     /// The keys are current. A manager must turn on encryption or hand off its current state.
     case waitingForEncryption
-    /// The account keys rotated or the signing manager left. Another manager must hand off again.
+    /// The account keys rotated. Another manager must hand off again.
     case staleHandoff
     case ready
 
@@ -233,31 +244,65 @@ public enum RemoteManagerActivation: Equatable {
 
 /// Kept only in the promoted device's protected storage.
 struct RemoteManagerAuthority: Codable, Equatable {
+    /// What the handed state vouched for when this device opened the handoff, its signer then a current manager.
+    struct Opened: Codable, Equatable {
+        let mode: RemoteAccountEncryptionMode
+        let kid: String
+    }
+
     let handoff: RemoteManagerHandoff
     let keys: [RemoteDeviceEnrollmentHandoff.Key]
     let state: AtemSignedWire?
     /// The signer's bridge: the copies this device holds as a custodian until hosts seal it its own.
     let custody: [RemoteCustodyBridge]
+    /// Nil when `state` didn't verify at opening; such a state is never used.
+    let opened: Opened?
 
-    /// Atem's interim rule (Atem #120): with no `k_backup` the mode is `off`. Otherwise only a
-    /// current manager's signed state for the newest `k_backup`'s first kid, in `enabling` or `on`.
+    /// Atem's interim rule (Atem #120), once opened. The handoff was verified then, so it doesn't depend on its signer
+    /// staying a manager: this device must still manage under its own keys, and hold a key for every kid of the
+    /// newest `k_backup`, each the first 4 bytes of its key's SHA-256. With no `k_backup` the mode is `off`.
+    /// Otherwise it is this device's `own` signed mode for the first kid, or else the handed one from opening,
+    /// while the state still verifies or its signer no longer manages.
     @MainActor
-    func readiness(in log: MembershipLog, identity: RemoteDevicePublicIdentity) -> RemoteManagerReadiness {
-        guard (try? handoff.verify(in: log)) != nil, handoff.target == identity.deviceID,
+    func readiness(in log: MembershipLog, identity: RemoteDevicePublicIdentity,
+        own: RemoteAccountEncryptionMode? = nil) -> RemoteManagerReadiness {
+        guard (try? handoff.verifyAnchor(in: log)) != nil, handoff.target == identity.deviceID,
+              RemoteManagerHandoff.isManager(identity.deviceID, in: log),
               let member = log.member(deviceId: identity.deviceID), member.authKey == identity.authKey,
               member.encKey == identity.encryptionKey else { return .stale }
         guard let backup = log.kBackup() else { return .ready(mode: .off, key: nil) }
-        guard let kid = backup.kids.first, let saved = keys.first(where: { $0.kid == kid }),
-              let bytes = try? RemoteEnrollmentCoding.bytes(saved.k, count: 32) else { return .stale }
-        guard let state, let signer = log.member(deviceId: handoff.signer),
-              AtemE2ECrypto.verifyP256Signature(state.signature, message: state.statement, publicKey: signer.authKey.raw),
+        guard let kid = backup.kids.first, let key = currentKey(kids: backup.kids) else { return .stale }
+        if let own { return .ready(mode: own, key: key) }
+        guard let opened, opened.kid == kid, !RemoteManagerHandoff.isManager(handoff.signer, in: log)
+                || Self.handedMode(state, signer: handoff.signer, in: log) == opened else { return .waitingForEncryption }
+        return .ready(mode: opened.mode, key: key)
+    }
+
+    /// The key for `kids`' first, when every one of them is held and matches its key.
+    private func currentKey(kids: [String]) -> AccountKey? {
+        var first: AccountKey?
+        for kid in kids {
+            guard let saved = keys.first(where: { $0.kid == kid }),
+                  let bytes = try? RemoteEnrollmentCoding.bytes(saved.k, count: 32),
+                  SHA256.hash(data: bytes).prefix(4).map({ String(format: "%02x", $0) }).joined() == kid else { return nil }
+            if first == nil { first = AccountKey(kid: kid, k: bytes) }
+        }
+        return first
+    }
+
+    /// What `state` vouches for under `signer`'s `auth_key` on `log`: this account and the newest `k_backup`'s first
+    /// kid, in `enabling` or `on`.
+    @MainActor
+    static func handedMode(_ state: AtemSignedWire?, signer: String, in log: MembershipLog) -> Opened? {
+        guard let state, let kid = log.kBackup()?.kids.first, let member = log.member(deviceId: signer),
+              AtemE2ECrypto.verifyP256Signature(state.signature, message: state.statement, publicKey: member.authKey.raw),
               let fields = try? AtemStatementReader.fields(state.statement, label: "atem-account-state-v1", count: 6),
               (try? AtemStatementReader.text(fields[1])) == log.accountId(),
               (try? AtemStatementReader.number(fields[2])) == 1,
               let text = try? AtemStatementReader.text(fields[3]),
               let mode = RemoteAccountEncryptionMode(rawValue: text), mode == .enabling || mode == .on,
               (try? AtemStatementReader.text(fields[4])) == kid,
-              (try? AtemStatementReader.number(fields[5])) != nil else { return .waitingForEncryption }
-        return .ready(mode: mode, key: AccountKey(kid: kid, k: bytes))
+              (try? AtemStatementReader.number(fields[5])) != nil else { return nil }
+        return Opened(mode: mode, kid: kid)
     }
 }

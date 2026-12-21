@@ -149,7 +149,12 @@ private final class RecoveryMemoryKeys: AstationRecoveryDataKeys {
     var failNextInstall = false
     var didInstall: (() -> Void)?
     func recoveryKeys(dataAccount: String) throws -> [AccountDataKey] { keys }
-    func generate() throws -> AccountDataKey { AccountDataKey(kid: "0123abcd", key: Data(repeating: 0x19, count: 32)) }
+    /// Its kid is the first 4 bytes of its SHA-256, as a promoted phone checks.
+    static let generated: AccountDataKey = {
+        let key = Data(repeating: 0x19, count: 32)
+        return AccountDataKey(kid: SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined(), key: key)
+    }()
+    func generate() throws -> AccountDataKey { Self.generated }
     func install(_ value: AccountDataKey, dataAccount: String) throws {
         if failNextInstall { failNextInstall = false; throw RemoteRecoveryError.storageUncertain }
         keys = [value] + keys.filter { $0.kid != value.kid }
@@ -5077,7 +5082,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try h.identity.state(account: "account-a")?.mode, "off")
         let storedLog = await h.relay.log
         let log = try XCTUnwrap(storedLog)
-        XCTAssertEqual(log.kBackup()?.kids, ["0123abcd"])
+        XCTAssertEqual(log.kBackup()?.kids, [RecoveryMemoryKeys.generated.kid])
         XCTAssertEqual(log.head().seq, 2)
         XCTAssertEqual(kit.genesisHash, log.genesisHash())
     }

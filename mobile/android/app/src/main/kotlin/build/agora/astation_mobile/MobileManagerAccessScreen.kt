@@ -46,7 +46,7 @@ internal object MobileManagerAccessText {
             "account keys. On another manager, open Review Manager Requests.", primary = "Check again")
         MobileManagerActivation.WAITING_FOR_ENCRYPTION -> View("This phone is a manager. To pair an Atem, turn on encryption on the " +
             "manager that approved this phone. Then open Review Manager Requests there and check again here.", primary = "Check again")
-        MobileManagerActivation.STALE_HANDOFF -> View("The account keys or managers changed. On another manager, open Review " +
+        MobileManagerActivation.STALE_HANDOFF -> View("The account keys changed. On another manager, open Review " +
             "Manager Requests, then check again here.", primary = "Check again")
         MobileManagerActivation.READY -> View("This phone is now a manager.")
     }
