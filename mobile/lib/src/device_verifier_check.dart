@@ -20,107 +20,141 @@ class DeviceVerifierScreen extends StatefulWidget {
   State<DeviceVerifierScreen> createState() => _DeviceVerifierScreenState();
 }
 
-class _DeviceVerifierScreenState extends State<DeviceVerifierScreen>
-    with WidgetsBindingObserver {
+class _DeviceVerifierScreenState extends State<DeviceVerifierScreen> {
+  static const retryAfter = Duration(seconds: 4);
+  static const paused = 'Paused while Astation is in the background.';
+
+  /// The native run answering now; null while opening, paused or closed.
   DeviceVerifierCheck? run;
+
+  /// The last opened run, kept on screen while the check reopens.
+  DeviceVerifierCheck? shown;
   Timer? timer;
   bool stopped = false;
-  String status = 'Opening the signed device list...';
+  bool suspended = false;
+
+  // Bumped whenever the native run ends, so its late replies are dropped.
+  int attempt = 0;
+  String status = 'Opening the signed device list…';
   String get owner => widget.reviewed.account!.id;
   AstationGateway get gateway => widget.controller.gateway;
 
-  bool get current {
-    if (!mounted || stopped) return false;
+  /// Only a definite change ends the check. A blank device ID or unavailable
+  /// access means the list is reloading (after an unlock or a failed refresh);
+  /// each reopen checks the native member again.
+  bool get sameContext {
     final state = widget.controller.snapshot;
-    return widget.controller.foreground &&
-        state?.enrolled == true &&
-        state?.context == widget.reviewed.context &&
-        state?.account?.id == owner &&
-        state?.deviceId == widget.reviewed.deviceId;
+    if (state == null ||
+        state.context != widget.reviewed.context ||
+        state.account?.id != owner) {
+      return false;
+    }
+    return (state.deviceId.isEmpty ||
+            state.deviceId == widget.reviewed.deviceId) &&
+        (state.enrolled || state.access == DeviceAccess.unavailable);
   }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    widget.controller.addListener(checkContext);
-    unawaited(open());
-  }
-
-  void checkContext() {
-    if (!current && !stopped) {
-      close('The device or account changed. Reopen this check from Account.');
+    widget.controller.addListener(sync);
+    if (widget.controller.foreground) {
+      unawaited(open());
+    } else {
+      suspended = true;
+      status = paused;
     }
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && !stopped) {
-      close('Reopen this check when the phone is unlocked.');
+  /// Leaving the foreground ends the native run; coming back reopens it.
+  void sync() {
+    if (stopped || !mounted) return;
+    if (!sameContext) {
+      close('The device or account changed. Reopen this check from Account.');
+    } else if (!widget.controller.foreground) {
+      if (suspended) return;
+      suspended = true;
+      endRun();
+      setState(() => status = paused);
+    } else if (suspended) {
+      suspended = false;
+      setState(() => status = 'Reopening the check…');
+      unawaited(open());
     }
   }
 
   Future<void> open() async {
-    final native = gateway;
+    final mine = ++attempt;
     try {
-      final session = await native.beginVerifierCheck(
+      final session = await gateway.beginVerifierCheck(
         widget.reviewed.context,
         owner,
       );
-      if (!current || session.member != widget.reviewed.deviceId) {
-        await native.endVerifierCheck(session.id);
-        if (mounted && !stopped) {
+      if (mine != attempt ||
+          !mounted ||
+          session.member != widget.reviewed.deviceId) {
+        unawaited(
+          gateway.endVerifierCheck(session.id).catchError((Object _) {}),
+        );
+        if (mine == attempt && mounted) {
           close('The device changed. Reopen this check from Account.');
         }
         return;
       }
       setState(() {
-        run = session;
+        run = shown = session;
         status = 'Waiting for a manager request.';
       });
-      await poll(session);
+      await poll(session, mine);
     } catch (error) {
-      if (current) {
-        close(
-          error is GatewayFailure
-              ? error.message
-              : 'Could not open the compatibility check.',
-        );
+      if (mine != attempt || !mounted) return;
+      if (error is GatewayFailure && error.code == 'verifier_unavailable') {
+        setState(() => status = '${error.message} Retrying…');
+        timer = Timer(retryAfter, () {
+          if (mine == attempt) unawaited(open());
+        });
+        return;
       }
+      close(
+        error is GatewayFailure
+            ? error.message
+            : 'Could not open the compatibility check.',
+      );
     }
   }
 
-  Future<void> poll(DeviceVerifierCheck session) async {
-    if (!current || run != session) return;
+  Future<void> poll(DeviceVerifierCheck session, int mine) async {
+    if (mine != attempt) return;
     try {
       final count = await gateway.pollVerifierCheck(
         widget.reviewed.context,
         owner,
         session.id,
       );
-      if (!current) return;
+      if (mine != attempt || !mounted) return;
       setState(
         () => status = count == 0
             ? 'Waiting for a manager request.'
             : 'Answered $count compatibility ${count == 1 ? "request" : "requests"}.',
       );
     } catch (error) {
-      if (!current) return;
+      if (mine != attempt || !mounted) return;
       if (error is GatewayFailure && error.code == 'context_changed') {
         close(error.message);
         return;
       }
       setState(
-        () => status = 'Station has not confirmed this check. Retrying...',
+        () => status =
+            '${error is GatewayFailure ? error.message : 'The check failed.'} Retrying…',
       );
     }
-    if (current) {
-      timer = Timer(const Duration(seconds: 4), () => unawaited(poll(session)));
+    if (mine == attempt) {
+      timer = Timer(retryAfter, () => unawaited(poll(session, mine)));
     }
   }
 
-  void retire() {
-    stopped = true;
+  void endRun() {
+    attempt++;
     timer?.cancel();
     final id = run?.id;
     if (id != null) {
@@ -130,21 +164,27 @@ class _DeviceVerifierScreenState extends State<DeviceVerifierScreen>
   }
 
   void close(String message) {
-    retire();
-    if (mounted) setState(() => status = message);
+    stopped = true;
+    endRun();
+    if (mounted) {
+      setState(() {
+        shown = null;
+        status = message;
+      });
+    }
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(checkContext);
-    WidgetsBinding.instance.removeObserver(this);
-    retire();
+    widget.controller.removeListener(sync);
+    stopped = true;
+    endRun();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final session = run;
+    final session = shown;
     return Scaffold(
       appBar: AppBar(title: const Text('Device compatibility')),
       body: SafeArea(

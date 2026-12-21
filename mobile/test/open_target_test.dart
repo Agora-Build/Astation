@@ -20,6 +20,7 @@ class ManagerGateway extends PreviewGateway {
   /// The signed device list has arrived from Station.
   bool listLoaded = true;
   String accountId = 'preview-account';
+  String deviceId = 'preview-device';
   final actions = <String>[];
 
   @override
@@ -34,7 +35,7 @@ class ManagerGateway extends PreviewGateway {
           ? null
           : AccountSummary(id: accountId, name: 'Owner'),
       access: base.access,
-      deviceId: base.deviceId,
+      deviceId: deviceId,
       deviceListGenesis: listLoaded ? base.deviceListGenesis : null,
       deviceListHead: listLoaded ? base.deviceListHead : null,
       loginAvailable: true,

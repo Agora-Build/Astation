@@ -1555,8 +1555,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             result.error("context_changed", "Reopen the check from Account.", null); return
         }
         val generation = verifierGeneration
-        fun current() = verifierGeneration == generation && foreground && !isFinishing && !isDestroyed &&
-            !getSystemService(KeyguardManager::class.java).isDeviceLocked && contextId == epoch && account === active && active.subject == owner && managerAccess == "enrolled"
+        fun sameContext() = verifierGeneration == generation && !isFinishing && !isDestroyed &&
+            contextId == epoch && account === active && active.subject == owner && managerAccess == "enrolled"
+        fun current() = sameContext() && foreground && !getSystemService(KeyguardManager::class.java).isDeviceLocked
         fun checkCurrent() {
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
         }
@@ -1609,10 +1610,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
             } catch (failure: Exception) {
-                val retired = !current() || (failure as? MobileDeviceIdentityFailure)?.reason == "context_changed"
+                // Leaving the foreground can beat Flutter's lifecycle event here; the screen pauses and reopens, so it isn't a change.
+                val away = sameContext() && !current()
+                val retired = !away && (!current() || (failure as? MobileDeviceIdentityFailure)?.reason in setOf("context_changed", "device_removed"))
                 if (retired && generation == verifierGeneration) retireVerifierCheck()
                 result.error(if (retired) "context_changed" else "verifier_unavailable",
-                    if (retired) "The device or list changed. Reopen the check from Account." else "Waiting for the selected Station.", null)
+                    when {
+                        retired -> "The device or list changed. Reopen the check from Account."
+                        away -> "Paused while Astation is in the background."
+                        else -> verifierFailureText(failure)
+                    }, null)
             }
         }
     }
