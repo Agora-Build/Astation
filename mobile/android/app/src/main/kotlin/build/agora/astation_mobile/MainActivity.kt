@@ -85,6 +85,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerRequestApproved = false
     private var managerSetup: MobileManagerActivation? = null
     private var managerAccessScreen: MobileManagerAccessScreen? = null
+    /** An enrolled member that doesn't manage, so it can answer a manager offer. */
+    private var managerOfferAvailable = false
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
@@ -188,7 +190,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "recoveryKitAvailable" to recoveryKitAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
-        "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" && managerRequestAvailable),
+        "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
+            (managerRequestAvailable || managerOfferAvailable)),
         "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
         "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
@@ -248,6 +251,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerRequestAvailable = false
             managerRequestApproved = false
             managerSetup = null
+            managerOfferAvailable = false
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -357,6 +361,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerRequestAvailable = directory.managerRequestAvailable
                     managerRequestApproved = directory.managerRequestApproved
                     managerSetup = directory.managerSetup
+                    managerOfferAvailable = directory.managerOffers
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -389,6 +394,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerRequestAvailable = false
                     managerRequestApproved = false
                     managerSetup = null
+                    managerOfferAvailable = false
                     encryptionMode = null
                     notice = if (removed) null else directoryUnavailable
                     publish()
@@ -1363,6 +1369,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         return listOfNotNull(named, Build.MODEL).map { it.trim() }.firstOrNull(MobileManagerReview::validName) ?: "Android phone"
     }
 
+    /**
+     * Account > Manager Access on a phone that doesn't manage, or a promoted one finishing setup. A saved answer or an
+     * open offer to this phone shows the offer; otherwise, or once an accepted offer's role arrives, the phone's own
+     * request and its activation.
+     */
     private fun requestManagerAccess(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -1374,7 +1385,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         fun current() = context == contextId && account === active && active.subject == owner &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
-        suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
+        suspend fun <T> withDevice(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
             MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                 operation(MobileHomeManager(this@MainActivity, active, owner, identity))
@@ -1382,15 +1393,27 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
         val name = managerRequestName()
         val access = object : MobileManagerAccessScreen.Access {
-            override suspend fun update(action: MobileManagerAccessAction) = withManager { manager ->
-                manager.managerAccess(action, name, ::current) {
+            override suspend fun update(action: MobileManagerAccessAction) = withDevice { device ->
+                device.managerAccess(action, name, ::current) {
                     current() && foreground && confirmOwner("Request manager access", "Request manager access for this device.")
                 }
             }
 
-            override suspend fun activate() = withManager { manager ->
-                manager.activateManager(::current) {
+            override suspend fun activate() = withDevice { device ->
+                device.activateManager(::current) {
                     current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
+                }
+            }
+        }
+        val target = object : MobileManagerOfferFlow.Target {
+            /** The state read to choose this screen, used once so the offer opens without a second read. */
+            var first: MobileManagerOfferState? = null
+
+            override suspend fun status() = first?.also { first = null } ?: withDevice { it.managerOffer(::current) }
+
+            override suspend fun answer(review: MobileManagerOfferReview, accept: Boolean, now: Long) = withDevice { device ->
+                device.answerManagerOffer(review, accept, now, ::current) {
+                    current() && foreground && confirmOwner("Accept manager access", "Accept manager access offered by ${review.name}.")
                 }
             }
         }
@@ -1398,9 +1421,20 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 homeJob?.cancelAndJoin()
                 directoryJob?.cancelAndJoin()
-                val screen = MobileManagerAccessScreen(this@MainActivity, access, ::current)
-                managerAccessScreen = screen
-                screen.run()
+                // Station refuses an offer while this phone's own request is open, so an offer or a saved answer
+                // comes first. A failed read falls back to the request, which reports the connection itself.
+                val offered = try { target.status() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                val offer = offered != null && offered != MobileManagerOfferState.None && offered != MobileManagerOfferState.Manager
+                if (offer) target.first = offered
+                if (!offer || MobileManagerOfferScreen(this@MainActivity, target, android.os.SystemClock::elapsedRealtime).run()) {
+                    // Also where an accepted offer's role leads: the role is on the list, so the request screen
+                    // goes straight to opening the handoff.
+                    val screen = MobileManagerAccessScreen(this@MainActivity, access, ::current)
+                    managerAccessScreen = screen
+                    screen.run()
+                }
                 result.success(null)
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (_: Exception) {
