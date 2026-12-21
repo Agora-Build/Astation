@@ -473,7 +473,8 @@ class AstationHubManager: ObservableObject {
 
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
                                          requirement: VerifierRequirement?) -> [String: Set<UUID>] {
-        let current = r9Connections.values.filter { $0.isCurrent && $0.context.account == e2eDataAccount }
+        let current = (Array(r9Connections.values) + stationHostChannels.connections)
+            .filter { $0.isCurrent && $0.context.account == e2eDataAccount }
         return Dictionary(grouping: current, by: { $0.context.device }).compactMapValues { channels in
             guard channels.allSatisfy({ $0.hasLiveVerifierReport(in: gate, requirement: requirement) }) else { return nil }
             return Set(channels.map(\.generation))
@@ -495,7 +496,39 @@ class AstationHubManager: ObservableObject {
         })
     }
 
-    @MainActor func hostMembershipCollector(for coordinator: AstationRecoveryCoordinator,
+    /// Runs `body` with a collector that first reaches, through Station, listed hosts this Mac holds no
+    /// channel to. Those channels close when `body` returns.
+    @MainActor func withHostMembershipCollector<T>(for coordinator: AstationRecoveryCoordinator,
+        current: @escaping () -> Bool,
+        _ body: (@escaping AstationRecoveryCoordinator.CollectMembershipCheck) async throws -> T) async throws -> T {
+        try await withListedHostChannels(for: coordinator) { reach in
+            try await body { [weak self] request, log in
+                guard let self else { throw AccountLoginError.changed }
+                let collect = try self.hostMembershipCollector(for: coordinator, current: current)
+                try await reach(log, current)
+                return try await collect(request, log)
+            }
+        }
+    }
+
+    /// Runs `body` with `reach`, which opens r9 channels through Station to the hosts on a signed list
+    /// that this Mac holds no channel to and waits for their welcomes. They close when `body` returns.
+    @MainActor func withListedHostChannels<T>(for coordinator: AstationRecoveryCoordinator,
+        _ body: (_ reach: @escaping (MembershipLog, @escaping () -> Bool) async throws -> Void) async throws -> T
+    ) async throws -> T {
+        stationHostChannels.retain()
+        defer { stationHostChannels.release() }
+        return try await body { [weak self] log, current in
+            guard let self else { throw AccountLoginError.changed }
+            let live = try self.verifierContext(for: coordinator)
+            let account = self.e2eDataAccount
+            let linked = Set(self.r9Connections.values.filter { $0.isCurrent && $0.context.account == account }
+                .map(\.context.device))
+            try await self.stationHostChannels.open(log, account: account, linked: linked, live: live, current: current)
+        }
+    }
+
+    @MainActor private func hostMembershipCollector(for coordinator: AstationRecoveryCoordinator,
         current: @escaping () -> Bool) throws -> AstationRecoveryCoordinator.CollectMembershipCheck {
         let context = try verifierContext(for: coordinator)
         let active: @MainActor @Sendable () -> Bool = { context() && current() && !Task.isCancelled }
@@ -905,6 +938,7 @@ class AstationHubManager: ObservableObject {
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
             self.refreshChannelsAfterMembershipCommit(head)
+            self.stationHostChannels.membershipCommitted(head)
             self.updateVerifierPolling()
             self.resendSkippedRelaySessions()
             NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
@@ -1021,9 +1055,10 @@ class AstationHubManager: ObservableObject {
                         publishing = Task { @MainActor in
                             do {
                                 // A missing verifier context can defer the messaging key while the device still pairs.
-                                let collect = approval.includesEncryptionKey ? try? self.hostMembershipCollector(for: coordinator, current: current) : nil
-                                reply(.success(try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt,
-                                    collect: collect, current: current)))
+                                reply(.success(try await self.withHostMembershipCollector(for: coordinator, current: current) { collect in
+                                    try await coordinator.commitHost(approval: approval, confirmedAt: confirmedAt,
+                                        collect: approval.includesEncryptionKey ? collect : nil, current: current)
+                                }))
                             }
                             catch { reply(.failure(error)) }
                         }
@@ -1093,6 +1128,17 @@ class AstationHubManager: ObservableObject {
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
+    private let injectedStationHostChannels: StationHostChannels?
+    @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
+        connector: { [weak self] genesis, current in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.stationChannelSockets(genesis: genesis, current: current)
+        }, signer: { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try self.channelSigner()
+        }, identity: {
+            ClientIdentity(kind: .native, deviceId: AstationIdentity.shared.id, keyId: AstationIdentity.shared.id, grantJson: nil)
+        })
     private let stationRouteCodec: RemoteStationRoute.Codec?
     private let loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)?
     @MainActor private var retainedRouteRelays: [String: StationRouteRelayBridge] = [:]
@@ -1136,9 +1182,11 @@ class AstationHubManager: ObservableObject {
         accountDefaults: UserDefaults = .standard,
         prepareR9Channel: (@MainActor (AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner))? = nil,
         stationRouteCodec: RemoteStationRoute.Codec? = .shared,
-        loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)? = nil
+        loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)? = nil,
+        stationHostChannels: StationHostChannels? = nil
     ) {
         self.prepareR9Channel = prepareR9Channel
+        injectedStationHostChannels = stationHostChannels
         self.stationRouteCodec = stationRouteCodec
         self.loadStationRouteAnchor = loadStationRouteAnchor
         self.accountDefaults = accountDefaults
@@ -1382,6 +1430,7 @@ class AstationHubManager: ObservableObject {
             pairingSession?.contextChanged()
             stationRoutes?.invalidate()
             closeRetainedRouteRelays()
+            stationHostChannels.closeAll()
         }
         let reconnect = identityRelayActive
         pauseIdentityRelay()
@@ -1484,6 +1533,7 @@ class AstationHubManager: ObservableObject {
         accountGeneration = UUID()
         stationRouteAccountDuringTransition = nil
         stationRoutes?.invalidate(); closeRetainedRouteRelays()
+        stationHostChannels.closeAll()
         pairingSession?.contextChanged()
         let epoch = accountGeneration
         let oldPortal = portalAuth, oldRelay = accountAuth
@@ -1531,6 +1581,7 @@ class AstationHubManager: ObservableObject {
         accountGeneration = UUID()
         pairingSession?.contextChanged()
         stationRoutes?.invalidate()
+        stationHostChannels.closeAll()
         pauseIdentityRelay(retainForRouting: true)
         configuredStationOrigin = stationRelayUrl
         if let auth = try? stationAuthorization(origin: stationRelayUrl) { accountAuth = auth }
@@ -2752,8 +2803,35 @@ class AstationHubManager: ObservableObject {
     @MainActor private func channelPreparation(_ context: AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner) {
         if let prepareR9Channel { return try prepareR9Channel(context) }
         let log = try recoveryCoordinator(account: context.account).channelMembership(hostID: context.device)
-        if r9Signer == nil { r9Signer = try AstationChannelSigner(identity: atemE2EIdentity, keyID: AstationIdentity.shared.id) }
-        return (log, r9Signer!)
+        return (log, try channelSigner())
+    }
+
+    @MainActor private func channelSigner() throws -> AstationChannelSigner {
+        if let r9Signer { return r9Signer }
+        let signer = try AstationChannelSigner(identity: atemE2EIdentity, keyID: AstationIdentity.shared.id)
+        r9Signer = signer
+        return signer
+    }
+
+    /// One account token, checked against the signed-in owner, opens each host's channel socket.
+    @MainActor private func stationChannelSockets(genesis: String, current: @escaping () -> Bool) async throws
+        -> (String) throws -> IdentityRelaySocket {
+        guard current(), let owner = signedInAccount else { throw AccountLoginError.changed }
+        let origin = stationRelayUrl, auth = accountAuth
+        guard try await auth.current()?.session.subject == owner, current() else { throw AccountLoginError.changed }
+        let token = try await auth.accessToken(relayURL: origin)
+        guard try await auth.current()?.session.subject == owner, current(), origin == stationRelayUrl,
+              !token.isEmpty, !token.contains("\r"), !token.contains("\n") else { throw AccountLoginError.changed }
+        return { host in
+            guard let url = StationRelayURL.channelURL(base: origin, genesis: genesis, host: host) else {
+                throw RemoteRecoveryTransportError.insecureURL
+            }
+            var request = URLRequest(url: url)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            let task = URLSession.shared.webSocketTask(with: request)
+            task.maximumMessageSize = RemoteChannelEnvelope.maximumBytes
+            return task
+        }
     }
 
     @MainActor func refreshNativeSessionMembership(_ context: AtemSessionContext) {
@@ -2996,7 +3074,10 @@ class AstationHubManager: ObservableObject {
         systemIsSleeping = true
         verifierWakeGeneration = UUID()
         verifierReportTasks.values.forEach { $0.cancel() }
-        MainActor.assumeIsolated { atemCustody.stopPolling() }
+        MainActor.assumeIsolated {
+            atemCustody.stopPolling()
+            stationHostChannels.closeAll()
+        }
         resumeRelayAfterSleep = identityRelayReconnectGeneration > 0
         Log.info("[Sessions] Mac sleeping; closing session transports and releasing local authority")
         refreshSessionConnections()

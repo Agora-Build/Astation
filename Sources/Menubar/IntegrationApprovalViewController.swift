@@ -508,11 +508,17 @@ final class IntegrationApprovalViewController: NSViewController {
             do {
                 let review = try RemoteServiceReview(approval: approval)
                 let context = try? hub.verifierContext(for: coordinator)
-                let result = try await coordinator.approveReviewedService(approval, portal: portal,
-                    participants: try? enrollmentParticipants?.get(), validateScope: { [hub] log in try hub.validateServiceHosts(review, log: log) },
-                    channels: hub.verifierHostChannels(_:requirement:), transport: { [hub] in try hub.verifierTransport(for: $0, current: $1) },
-                    verifierCurrent: { context?() == true },
-                    current: { [weak self] in self?.contextCurrent?() == true && !Task.isCancelled })
+                let active = { [weak self] in self?.contextCurrent?() == true && !Task.isCancelled }
+                let hub = self.hub
+                let result = try await hub.withListedHostChannels(for: coordinator) { reach in
+                    if !review.requiredHostFeatures.isEmpty, context != nil, let log = try? coordinator.committedHostSenderMembership() {
+                        try await reach(log, { context?() == true && active() })
+                    }
+                    return try await coordinator.approveReviewedService(approval, portal: portal,
+                        participants: try? self.enrollmentParticipants?.get(), validateScope: { log in try hub.validateServiceHosts(review, log: log) },
+                        channels: hub.verifierHostChannels(_:requirement:), transport: { try hub.verifierTransport(for: $0, current: $1) },
+                        verifierCurrent: { context?() == true }, current: active)
+                }
                 guard epoch == generation, let current = contextCurrent, current() else { return }
                 self.approval = nil; reviewText.stringValue = ""
                 let updated = records.map { $0.id == result.record.id ? result.record : $0 }

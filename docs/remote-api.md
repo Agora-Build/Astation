@@ -82,6 +82,11 @@ Replies restore the client's handle. Session list/change events, whole chat
 messages/history, approvals and durable receipts all travel inside this stream.
 These are host operations, not plaintext HTTP endpoints on the relay.
 
+The Mac uses this route while it collects host reports for a device-list
+signing or a process check. It opens one channel to each listed host it holds
+no other channel to, such as a host paired from a phone, and closes them when
+the signing or check ends.
+
 The portable `AstationRemote.RemoteRelayClient` owns the WebSocket, ordered
 writer and shared r9 client. Its host is fixed at construction:
 

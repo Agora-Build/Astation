@@ -73,4 +73,14 @@ final class StationRelayURLTests: XCTestCase {
         let request = try XCTUnwrap(hub.makeGrantRequest(sessionId: "test-session", otp: "12345678"))
         XCTAssertEqual(request.url?.absoluteString, "https://station-staging.agora.build/api/sessions/test-session/grant")
     }
+
+    func testChannelURLUsesTheStationOriginAndRefusesPlainRemoteWebSockets() throws {
+        let genesis = String(repeating: "c", count: 64)
+        let url = try XCTUnwrap(StationRelayURL.channelURL(base: "https://station.example/", genesis: genesis, host: "Genie-1"))
+        XCTAssertEqual(url.absoluteString, "wss://station.example/api/remote/v1/channels?genesis=\(genesis)&host=Genie-1")
+        XCTAssertEqual(StationRelayURL.channelURL(base: "http://127.0.0.1:8080", genesis: genesis, host: "h")?.scheme, "ws")
+        XCTAssertNil(StationRelayURL.channelURL(base: "http://station.example", genesis: genesis, host: "h"))
+        XCTAssertNil(StationRelayURL.channelURL(base: "ws://station.example", genesis: genesis, host: "h"))
+        XCTAssertNil(StationRelayURL.channelURL(base: "https://station.example?x=1", genesis: genesis, host: "h"))
+    }
 }

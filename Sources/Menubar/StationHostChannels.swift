@@ -1,0 +1,189 @@
+import AtemClient
+import AstationRemote
+import Foundation
+
+/// r9 channels this Mac opens through Station to listed hosts it holds no other channel to, such as hosts
+/// paired from a phone (#334). Station only routes; each host authorizes this Mac by its signed device list,
+/// and the verifier gate reads their welcomes exactly as it reads this Mac's other channels.
+@MainActor
+final class StationHostChannels {
+    /// A socket factory for one signed list's genesis, authorized once for every host it opens.
+    typealias Connector = @MainActor (_ genesis: String, _ current: @escaping () -> Bool) async throws
+        -> (_ host: String) throws -> IdentityRelaySocket
+
+    struct Held: Equatable {
+        let account: String
+        let head: LogHead?
+    }
+
+    struct Plan: Equatable {
+        var open: [String] = []
+        var close: [String] = []
+    }
+
+    /// Listed hosts with no channel of this Mac get one; a held channel closes once its account or list
+    /// moved on, its host left the list, or this Mac holds its own channel to that host.
+    static func plan(listed: [String], logAccount: String, account: String, head: LogHead,
+                     linked: Set<String>, held: [String: Held]) -> Plan {
+        let listed = Set(listed)
+        var plan = Plan()
+        plan.close = held.filter { host, channel in
+            channel.account != account || channel.account != logAccount || channel.head != head
+                || !listed.contains(host) || linked.contains(host)
+        }.keys.sorted()
+        guard logAccount == account else { return plan }
+        plan.open = listed.filter { !linked.contains($0) && (held[$0] == nil || plan.close.contains($0)) }.sorted()
+        return plan
+    }
+
+    private struct Channel {
+        let connection: AstationR9Connection
+        let socket: IdentityRelaySocket
+        var welcomed = false
+    }
+
+    private let connector: Connector
+    private let signer: () throws -> AstationChannelSigner
+    private let identity: () -> ClientIdentity
+    private var channels: [String: Channel] = [:]
+    private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var leases = 0
+
+    init(connector: @escaping Connector, signer: @escaping () throws -> AstationChannelSigner,
+         identity: @escaping () -> ClientIdentity) {
+        self.connector = connector
+        self.signer = signer
+        self.identity = identity
+    }
+
+    var connections: [AstationR9Connection] { channels.values.map(\.connection) }
+    var hosts: [String] { channels.keys.sorted() }
+
+    /// Channels stay open while any signing or check holds a lease.
+    func retain() { leases += 1 }
+
+    func release() {
+        leases = max(0, leases - 1)
+        if leases == 0 { closeAll() }
+    }
+
+    /// Opens a channel to each host on `log` that this Mac has no channel to, then waits until each is
+    /// welcomed or closed. `live` bounds the channels themselves; `current` bounds this call.
+    func open(_ log: MembershipLog, account: String, linked: Set<String>, live: @escaping () -> Bool,
+              current: @escaping () -> Bool, timeout: Duration = .seconds(15)) async throws {
+        guard leases > 0 else { return }
+        let held = channels.mapValues { Held(account: $0.connection.context.account, head: $0.connection.membershipHead) }
+        let plan = Self.plan(listed: try RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id),
+            logAccount: log.accountId(), account: account, head: log.head(), linked: linked, held: held)
+        plan.close.forEach(close)
+        guard !plan.open.isEmpty else { return }
+        let active = { current() && live() }
+        let signer = try self.signer()
+        // Station drops a channel socket that doesn't open within 10 s, so the owner confirms first.
+        do { try await signer.prepare(isCurrent: active) }
+        catch let error as RemoteOwnerAuthenticationError {
+            switch error {
+            case .denied, .cancelled, .expired: throw RemoteRecoveryError.confirmationRequired
+            default: throw AccountLoginError.changed
+            }
+        }
+        guard active(), leases > 0 else { throw AccountLoginError.changed }
+        let makeSocket = try await connector(log.genesisHash(), active)
+        guard active(), leases > 0 else { throw AccountLoginError.changed }
+        for host in plan.open where channels[host] == nil {
+            do { try start(host, log: log, socket: makeSocket(host), signer: signer, live: live) }
+            catch { Log.warn("[R9] No Station channel to \(host): \(error.localizedDescription)") }
+        }
+        await settle(Set(plan.open), timeout: timeout, current: active)
+    }
+
+    func membershipCommitted(_ head: LogHead) {
+        for (host, channel) in channels where channel.connection.membershipHead != head { close(host) }
+    }
+
+    func closeAll() {
+        for host in channels.keys { close(host) }
+    }
+
+    private func start(_ host: String, log: MembershipLog, socket: IdentityRelaySocket,
+                       signer: AstationChannelSigner, live: @escaping () -> Bool) throws {
+        let generation = UUID()
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "station-" + host,
+            connectionId: generation.uuidString), account: log.accountId(), device: host, pairingSession: "")
+        let connection = AstationR9Connection(context: context,
+            current: { [weak self] in live() && self?.channels[host]?.connection.generation == generation },
+            write: { bytes, completion in
+                guard let text = String(data: bytes, encoding: .utf8) else { completion(RemoteChannelError.invalidInput); return }
+                socket.send(.string(text)) { completion($0) }
+            }, welcomed: { [weak self] _ in self?.welcomed(host, generation: generation) },
+            receive: { _ in },
+            failed: { [weak self] message, _ in self?.failed(host, generation: generation, message: message) },
+            refreshMembership: { _ in }, transport: .relay, generation: generation)
+        channels[host] = Channel(connection: connection, socket: socket)
+        socket.resume()
+        read(socket, host: host, generation: generation)
+        do { try connection.start(identity: identity(), log: log, signer: signer) }
+        catch { close(host); throw error }
+    }
+
+    private func read(_ socket: IdentityRelaySocket, host: String, generation: UUID) {
+        socket.receive { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, let channel = self.channels[host], channel.connection.generation == generation else { return }
+                switch result {
+                case .success(.string(let text)): channel.connection.receive(Data(text.utf8))
+                case .success(.data(let data)): channel.connection.receive(data)
+                default: self.close(host); return
+                }
+                guard self.channels[host]?.connection.generation == generation else { return }
+                self.read(socket, host: host, generation: generation)
+            }
+        }
+    }
+
+    private func welcomed(_ host: String, generation: UUID) {
+        guard channels[host]?.connection.generation == generation else { return }
+        channels[host]?.welcomed = true
+        Log.info("[R9] Station channel to \(host) ready")
+        changed()
+    }
+
+    private func failed(_ host: String, generation: UUID, message: String) {
+        guard let channel = channels[host], channel.connection.generation == generation else { return }
+        channels[host] = nil
+        channel.socket.cancel(with: .goingAway, reason: nil)
+        Log.warn("[R9] Station channel to \(host) closed: \(message)")
+        changed()
+    }
+
+    private func close(_ host: String) {
+        guard let channel = channels.removeValue(forKey: host) else { return }
+        channel.connection.disconnect()
+        channel.socket.cancel(with: .goingAway, reason: nil)
+        changed()
+    }
+
+    private func changed() {
+        for waiter in waiters.values { waiter.yield() }
+    }
+
+    private func settle(_ hosts: Set<String>, timeout: Duration, current: @escaping () -> Bool) async {
+        let id = UUID()
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        waiters[id] = continuation
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        defer {
+            timer.cancel()
+            waiters[id] = nil
+            continuation.finish()
+        }
+        continuation.yield()
+        for await _ in events {
+            guard !Task.isCancelled, current() else { return }
+            if hosts.allSatisfy({ channels[$0]?.welcomed != false }) { return }
+        }
+    }
+}
