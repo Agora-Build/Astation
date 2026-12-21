@@ -19,7 +19,7 @@ import uniffi.atem_client_ffi.canonicalJson
 /** Foreground owner room. Every new host connection must prove its own saved session. */
 internal class MobileHomeRelay(private val context: Context, private val auth: MobileAccountAuth, private val owner: String,
     private val keyLock: Mutex, private val current: () -> Boolean,
-    private val encryptionChanged: () -> Unit, private val policyChanged: (String) -> Unit,
+    private val encryptionChanged: () -> Unit,
     private val custody: MobileCustody? = null) {
     data class Peer(val host: String, val connection: String, val session: String)
     data class Connection(val room: MobileStationRoom, val manager: String, val paired: Peer? = null)
@@ -212,13 +212,11 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
             val sessionID = session ?: return
             if (!live() || (op != "request" && op != "accepted")) return
             try {
-                val changed = withManager { manager, _ -> manager.stationRoute(host, sessionID, ::live) handle@{ scope, token ->
-                    if (!live() || scope.manager != managerID) return@handle null
-                    if (op == "accepted") return@handle routes.accept(raw, scope, token)
-                    routes.offer(raw, scope, token)?.let { room.sendRouteOffer(host, id, it) }
-                    null
+                withManager { manager, _ -> manager.stationRoute(host, sessionID, ::live) handle@{ scope, token ->
+                    if (!live() || scope.manager != managerID) return@handle
+                    if (op == "accepted") routes.accept(raw, scope, token)
+                    else routes.offer(raw, scope, token)?.let { room.sendRouteOffer(host, id, it) }
                 } }
-                if (changed && live()) policyChanged(host)
             } catch (error: CancellationException) { throw error }
             catch (error: java.io.IOException) { throw error }
             catch (_: Exception) { /* Invalid frames and expired or superseded pairings have no routing effect. */ }

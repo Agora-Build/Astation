@@ -404,13 +404,6 @@ internal class MobileDeviceIdentity private constructor(
     fun homeCheckpoint(station: String, next: JSONObject? = null): JSONObject? = checkpoint(homeSlot(station), next)
 
     @Synchronized
-    fun transportPolicy(genesis: String, next: JSONObject? = null): JSONObject? {
-        require(MobileDeviceEnrollment.hash(genesis))
-        val slot = hashFields(listOf("astation-phone-transport-policy-v1", scope, deviceId, genesis).map { it.toByteArray() })
-        return checkpoint(slot, next)
-    }
-
-    @Synchronized
     fun verifierOrigins(genesis: String, station: String, retain: Boolean = false): Set<String> {
         require(MobileDeviceEnrollment.hash(genesis))
         val slot = hashFields(listOf("astation-phone-verifier-origins-v1", scope, deviceId, genesis).map { it.toByteArray() })

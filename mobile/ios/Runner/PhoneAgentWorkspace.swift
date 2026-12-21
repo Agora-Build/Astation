@@ -115,10 +115,6 @@ final class PhoneAgentWorkspace {
   static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired", "outcome_unknown"]
   /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
   static let removableTaskStates = finishedTaskStates.union(["awaiting_result"])
-  private var policyRead: RemoteHostPolicySession?
-  var confirmedPolicyID: String? { online ? policyRead?.confirmedDecision?.uuidString : nil }
-  var hostPolicyNotice: String? { online ? policyRead?.notice : nil }
-  var relayOnlyPolicy: Bool? { online ? policyRead?.policy?.relayOnly : nil }
   private var route: RemoteTerminalConnection?
   private var selected: AtemSessionTarget?
   private var controlRequest: (target: AtemSessionTarget, attachment: String, answer: CheckedContinuation<Bool, Never>)?
@@ -126,7 +122,6 @@ final class PhoneAgentWorkspace {
   private var timer: Task<Void, Never>?
   private let dates = ISO8601DateFormatter()
   private let openJournal: (MembershipLog, String) throws -> AtemSessionJournal
-  private let policyJournal: (LogHead) -> RemoteHostPolicySession.Journal
   private let openLaunchStore: () throws -> RemoteRecoveryStore
 
   private struct ReceiptWaiter {
@@ -155,10 +150,9 @@ final class PhoneAgentWorkspace {
   init(owner: String, host: RemoteWorkHost, deviceID: String, membership: @escaping () throws -> MembershipLog,
        openJournal: @escaping (MembershipLog, String) throws -> AtemSessionJournal,
        openLaunchStore: @escaping () throws -> RemoteRecoveryStore,
-       policyJournal: @escaping (LogHead) -> RemoteHostPolicySession.Journal, openLink: @escaping OpenLink,
+       openLink: @escaping OpenLink,
        current: @escaping () -> Bool, changed: @escaping () -> Void) {
     self.openJournal = openJournal
-    self.policyJournal = policyJournal
     self.openLaunchStore = openLaunchStore
     self.deviceID = deviceID
     self.membership = membership
@@ -225,7 +219,6 @@ final class PhoneAgentWorkspace {
     hostWork?.onChange = nil
     hostWork?.connected(host: nil, attachment: nil, features: [], control: false)
     hostWork = nil
-    policyRead = nil
     earlierPage = nil
   }
 
@@ -242,14 +235,6 @@ final class PhoneAgentWorkspace {
 
   private func receive(_ event: RemoteAgentChannel.Event) {
     guard isCurrent else { return }
-    if case .update(let update) = event, let policyRead {
-      do {
-        if try policyRead.receive(update) { changed(); return }
-      } catch {
-        fail("The host's policy belongs to a different device list head. Refresh Agents and reconnect.")
-        return
-      }
-    }
     switch event {
     case .ready(let info):
       guard info.clientKind == "native", info.accountId == host.account_id,
@@ -331,14 +316,6 @@ final class PhoneAgentWorkspace {
     client.start()
     client.channelWelcomed(.authenticatedWelcome(welcome), from: route)
     guard isCurrent else { return }
-    if welcome.features.contains("host.policy"), log.frozen() == nil, let member = log.member(deviceId: deviceID),
-       member.kind == "native", member.status == .active, member.roles.contains("manage") {
-      policyRead = RemoteHostPolicySession(head: welcome.head, journal: policyJournal(welcome.head)) { [weak self] op in
-        guard let self, isCurrent, let relay, matches(try membership()) else { throw RemoteChannelError.staleLink }
-        return try relay.perform(op)
-      }
-      policyRead?.read()
-    }
     refreshProfiles()
     timer = Task { [weak self] in
       while !Task.isCancelled {
@@ -347,7 +324,6 @@ final class PhoneAgentWorkspace {
         guard isCurrent else { finishControlRequest(); return }
         sessionClient?.tick()
         finishControlRequest()
-        if policyRead?.tick() == true { changed() }
         hostWork?.tick()
       }
     }
@@ -359,15 +335,8 @@ final class PhoneAgentWorkspace {
     hostWork.taskHinted(hint)
   }
 
-  func refreshPolicy() {
-    guard isCurrent else { return }
-    policyRead?.read()
-    changed()
-  }
-
   func refreshHostDetails() {
     guard isCurrent else { return }
-    policyRead?.read()
     refreshProfiles()
   }
 
