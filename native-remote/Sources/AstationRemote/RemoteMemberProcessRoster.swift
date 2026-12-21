@@ -20,6 +20,9 @@ public struct RemoteMemberProcessRoster: Codable, Equatable {
         public let headHash: String
     }
     public var earlier: [EarlierSlot]?
+    // The Mac's digest of the member's signed-list state at review. While it's unchanged the
+    // review also counts at later revisions of the same chain; without one, only at `sequence`.
+    public var memberDigest: String?
 
     public init(origin: String, member: String, genesis: String, sequence: UInt64, headHash: String, lines: [String]) {
         self.origin = origin; self.member = member; self.genesis = genesis

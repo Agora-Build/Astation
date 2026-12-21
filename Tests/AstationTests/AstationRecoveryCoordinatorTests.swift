@@ -880,7 +880,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }
     }
 
-    func testProcessReviewPersistsAllSlotsAndHeadChangesRequireReviewAgain() async throws {
+    func testProcessReviewPersistsAllSlotsAndCanBeRevisedAtANewerHead() async throws {
         let h = RecoveryCoordinatorHarness(), process = verifierReportProcess()
         let member = "manager-a", active = { true }
         let coordinator = try h.coordinator(confirmProcessRoster: { true })
@@ -900,14 +900,152 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try foreign.memberProcessReviews(), [.init(member: member, status: .needsReview)])
         _ = try await addSecondManager(harness: h)
         let changed = try await restarted.hostSenderMembership()
-        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: member, status: .previousRevision),
+        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: member, status: .reviewed(slots: 2)),
             .init(member: "manager-b", status: .needsReview)])
-        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: member, log: changed))
-        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: member, log: log))
+        XCTAssertEqual(try restarted.reviewedProcessSlots(member: member, log: changed).map(\.slot), ["desktop", "offline"])
+        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: member, log: log), "only the committed list")
         let next = try await restarted.prepareProcessReview(member: member, current: active)
         XCTAssertEqual(next.previous?.lines, lines, "Keep offline slots visible while re-reviewing the newer head")
         try await restarted.acceptProcessReview(next, lines: [lines[0]], current: active)
         XCTAssertEqual(try restarted.reviewedProcessSlots(member: member, log: changed).count, 1)
+    }
+
+    /// Rewrites the saved roster of `member` at the configured Station, as an older build or a damaged store left it.
+    private func editSavedRoster(_ h: RecoveryCoordinatorHarness, member: String,
+                                 _ edit: (inout [String: Any], inout [String: Any]) throws -> Void) throws {
+        var saved = try checkpoint(h.store)
+        var rosters = try XCTUnwrap(saved["processRosters"] as? [String: [String: [String: Any]]])
+        var roster = try XCTUnwrap(rosters["https://configured.example"]?[member])
+        try edit(&saved, &roster)
+        rosters["https://configured.example"]?[member] = roster
+        saved["processRosters"] = rosters
+        h.store.bytes = try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0)
+    }
+
+    private func reviewProcesses(_ coordinator: AstationRecoveryCoordinator, member: String, lines: [String]) async throws {
+        let review = try await coordinator.prepareProcessReview(member: member, current: { true })
+        try await coordinator.acceptProcessReview(review, lines: lines, current: { true })
+    }
+
+    func testAnUntouchedMemberKeepsItsReviewAcrossUnrelatedListChanges() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
+        let reviewedAt = try await coordinator.hostSenderMembership().head()
+        XCTAssertEqual(try checkpoint(h.store)["version"] as? Int, 16, "older readers must refuse a roster digest")
+        // Another member arrives and leaves, and a host is added: none of it is manager-a's entry.
+        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
+        try await append(["action": "remove", "device_id": "phone-c"], harness: h)
+        let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-b")
+        let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
+        _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+        let restarted = try h.coordinator(confirmProcessRoster: { true })
+        let log = try await restarted.hostSenderMembership()
+        XCTAssertGreaterThan(log.head().seq, reviewedAt.seq + 2)
+        XCTAssertEqual(try restarted.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1))])
+        XCTAssertEqual(try restarted.reviewedProcessSlots(member: "manager-a", log: log).map(\.slot), ["truck"])
+        XCTAssertEqual(restarted.localVerifierOrigins, [restarted.relayURL])
+    }
+
+    func testAChangeToAMembersRolesOrKeysNeedsAReview() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        _ = try await addSecondManager(harness: h)
+        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
+        try await reviewProcesses(coordinator, member: "manager-b", lines: ["phone AQEBAQEBAQEBAQEBAQEBAQ"])
+        try await append(["action": "set_roles", "device_id": "manager-b", "roles": ["control", "view"]], harness: h)
+        let log = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(try coordinator.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1)),
+            .init(member: "manager-b", status: .previousRevision)])
+        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "manager-b", log: log)) {
+            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
+        }
+
+        // Keys can't change under a device ID through the list, so model a review taken while manager-a had other keys.
+        var member = try XCTUnwrap(log.member(deviceId: "manager-a"))
+        let digest = try XCTUnwrap(AstationProcessRoster.memberDigest(member))
+        let changes: [(inout MemberInfo) -> Void] = [
+            { $0.authKey = PublicKeyData(alg: .p256, raw: Data(repeating: 7, count: 65)) },
+            { $0.encKey = PublicKeyData(alg: .x25519, raw: Data(repeating: 7, count: 32)) }, { $0.encKey = nil },
+            { $0.roles = ["view"] }, { $0.kind = "service" }, { $0.expiresAt = 1 }, { $0.scopeJson = "{}" },
+            { $0.pendingEntryHash = String(repeating: "d", count: 64) }, { $0.memberJson += " " }]
+        for change in changes {
+            var other = member
+            change(&other)
+            XCTAssertNotEqual(AstationProcessRoster.memberDigest(other), digest)
+        }
+        member.status = .removed
+        XCTAssertNil(AstationProcessRoster.memberDigest(member))
+        member.status = .active
+        member.authKey = PublicKeyData(alg: .p256, raw: Data(repeating: 7, count: 65))
+        let earlierKeys = try XCTUnwrap(AstationProcessRoster.memberDigest(member))
+        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
+        try editSavedRoster(h, member: "manager-a") { _, roster in roster["memberDigest"] = earlierKeys }
+        let restarted = try h.coordinator()
+        let changed = try await restarted.hostSenderMembership()
+        XCTAssertEqual(try restarted.memberProcessReviews().first?.status, .previousRevision)
+        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: "manager-a", log: changed))
+        XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
+    }
+
+    /// A roster whose review head isn't on this checkpoint's chain means the checkpoint is damaged, as for a roster
+    /// at the current revision with another hash. It never counts, and the review lists refuse it rather than offer a review.
+    func testARosterFromAnotherChainIsRejected() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
+        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
+        try editSavedRoster(h, member: "manager-a") { _, roster in roster["headHash"] = String(repeating: "c", count: 64) }
+        let restarted = try h.coordinator(confirmProcessRoster: { true })
+        let log = try await restarted.hostSenderMembership()
+        XCTAssertThrowsError(try restarted.memberProcessReviews()) {
+            XCTAssertEqual($0 as? RemoteRecoveryError, .invalidCheckpoint)
+        }
+        XCTAssertThrowsError(try restarted.reviewedProcessSlots(member: "manager-a", log: log)) {
+            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
+        }
+        XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
+        do { _ = try await restarted.prepareProcessReview(member: "manager-a", current: { true }); XCTFail("reviewed over a foreign roster") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .invalidCheckpoint) }
+    }
+
+    func testARemovedMembersRosterDoesNotCount() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
+        try await reviewProcesses(coordinator, member: "phone-c", lines: ["phone AQEBAQEBAQEBAQEBAQEBAQ"])
+        try await append(["action": "remove", "device_id": "phone-c"], harness: h)
+        let log = try await coordinator.hostSenderMembership()
+        XCTAssertEqual(try coordinator.memberProcessReviews(), [.init(member: "manager-a", status: .needsReview)])
+        XCTAssertThrowsError(try coordinator.reviewedProcessSlots(member: "phone-c", log: log)) {
+            XCTAssertEqual($0 as? RemoteRecoveryError, .requiresReview)
+        }
+    }
+
+    func testARosterSavedWithoutADigestCountsOnlyAtItsExactHead() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator(confirmProcessRoster: { true })
+        _ = try await coordinator.setup()
+        try await reviewProcesses(coordinator, member: "manager-a", lines: ["truck " + verifierReportProcess()])
+        let reviewed = try await coordinator.hostSenderMembership()
+        try editSavedRoster(h, member: "manager-a") { saved, roster in saved["version"] = 15; roster["memberDigest"] = nil }
+        let earlier = try h.coordinator()
+        XCTAssertEqual(try earlier.memberProcessReviews(), [.init(member: "manager-a", status: .reviewed(slots: 1))])
+        XCTAssertEqual(try earlier.reviewedProcessSlots(member: "manager-a", log: reviewed).count, 1)
+        _ = try await addNativeMember("phone-c", roles: ["view"], harness: h)
+        let log = try await earlier.hostSenderMembership()
+        XCTAssertEqual(try earlier.memberProcessReviews().first, .init(member: "manager-a", status: .previousRevision))
+        XCTAssertThrowsError(try earlier.reviewedProcessSlots(member: "manager-a", log: log))
+        XCTAssertTrue(earlier.localVerifierOrigins.isEmpty)
+
+        // A digest under an older version is a checkpoint an older reader could have rewritten.
+        let digest = try XCTUnwrap(AstationProcessRoster.memberDigest(XCTUnwrap(log.member(deviceId: "manager-a"))))
+        try editSavedRoster(h, member: "manager-a") { saved, roster in saved["version"] = 15; roster["memberDigest"] = digest }
+        XCTAssertThrowsError(try h.coordinator()) { XCTAssertEqual($0 as? RemoteRecoveryError, .invalidCheckpoint) }
     }
 
     func testMacCollectsSignedReportsAcrossReviewedSlotsAndRefusesMissingHistory() async throws {
@@ -1143,7 +1281,11 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(posts, 2)
         XCTAssertEqual(h.ownerRequests.count, prompts)
         XCTAssertEqual(h.identityCryptography.noninteractiveSigningCalls, 2)
-        _ = try await addSecondManager(harness: h)
+        let other = try await addSecondManager(harness: h)
+        _ = try await restarted.hostSenderMembership()
+        XCTAssertEqual(restarted.localVerifierOrigins, [origin], "another member's change keeps this Mac's review")
+        try await append(["action": "set_roles", "device_id": member, "roles": ["manage", "view"]],
+            harness: h, signer: "manager-b", identity: other)
         _ = try await restarted.hostSenderMembership()
         XCTAssertTrue(restarted.localVerifierOrigins.isEmpty)
         try await restarted.answerVerifierChallenges(at: origin, current: { true }) { _ in
@@ -3614,12 +3756,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             typealias Expired = HostSenderAccessWindowController.ExpiredService
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [old], nowMs: expiry - 1), [])
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [old], nowMs: expiry),
-                           [Expired(id: oldService, name: "Previous test", revoked: false)])
+                           [Expired(id: oldService, name: "Previous test", revoked: false, integrationID: oldID)])
             var revoked = record
             revoked["state"] = "revoked"
             let revokedRecord = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: revoked))
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [revokedRecord], nowMs: expiry),
-                           [Expired(id: oldService, name: "Previous test", revoked: true)])
+                           [Expired(id: oldService, name: "Previous test", revoked: true, integrationID: oldID)])
             var rekeyed = record
             rekeyed["r9Svc"] = String(repeating: "A", count: 43)
             let rekeyedRecord = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: rekeyed))
@@ -3835,9 +3977,18 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             try await coordinator.acceptStationVerifierRoster(roster, current: { true })
             for (member, slots) in [(id, ["observer", "worker"]), (coordinator.managerID, ["truck"])] {
                 if scenario == .staleReview && member == coordinator.managerID {
+                    // Adding a host leaves the service's review in place; narrowing the service voids it.
                     let (commit, reveal, keys) = try await hostAttempt(coordinator, generation: 1, hostID: "host-b")
                     let draft = try await coordinator.prepareHost(commit: commit, reveal: reveal, keys: keys)
                     _ = try await coordinator.commitHost(request: draft, confirmedAt: AstationRecoveryCoordinator.clock().monoMs, current: { true })
+                    XCTAssertEqual(try coordinator.memberProcessReviews().first { $0.member == id }?.status, .reviewed(slots: 2))
+                    let stored = await h.relay.log
+                    let narrowing = try XCTUnwrap(stored).serviceNarrowingAction(deviceId: id,
+                        scope: ServiceScopeInfo(hosts: ["host-a"], projects: nil, sessions: nil, ops: ["view"]),
+                        expiresAt: AstationRecoveryCoordinator.clock().wallMs + 500_000, signedAt: AstationRecoveryCoordinator.clock().wallMs)
+                    try await append(XCTUnwrap(JSONSerialization.jsonObject(with: Data(narrowing.utf8)) as? [String: Any]), harness: h)
+                    _ = try await coordinator.serviceMembership()
+                    XCTAssertEqual(try coordinator.memberProcessReviews().first { $0.member == id }?.status, .previousRevision)
                 }
                 let review = try await coordinator.prepareProcessReview(member: member, current: { true })
                 try await coordinator.acceptProcessReview(review, lines: slots.map { $0 + " " + verifierReportProcess() }, current: { true })

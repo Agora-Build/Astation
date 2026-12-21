@@ -318,7 +318,8 @@ final class AstationRecoveryCoordinator {
         self.now = now
         if let data = try store.read() {
             saved = try PropertyListDecoder().decode(Saved.self, from: data)
-            guard (2...15).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+            guard (2...16).contains(saved.version), saved.accountID == accountID, saved.managerID == managerID,
+                  saved.version >= 16 || !Self.rostersCarryDigests(saved.processRosters),
                   saved.version >= 15 || (saved.deviceRemoval == nil && saved.supersededDeviceRemovals == nil),
                   saved.deviceRemoval == nil || saved.publication != nil,
                   saved.version >= 14 || (saved.hostRemoval == nil && saved.supersededHostRemovals == nil),
@@ -445,6 +446,7 @@ final class AstationRecoveryCoordinator {
         if next.deviceRemoval != nil || next.supersededDeviceRemovals != nil { next.version = max(next.version, 15) }
         if !(next.controlRecoveryPublications ?? [:]).isEmpty { next.version = max(next.version, 4) }
         if !(next.processRosters ?? [:]).isEmpty { next.version = max(next.version, 5) }
+        if Self.rostersCarryDigests(next.processRosters) { next.version = max(next.version, 16) }
         do {
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
@@ -2556,6 +2558,7 @@ extension AstationRecoveryCoordinator {
         let head: LogHead
         let previous: AstationProcessRoster?
         let incidents: [String: RemoteMemberVerifierJournal.ReviewIncident]
+        let memberDigest: String?
     }
 
     var processReviewAvailable: Bool { confirmProcessRoster != nil }
@@ -2591,8 +2594,7 @@ extension AstationRecoveryCoordinator {
             } else if let roster = rosters[id] {
                 guard roster.member == id, roster.origin == origin, roster.genesis == genesis,
                       roster.sequence > 0, roster.sequence <= head.seq else { throw RemoteRecoveryError.invalidCheckpoint }
-                if roster.sequence == head.seq {
-                    guard roster.headHash == head.hash else { throw RemoteRecoveryError.invalidCheckpoint }
+                if try rosterCurrent(roster, member: member, log: log) {
                     slots = try roster.slots()
                     if id == managerID, let localSlot = roster.localReporterSlot,
                        slots.contains(where: { $0.slot == localSlot && $0.process != verifierReportProcess() }) {
@@ -2610,12 +2612,31 @@ extension AstationRecoveryCoordinator {
         let origin = stationOrigin ?? relayURL
         guard !uncertain, let roster = saved.processRosters?[origin]?[member], roster.member == member,
               roster.origin == origin, log.accountId() == accountID, log.frozen() == nil,
-              roster.genesis == log.genesisHash(), roster.sequence == log.head().seq, roster.headHash == log.head().hash,
+              roster.genesis == log.genesisHash(),
               log.head() == membershipLog?.head(), let target = log.member(deviceId: member), target.status == .active,
-              target.kind == "native" || (target.kind == "service" && (target.expiresAt ?? 0) > now().wallMs)
+              target.kind == "native" || (target.kind == "service" && (target.expiresAt ?? 0) > now().wallMs),
+              (try? rosterCurrent(roster, member: target, log: log)) == true
         else { throw RemoteRecoveryError.requiresReview }
         try requireDurableRecoveryCheckpoint()
         return try roster.slots()
+    }
+
+    private static func rostersCarryDigests(_ rosters: [String: [String: AstationProcessRoster]]?) -> Bool {
+        (rosters ?? [:]).values.contains { $0.values.contains { $0.memberDigest != nil } }
+    }
+
+    /// Whether `roster` counts at `log`'s head: reviewed there, or at an earlier revision of this chain with the
+    /// member's signed-list state unchanged since. The digest is compared at the review head too, since some
+    /// state changes there without a new entry. A roster off this checkpoint's chain means a damaged checkpoint.
+    private func rosterCurrent(_ roster: AstationProcessRoster, member: MemberInfo, log: MembershipLog) throws -> Bool {
+        guard roster.member == member.deviceId, roster.genesis == log.genesisHash(), roster.sequence > 0
+        else { throw RemoteRecoveryError.invalidCheckpoint }
+        switch try log.relation(head: LogHead(seq: roster.sequence, hash: roster.headHash)) {
+        case .same: break
+        case .hostBehind: guard roster.memberDigest != nil else { return false }
+        case .hostAhead, .diverged: throw RemoteRecoveryError.invalidCheckpoint
+        }
+        return roster.memberDigest.map { $0 == AstationProcessRoster.memberDigest(member) } ?? true
     }
 
     func prepareProcessReview(member: String, current: () -> Bool) async throws -> ProcessReview {
@@ -2637,7 +2658,8 @@ extension AstationRecoveryCoordinator {
             _ = try previous.slots()
         }
         let review = ProcessReview(id: UUID(), member: member, origin: relayURL, genesis: kit.genesisHash,
-            head: log.head(), previous: previous, incidents: try processReviewIncidents(member: member, log: log))
+            head: log.head(), previous: previous, incidents: try processReviewIncidents(member: member, log: log),
+            memberDigest: AstationProcessRoster.memberDigest(target))
         processReview = review
         return review
     }
@@ -2701,6 +2723,7 @@ extension AstationRecoveryCoordinator {
         func check(_ log: MembershipLog) throws {
             guard current(), !Task.isCancelled, review.origin == relayURL else { throw ProcessReviewError.contextChanged }
             guard log.frozen() == nil, log.genesisHash() == review.genesis, log.head() == review.head,
+                  log.member(deviceId: review.member).flatMap(AstationProcessRoster.memberDigest) == review.memberDigest,
                   saved.processRosters?[relayURL]?[review.member] == review.previous else { throw ProcessReviewError.membershipChanged }
             guard try processReviewIncidents(member: review.member, log: log) == review.incidents else {
                 throw ProcessReviewError.incidentsChanged
@@ -2716,6 +2739,7 @@ extension AstationRecoveryCoordinator {
         let selectedSlots = Set(slots.map(\.slot))
         let markers = review.incidents.filter { selectedSlots.contains($0.key) }.mapValues(\.marker)
         candidate.reviewedIncidents = markers.isEmpty ? nil : markers
+        candidate.memberDigest = review.memberDigest
         if review.member == managerID {
             let local = slots.filter { $0.process == verifierReportProcess() }
             if local.count == 1 { candidate.localReporterSlot = local[0].slot }
@@ -2756,11 +2780,12 @@ extension AstationRecoveryCoordinator {
 
     var localVerifierOrigins: [String] {
         guard !uncertain, let log = membershipLog, log.frozen() == nil else { return [] }
-        let genesis = log.genesisHash(), head = log.head()
+        let genesis = log.genesisHash(), member = log.member(deviceId: managerID)
         var origins = Set((saved.processRosters ?? [:]).compactMap { origin, members -> String? in
             guard let roster = members[managerID], roster.member == managerID, roster.origin == origin,
-                  roster.localReporterSlot != nil, roster.genesis == genesis, roster.sequence == head.seq,
-                  roster.headHash == head.hash, PortalIntegrationRecord.validOrigin(origin) else { return nil }
+                  roster.localReporterSlot != nil, roster.genesis == genesis, let member,
+                  (try? rosterCurrent(roster, member: member, log: log)) == true,
+                  PortalIntegrationRecord.validOrigin(origin) else { return nil }
             return origin
         })
         if answersUnderPlatformSlot(at: relayURL, log: log), PortalIntegrationRecord.validOrigin(relayURL) { origins.insert(relayURL) }
@@ -3272,7 +3297,8 @@ extension AstationRecoveryCoordinator {
               let log = membershipLog?.snapshot(), log.frozen() == nil else { return }
         let slot: String
         if let roster = saved.processRosters?[origin]?[managerID], let reviewed = roster.localReporterSlot,
-           roster.genesis == log.genesisHash(), roster.sequence == log.head().seq, roster.headHash == log.head().hash,
+           roster.genesis == log.genesisHash(), let member = log.member(deviceId: managerID),
+           (try? rosterCurrent(roster, member: member, log: log)) == true,
            try reviewedProcessSlots(member: managerID, log: log, stationOrigin: origin).contains(where: { $0.slot == reviewed }) {
             slot = reviewed
         } else if answersUnderPlatformSlot(at: origin, log: log) {
@@ -3749,8 +3775,8 @@ extension AstationRecoveryCoordinator {
         guard !uncertain, let log = membershipLog, log.frozen() == nil, context.accountID == accountID,
               context.stationOrigin == relayURL, context.genesisHash == log.genesisHash(),
               context.membershipHead == log.head() else { throw RemoteRecoveryError.requiresReview }
-        guard let roster = saved.processRosters?[relayURL]?[managerID],
-              roster.sequence == log.head().seq, roster.headHash == log.head().hash else { return "astation-macos" }
+        guard let roster = saved.processRosters?[relayURL]?[managerID], let member = log.member(deviceId: managerID),
+              (try? rosterCurrent(roster, member: member, log: log)) == true else { return "astation-macos" }
         let process = verifierReportProcess()
         let matches = try reviewedProcessSlots(member: managerID, log: log).filter { $0.process == process }
         return matches.count == 1 ? matches[0].slot : "astation-macos"
