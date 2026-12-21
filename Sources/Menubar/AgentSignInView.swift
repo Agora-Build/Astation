@@ -64,6 +64,7 @@ enum AgentAuthText {
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
         case "settings_key": return "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting."
         case "settings_args": return "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."
+        case "codex_args": return "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in."
         case "sign_in_failed": return "Sign-in didn't finish. Try again."
         case "sign_in_expired": return "Sign-in timed out. Launch again for a new link."
         case "sign_in_link_rejected": return "The host's sign-in link pointed to an unexpected site, so it wasn't shown."

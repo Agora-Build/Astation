@@ -846,7 +846,7 @@ class LaunchReport {
   /// With `refused`: `no_key`, `settings_key`, `settings_args`,
   /// `sign_in_failed`, `sign_in_expired`, `sign_in_link_rejected`,
   /// `sign_in_canceled`, or for `credentials` `cred_locked`, `cred_no_grant`,
-  /// `cred_integrity` or `cred_unavailable`.
+  /// `cred_integrity`, `cred_unavailable` or `codex_args`.
   final String? refusal;
   final LaunchSignIn? signIn;
 
@@ -889,6 +889,7 @@ class LaunchReport {
               'cred_no_grant',
               'cred_integrity',
               'cred_unavailable',
+              'codex_args',
             }.contains(refusal)) ||
         (check == 'signing_in') != (json['signIn'] != null)) {
       throw const FormatException('Invalid launch report.');

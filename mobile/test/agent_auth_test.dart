@@ -183,6 +183,10 @@ void main() {
         'settings_args',
         "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again.",
       ),
+      (
+        'codex_args',
+        "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.",
+      ),
       ('sign_in_failed', "Sign-in didn't finish. Try again."),
       ('sign_in_expired', 'Sign-in timed out. Launch again for a new link.'),
       (

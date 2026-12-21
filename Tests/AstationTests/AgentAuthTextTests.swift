@@ -39,4 +39,8 @@ final class AgentAuthTextTests: XCTestCase {
         let texts = Set(["none", "env", "oauth", "credentials"].map { AgentAuthText.refusal("settings_args", mode: $0) })
         XCTAssertEqual(texts, ["This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."])
     }
+
+    func testCodexArgsHasItsOwnText() {
+        XCTAssertEqual(AgentAuthText.refusal("codex_args", mode: "credentials"), "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.")
+    }
 }
