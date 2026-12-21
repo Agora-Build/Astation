@@ -323,6 +323,16 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteP256Signature.normalize(crypto.signWithoutInteraction(input, material: material))
     }
 
+    /// This device's own answer to a manager offer naming it; nothing else is signed here.
+    func signManagerOfferAnswer(_ body: RemoteManagerOffer.Decision.Body) throws -> String {
+        guard body.signer == publicIdentity.deviceID, ["accept", "decline"].contains(body.answer.action) else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try checkStorage()
+        let input = try RemoteManagerOffer.decisionInput(body)
+        return RemoteEnrollmentCoding.text(try RemoteP256Signature.normalize(crypto.sign(input, material: material)))
+    }
+
     func cancelManagerAccess(_ pending: RemoteManagerAccessRequest) throws -> RemoteManagerAccessRequest.Decision {
         guard pending.request.body.target == publicIdentity.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
         try checkStorage()

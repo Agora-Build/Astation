@@ -510,6 +510,14 @@ final class AtemE2EIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
     }
 
+    /// A manager offer, or this manager's withdrawal of one, after the owner confirmed it in the offer window.
+    func signManagerOffer(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
+        lock.lock(); defer { lock.unlock() }
+        guard log.member(deviceId: managerID)?.roles.contains("manage") == true else { throw AtemIdentityError.identityChanged }
+        let record = try existingVerifierIdentity(log: log, memberID: managerID)
+        return try RemoteP256Signature.normalize(crypto.sign(input, material: record.material))
+    }
+
     /// Presence and seen reports are background routing hints: signed without interaction, and nothing else is
     /// accepted here, so this path can never sign a manager decision.
     func signManagerReport(_ input: Data, log: MembershipLog, managerID: String) throws -> Data {
