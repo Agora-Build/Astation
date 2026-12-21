@@ -315,9 +315,7 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
         if (!authorized || pending.id != re) return false
         if (pending.isSubmit) {
             val receipt = requireNotNull(last)
-            // `forbidden` for a profile whose args pass `--settings` (Atem agent-auth.md §2) gets its own name for the sheet.
-            val recorded = if (code == "forbidden" && detail?.endsWith(SETTINGS_DETAIL) == true) "forbidden_settings" else code
-            journal.saveLaunch(receipt.copy(status = "refused", session = null, process = null, refusalCode = recorded))
+            journal.saveLaunch(receipt.copy(status = "refused", session = null, process = null, refusalCode = code))
             exchange = null
             // The host reserved nothing. A new attachment sees the durable refusal.
             if (code == "busy" && detail == "reading the workspace's project" && pending.workspaceRetriesLeft > 0) {
@@ -333,9 +331,5 @@ internal class MobileLaunchRecovery(private val welcome: WelcomeInfo, private va
     private fun stop(message: String) {
         exchange = null
         notice = message
-    }
-
-    private companion object {
-        const val SETTINGS_DETAIL = "is not available: the profile's args pass `--settings`"
     }
 }

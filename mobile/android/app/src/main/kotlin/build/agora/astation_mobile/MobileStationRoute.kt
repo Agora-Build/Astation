@@ -26,7 +26,7 @@ internal class MobileStationRoute(private val clock: () -> Long = SystemClock::e
             host.opt("session_id") != scope.session || host.opt("account_id") != scope.account ||
             host.opt("genesis_hash") != scope.genesis || (host.opt("host_trust_gen") as? Number)?.toString() != scope.trust.toString()) return null
         // The SDK validates the original bytes, including field types and numeric spelling, before signing.
-        val signed = stationRouteOffer(raw, scope.station, false, token) // until the #303 pin
+        val signed = stationRouteOffer(raw, scope.station, token)
         if (signed.toByteArray().size > MAX_BYTES) return null
         val deadline = now + 30_000
         seen[id] = deadline

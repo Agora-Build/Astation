@@ -1059,9 +1059,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 failure = "The host did not answer in time. Select the host to reconnect."
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                failure = "Could not confirm the host connection. Refresh Agents to reconnect."
-                recheck = true
+            catch (error: Exception) {
+                val waiting = MobileHostRecoveryWait.message(error)
+                failure = waiting ?: "Could not confirm the host connection. Refresh Agents to reconnect."
+                recheck = waiting == null
             }
             finally {
                 if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }

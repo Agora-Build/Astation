@@ -108,7 +108,6 @@ private final class BindingRouteFixture {
         send: { [unowned self] bytes, _ in sent.append(bytes) },
         accepted: { [unowned self] _, value in results.append(value) }, now: { [unowned self] in clock })
 
-    // until the #303 pin: the vendored station-route-v1 vector's offer still carries relay_only: true
     init(vector name: String = "phone-station-route-v1", station: String? = nil) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
         vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

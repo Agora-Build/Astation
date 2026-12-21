@@ -253,21 +253,26 @@ final class RemoteAgentOptionsTests: XCTestCase {
         XCTAssertEqual(f.last("host_launch")?["expires_at"] as? UInt64, f.time + 5 * 60_000)
     }
 
+    /// `--settings` is the report's `settings_args` (Atem agent-auth.md §1), never read from a refusal's detail.
     @MainActor
-    func testAProfilePassingSettingsIsRecordedAsSuch() throws {
+    func testSettingsArgsComesFromTheReportAndAForbiddenLaunchKeepsItsCode() throws {
         let f = AgentOptionsFixture()
         f.load(options: [AgentOptionsFixture.option])
         let profile = try XCTUnwrap(f.client.profiles.first)
         _ = try XCTUnwrap(f.client.launch(profile, workspace: f.workspace, auth: "oauth"))
         XCTAssertTrue(f.client.receive(f.refusal("forbidden", to: f.last("host_launch")!,
             detail: "auth mode `oauth` is not available: the profile's args pass `--settings`")))
-        XCTAssertEqual(f.saved.last?.refusal, RemoteHostWork.forbiddenSettings)
+        XCTAssertEqual(f.saved.last?.refusal, "forbidden")
 
         let g = AgentOptionsFixture()
         g.load(options: [AgentOptionsFixture.option])
-        _ = try XCTUnwrap(g.client.launch(try XCTUnwrap(g.client.profiles.first), workspace: g.workspace, auth: "env"))
-        XCTAssertTrue(g.client.receive(g.refusal("forbidden", to: g.last("host_launch")!, detail: "auth mode is not approved by the profile")))
-        XCTAssertEqual(g.saved.last?.refusal, "forbidden")
+        let id = try XCTUnwrap(g.client.launch(try XCTUnwrap(g.client.profiles.first), workspace: g.workspace, auth: "env"))
+        XCTAssertTrue(g.client.receive(g.reply(g.launchResult(id, state: "failed"), to: g.last("host_launch")!)))
+        _ = g.client.checkLaunch(requestID: id)
+        XCTAssertTrue(g.client.receive(g.reply(g.report(id, mode: "env", check: "refused", model: nil, refusal: "settings_args"),
+            to: try XCTUnwrap(g.last("host_launch_report")))))
+        XCTAssertEqual(g.saved.last?.report?.refusal, "settings_args")
+        XCTAssertNil(g.saved.last?.refusal)
     }
 
     @MainActor

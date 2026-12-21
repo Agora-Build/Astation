@@ -79,8 +79,7 @@ public enum RemoteStationRoute {
 
         public static var shared: Codec {
             Codec(offer: { request, relay, token in
-                // until the #303 pin
-                try stationRouteOffer(requestJson: request, relayUrl: relay, relayOnly: false, sessionToken: token)
+                try stationRouteOffer(requestJson: request, relayUrl: relay, sessionToken: token)
             }, verify: { offer, accepted, token in
                 try stationRouteVerifyAccepted(offerJson: offer, acceptedJson: accepted, sessionToken: token)
             })

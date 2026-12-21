@@ -297,3 +297,32 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertNoThrow(try RemoteChannelRoute(linkGeneration: UUID(), handle: "A-1_z"))
     }
 }
+
+final class RemoteHostRecoveryWaitTests: XCTestCase {
+    /// Atem's r9-vectors-held-tail `hello_refusals`, read through `refusedNextStep` as the channel reads them.
+    func testOnlyABusyNamingTheRecoveryAndItsTimeReadsAsAWaitingHost() throws {
+        let hash = "5766081f65a59528ab914a1d7f9a49bb3e23c2e86f3694b1e77a0325d0ccf1a9"
+        func refusal(_ code: String, _ fields: String) throws -> AtemError {
+            let json = #"{"type":"session","data":{"v":1,"op":"error","id":"22222222-2222-4222-8222-222222222222","#
+                + #""re":"11111111-1111-4111-8111-111111111111","code":"\#(code)"\#(fields)}}"#
+            return .Refused(code: code, detail: nil, errorJson: json, next: try refusedNextStep(errorJson: json))
+        }
+        let waiting = try refusal("busy", #","entry_hash":"\#(hash)","effective_at":1793350600000"#)
+        guard case .Refused(_, _, _, let next) = waiting else { return XCTFail() }
+        XCTAssertEqual(next, .hostWaitsForRecovery(entryHash: hash, effectiveAt: 1_793_350_600_000))
+        XCTAssertEqual(RemoteHostRecoveryWait.message(for: waiting), RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000))
+        for other in [try refusal("busy", ""), try refusal("busy", #","entry_hash":"\#(hash)""#),
+                      try refusal("busy", #","effective_at":1793350600000"#),
+                      try refusal("recovery_pending", #","entry_hash":"\#(hash)","effective_at":1793350600000"#)] {
+            XCTAssertNil(RemoteHostRecoveryWait.message(for: other))
+        }
+        XCTAssertNil(RemoteHostRecoveryWait.message(for: nil))
+        XCTAssertNil(RemoteHostRecoveryWait.message(for: RemoteChannelError.staleLink))
+    }
+
+    func testTheWaitShowsWhenTheHostBecomesUsableInLocalTime() {
+        let local = Date(timeIntervalSince1970: 1_793_350_600).formatted(date: .abbreviated, time: .shortened)
+        XCTAssertEqual(RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000),
+            "This host is waiting for the account's recovery. It can be used from \(local), or sooner once a trusted manager approves the recovery.")
+    }
+}

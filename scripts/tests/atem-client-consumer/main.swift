@@ -56,9 +56,8 @@ func refuses(_ label: String, _ operation: () throws -> Void) {
 }
 let routeToken = route["test_session_token"] as! String
 let routeRequest = try json(route["request"]!)
-// until the #303 pin: the packaged vector's offer carries relay_only: true
 let routeOffer = try stationRouteOffer(requestJson: routeRequest, relayUrl: "HTTPS://STATION-DEV.AGORA.BUILD/",
-    relayOnly: true, sessionToken: routeToken)
+    sessionToken: routeToken)
 require(try JSONSerialization.jsonObject(with: Data(routeOffer.utf8)) as! NSDictionary == route["offer"] as! NSDictionary,
     "independent route offer vector and origin normalization")
 let routeAccepted = try json(route["accepted"]!)
@@ -76,23 +75,23 @@ refuses("tampered acknowledgment") {
 }
 let newerOffer = try stationRouteOffer(requestJson: routeRequest.replacingOccurrences(
     of: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", with: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
-    relayUrl: "https://station-dev.agora.build", relayOnly: true, sessionToken: routeToken)
+    relayUrl: "https://station-dev.agora.build", sessionToken: routeToken)
 refuses("stale pending offer") {
     _ = try stationRouteVerifyAccepted(offerJson: newerOffer, acceptedJson: routeAccepted, sessionToken: routeToken)
 }
 for invalidOrigin in ["https://user:password@station.example", "https://station.example/path",
                       "https://station.example?query=1", "http://station.example", "wss://station.example"] {
     refuses("unsafe relay origin") {
-        _ = try stationRouteOffer(requestJson: routeRequest, relayUrl: invalidOrigin,
-            relayOnly: true, sessionToken: routeToken)
+        _ = try stationRouteOffer(requestJson: routeRequest, relayUrl: invalidOrigin, sessionToken: routeToken)
     }
 }
 for malformed in [routeRequest.replacingOccurrences(of: "\"v\":1", with: "\"v\":2"),
                   routeRequest.replacingOccurrences(of: "\"route_revision\":7", with: "\"route_revision\":9007199254740992"),
+                  routeRequest.replacingOccurrences(of: "\"route_revision\":7", with: "\"policy_revision\":3,\"route_revision\":7"),
                   routeRequest.replacingOccurrences(of: "\"op\":\"request\"", with: "\"op\":\"request\",\"op\":\"request\"")] {
     refuses("malformed route request") {
         _ = try stationRouteOffer(requestJson: malformed, relayUrl: "https://station-dev.agora.build",
-            relayOnly: true, sessionToken: routeToken)
+            sessionToken: routeToken)
     }
 }
 print("PASS: \(checked) Swift consumer checks through the pinned production static library; pairing and independent station-route vectors included")
