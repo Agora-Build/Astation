@@ -69,14 +69,13 @@ class MobilePromotedManagerTest {
         assertEquals(MobileAccountEncryption.Policy("on", kid, 0, 0, null), policy)
         assertTrue(policy.grantsKey)
         assertEquals("on", promoted.inherited)
-        assertTrue(promoted.recoveryKey(policy).startsWith("AEK1-"))
-        assertEquals(1, reads)
-        assertArrayEquals("the handed key itself is never cleared by a read", ByteArray(32) { 5 }, handed)
+        assertThrows("the recovery key needs this phone's own signed state", IllegalArgumentException::class.java) {
+            promoted.recoveryKey(policy)
+        }
+        assertEquals(0, reads)
         // Only the newest k_backup's first kid can be granted.
         assertThrows(IllegalArgumentException::class.java) { encryption(source, kids = listOf("ffffffff", kid)) }
         assertThrows(IllegalArgumentException::class.java) { encryption(MobileAccountEncryption.Source("ffffffff", "on") { handed.copyOf() }) }
-        val wrong = encryption(MobileAccountEncryption.Source(kid, "on") { ByteArray(32) { 9 } })
-        assertThrows("a key that isn't the kid's", IllegalArgumentException::class.java) { wrong.recoveryKey(wrong.policy()) }
     }
 
     @Test fun aHomePhoneWithoutItsOwnStateIsOffAndShowsNoRecoveryKey() {

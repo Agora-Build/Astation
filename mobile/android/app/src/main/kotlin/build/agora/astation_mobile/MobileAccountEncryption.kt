@@ -58,7 +58,8 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     private fun signed(bytes: ByteArray) = JSONObject().put("statement", base64(bytes)).put("signature", base64(sign(bytes)))
 
     fun recoveryKey(reviewed: Policy): String {
-        require(reviewed.grantsKey && policy() == reviewed)
+        // As on iOS, only this phone's own signed state shows the key; a handed mode isn't enough.
+        require(reviewed.grantsKey && reviewed.signed != null && policy() == reviewed)
         val key = source.key()
         val payload = ByteArray(41)
         return try {
