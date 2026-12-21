@@ -106,6 +106,9 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
           if (saved.state != ManagerOfferState.none) return show(saved);
         } catch (_) {
           if (mine != attempt || !mounted) return;
+          // Station may hold it: keep checking, as a reopened offer does.
+          progress = null;
+          return fail(error);
         }
       }
       fail(error, ended: true);

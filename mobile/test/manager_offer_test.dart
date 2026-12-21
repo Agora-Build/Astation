@@ -17,7 +17,7 @@ class OfferGateway extends ManagerGateway {
   /// The offer's reply is lost after it was saved.
   bool loseOfferReply = false;
 
-  static final expires = DateTime.utc(2026, 12, 21, 10, 5);
+  static final expires = DateTime.utc(2036, 12, 21, 10, 5);
 
   @override
   WorkspaceSnapshot state() {
@@ -265,6 +265,54 @@ void main() {
     expect(gateway.calls, ['offer $device', 'check']);
     expect(find.text('Waiting for $device'), findsOneWidget);
     expect(find.text('Offer not sent'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('a lost offer reply whose check also fails keeps checking', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..loseOfferReply = true
+      ..steps.add(waiting);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    gateway.refuse = const GatewayFailure(
+      'manager_offer_failed',
+      "Couldn't check the offer. Check the connection and try again.",
+    );
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pump();
+    await tester.pump();
+    expect(gateway.calls, ['offer $device', 'check']);
+    gateway.refuse = null;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'check', 'check']);
+    expect(find.text('Waiting for $device'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('an unanswered offer past its expiry is settled by itself', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
+      ..steps.add(
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      );
+    await launch(tester, gateway, 'account');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check']);
+    expect(find.text('Manager offer to $device'), findsNothing);
+    await openTrustedDevices(tester);
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            switchFor('Manage devices and account access'),
+          )
+          .onChanged,
+      isNotNull,
+    );
     await gateway.dispose();
   });
 

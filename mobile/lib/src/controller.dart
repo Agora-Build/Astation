@@ -42,6 +42,7 @@ class WorkspaceController extends ChangeNotifier {
   final AstationGateway gateway;
   final DateTime Function() now;
   WorkspaceSnapshot? snapshot;
+  (String, String, DateTime)? _settledOffer;
   WorkspaceCatalog? _catalog;
   int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
@@ -178,6 +179,7 @@ class WorkspaceController extends ChangeNotifier {
     _showOpenTarget();
     unawaited(_reconnect());
     _expiry = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (snapshot case final state?) _settleEndedOffer(state);
       if (snapshot?.approvals.any(
             (request) =>
                 request.state == ApprovalState.pending &&
@@ -219,6 +221,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _revision = next.revision;
     snapshot = next;
+    _settleEndedOffer(next);
     if (previous?.account != null &&
         previous?.account?.id != next.account?.id) {
       _dropOpenTarget();
@@ -280,6 +283,33 @@ class WorkspaceController extends ChangeNotifier {
           (!targets.contains(target) && !saved.contains(target)),
     );
     notifyListeners();
+  }
+
+  /// An unanswered offer past its expiry still holds Trusted devices until
+  /// Station's answer is read, so read it once, as opening the offer would.
+  void _settleEndedOffer(WorkspaceSnapshot next) {
+    final offer = next.managerOffer;
+    final account = next.account?.id;
+    if (offer == null ||
+        offer.accepted ||
+        account == null ||
+        !foreground ||
+        offer.expires.isAfter(now())) {
+      return;
+    }
+    final key = (next.context, offer.device, offer.expires);
+    if (_settledOffer == key) return;
+    _settledOffer = key;
+    unawaited(() async {
+      try {
+        await gateway.checkManagerOffer(next.context, account);
+        if (snapshot?.context == next.context) {
+          _accept(await gateway.readState());
+        }
+      } on Object {
+        // Opening the offer checks again.
+      }
+    }());
   }
 
   Future<void> refresh() => _perform(() async {
