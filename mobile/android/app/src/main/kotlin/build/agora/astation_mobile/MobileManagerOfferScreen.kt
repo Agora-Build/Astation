@@ -31,6 +31,8 @@ internal class MobileManagerOfferFlow(private val target: Target, private val ui
         suspend fun show(message: String, again: Boolean): Boolean
         /** Shows [message] after this phone accepted: true checks again after a few seconds in the foreground; false closes. */
         suspend fun waiting(message: String): Boolean
+        /** True once the owner closed the waiting message while a check ran. */
+        fun waitingClosed(): Boolean
         /** The owner's answer to [review], which expires in [remaining] ms. */
         suspend fun offer(message: String, review: MobileManagerOfferReview, remaining: Long): Choice
     }
@@ -48,6 +50,8 @@ internal class MobileManagerOfferFlow(private val target: Target, private val ui
                 if (!(if (waiting != null) ui.waiting(waiting) else ui.show(UNAVAILABLE, again = true))) return false
                 continue
             }
+            // Closed while that check ran: that choice stands.
+            if (accepted != null && ui.waitingClosed()) return false
             next = null
             accepted = null
             if (state == MobileManagerOfferState.Manager) return true
@@ -108,9 +112,10 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
         waitDialog = null
     }
 
+    override fun waitingClosed() = waitDialog?.let { (dialog, closed) -> closed.isCompleted || !dialog.isShowing } ?: false
+
     override suspend fun waiting(message: String): Boolean {
-        // Closed while a check ran: that choice stands.
-        waitDialog?.let { (dialog, closed) -> if (closed.isCompleted || !dialog.isShowing) { endWaiting(); return false } }
+        if (waitingClosed()) { endWaiting(); return false }
         val (dialog, closed) = waitDialog?.also { it.first.setMessage(message) } ?: run {
             val closed = CompletableDeferred<Unit>()
             val dialog = AlertDialog.Builder(activity).setTitle(TITLE).setMessage(message)

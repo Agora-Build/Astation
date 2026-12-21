@@ -13,6 +13,9 @@ class OfferGateway extends ManagerGateway {
   final steps = <ManagerOfferProgress>[];
   final calls = <String>[];
   GatewayFailure? refuse;
+  // The state still shows the offer after a check, as a native that hasn't
+  // settled it would.
+  bool keepsOffer = false;
 
   /// The offer's reply is lost after it was saved.
   bool loseOfferReply = false;
@@ -48,9 +51,11 @@ class OfferGateway extends ManagerGateway {
     calls.add(call);
     if (refuse case final failure?) throw failure;
     final step = steps.removeAt(0);
-    offerSent = step.state == ManagerOfferState.waiting
-        ? SentManagerOffer(step.device!, step.expires!, false)
-        : null;
+    if (!keepsOffer) {
+      offerSent = step.state == ManagerOfferState.waiting
+          ? SentManagerOffer(step.device!, step.expires!, false)
+          : null;
+    }
     emit();
     return step;
   }
@@ -363,6 +368,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, ['check', 'check']);
     expect(find.text('Manager offer to $device'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('an ended offer the state still shows is checked again', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
+      ..keepsOffer = true
+      ..steps.addAll([
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await tester.pump();
+    expect(gateway.calls, ['check']);
+    await tester.pump(const Duration(seconds: 10));
+    expect(gateway.calls, ['check']);
+    await tester.pump(const Duration(seconds: 25));
+    await tester.pump();
+    expect(gateway.calls, ['check', 'check']);
+    gateway.offerSent = null;
+    gateway.emit();
+    await tester.pumpAndSettle();
     await gateway.dispose();
   });
 

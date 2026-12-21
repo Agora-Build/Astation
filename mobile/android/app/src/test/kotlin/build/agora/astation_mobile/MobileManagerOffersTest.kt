@@ -304,8 +304,13 @@ class MobileManagerOffersTest {
         var stalls = false
         var waits = 0
         var closeWaiting = false
+        var closedDuringCheck = false
+        var onStatus: () -> Unit = {}
 
-        override suspend fun status() = states.removeAt(0) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE)
+        override suspend fun status(): MobileManagerOfferState {
+            onStatus()
+            return states.removeAt(0) ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE)
+        }
         override suspend fun answer(review: MobileManagerOfferReview, accept: Boolean, now: Long): MobileManagerOfferState {
             answers += accept
             return answerWith()
@@ -320,6 +325,7 @@ class MobileManagerOffersTest {
             waits++
             return !closeWaiting && states.isNotEmpty()
         }
+        override fun waitingClosed() = closedDuringCheck
         override suspend fun offer(message: String, review: MobileManagerOfferReview, remaining: Long): MobileManagerOfferFlow.Choice {
             shown += message
             if (stalls) delay(remaining + 1_000)
@@ -382,6 +388,19 @@ class MobileManagerOffersTest {
         assertTrue(flow.prompts.isEmpty())
         assertEquals(listOf("Truck offers to make this phone a manager of your account.") +
             List(4) { "Accepted. Waiting for Truck to finish. Keep Astation open there." }, flow.shown)
+    }
+
+    @Test fun closingWhileACheckRunsIgnoresWhatItFinds() = runBlocking {
+        val open = MobileManagerOfferState.Open(review(), now)
+        val accepted = MobileManagerOfferState.Accepted("Truck")
+        for (found in listOf(MobileManagerOfferState.Manager, MobileManagerOfferState.Expired)) {
+            val flow = Flow(mutableListOf(open, accepted, found))
+            var checks = 0
+            flow.onStatus = { if (++checks == 3) flow.closedDuringCheck = true }
+            assertFalse(flow.run())
+            assertTrue(flow.prompts.isEmpty())
+            assertEquals(2, flow.waits)
+        }
     }
 
     @Test fun closingWhileWaitingOrAnOfferEndingStopsTheChecks() = runBlocking {
