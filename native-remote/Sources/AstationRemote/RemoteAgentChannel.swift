@@ -46,10 +46,8 @@ public enum RemoteAgentOperation: Equatable, Sendable {
     case revokeRule(session: String, request: String, rule: String)
     case approvalSeen(session: String, approval: String)
     case receipts(session: String, requests: [String])
-    case hostPolicyGet(desired: Bool)
     case hostSendersStatus
     case newHostMessagingKey(requestID: String)
-    case hostPolicyRetry(relayOnly: Bool, request: String, expectedRevision: UInt64)
     /// `host.unlock`: fetch the request an `unlock_requested` hint named, checked against the hint.
     case unlockGet(unlockID: String, hinted: UnlockPlain)
     /// `host.unlock`: a custodian's grant or denial.
@@ -69,10 +67,6 @@ public final class RemoteAgentChannel {
 
     public let route: RemoteChannelRoute
     public private(set) var phase = Phase.new
-    public var hostPolicyReady: Bool { phase == .ready && core.hostPolicyReady }
-    func supportsHostPolicy(at head: LogHead) -> Bool {
-        verifierWelcome?.info.head == head && advertises("host.policy") == true
-    }
     public func advertises(_ feature: String) -> Bool? {
         guard phase == .ready, let deadline, clock() < deadline else { return nil }
         return core.welcomeFeatures?.contains(feature)
@@ -291,7 +285,6 @@ protocol RemoteChannelCore: AnyObject {
     var sessions: [SessionInfo] { get }
     var acceptDeadline: UInt64? { get }
     var isClosed: Bool { get }
-    var hostPolicyReady: Bool { get }
     var welcomeFeatures: [String]? { get }
     func start(now: UInt64) throws -> Data
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest
@@ -304,7 +297,6 @@ protocol RemoteChannelCore: AnyObject {
 
 extension RemoteChannelCore {
     var sessions: [SessionInfo] { [] }
-    var hostPolicyReady: Bool { false }
     var welcomeFeatures: [String]? { nil }
 }
 
@@ -321,7 +313,6 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
     var acceptDeadline: UInt64? { connection.acceptDeadlineMs() }
     var sessions: [SessionInfo] { connection.sessions() }
     var isClosed: Bool { connection.isClosed() }
-    var hostPolicyReady: Bool { connection.hostPolicyReady() }
     var welcomeFeatures: [String]? { connection.welcome()?.features }
     func start(now: UInt64) throws -> Data { try connection.start(log: log, nowMs: now) }
     func accept(_ frame: Data, now: UInt64) throws -> SignRequest {
@@ -356,11 +347,8 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         case let .revokeRule(session, request, rule): return try connection.submitRuleRevoke(sessionId: session, requestId: request, ruleId: rule, nowMs: now)
         case let .approvalSeen(session, approval): return try connection.approvalSeen(sessionId: session, approvalId: approval, nowMs: now)
         case let .receipts(session, requests): return try connection.receiptQuery(sessionId: session, requestIds: requests, nowMs: now)
-        case let .hostPolicyGet(desired): return try connection.hostPolicyGet(desired: desired, nowMs: now)
         case .hostSendersStatus: return try connection.hostSendersStatus(nowMs: now)
         case .newHostMessagingKey(let request): return try connection.sendHostEncKeyNew(requestId: request, nowMs: now)
-        case let .hostPolicyRetry(value, request, revision):
-            return try connection.hostPolicyRetry(relayOnly: value, requestId: request, expectedRevision: revision, nowMs: now)
         case let .unlockGet(unlock, hinted): return try connection.sendUnlockGet(unlockId: unlock, hinted: hinted, nowMs: now)
         case let .unlockAnswer(unlock, body): return try connection.sendUnlockAnswer(unlockId: unlock, body: body, nowMs: now)
         }

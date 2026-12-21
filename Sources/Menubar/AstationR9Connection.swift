@@ -6,17 +6,16 @@ import Foundation
 @MainActor
 final class AstationR9Connection {
     let context: AtemSessionContext
-    private(set) var hostPolicyBinding: AtemHostPolicyBinding?
     let generation: UUID
     var isClosed: Bool { closed }
     var isCurrent: Bool { !closed && current() }
     var advertisesHostMessaging: Bool? {
-        guard isCurrent, hostPolicyBinding != nil else { return nil }
+        guard isCurrent, welcomeReceivedAt != nil else { return nil }
         return channel?.advertises("host.senders")
     }
     private var welcomeReceivedAt: Date?
     private let messagingQuery = HostMessagingStatusQuery()
-    var reportsMessagingStatus: Bool { isCurrent && hostPolicyBinding != nil && channel?.advertises("host.senders.status") == true }
+    var reportsMessagingStatus: Bool { isCurrent && welcomeReceivedAt != nil && channel?.advertises("host.senders.status") == true }
     var messagingStatusFailed: Bool { messagingQuery.phase == .failed }
     var messagingObservation: HostMessagingObservation? {
         guard let advertised = advertisesHostMessaging, let welcomeReceivedAt else { return nil }
@@ -56,8 +55,6 @@ final class AstationR9Connection {
     private let refreshMembership: (LogHead) -> Void
     private let authorizationChanged: (AstationChannelSigner.PreparationStage) -> Void
     private let handshakeStarted: () -> Void
-    private let policyWelcomed: () -> Void
-    private let policyEvent: (ClientEvent, Bool) -> Void
     private let hostWorkEvent: (String) -> Bool
     private let unlockEvent: (UnlockEvent) -> Bool
     private var unlockOperations = UnlockOperations()
@@ -74,7 +71,6 @@ final class AstationR9Connection {
          refreshMembership: @escaping (LogHead) -> Void,
          authorizationChanged: @escaping (AstationChannelSigner.PreparationStage) -> Void = { _ in },
          handshakeStarted: @escaping () -> Void = {},
-         policyWelcomed: @escaping () -> Void = {}, policyEvent: @escaping (ClientEvent, Bool) -> Void = { _, _ in },
          hostWorkEvent: @escaping (String) -> Bool = { _ in false },
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          verifierGate: RemoteVerifierSigningGate? = nil,
@@ -89,8 +85,6 @@ final class AstationR9Connection {
         self.refreshMembership = refreshMembership
         self.authorizationChanged = authorizationChanged
         self.handshakeStarted = handshakeStarted
-        self.policyWelcomed = policyWelcomed
-        self.policyEvent = policyEvent
         self.hostWorkEvent = hostWorkEvent
         self.unlockEvent = unlockEvent
         self.verifierGate = verifierGate
@@ -159,14 +153,6 @@ final class AstationR9Connection {
         catch { return false }
     }
 
-    func sendPolicy(_ operation: RemoteAgentOperation) -> String? {
-        guard !closed, current(), let channel, channel.phase == .ready else { return nil }
-        switch operation {
-        case .hostPolicyGet, .hostPolicyRetry: return try? channel.perform(operation)
-        default: return nil
-        }
-    }
-
     /// Unlock custody's `unlock_get` and `unlock_answer`, to a host whose welcome lists `host.unlock`.
     func sendUnlock(_ operation: RemoteAgentOperation) -> Bool {
         guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.unlock") == true else { return false }
@@ -223,8 +209,8 @@ final class AstationR9Connection {
         if let pending = keyRequest { finishKeyRequest(pending.id, .failure(RemoteChannelError.staleLink)) }
         preparation?.cancel(); preparation = nil
         controlCarriage?.disconnect(); controlCarriage = nil
-        let wasWelcomed = hostPolicyBinding != nil
-        hostPolicyBinding = nil
+        let wasWelcomed = welcomeReceivedAt != nil
+        welcomeReceivedAt = nil
         if !sendClose { queue.drain() }
         else if current(), let channel { queue.finish(with: RemoteChannelEnvelope.close(route: channel.route)) }
         else { queue.disconnect() }
@@ -249,12 +235,8 @@ final class AstationR9Connection {
             }
             guard let membershipLog else { finish("Account membership is unavailable."); return }
             Log.info("[R9] Encrypted channel to \(context.device) ready; local membership seq \(membershipLog.head().seq), host seq \(info.head.seq)")
-            hostPolicyBinding = AtemHostPolicyBinding(genesis: membershipLog.genesisHash(), manager: AstationIdentity.shared.id,
-                trust: info.hostTrustGen, channel: info.channelId, attachment: info.attachmentGen,
-                supported: info.features.contains("host.policy"))
             welcomeReceivedAt = Date()
             welcomed(.authenticatedWelcome(info))
-            policyWelcomed()
             NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             if !closed, current() {
                 let carriage = RemoteControlCarriage(log: membershipLog, hostID: context.device,
@@ -271,10 +253,6 @@ final class AstationR9Connection {
         case .update(let update):
             if controlCarriage?.receiveVerified(update) == true { return }
             switch update {
-            case .hostPolicy(_, _, _, _, _, _, let observed, let json),
-                 .hostPolicyChanged(_, _, _, let observed, let json):
-                guard observed != "foreign", acceptPolicyHead(json) else { return }
-                policyEvent(update, channel?.hostPolicyReady == true)
             case .family(let family, let op, let json) where family == "session" && op == "host_work_result":
                 _ = hostWorkEvent(json)
             case .family("session", let op?, let json) where op == "unlock_pending" || op == "unlock_result":
@@ -301,7 +279,6 @@ final class AstationR9Connection {
                 NotificationCenter.default.post(name: Self.messagingConnectionChanged, object: self)
             case .session(_, _, _, let json), .family(_, _, let json), .error(_, _, _, let json):
                 if case .error = update, hostWorkEvent(json) { return }
-                if case .error = update { policyEvent(update, false) }
                 guard let message = try? AstationMessage.decodePacket(Data(json.utf8)) else {
                     finish("Atem sent an invalid r9 application message."); return
                 }
@@ -350,17 +327,6 @@ final class AstationR9Connection {
             return "The encrypted r9 connection timed out. Retry the connection."
         }
         return "The encrypted r9 channel closed. Retry the connection to verify current account access."
-    }
-
-    private func acceptPolicyHead(_ json: String) -> Bool {
-        guard let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let data = root["data"] as? [String: Any], let head = data["head"] as? [String: Any],
-              let seq = head["seq"] as? UInt64, let hash = head["hash"] as? String else {
-            finish("Atem sent an invalid policy membership head."); return false
-        }
-        let received = LogHead(seq: seq, hash: hash)
-        guard received == membershipHead else { refresh(head: received); return false }
-        return true
     }
 
     private func refresh(head: LogHead) {

@@ -49,7 +49,6 @@ class AstationHubManager: ObservableObject {
     /// User-pinned active client ID. Overrides focus-based routing when set.
     @Published var pinnedClientId: String?
     @Published private(set) var remoteInputStatusMessage: String?
-    @Published private(set) var relayOnlyPolicyStatus = "No transport policy has been requested on this Mac."
     @Published private(set) var pairingState = NativePairingState.idle
     @MainActor private var pairingSession: NativePairingSession?
 
@@ -456,8 +455,7 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor func messagingLink(for hostID: String, head: LogHead) -> AstationR9Connection? {
-        let links = Array(r9Connections.values) + Array(policyR9Connections.values)
-        let matching = links.filter { $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head }
+        let matching = r9Connections.values.filter { $0.context.account == e2eDataAccount && $0.context.device == hostID && $0.membershipHead == head }
         return matching.first { $0.reportsMessagingStatus } ?? matching.first { $0.advertisesHostMessaging == true }
             ?? matching.first { $0.advertisesHostMessaging == false }
     }
@@ -475,8 +473,7 @@ class AstationHubManager: ObservableObject {
 
     @MainActor func verifierHostChannels(_ gate: RemoteVerifierSigningGate,
                                          requirement: VerifierRequirement?) -> [String: Set<UUID>] {
-        let links = Array(r9Connections.values) + Array(policyR9Connections.values)
-        let current = links.filter { $0.isCurrent && $0.context.account == e2eDataAccount }
+        let current = r9Connections.values.filter { $0.isCurrent && $0.context.account == e2eDataAccount }
         return Dictionary(grouping: current, by: { $0.context.device }).compactMapValues { channels in
             guard channels.allSatisfy({ $0.hasLiveVerifierReport(in: gate, requirement: requirement) }) else { return nil }
             return Set(channels.map(\.generation))
@@ -923,8 +920,7 @@ class AstationHubManager: ObservableObject {
         coordinator.onControlCommit = { [weak self, weak coordinator] in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
-            for link in Array(self.r9Connections.values) + Array(self.policyR9Connections.values)
-                where link.context.account == account {
+            for link in self.r9Connections.values where link.context.account == account {
                 link.refreshControlRecords()
             }
         }
@@ -989,18 +985,6 @@ class AstationHubManager: ObservableObject {
             Log.info("[R9] Refreshing native channel to \(link.context.device) for committed membership seq \(head.seq)")
             refreshNativeSessionMembership(link.context)
         }
-        for (id, link) in Array(policyR9Connections) where link.membershipHead != head {
-            guard link.context.account == e2eDataAccount,
-                  let context = transportPolicyContext(for: id, includeBinding: false),
-                  context.route.deviceId == link.context.device,
-                  context.route.connectionId == link.context.route.connectionId,
-                  context.pairingSession == link.context.pairingSession,
-                  context.transportGeneration == link.context.transportGeneration else { continue }
-            policyR9Connections.removeValue(forKey: id)?.disconnect()
-            transportPolicy.disconnected(clientID: id)
-            openPolicyR9Channel(context)
-        }
-        updateTransportPolicyPresentation()
     }
     private lazy var atemVerification = AtemVerificationController(
         identity: atemE2EIdentity,
@@ -1108,7 +1092,6 @@ class AstationHubManager: ObservableObject {
     var sessionsRemovedHandler: (([String]) -> Void)?
     private var nativeSessionClients: [String: AtemSessionClient] = [:]
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
-    @MainActor private var policyR9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
     private let stationRouteCodec: RemoteStationRoute.Codec?
     private let loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)?
@@ -1126,30 +1109,6 @@ class AstationHubManager: ObservableObject {
     private let prepareR9Channel: (@MainActor (AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner))?
     private var sessionTimer: Timer?
     private let sessionJournal: AtemSessionJournal
-    private lazy var transportPolicy = AtemTransportPolicyController(journal: sessionJournal,
-        current: { [weak self] context in self?.transportPolicyContext(for: context.route.clientId) == context },
-        send: { [weak self] operation, context in
-            MainActor.assumeIsolated {
-                guard let self else { return nil }
-                if !context.isRelay, case .hostPolicyRetry(true, _, _) = operation, self.stationRouteCodec != nil {
-                    guard let route = self.stationRouteContext(clientID: context.route.clientId, connectionID: context.route.connectionId),
-                          self.stationRoutes?.stagedSelection(route) != nil else { return nil }
-                }
-                return self.hostPolicyChannel(for: context)?.sendPolicy(operation)
-            }
-        }, reconnect: { [weak self] context in
-            guard let self, self.transportPolicyContext(for: context.route.clientId) == context else { return }
-            if context.isRelay { self.pauseIdentityRelay(); self.startIdentityRelay() }
-            else { MainActor.assumeIsolated { self.requireSelectedRelay(clientID: context.route.clientId) } }
-        }, directRestriction: { [weak self] context in
-            MainActor.assumeIsolated {
-                guard let self,
-                      let route = self.stationRouteContext(clientID: context.route.clientId, connectionID: context.route.connectionId),
-                      let selection = self.stationRoutes?.stagedSelection(route), selection.directBlocked else { return nil }
-                return selection.policyRevision
-            }
-        })
-    private var transportPolicyTimer: Timer?
 
     init(
         skipProjectLoad: Bool = false,
@@ -1268,7 +1227,6 @@ class AstationHubManager: ObservableObject {
         workspaceNotifications.removeObserver(self)
         screenNotifications.removeObserver(self)
         sessionTimer?.invalidate()
-        transportPolicyTimer?.invalidate()
         sessionExpiryTimer?.invalidate()
         controlReviewTimer?.invalidate()
         verifierReportTimer?.invalidate()
@@ -1847,80 +1805,6 @@ class AstationHubManager: ObservableObject {
 
     // MARK: - Client Management
 
-    @MainActor func setRelayOnlyPolicy(_ required: Bool) async throws {
-        guard let issuer = portalSettings?.issuer, let owner = signedInAccount, !accountSignInRequired,
-              PortalIntegrationRecord.validOrigin(stationRelayUrl) else { throw AccountLoginError.signInRequired }
-        let epoch = accountGeneration, account = e2eDataAccount, station = stationRelayUrl
-        let log = try await recoveryCoordinator().serviceMembership()
-        let hosts = try log.entries().compactMap { entry -> String? in
-            let body = try JSONSerialization.jsonObject(with: Data(signedObjectInfo(json: entry).bodyJcs.utf8)) as? [String: Any]
-            return (body?["host"] as? [String: Any])?["host_id"] as? String
-        }
-        guard epoch == accountGeneration, account == e2eDataAccount, station == stationRelayUrl,
-              portalSettings?.issuer == issuer, signedInAccount == owner, !accountSignInRequired else { throw AccountLoginError.changed }
-        let policy = AtemTransportPolicyRecord(account: account, issuer: issuer, station: station,
-            relayOnly: required, hosts: Set(hosts).filter { log.host(hostId: $0) != nil }.sorted())
-        defer {
-            updateTransportPolicyPresentation(); refreshSessionConnections(); refreshDirectMigrationContexts()
-            for client in connectedClients {
-                let connection = client.id.hasPrefix("relay-")
-                    ? identityRelayAuthentication.connectionId(for: client.id) : client.id
-                if let connection, let route = stationRouteContext(clientID: client.id, connectionID: connection) {
-                    stationRoutes?.selectionChanged(route)
-                }
-                reconcileTransportPolicy(clientID: client.id)
-            }
-            for bridge in retainedRouteRelays.values { bridge.wakeHosts() }
-        }
-        try transportPolicy.set(policy, connections: connectedClients.compactMap { transportPolicyContext(for: $0.id) })
-    }
-
-    var relayOnlyPolicyRequired: Bool {
-        transportPolicy.blocksDirect(account: e2eDataAccount, issuer: portalSettings?.issuer ?? "")
-    }
-
-    var relayOnlyPolicyAppliesToSelectedStation: Bool {
-        transportPolicy.applies(account: e2eDataAccount, issuer: portalSettings?.issuer ?? "", station: stationRelayUrl)
-    }
-
-    var relayOnlyPolicyReady: Bool {
-        transportPolicy.ready(account: e2eDataAccount, issuer: portalSettings?.issuer ?? "", station: stationRelayUrl)
-    }
-
-    private func updateTransportPolicyPresentation() {
-        let status = transportPolicy.status(account: e2eDataAccount,
-            issuer: portalSettings?.issuer ?? "", station: stationRelayUrl)
-        if relayOnlyPolicyStatus != status { relayOnlyPolicyStatus = status }
-    }
-
-    private func transportPolicyContext(for clientID: String, includeBinding: Bool = true) -> AtemTransportPolicyContext? {
-        guard !systemIsSleeping, let issuer = portalSettings?.issuer,
-              let client = connectedClients.first(where: { $0.id == clientID && $0.clientType == "Atem" }),
-              let sessionID = client.authenticationSessionId,
-              let session = deviceSessionStore.get(sessionId: sessionID), session.isValid, session.atemId == client.atemId,
-              let route = verificationRoute(clientId: clientID,
-                relayConnectionId: identityRelayAuthentication.connectionId(for: clientID)) else { return nil }
-        return AtemTransportPolicyContext(route: route, account: e2eDataAccount, issuer: issuer, station: stationRelayUrl,
-            pairingSession: sessionID, transportGeneration: clientID.hasPrefix("relay-") ? identityRelaySocketGeneration : clientID,
-            verifiedPin: try? atemE2EIdentity.credentialProjectPin(account: e2eDataAccount, deviceId: route.deviceId),
-            binding: includeBinding ? MainActor.assumeIsolated {
-                (r9Connections[clientID] ?? policyR9Connections[clientID])?.hostPolicyBinding
-            } : nil)
-    }
-
-    private func reconcileTransportPolicy(clientID: String) {
-        guard let context = transportPolicyContext(for: clientID, includeBinding: false) else { return }
-        Task { @MainActor [weak self] in self?.openPolicyR9Channel(context) }
-        updateTransportPolicyPresentation()
-        if transportPolicyTimer == nil {
-            transportPolicyTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                self.transportPolicy.tick()
-                self.updateTransportPolicyPresentation()
-            }
-        }
-    }
-    
     func addClient(_ client: ConnectedClient, relayConnectionId: String? = nil) {
         DispatchQueue.main.async {
             if let relayConnectionId {
@@ -1934,8 +1818,6 @@ class AstationHubManager: ObservableObject {
             }
             self.connectedClients.append(client)
             Log.info(" Client connected: \(client.id) (\(client.clientType))")
-
-            self.reconcileTransportPolicy(clientID: client.id)
 
             self.sendEncryptionMode(to: client.id, relayConnectionId: relayConnectionId)
 
@@ -1955,7 +1837,6 @@ class AstationHubManager: ObservableObject {
         DispatchQueue.main.async {
             self.atemVerification.disconnect(clientId: clientId)
             MainActor.assumeIsolated { self.atemCustody.linkLost(clientId: clientId) }
-            self.transportPolicy.disconnected(clientID: clientId)
             MainActor.assumeIsolated { self.stationRoutes?.disconnected(client: clientId) }
             self.connectedClients.removeAll { $0.id == clientId }
             self.agentsByClientId.removeValue(forKey: clientId)
@@ -2404,7 +2285,7 @@ class AstationHubManager: ObservableObject {
             return RemoteStationRoute.Context(client: clientID, connection: connectionID,
                 transport: clientID.hasPrefix("relay-") ? identityRelaySocketGeneration : clientID,
                 accountGeneration: accountGeneration, account: stationRouteDataAccount, astation: AstationIdentity.shared.id,
-                atem: host, session: sessionID, station: stationRelayUrl, relayOnly: relayOnlyPolicyRequired,
+                atem: host, session: sessionID, station: stationRelayUrl,
                 direct: !clientID.hasPrefix("relay-"), anchor: try stationRouteAnchor(host: host))
         } catch { return nil }
     }
@@ -2418,7 +2299,7 @@ class AstationHubManager: ObservableObject {
             return RemoteStationRoute.Context(client: "route-\(bridge.generation)-\(host)", connection: connection,
                 transport: bridge.generation, accountGeneration: accountGeneration, account: stationRouteDataAccount,
                 astation: AstationIdentity.shared.id, atem: host, session: session, station: stationRelayUrl,
-                relayOnly: relayOnlyPolicyRequired, direct: false, anchor: try stationRouteAnchor(host: host))
+                direct: false, anchor: try stationRouteAnchor(host: host))
         } catch { return nil }
     }
 
@@ -2448,27 +2329,10 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    @MainActor private func requireSelectedRelay(clientID: String) {
-        guard let context = stationRouteContext(clientID: clientID, connectionID: clientID) else { return }
-        stationRoutes?.requireRelay(context)
-    }
-
     @MainActor private func stationRouteAccepted(_ context: RemoteStationRoute.Context,
                                                 result: RemoteStationRoute.Acceptance) {
         guard stationRouteIsCurrent(context) else { return }
         Log.info("[StationRoute] Atem saved selected relay at routing revision \(result.revision)")
-        guard retainedRouteRelays[context.transport] == nil else { return }
-        if context.direct, context.relayOnly {
-            guard !result.directBlocked else { return }
-            guard relayOnlyPolicyAppliesToSelectedStation,
-                  transportPolicyContext(for: context.client, includeBinding: false)?.verifiedPin != nil else {
-                stationRoutes?.requireRelay(context); return
-            }
-        }
-        if !context.relayOnly, result.directBlocked, let policy = transportPolicyContext(for: context.client) {
-            transportPolicy.receivedChange(context: policy)
-        }
-        reconcileTransportPolicy(clientID: context.client)
     }
 
     @MainActor private func retainStationRouteRelay(_ task: IdentityRelaySocket) {
@@ -2506,11 +2370,7 @@ class AstationHubManager: ObservableObject {
     }
 
     var supportedAtemClients: [ConnectedClient] {
-        let relayOnly = relayOnlyPolicyRequired
-        return connectedClients.filter {
-            $0.clientType == "Atem" && sessionStatusByClientId[$0.id]?.unsupportedVersion != true
-                && (!relayOnly || $0.id.hasPrefix("relay-"))
-        }
+        connectedClients.filter { $0.clientType == "Atem" && sessionStatusByClientId[$0.id]?.unsupportedVersion != true }
     }
 
     private func refreshCredentialProjectSuggestions() {
@@ -2690,12 +2550,6 @@ class AstationHubManager: ObservableObject {
     }
 
     private func refreshSessionConnections() {
-        MainActor.assumeIsolated {
-            for (id, link) in Array(policyR9Connections) where !link.isCurrent {
-                policyR9Connections.removeValue(forKey: id)?.disconnect()
-                transportPolicy.disconnected(clientID: id)
-            }
-        }
         for (id, client) in Array(nativeSessionClients) {
             client.connectionChanged()
             if !connectedClients.contains(where: { $0.id == id }) {
@@ -2724,8 +2578,6 @@ class AstationHubManager: ObservableObject {
     func terminalConnection(for clientId: String, atemId: String? = nil) -> RemoteTerminalConnection? {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !systemIsSleeping else { return nil }
-        guard clientId.hasPrefix("relay-") || !transportPolicy.blocksDirect(account: e2eDataAccount,
-            issuer: portalSettings?.issuer ?? "") else { return nil }
         let sameTransport: (ConnectedClient) -> Bool = {
             $0.id.hasPrefix("relay-") == clientId.hasPrefix("relay-")
         }
@@ -2755,8 +2607,6 @@ class AstationHubManager: ObservableObject {
         do {
             guard try atemE2EIdentity.isVerified(account: e2eDataAccount, deviceId: deviceId) else { return .verificationRequired }
         } catch { return .identityUnavailable }
-        if !clientId.hasPrefix("relay-"), transportPolicy.blocksDirect(account: e2eDataAccount,
-            issuer: portalSettings?.issuer ?? "") { return .selectedRelayRequired }
         return terminalConnection(for: clientId) == nil ? .authenticationRequired : nil
     }
 
@@ -2764,7 +2614,6 @@ class AstationHubManager: ObservableObject {
         refreshDirectMigrationContexts()
         refreshSessionConnections()
         for client in connectedClients where client.clientType == "Atem" {
-            reconcileTransportPolicy(clientID: client.id)
             _ = sessionClient(for: client.id)
         }
         agentsByClientId = agentsByClientId.filter { terminalConnection(for: $0.key) != nil }
@@ -2837,8 +2686,6 @@ class AstationHubManager: ObservableObject {
     @MainActor private func openR9Channel(_ context: AtemSessionContext) {
         guard sessionContext(for: context.route.clientId) == context else { return }
         closeR9Channel(context)
-        policyR9Connections.removeValue(forKey: context.route.clientId)?.disconnect()
-        transportPolicy.disconnected(clientID: context.route.clientId)
         let generation = UUID()
         do {
             let (log, signer) = try channelPreparation(context)
@@ -2859,8 +2706,6 @@ class AstationHubManager: ObservableObject {
                     self?.receiveR9Application(message, context: context)
                 }, failed: { [weak self] message, unsupported in
                     guard let self, self.r9Connections[context.route.clientId]?.generation == generation else { return }
-                    self.transportPolicy.disconnected(clientID: context.route.clientId)
-                    self.updateTransportPolicyPresentation()
                     self.nativeSessionClients[context.route.clientId]?.channelFailed(message, unsupported: unsupported)
                 }, refreshMembership: { [weak self] head in
                     self?.refreshR9Membership(context, requiredHead: head)
@@ -2869,10 +2714,6 @@ class AstationHubManager: ObservableObject {
                         context: context, waitingForForeground: stage == .waitingForForeground)
                 }, handshakeStarted: { [weak self] in
                     self?.nativeSessionClients[context.route.clientId]?.channelHandshakeStarted(context: context)
-                }, policyWelcomed: { [weak self] in
-                    self?.hostPolicyWelcomed(clientID: context.route.clientId, generation: generation)
-                }, policyEvent: { [weak self] event, confirmed in
-                    self?.receiveHostPolicy(event, confirmed: confirmed, clientID: context.route.clientId, generation: generation)
                 }, hostWorkEvent: { [weak self] json in
                     self?.hostWorkClients[context.route.clientId]?.receive(json) ?? false
                 }, unlockEvent: { [weak self] event in
@@ -2915,111 +2756,6 @@ class AstationHubManager: ObservableObject {
         return (log, r9Signer!)
     }
 
-    @MainActor private func openPolicyR9Channel(_ policyContext: AtemTransportPolicyContext) {
-        let id = policyContext.route.clientId
-        guard transportPolicyContext(for: id, includeBinding: false) == policyContext, policyContext.verifiedPin != nil,
-              let intent = transportPolicy.policy(account: policyContext.account, issuer: policyContext.issuer),
-              intent.station == policyContext.station, !sessionJournal.loadFailed else { return }
-        if !policyContext.isRelay, intent.relayOnly, stationRouteCodec != nil {
-            guard let route = stationRouteContext(clientID: id, connectionID: policyContext.route.connectionId),
-                  stationRoutes?.stagedSelection(route) != nil else { return }
-        }
-        // Session and policy operations share one attachment. Atem admits only one init per second per host link.
-        if let context = sessionContext(for: id), policyContext.matches(context) {
-            if let link = hostPolicyChannel(for: policyContext) {
-                hostPolicyWelcomed(clientID: id, generation: link.generation)
-            } else {
-                _ = sessionClient(for: id)
-            }
-            return
-        }
-        if let previous = policyR9Connections[id], previous.isCurrent {
-            if let ready = transportPolicyContext(for: id) { transportPolicy.authenticated(ready) }
-            return
-        }
-        policyR9Connections.removeValue(forKey: id)?.disconnect()
-        transportPolicy.disconnected(clientID: id)
-        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: id, connectionId: policyContext.route.connectionId),
-            account: policyContext.account, device: policyContext.route.deviceId, pairingSession: policyContext.pairingSession,
-            transportGeneration: policyContext.transportGeneration)
-        let generation = UUID()
-        do {
-            let (log, signer) = try channelPreparation(context)
-            let link = AstationR9Connection(context: context,
-                current: { [weak self] in self?.transportPolicyContext(for: id, includeBinding: false) == policyContext },
-                write: { [weak self] bytes, completion in
-                    guard let self, self.transportPolicyContext(for: id, includeBinding: false) == policyContext else {
-                        completion(RemoteChannelError.staleLink); return
-                    }
-                    self.writeR9Envelope(bytes, context: context, completion: completion)
-                }, welcomed: { _ in }, receive: { _ in }, failed: { [weak self] message, _ in
-                    guard let self, self.policyR9Connections[id]?.generation == generation else { return }
-                    self.transportPolicy.disconnected(clientID: id)
-                    self.updateTransportPolicyPresentation()
-                    Log.warn("[AstationHub] Encrypted host policy channel closed: \(message)")
-                    if !policyContext.isRelay && self.transportPolicy.blocksDirect(account: policyContext.account, issuer: policyContext.issuer) {
-                        self.requireSelectedRelay(clientID: id)
-                    }
-                }, refreshMembership: { [weak self] head in
-                    Task { @MainActor in
-                        guard let self, self.policyR9Connections[id]?.generation == generation else { return }
-                        do {
-                            try await self.recoveryCoordinator(account: context.account)
-                                .refreshChannelMembership(hostID: context.device, requiredHead: head)
-                            guard self.policyR9Connections[id]?.generation == generation else { return }
-                            self.policyR9Connections.removeValue(forKey: id)?.disconnect()
-                            self.openPolicyR9Channel(policyContext)
-                        } catch { self.updateTransportPolicyPresentation() }
-                    }
-                }, policyWelcomed: { [weak self] in
-                    self?.hostPolicyWelcomed(clientID: id, generation: generation)
-                }, policyEvent: { [weak self] event, confirmed in
-                    self?.receiveHostPolicy(event, confirmed: confirmed, clientID: id, generation: generation)
-                }, signedHostControls: { [weak self] log in
-                    guard let self, self.transportPolicyContext(for: id, includeBinding: false) == policyContext,
-                          let coordinator = self.accountRecovery, coordinator.accountID == context.account,
-                          coordinator.relayURL == self.stationRelayUrl else { throw RemoteChannelError.staleLink }
-                    return try coordinator.signedHostControls(for: log)
-                }, generation: generation)
-            policyR9Connections[id] = link
-            try link.start(identity: ClientIdentity(kind: .native, deviceId: AstationIdentity.shared.id,
-                keyId: AstationIdentity.shared.id, grantJson: nil), log: log, signer: signer)
-        } catch {
-            policyR9Connections.removeValue(forKey: id)?.disconnect()
-            // No migration channel opened. Keep the authenticated socket so a
-            // reconnecting host cannot churn presence; direct agent access stays blocked.
-            Log.warn("[AstationHub] Encrypted host policy needs verified account membership; retaining the authenticated connection")
-            requireSelectedRelay(clientID: id)
-        }
-    }
-
-    @MainActor private func hostPolicyChannel(for context: AtemTransportPolicyContext) -> AstationR9Connection? {
-        let link = r9Connections[context.route.clientId] ?? policyR9Connections[context.route.clientId]
-        guard let link, link.isCurrent, context.matches(link.context) else { return nil }
-        return link
-    }
-
-    @MainActor private func hostPolicyWelcomed(clientID: String, generation: UUID) {
-        guard let context = transportPolicyContext(for: clientID), context.binding != nil,
-              hostPolicyChannel(for: context)?.generation == generation else { return }
-        transportPolicy.authenticated(context)
-        updateTransportPolicyPresentation()
-    }
-
-    @MainActor private func receiveHostPolicy(_ event: ClientEvent, confirmed: Bool, clientID: String, generation: UUID) {
-        guard let context = transportPolicyContext(for: clientID),
-              hostPolicyChannel(for: context)?.generation == generation else { return }
-        switch event {
-        case let .hostPolicy(re, request, outcome, value, revision, state, _, _):
-            transportPolicy.receive(AtemHostPolicyReply(re: re, requestID: request, outcome: outcome,
-                relayOnly: value, revision: revision, state: state, confirmed: confirmed), context: context)
-        case .hostPolicyChanged: transportPolicy.receivedChange(context: context)
-        case .error(_, let re, _, _): transportPolicy.refused(re: re, context: context)
-        default: break
-        }
-        updateTransportPolicyPresentation()
-    }
-
     @MainActor func refreshNativeSessionMembership(_ context: AtemSessionContext) {
         guard sessionContext(for: context.route.clientId) == context else { return }
         // Capture the committed head before the UI can start another account operation.
@@ -3052,17 +2788,12 @@ class AstationHubManager: ObservableObject {
         guard let link = r9Connections[context.route.clientId], link.context == context else { return }
         link.disconnect()
         r9Connections.removeValue(forKey: context.route.clientId)
-        transportPolicy.disconnected(clientID: context.route.clientId)
-        updateTransportPolicyPresentation()
     }
 
     /// Socket adapters capture their authenticated generation before entering the main actor.
     @MainActor func receiveR9Envelope(_ bytes: Data, clientID: String, connectionID: String) {
         if let context = sessionContext(for: clientID), context.route.connectionId == connectionID {
             r9Connections[clientID]?.receive(bytes)
-        }
-        if let context = transportPolicyContext(for: clientID, includeBinding: false), context.route.connectionId == connectionID {
-            policyR9Connections[clientID]?.receive(bytes)
         }
     }
 

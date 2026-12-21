@@ -7,7 +7,6 @@ import XCTest
 private final class FakeCore: RemoteChannelCore {
     var acceptDeadline: UInt64? = 5_000
     var isClosed = false
-    var hostPolicyReady = false
     var welcomeFeatures: [String]?
     var disconnects = 0
     var finishCalls = 0
@@ -111,9 +110,7 @@ final class RemoteAgentChannelTests: XCTestCase {
             .model(session: "session", request: "model-id", model: "opus[1m]"),
             .approval(session: "session", request: "answer", approval: "approval", decision: .deny, rule: nil, message: "no"),
             .receipts(session: "session", requests: ["durable-id"]),
-            .hostSendersStatus,
-            .hostPolicyGet(desired: true),
-            .hostPolicyRetry(relayOnly: true, request: "durable-mutation", expectedRevision: 4)
+            .hostSendersStatus
         ]
         for (index, operation) in operations.enumerated() {
             XCTAssertEqual(try h.channel.perform(operation), "request-\(index + 1)")
@@ -140,20 +137,6 @@ final class RemoteAgentChannelTests: XCTestCase {
         XCTAssertEqual(replacement.channel.advertises("host.senders"), false)
         replacement.channel.disconnect()
         XCTAssertNil(replacement.channel.advertises("host.senders"))
-    }
-
-    @MainActor
-    func testPolicyReadinessUsesTheSharedCoreAndEndsWithTheAttachment() async throws {
-        let h = Harness()
-        h.core.hostPolicyReady = true
-        XCTAssertFalse(h.channel.hostPolicyReady)
-        try await h.welcome()
-        XCTAssertTrue(h.channel.hostPolicyReady)
-        h.core.hostPolicyReady = false
-        XCTAssertFalse(h.channel.hostPolicyReady)
-        h.core.hostPolicyReady = true
-        h.channel.disconnect()
-        XCTAssertFalse(h.channel.hostPolicyReady)
     }
 
     @MainActor

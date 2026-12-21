@@ -4,13 +4,10 @@ import XCTest
 
 @MainActor
 final class StationRouteHubTests: XCTestCase {
-    func testUnavailableAnchorCannotBypassEndpointStagingToOpenADirectPolicyChannel() async throws {
+    func testUnavailableAnchorSendsNoOffer() async throws {
         let codec = HubRouteCodec()
-        var preparations = 0
-        let f = try TerminalHubFixture(relayOnly: true, prepareR9Channel: { _ in
-            preparations += 1
-            throw RemoteChannelError.invalidInput
-        }, stationRouteCodec: codec.value, loadStationRouteAnchor: { _ in throw RemoteChannelError.invalidInput })
+        let f = try TerminalHubFixture(stationRouteCodec: codec.value,
+            loadStationRouteAnchor: { _ in throw RemoteChannelError.invalidInput })
         let direct = UUID().uuidString
         var sent: [Data] = []
         f.hub.sendDirectChannel = { bytes, _, completion in sent.append(bytes); completion(nil) }
@@ -19,15 +16,13 @@ final class StationRouteHubTests: XCTestCase {
         await f.drain()
         f.hub.receiveStationRoute(try request(f), clientID: direct, connectionID: direct)
         await f.drain()
-        XCTAssertEqual(preparations, 0)
         XCTAssertTrue(codec.origins.isEmpty)
         XCTAssertTrue(sent.isEmpty)
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
     }
 
-    func testMissingMembershipStagesSelectedEndpointThenRequestsRelayOnlyWithoutDisconnecting() async throws {
+    func testPairingLinkOffersTheSelectedStationAndKeepsTheLinkAfterItsAcceptance() async throws {
         let codec = HubRouteCodec()
-        let f = try TerminalHubFixture(relayOnly: true, stationRouteCodec: codec.value)
+        let f = try TerminalHubFixture(stationRouteCodec: codec.value)
         let direct = UUID().uuidString
         var sent: [Data] = [], disconnected: [String] = []
         f.hub.sendDirectChannel = { bytes, _, completion in sent.append(bytes); completion(nil) }
@@ -38,17 +33,13 @@ final class StationRouteHubTests: XCTestCase {
         f.hub.receiveStationRoute(try request(f), clientID: direct, connectionID: direct)
         let staged = try XCTUnwrap(sent.last)
         XCTAssertEqual(try offer(staged)["relay_url"] as? String, f.hub.stationRelayUrl)
-        XCTAssertEqual(try offer(staged)["relay_only"] as? Bool, false)
-        f.hub.receiveStationRoute(try accepted(staged, blocked: false), clientID: direct, connectionID: direct)
+        XCTAssertEqual(codec.origins, [f.hub.stationRelayUrl])
+        let offered = sent.count
+        f.hub.receiveStationRoute(try accepted(staged), clientID: direct, connectionID: direct)
         await f.drain()
-        XCTAssertEqual(sent.last, RemoteStationRoute.changed)
-        f.hub.receiveStationRoute(try request(f), clientID: direct, connectionID: direct)
-        XCTAssertEqual(try offer(try XCTUnwrap(sent.last))["relay_only"] as? Bool, true)
-        XCTAssertEqual(try offer(try XCTUnwrap(sent.last))["relay_url"] as? String, f.hub.stationRelayUrl)
+        XCTAssertEqual(sent.count, offered, "An accepted selection needs no further routing message")
         XCTAssertTrue(disconnected.isEmpty)
         XCTAssertNotNil(f.hub.deviceSessionStore.get(sessionId: f.session.id))
-        XCTAssertNil(f.hub.sessionClient(for: direct))
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
     }
 
     func testPrimaryRelayOnlySignsRoutingRequestsFromItsAuthenticatedHostGeneration() async throws {
@@ -70,7 +61,7 @@ final class StationRouteHubTests: XCTestCase {
 
     func testChangingStationsRetainsOldAuthenticatedSocketForRoutingToTheNewCurrentOrigin() async throws {
         let codec = HubRouteCodec()
-        let f = try TerminalHubFixture(relayOnly: true, stationRouteCodec: codec.value)
+        let f = try TerminalHubFixture(stationRouteCodec: codec.value)
         try await f.start(); try await f.authenticate()
         let oldSocket = f.socket
         f.hub._testRelayUrlOverride = "https://custom-station.example:8443"
@@ -85,7 +76,6 @@ final class StationRouteHubTests: XCTestCase {
         let routed = oldSocket.sent.compactMap { $0["payload"] as? [String: Any] }.last { $0["type"] as? String == "stationRoute" }
         let fields = routed?["data"] as? [String: Any]
         XCTAssertEqual((fields?["offer"] as? [String: Any])?["relay_url"] as? String, "https://custom-station.example:8443")
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
 
         f.hub._testRelayUrlOverride = "https://newest-station.example"
         NotificationCenter.default.post(name: .serverInfoChanged, object: nil)
@@ -128,7 +118,7 @@ final class StationRouteHubTests: XCTestCase {
 
     private func request(_ f: TerminalHubFixture, account: String? = nil) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["type": "stationRoute", "data": ["v": 1, "op": "request",
-            "request": ["id": UUID().uuidString.lowercased(), "route_revision": 0, "policy_revision": 0,
+            "request": ["id": UUID().uuidString.lowercased(), "route_revision": 0,
                 "context": ["astation_id": AstationIdentity.shared.id, "atem_id": f.deviceId, "binding_id": "binding-test",
                     "host_trust_gen": 1, "session_id": f.session.id,
                     "host_device_id": account == nil ? NSNull() : f.deviceId as Any,
@@ -141,9 +131,9 @@ final class StationRouteHubTests: XCTestCase {
         return try XCTUnwrap((root["data"] as? [String: Any])?["offer"] as? [String: Any])
     }
 
-    private func accepted(_ data: Data, blocked: Bool) throws -> Data {
+    private func accepted(_ data: Data) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["type": "stationRoute", "data": ["v": 1, "op": "accepted",
-            "accepted": ["offer": offer(data), "route_revision": 1, "direct_blocked": blocked, "proof": "test-only"]]])
+            "accepted": ["offer": offer(data), "route_revision": 1, "proof": "test-only"]]])
     }
 }
 
@@ -152,13 +142,13 @@ final class StationRouteHubTests: XCTestCase {
 private final class HubRouteCodec {
     var origins: [String] = []
     var value: RemoteStationRoute.Codec {
-        RemoteStationRoute.Codec(offer: { [unowned self] json, station, relayOnly, _ in
+        RemoteStationRoute.Codec(offer: { [unowned self] json, station, _ in
             origins.append(station)
             let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
             let data = root["data"] as! [String: Any]
             return String(decoding: try JSONSerialization.data(withJSONObject: ["type": "stationRoute", "data": ["v": 1,
                 "op": "offer", "offer": ["request": data["request"]!, "relay_url": station,
-                    "relay_only": relayOnly, "proof": "test-only"]]]), as: UTF8.self)
+                    "proof": "test-only"]]]), as: UTF8.self)
         }, verify: { offer, accepted, _ in
             let sent = try JSONSerialization.jsonObject(with: Data(offer.utf8)) as! [String: Any]
             let reply = try JSONSerialization.jsonObject(with: Data(accepted.utf8)) as! [String: Any]

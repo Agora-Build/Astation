@@ -28,9 +28,6 @@ final class IntegrationApprovalViewController: NSViewController {
     private let interruptButton = NSButton(title: "Interrupt Running Tasks…", target: nil, action: nil)
     private let setupButton = NSButton(title: "Set Up Account Security…", target: nil, action: nil)
     private let openSecurity: () -> Void
-    private let relayOnlyButton = NSButton(title: "Use Selected Relay Only…", target: nil, action: nil)
-    private let relayStatus = NSTextField(wrappingLabelWithString: "")
-    private var policySubscription: AnyCancellable?
     private var accountSubscription: AnyCancellable?
     private var hostButtons: [(String, NSButton)] = []
     private var records: [PortalIntegrationRecord] = []
@@ -79,8 +76,7 @@ final class IntegrationApprovalViewController: NSViewController {
         status.isSelectable = true
         let actions = NSStackView(views: [loadButton, reviewButton, approveButton])
         actions.spacing = 10
-        relayStatus.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [title, intro, relayOnlyButton, relayStatus, actions, status,
+        let stack = NSStackView(views: [title, intro, actions, status,
             NSTextField(labelWithString: "Integration request"), picker,
             setupButton, NSTextField(labelWithString: "Allowed Atem hosts"), hosts, hostStatus, sessions, projects, markPermission, sdkKeyButton, reviewText, reviewAgainButton,
             restrictButton, revokeButton, interruptButton, removeButton, pendingElsewhere])
@@ -99,7 +95,7 @@ final class IntegrationApprovalViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
         ])
-        for field in [intro, sessions, projects, reviewText, status, relayStatus, hostStatus, pendingElsewhere] {
+        for field in [intro, sessions, projects, reviewText, status, hostStatus, pendingElsewhere] {
             field.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         picker.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -113,9 +109,7 @@ final class IntegrationApprovalViewController: NSViewController {
         restrictButton.target = self; restrictButton.action = #selector(restrictSessions)
         revokeButton.target = self; revokeButton.action = #selector(revokeAccess)
         interruptButton.target = self; interruptButton.action = #selector(interruptRunningTasks)
-        relayOnlyButton.target = self; relayOnlyButton.action = #selector(changeRelayPolicy)
         setupButton.target = self; setupButton.action = #selector(setupSecurity)
-        policySubscription = hub.$relayOnlyPolicyStatus.sink { [weak self] value in self?.relayStatus.stringValue = value }
         accountSubscription = hub.integrationAccountChanges.receive(on: DispatchQueue.main).sink { [weak self] in
             guard let self, self.contextCurrent?() == false else { return }
             self.cancelPending()
@@ -149,9 +143,6 @@ final class IntegrationApprovalViewController: NSViewController {
 
     private func render(busy: Bool = false) {
         loadButton.isEnabled = !busy
-        relayOnlyButton.isEnabled = !busy && log != nil && contextCurrent?() == true
-        relayOnlyButton.title = hub.relayOnlyPolicyRequired && hub.relayOnlyPolicyAppliesToSelectedStation
-            ? "Allow Direct Connections…" : "Use Selected Relay Only…"
         picker.isEnabled = !busy && !records.isEmpty && approval == nil
         let pendingSelection = records.indices.contains(picker.indexOfSelectedItem)
             && records[picker.indexOfSelectedItem].state == "awaiting_approval"
@@ -263,28 +254,6 @@ final class IntegrationApprovalViewController: NSViewController {
                 })
                 guard epoch == generation, current() else { return }
                 loadRequests()
-            } catch { fail(error, epoch: epoch) }
-        }
-    }
-
-    @objc private func changeRelayPolicy() {
-        guard contextCurrent?() == true else { return }
-        let required = !hub.relayOnlyPolicyAppliesToSelectedStation || !hub.relayOnlyPolicyRequired
-        let alert = NSAlert()
-        alert.messageText = required ? "Use only the selected Station?" : "Allow direct Atem connections?"
-        alert.informativeText = required
-            ? "Atem hosts will save this policy and reconnect through your selected relay. Offline hosts remain pending. Agent integrations remain disabled until live verification is complete."
-            : "Atem hosts may connect directly again after they save this change. This does not enable hosted integrations."
-        alert.addButton(withTitle: "Apply"); alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        revocationRefresh?.cancel(); revocationRefresh = nil
-        let epoch = generation; render(busy: true)
-        task = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await hub.setRelayOnlyPolicy(required)
-                guard epoch == generation else { return }
-                render()
             } catch { fail(error, epoch: epoch) }
         }
     }

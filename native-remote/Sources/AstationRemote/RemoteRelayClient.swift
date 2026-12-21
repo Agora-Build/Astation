@@ -174,40 +174,6 @@ public final class RemoteRelayClient {
         throw RemoteChannelError.staleLink
     }
 
-    func applyHostPolicy(head: LogHead, decision: UUID, journal: RemoteHostPolicySession.Journal,
-        current: @escaping () -> Bool) async {
-        func applicable() -> Bool {
-            guard current(), !Task.isCancelled, connected, channel?.supportsHostPolicy(at: head) == true,
-                  let review = try? journal.load() else { return false }
-            return review.id == decision && review.verifiedPin
-        }
-        guard operationReply == nil, applicable() else { return }
-        let policy = RemoteHostPolicySession(head: head, journal: journal) { operation in
-            guard applicable() else { throw RemoteChannelError.staleLink }
-            return try self.perform(operation)
-        }
-        let (completion, done) = AsyncStream<Void>.makeStream()
-        var finished = false
-        func finish() { finished = true; done.finish() }
-        operationReply = { event in
-            guard !finished, applicable() else { finish(); return }
-            switch event {
-            case .closed, .update(.fenced): finish()
-            case .update(.membershipHead(_, let next, _)) where next != head: finish()
-            case .update(let reply):
-                do { _ = try policy.receive(reply) } catch { finish() }
-                if !policy.awaitingReply { finish() }
-            default: break
-            }
-        }
-        defer { operationReply = nil; done.finish() }
-        policy.read()
-        guard policy.awaitingReply else { return }
-        let timeout = Task { try await Task.sleep(for: .seconds(30)); finish() }
-        defer { timeout.cancel() }
-        for await _ in completion {}
-    }
-
     public func disconnect() {
         guard connected else { return }
         connected = false
