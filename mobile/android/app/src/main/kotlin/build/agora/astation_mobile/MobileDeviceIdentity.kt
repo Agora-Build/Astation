@@ -451,6 +451,10 @@ internal class MobileDeviceIdentity private constructor(
         }
     }
 
+    @Synchronized
+    override fun custodyBridgeKey(station: String, host: String, copy: String): ByteArray? =
+        homeCheckpoint(station)?.let { MobileCustodyBridgeKeys.key(it, host, copy) }
+
     /** The routine signature of a custody read (`astation-custody-read-v1` inputs only). */
     @Synchronized
     override fun signCustodyRead(input: ByteArray): ByteArray {

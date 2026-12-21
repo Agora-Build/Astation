@@ -212,11 +212,14 @@ internal class MobileUnlockCustodian(private val custodian: MobileCustodian, pri
         scope.launch { check(unlock) }
     }
 
-    /** Reads the copy now, fetching the list once a minute per host when the copy is ahead of it. */
+    /**
+     * Reads the copy now, fetching the list once a minute per host when the copy is ahead of it. With no copy of its own
+     * at the Station, a promoted custodian answers from the copy a manager handoff bridged.
+     */
     private suspend fun read(host: String, start: MembershipLog): Pair<MobileCustodian.Held?, MembershipLog> {
         var log = start
         repeat(2) { attempt ->
-            val copy = env.fetchCopy(host) ?: return null to log
+            val copy = env.fetchCopy(host) ?: return env.withKeys { custodian.bridged(host) } to log
             when (val read = env.withKeys { custodian.read(copy, log) }) {
                 is MobileCustodian.Read.Held -> {
                     read.alarm?.let { env.notify(Notice.ReleaseAlarm(it)) }

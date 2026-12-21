@@ -1085,8 +1085,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         return identity.signAccountState(log, mode, requireNotNull(log.kBackup()).kids.first(), epoch + 1)
     }
 
-    /** Hands [targets] (every other manager when null) the account keys at the refreshed head, as [MobileManagerHandoffs] decides. */
-    private suspend fun handOff(targets: List<String>?, current: () -> Boolean): Map<String, MobileHandoffOutcome> {
+    /**
+     * Hands [targets] (every other manager when null) the account keys and this phone's custody copies ([handover], read
+     * through this open identity) at the refreshed head, as [MobileManagerHandoffs] decides.
+     */
+    private suspend fun handOff(targets: List<String>?, current: () -> Boolean,
+        handover: MobileCustodyHandoverReader?): Map<String, MobileHandoffOutcome> {
         val handoffs = auth.managerHandoffs(owner, current)
         val job = currentCoroutineContext()
         fun check() {
@@ -1104,17 +1108,41 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 record = { target, marker ->
                     MobileHandoffMarkers.record(state, genesis, target, marker)
                     identity.homeCheckpoint(station, state)
-                }).handOff(targets ?: list.otherManagers(identity.deviceId), ::check)
+                }, handover = { handover?.invoke(log, identity) }
+            ).handOff(targets ?: list.otherManagers(identity.deviceId), ::check)
         }
     }
 
     /** After an approval: [target], now a manager, gets the account keys unless Station holds a handoff for it. */
-    suspend fun handOffManager(target: String, current: () -> Boolean): MobileHandoffOutcome =
-        handOff(listOf(target), current)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+    suspend fun handOffManager(target: String, current: () -> Boolean,
+        handover: MobileCustodyHandoverReader? = null): MobileHandoffOutcome =
+        handOff(listOf(target), current, handover)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
 
     /** On opening the reviewer: every other manager without a handoff, or with this phone's under an older marker. */
-    suspend fun fillManagerHandoffs(current: () -> Boolean) {
-        handOff(null, current)
+    suspend fun fillManagerHandoffs(current: () -> Boolean, handover: MobileCustodyHandoverReader? = null) {
+        handOff(null, current, handover)
+    }
+
+    /**
+     * A promoted custodian's side of the bridge: [take] reads the copies its saved handoff handed on (with the handing
+     * manager; none when there are none). The keys of the floors it reports bridged stay in this checkpoint until a copy
+     * of its own replaces them; the copies then leave the saved handoff, unless a list behind them asks for them again.
+     */
+    fun takeCustodyBridge(log: MembershipLog, take: (String?, List<MobileCustodyBridge>) -> MobileCustodyReceipt): MobileCustodyReceipt {
+        val state = requireNotNull(identity.homeCheckpoint(station))
+        require(listGenesis(state) == log.genesisHash())
+        val authority = promotedAuthority(state)
+        try {
+            val custody = authority?.custody.orEmpty()
+            val receipt = take(authority?.handoff?.signer?.takeIf { custody.isNotEmpty() }, custody)
+            var changed = MobileCustodyBridgeKeys.update(state, receipt.kept, receipt.bridged)
+            if (authority != null && custody.isNotEmpty() && !receipt.retake) {
+                state.put(MobileManagerAuthority.KEY, authority.withoutCustody().json())
+                changed = true
+            }
+            if (changed) identity.homeCheckpoint(station, state)
+            return receipt
+        } finally { authority?.clear() }
     }
 
     /** The custodian's list, stored or refreshed from the Station. The caller owns the snapshot. */

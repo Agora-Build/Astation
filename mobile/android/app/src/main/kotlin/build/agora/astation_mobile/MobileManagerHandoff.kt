@@ -95,7 +95,7 @@ internal enum class MobileManagerActivation(val wire: String?) {
 /**
  * A current manager seals the account keys and its signed account state to another manager's enrolled X25519 key
  * (designs/protocol/mobile-device-enrollment.md, "Activating a promoted manager"), ported from native-remote's
- * RemoteManagerHandoff. Android sends and keeps no custody copies: its custodian has no bridge.
+ * RemoteManagerHandoff, with the signer's custody copies (the bridge, [MobileCustodyBridge]).
  */
 internal class MobileManagerHandoff private constructor(val context: Context, val enc: String, val ciphertext: String,
     val sig: String) {
@@ -126,9 +126,12 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
         MobileManagerRequest.verify(signer.authKey, sig, signingInput(context, enc, ciphertext))
     }
 
-    /** Verifies against [list], then opens the sealed part with this device's X25519 key through [decrypt]. */
-    fun open(list: MobileHandoffList, self: MobileManagerSelf,
-        decrypt: (ByteArray, ByteArray, ByteArray, ByteArray) -> ByteArray): MobileManagerAuthority {
+    /**
+     * Verifies against [list], then opens the sealed part with this device's X25519 key through [decrypt]. [host] reads a
+     * bridge's host strictly.
+     */
+    fun open(list: MobileHandoffList, self: MobileManagerSelf, decrypt: (ByteArray, ByteArray, ByteArray, ByteArray) -> ByteArray,
+        host: (String) -> String = MobileCustodyBridge::host): MobileManagerAuthority {
         verify(list)
         if (context.target != self.device || !self.listed(list.list)) throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
         val plaintext = decrypt(MobileManagerCoding.bytes(enc, 32) ?: throw MobileManagerCoding.invalid(), ciphertextBytes(),
@@ -141,11 +144,10 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
             val rows = payload.get("keys") as? JSONArray ?: throw MobileManagerCoding.invalid()
             val custody = payload.get("custody") as? JSONArray ?: throw MobileManagerCoding.invalid()
             if (custody.length() > MAXIMUM_HOSTS) throw MobileManagerCoding.invalid()
-            for (index in 0 until custody.length()) {
-                val bridge = custody.get(index) as? JSONObject ?: throw MobileManagerCoding.invalid()
-                if (MobileManagerCoding.keys(bridge) != setOf("custody", "storage_key") || bridge.get("custody") !is String ||
-                    bridge.get("storage_key") !is String) throw MobileManagerCoding.invalid()
+            val bridges = (0 until custody.length()).map { index ->
+                MobileCustodyBridge.parse(custody.get(index) as? JSONObject ?: throw MobileManagerCoding.invalid())
             }
+            checkCustody(bridges, host)
             val parsed = (0 until rows.length()).map { index ->
                 val row = rows.get(index) as? JSONObject ?: throw MobileManagerCoding.invalid()
                 if (MobileManagerCoding.keys(row) != setOf("kid", "k")) throw MobileManagerCoding.invalid()
@@ -155,7 +157,7 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
             checkKeys(parsed)
             val state = if ("state" in keys) MobileSignedState.parse(payload.get("state") as? JSONObject ?: throw MobileManagerCoding.invalid())
                 else null
-            return MobileManagerAuthority(this, parsed, state)
+            return MobileManagerAuthority(this, parsed, state, bridges)
         } finally { plaintext.fill(0) }
     }
 
@@ -205,21 +207,19 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
         }
 
         /**
-         * Seals [keys] and [state] to [target] at [list]'s head, signed by [signer] through [sign]; checked like a
-         * received one before it is returned.
+         * Seals [keys], [state] and [custody] (already checked for [target] and [fit]) to [target] at [list]'s head,
+         * signed by [signer] through [sign]; checked like a received one before it is returned.
          */
         fun seal(list: MobileHandoffList, signer: String, target: String, keys: List<AccountKey>, state: MobileSignedState?,
-            sign: (ByteArray) -> ByteArray,
+            sign: (ByteArray) -> ByteArray, custody: List<MobileCustodyBridge> = emptyList(),
             hpke: (ByteArray, ByteArray, ByteArray, ByteArray) -> Pair<ByteArray, ByteArray> = ::sealManagerHandoff): MobileManagerHandoff {
             val recipient = list.list.member(target)?.encKey
             if (signer == target || !list.isManager(signer) || !list.isManager(target) || recipient == null ||
                 recipient.alg != KeyAlg.X25519 || list.list.frozen) throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
             checkKeys(keys)
+            if (custody.size > MAXIMUM_HOSTS) throw MobileManagerCoding.invalid()
             val context = Context(list.list.account, list.list.genesis, signer, target, list.seq, list.list.head)
-            val payload = linkedMapOf<String, Any?>("keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) },
-                "custody" to emptyList<Any>())
-            state?.let { payload["state"] = it.json() }
-            val plaintext = MobileManagerCoding.utf8(MobileManagerCoding.jcs(payload))
+            val plaintext = payload(keys, state, custody)
             val (enc, sealed) = try {
                 if (plaintext.size > MAXIMUM_PAYLOAD_BYTES) throw MobileManagerCoding.invalid()
                 hpke(recipient.raw, plaintext, info(context), aad(context))
@@ -228,6 +228,50 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
             val ciphertext = MobileManagerCoding.text(sealed)
             val signature = MobileManagerRequest.normalize(sign(signingInput(context, encText, ciphertext)))
             return MobileManagerHandoff(context, encText, ciphertext, MobileManagerCoding.text(signature)).also { it.verify(list) }
+        }
+
+        /**
+         * What of [custody] a handoff with [keys] and [state] can carry, in order: a bridge [checkCustody] would refuse,
+         * or one that would take the sealed part past [maximum], is left out with its code.
+         */
+        fun fit(custody: List<MobileCustodyBridge>, keys: List<AccountKey>, state: MobileSignedState?,
+            maximum: Int = MAXIMUM_PAYLOAD_BYTES, host: (String) -> String = MobileCustodyBridge::host): MobileCustodyBridging {
+            var size = payload(keys, state, emptyList()).also { it.fill(0) }.size
+            val hosts = mutableSetOf<String>()
+            val kept = mutableListOf<MobileCustodyBridge>()
+            val leftOut = mutableListOf<MobileCustodyRefusal>()
+            for (bridge in custody) {
+                val name = runCatching { host(bridge.custody) }.getOrDefault("")
+                val problem = bridge.problem(host)
+                when {
+                    problem != null -> leftOut += MobileCustodyRefusal(name, problem)
+                    !hosts.add(name) -> leftOut += MobileCustodyRefusal(name, "duplicate")
+                    kept.size == MAXIMUM_HOSTS -> leftOut += MobileCustodyRefusal(name, "too_many")
+                    else -> {
+                        // Each element after the first adds a comma.
+                        val added = bridge.encodedBytes() + if (kept.isEmpty()) 0 else 1
+                        if (size + added > maximum) leftOut += MobileCustodyRefusal(name, "too_large")
+                        else { size += added; kept += bridge }
+                    }
+                }
+            }
+            return MobileCustodyBridging(kept, leftOut)
+        }
+
+        /** At most [MAXIMUM_HOSTS] bridges, each one a handoff can carry, for distinct hosts. */
+        fun checkCustody(custody: List<MobileCustodyBridge>, host: (String) -> String) {
+            val hosts = mutableSetOf<String>()
+            if (custody.size > MAXIMUM_HOSTS || !custody.all { bridge ->
+                    bridge.problem(host) == null && runCatching { host(bridge.custody) }.getOrNull()?.let(hosts::add) == true
+                }) throw MobileManagerCoding.invalid()
+        }
+
+        /** The sealed part's bytes. The caller clears them. */
+        private fun payload(keys: List<AccountKey>, state: MobileSignedState?, custody: List<MobileCustodyBridge>): ByteArray {
+            val payload = linkedMapOf<String, Any?>("keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) },
+                "custody" to custody.map { it.json() })
+            state?.let { payload["state"] = it.json() }
+            return MobileManagerCoding.utf8(MobileManagerCoding.jcs(payload))
         }
 
         /** Whether [input] is a handoff signing input, so a handoff signer can refuse anything else. */
@@ -282,10 +326,17 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
     }
 }
 
-/** Kept only in the promoted device's protected checkpoint. */
-internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val keys: List<AccountKey>, val state: MobileSignedState?) {
+/**
+ * Kept only in the promoted device's protected checkpoint. [custody] holds the bridge until this device's custodian
+ * takes it ([withoutCustody]).
+ */
+internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val keys: List<AccountKey>, val state: MobileSignedState?,
+    val custody: List<MobileCustodyBridge> = emptyList()) {
     fun json(): JSONObject = JSONObject(MobileManagerCoding.jcs(mapOf("handoff" to handoff.json(),
-        "keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) }, "state" to state?.json())))
+        "keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) }, "state" to state?.json(),
+        "custody" to custody.map { it.json() })))
+
+    fun withoutCustody() = MobileManagerAuthority(handoff, keys, state)
 
     /**
      * Atem's interim rule (Atem #120): with no `k_backup` the mode is `off`. Otherwise only the signer's signed state for
@@ -323,7 +374,7 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
         fun saved(state: JSONObject): MobileManagerAuthority? = state.optJSONObject(KEY)?.let(::parse)
 
         fun parse(value: JSONObject): MobileManagerAuthority {
-            if (MobileManagerCoding.keys(value) - "state" != setOf("handoff", "keys")) throw MobileManagerCoding.invalid()
+            if (MobileManagerCoding.keys(value) - "state" != setOf("handoff", "keys", "custody")) throw MobileManagerCoding.invalid()
             val rows = value.getJSONArray("keys")
             val keys = (0 until rows.length()).map { index ->
                 val row = rows.getJSONObject(index)
@@ -332,7 +383,9 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
             }
             MobileManagerHandoff.checkKeys(keys)
             val state = if (value.isNull("state")) null else MobileSignedState.parse(value.getJSONObject("state"))
-            return MobileManagerAuthority(MobileManagerHandoff.parse(value.getJSONObject("handoff")), keys, state)
+            val custody = value.getJSONArray("custody").let { rows -> (0 until rows.length()).map { MobileCustodyBridge.parse(rows.getJSONObject(it)) } }
+            if (custody.size > MobileManagerHandoff.MAXIMUM_HOSTS) throw MobileManagerCoding.invalid()
+            return MobileManagerAuthority(MobileManagerHandoff.parse(value.getJSONObject("handoff")), keys, state, custody)
         }
     }
 }
@@ -398,18 +451,21 @@ internal object MobileHandoffMarkers {
 
 /**
  * A manager phone's sealed handoffs (native-remote's RemotePhoneManagerHandoffs). Each other current manager gets one
- * when Station holds none, or holds this phone's under another [marker]. Another manager's is left alone, since a
- * Mac's may carry custody copies this phone can't. [contents] reads the keys and this phone's signed state once, or
- * null when it doesn't hold every current key; the keys are cleared afterwards.
+ * when Station holds none, or holds this phone's under another [marker]. Another manager's is left alone, since it may
+ * carry custody copies this phone doesn't hold. [contents] reads the keys and this phone's signed state once, or null
+ * when it doesn't hold every current key, and [handover] this phone's custody copies; both are cleared afterwards.
  */
 internal class MobileManagerHandoffs(private val station: MobileManagerHandoffStation, private val list: MobileHandoffList,
     private val signer: String, private val marker: String,
     private val contents: suspend () -> Pair<List<AccountKey>, MobileSignedState?>?, private val sign: (ByteArray) -> ByteArray,
     private val sealed: (String) -> String?, private val record: (String, String) -> Unit,
-    private val hpke: (ByteArray, ByteArray, ByteArray, ByteArray) -> Pair<ByteArray, ByteArray> = ::sealManagerHandoff) {
+    private val handover: suspend () -> MobileCustodyHanding? = { null },
+    private val hpke: (ByteArray, ByteArray, ByteArray, ByteArray) -> Pair<ByteArray, ByteArray> = ::sealManagerHandoff,
+    private val host: (String) -> String = MobileCustodyBridge::host) {
     suspend fun handOff(targets: List<String>, check: () -> Unit): Map<String, MobileHandoffOutcome> {
         val outcomes = linkedMapOf<String, MobileHandoffOutcome>()
         var held: Pair<List<AccountKey>, MobileSignedState?>? = null
+        var custody: MobileCustodyHanding? = null
         try {
             for (target in targets.distinct()) {
                 if (target == signer || !list.isManager(target)) continue
@@ -423,9 +479,15 @@ internal class MobileManagerHandoffs(private val station: MobileManagerHandoffSt
                 val (keys, state) = held ?: (contents() ?: run {
                     outcomes[target] = MobileHandoffOutcome.NO_KEYS
                     return outcomes
-                }).also { held = it }
+                }).also {
+                    held = it
+                    // Read once for every target at this head.
+                    custody = handover()
+                }
                 check()
-                val handoff = MobileManagerHandoff.seal(list, signer, target, keys, state, sign, hpke)
+                val bridges = custody?.bridges(target)?.bridges.orEmpty()
+                val fitted = MobileManagerHandoff.fit(bridges, keys, state, host = host)
+                val handoff = MobileManagerHandoff.seal(list, signer, target, keys, state, sign, fitted.bridges, hpke)
                 check()
                 val stored = try { station.publish(handoff) } catch (failure: MobileManagerRequestFailure) {
                     if (failure.reason != MobileManagerRequestFailure.CHANGED) throw failure
@@ -441,6 +503,9 @@ internal class MobileManagerHandoffs(private val station: MobileManagerHandoffSt
                 outcomes[target] = MobileHandoffOutcome.SENT
             }
             return outcomes
-        } finally { held?.first?.forEach { it.k.fill(0) } }
+        } finally {
+            held?.first?.forEach { it.k.fill(0) }
+            custody?.wipe()
+        }
     }
 }

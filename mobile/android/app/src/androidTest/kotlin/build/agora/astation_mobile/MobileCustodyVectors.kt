@@ -50,7 +50,7 @@ internal class CustodyVectors(context: Context) {
 
     /** The app's own key provider; [open] stands in for opening the device identity. */
     fun provider(device: String, open: () -> MobileCustodyIdentity): MobileCustodyKeyProvider = key(device).let {
-        MobileCustodyKeyProvider(device, hex(it.getString("auth_pub")), hex(it.getString("enc_pub")), open)
+        MobileCustodyKeyProvider(device, hex(it.getString("auth_pub")), hex(it.getString("enc_pub")), openIdentity = open)
     }
 
     companion object {
