@@ -58,6 +58,18 @@ public protocol RemoteControlStationTransport: RemoteRecoveryTransport, RemoteCo
 
 public protocol RemoteHostMessagingStation: RemoteControlStationTransport {
     func offersHostMessagingEnrollment() async throws -> Bool
+    func listBinding(genesisHash: String) async throws -> RemoteStationListBinding
+}
+
+/// A device list's Agora.Build binding at one Station, as the list's owner reads it.
+/// `bound` is the owner's own account; a list never bound or unbound gets no host mailbox there.
+public enum RemoteStationListBinding: Equatable, Sendable {
+    case bound(version: UInt64)
+    case otherAccount(version: UInt64)
+    case unbound(version: UInt64)
+    case neverBound, notRequired, unavailable
+    /// A state this build doesn't know.
+    case unknown
 }
 
 private final class RecoveryRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -314,6 +326,34 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
               let enabled = object["host_messaging_enrollment"] as? NSNumber,
               CFGetTypeID(enabled) == CFBooleanGetTypeID() else { return false }
         return enabled.boolValue
+    }
+
+    public func listBinding(genesisHash: String) async throws -> RemoteStationListBinding {
+        guard RemoteRecoveryKit.validHash(genesisHash) else { throw RemoteChannelError.invalidInput }
+        let (_, data) = try await perform(url: path(genesisHash, "binding"), method: "GET")
+        let object = try Self.dictionary(data)
+        guard Set(object.keys) == ["binding", "version"], let state = object["binding"] as? String else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        let version: UInt64?
+        switch object["version"] {
+        case is NSNull: version = nil
+        case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID()
+            && (1...9_007_199_254_740_991).contains(number.uint64Value) && number.stringValue == String(number.uint64Value):
+            version = number.uint64Value
+        default: throw RemoteRecoveryTransportError.invalidResponse
+        }
+        switch (state, version) {
+        case ("bound", let version?): return .bound(version: version)
+        case ("other_account", let version?): return .otherAccount(version: version)
+        case ("unbound", let version?): return .unbound(version: version)
+        case ("never_bound", nil): return .neverBound
+        case ("not_required", nil): return .notRequired
+        case ("unavailable", nil): return .unavailable
+        case ("bound", _), ("other_account", _), ("unbound", _), ("never_bound", _), ("not_required", _), ("unavailable", _):
+            throw RemoteRecoveryTransportError.invalidResponse
+        default: return .unknown
+        }
     }
 
     /// Announcements are synchronization hints, never a trusted device-list head.

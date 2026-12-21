@@ -164,6 +164,14 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     private var messagingEnrollment = false
     func setMessagingEnrollment(_ enabled: Bool) { messagingEnrollment = enabled }
     func offersHostMessagingEnrollment() -> Bool { messagingEnrollment }
+    private var binding: RemoteStationListBinding?
+    private(set) var bindingReads: [String] = []
+    func setListBinding(_ value: RemoteStationListBinding?) { binding = value }
+    func listBinding(genesisHash: String) throws -> RemoteStationListBinding {
+        bindingReads.append(genesisHash)
+        guard let binding else { throw RemoteRecoveryTransportError.unavailable }
+        return binding
+    }
     init(stationOrigin: String = "https://configured.example", controlFeedID: String = UUID().uuidString.lowercased()) {
         controlStationOrigin = stationOrigin
         self.controlFeedID = controlFeedID
@@ -6804,6 +6812,34 @@ extension AstationRecoveryCoordinatorTests {
         _ = try await coordinator.setup()
         try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 1,
             "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation)]]], harness: h)
+    }
+
+    func testHostSenderListBindingIsAskedOnlyOfAStationOfferingHostMessaging() async throws {
+        let h = RecoveryCoordinatorHarness(), coordinator = try h.coordinator()
+        try await senderHost(coordinator, harness: h)
+        await h.relay.setListBinding(.neverBound)
+        _ = try await coordinator.hostSenderMembership(checkMessagingStation: true)
+        let withoutMessaging = await coordinator.stationListBinding()
+        XCTAssertNil(withoutMessaging)
+        let unasked = await h.relay.bindingReads
+        XCTAssertEqual(unasked, [])
+        await h.relay.setMessagingEnrollment(true)
+        let log = try await coordinator.hostSenderMembership(checkMessagingStation: true)
+        let neverBound = await coordinator.stationListBinding()
+        XCTAssertEqual(neverBound, .neverBound)
+        let asked = await h.relay.bindingReads
+        XCTAssertEqual(asked, [log.genesisHash()])
+        await h.relay.setListBinding(nil)
+        let failed = await coordinator.stationListBinding()
+        XCTAssertNil(failed, "A failed read says nothing")
+        for (account, expected) in [("account-a", RemoteStationListBinding?.some(.bound(version: 2))), ("other-account", nil)] {
+            let test = try h.coordinator(enrollmentTestStation: coordinator.relayURL, hostSenderTestAccount: account)
+            await h.relay.setMessagingEnrollment(false)
+            await h.relay.setListBinding(.bound(version: 2))
+            _ = try await test.hostSenderMembership(checkMessagingStation: true)
+            let binding = await test.stationListBinding()
+            XCTAssertEqual(binding, expected, "The test hook asks only for its own account at its Station")
+        }
     }
 
     func testHostSenderControlsCannotSignThroughTheOrdinaryProductionProvider() async throws {

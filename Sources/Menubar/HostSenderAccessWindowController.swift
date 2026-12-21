@@ -55,7 +55,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             return hasMessagingPeer ? "Enrolled" : "Needs messaging peer"
         }
 
-        func details(session: SessionSupport) -> String {
+        /// `stationNotice` follows the session line, so "Host messaging is turned on." never stands without it.
+        func details(session: SessionSupport, stationNotice: String? = nil) -> String {
             if removed { return "This host was removed from the device list." }
             let key = hasMessagingKey ? "Messaging key confirmed" : "Messaging key awaiting confirmation"
             let projectList = "Projects: " + (projects.isEmpty ? "None" : projects.joined(separator: ", "))
@@ -63,7 +64,24 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             if !revoked && hasMessagingKey && !projects.isEmpty && !hasMessagingPeer {
                 lines.append("Two-way messaging requires another authorized host with a confirmed key and shared message, notify and prompt permissions.")
             }
-            return (lines + [session.message]).joined(separator: "\n")
+            return (lines + [session.message] + [stationNotice].compactMap { $0 }).joined(separator: "\n")
+        }
+    }
+
+    /// What the Station's binding of the list means for host messaging; nil when there's nothing to add.
+    static func bindingNotice(_ binding: RemoteStationListBinding?) -> String? {
+        switch binding {
+        case .neverBound?, .unbound?:
+            return "This Station won't deliver host messages until this device list is bound to your Agora.Build account. " +
+                "Open Settings > Account > Review Station Ownership… and choose Review Binding…"
+        case .otherAccount?:
+            return "This device list is bound to another Agora.Build account at this Station. " +
+                "To review it, open Settings > Account > Review Station Ownership…"
+        case .unavailable?:
+            return "This Station can't confirm this device list's binding right now, so host messages may not be delivered. " +
+                "Click Refresh to check again."
+        case .bound?, .notRequired?, .unknown?, nil:
+            return nil
         }
     }
 
@@ -100,6 +118,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     /// Set when the committed list moved while a task or dialog still used the shown one; says why on follow.
     private var staleNotice: String?
     private var dialogs = 0
+    private var listBinding: RemoteStationListBinding?
+    private var bindingRead: Task<Void, Never>?
 
     init(hub: AstationHubManager) {
         self.hub = hub
@@ -162,7 +182,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { task?.cancel(); NotificationCenter.default.removeObserver(self) }
+    deinit { task?.cancel(); bindingRead?.cancel(); NotificationCenter.default.removeObserver(self) }
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
@@ -186,6 +206,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private func clearReview() {
         historyScopes.removeAll()
         current = nil; coordinator = nil; reviewedHead = nil; staleNotice = nil
+        bindingRead?.cancel(); bindingRead = nil; listBinding = nil
         rows = []; projects = []; verifierMembers = []; pending = nil; pendingInterrupt = nil; hosts.removeAllItems()
     }
 
@@ -455,9 +476,21 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 status.stringValue = coordinator.hostSenderControlsAvailable || coordinator.hostMessagingEnrollmentAvailable
                     ? "Changes require Touch ID or your Mac password."
                     : "Host sending controls are not enabled for this account."
+                readBinding(coordinator, active: active)
             } catch { if generation == epoch { status.stringValue = error.localizedDescription } }
         }
         render()
+    }
+
+    /// Read apart from the reload task, so a slow or failed reply never holds the window's controls.
+    private func readBinding(_ coordinator: AstationRecoveryCoordinator, active: @escaping () -> Bool) {
+        bindingRead?.cancel()
+        bindingRead = Task { [weak self] in
+            let binding = await coordinator.stationListBinding()
+            guard let self, !Task.isCancelled, active() else { return }
+            listBinding = binding
+            render()
+        }
     }
 
     /// A Mac without the manager role has no controls here; it shows what a manager reviews instead.
@@ -540,7 +573,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let links = reviewedMessagingLinks()
         let link = row.flatMap { links[$0.hostID] }
         let session = row.map { sessionSupport(for: $0, link: link) } ?? .disconnected
-        details.stringValue = row?.details(session: session) ?? (reviewedHead == nil ? "" : "No host senders.")
+        details.stringValue = row?.details(session: session, stationNotice: Self.bindingNotice(listBinding))
+            ?? (reviewedHead == nil ? "" : "No host senders.")
         let active = task == nil && current?() == true
         let ready = active && coordinator?.hostSenderControlsAvailable == true
         let interruptReady = active && coordinator?.delegatedControlsAvailable == true

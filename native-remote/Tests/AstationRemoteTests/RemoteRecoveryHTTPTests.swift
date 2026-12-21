@@ -53,6 +53,57 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
             XCTAssertEqual(offersEnrollment, expected)
         }
     }
+
+    func testListBindingAcceptsOnlyTheStationsExactReply() async throws {
+        let replies: [(String, RemoteStationListBinding)] = [
+            (#"{"binding":"bound","version":3}"#, .bound(version: 3)),
+            (#"{"binding":"other_account","version":4}"#, .otherAccount(version: 4)),
+            (#"{"binding":"unbound","version":9007199254740991}"#, .unbound(version: 9_007_199_254_740_991)),
+            (#"{"binding":"never_bound","version":null}"#, .neverBound),
+            (#"{"binding":"not_required","version":null}"#, .notRequired),
+            (#"{"binding":"unavailable","version":null}"#, .unavailable),
+            (#"{"binding":"bound_elsewhere","version":null}"#, .unknown),
+            (#"{"binding":"bound_elsewhere","version":7}"#, .unknown)
+        ]
+        for (body, expected) in replies {
+            let (http, host) = try transport { [genesis] request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/remote/v1/logs/\(genesis)/binding")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-account-token")
+                return (200, Data(body.utf8))
+            }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            let binding = try await http.listBinding(genesisHash: genesis)
+            XCTAssertEqual(binding, expected, body)
+        }
+        let malformed = [
+            #"{"binding":"bound","version":null}"#, #"{"binding":"never_bound","version":1}"#,
+            #"{"binding":"bound","version":0}"#, #"{"binding":"bound","version":true}"#,
+            #"{"binding":"bound","version":"1"}"#, #"{"binding":"bound","version":-1}"#,
+            #"{"binding":"bound","version":1.5}"#, #"{"binding":"bound","version":9007199254740992}"#,
+            #"{"binding":"bound"}"#, #"{"binding":"bound","version":1,"account":"ab0"}"#,
+            #"{"binding":null,"version":null}"#, #"["bound"]"#
+        ]
+        for body in malformed {
+            let (http, host) = try transport { _ in (200, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.listBinding(genesisHash: genesis); XCTFail("accepted " + body) } catch {}
+        }
+        for (status, body, expected) in [
+            (404, #"{"error":{"code":"recovery_record_not_found"}}"#, RemoteRecoveryTransportError.recordNotFound),
+            (503, #"{"error":{"code":"list_binding_unavailable"}}"#, .unavailable),
+            (401, #"{"error":{"code":"account_login_required"}}"#, .authenticationRequired)
+        ] {
+            let (http, host) = try transport { _ in (status, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.listBinding(genesisHash: genesis); XCTFail("accepted HTTP \(status)") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, expected) }
+        }
+        let (http, host) = try transport { _ in XCTFail("an invalid list reached the Station"); return (500, Data()) }
+        defer { RecoveryHTTPStub.remove(host: host) }
+        do { _ = try await http.listBinding(genesisHash: genesis.uppercased()); XCTFail("accepted an invalid list") }
+        catch { XCTAssertEqual(error as? RemoteChannelError, .invalidInput) }
+    }
     private func transport(handler: @escaping RecoveryHTTPStub.Handler) throws -> (RemoteRecoveryHTTP, String) {
         let host = "recovery-" + UUID().uuidString.lowercased() + ".example"
         RecoveryHTTPStub.install(host: host, handler: handler)
