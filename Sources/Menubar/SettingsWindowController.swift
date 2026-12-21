@@ -1183,7 +1183,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                     freshAccessToken: record.session.accessToken
                 )
             } catch {
-                relayAccountStatusLabel?.stringValue = error.localizedDescription
+                relayAccountStatusLabel?.stringValue = error as? AccountLoginError == .freshProofUnavailable
+                    ? "The account service didn't provide the sign-in proof an offline merge needs. Approve the merge on the other Mac instead."
+                    : error.localizedDescription
                 relayAccountStatusLabel?.textColor = .systemRed
             }
         }

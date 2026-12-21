@@ -20,7 +20,7 @@ public enum AccountLoginError: Error, LocalizedError, Equatable {
         case .storage: return "Account credentials could not be saved securely. Sign in again after unlocking this device."
         case .changed: return "The account session changed while this operation was pending. Try again."
         case .busy: return "Finish the current account sign-in first."
-        case .freshProofUnavailable: return "This account service does not provide the fresh sign-in proof required for an offline merge. Approve the merge on the other Mac instead."
+        case .freshProofUnavailable: return "This needs a recent Agora.Build sign-in. Sign in again, then try again."
         }
     }
 }

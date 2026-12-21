@@ -88,8 +88,48 @@ final class AccountSettingsViewController: NSViewController {
             }
         }
     }
-    @MainActor @objc private func reviewStationOwnership() { reviewOwnership(incoming: false) }
-    @MainActor @objc private func reviewIncomingConsent() { reviewOwnership(incoming: true) }
+    @MainActor @objc private func reviewStationOwnership() { signInIfStale { self.reviewOwnership(incoming: false) } }
+    @MainActor @objc private func reviewIncomingConsent() { signInIfStale { self.reviewOwnership(incoming: true) } }
+
+    /// Ownership changes carry the time you last signed in, which the Mac drops from its saved session on restart.
+    @MainActor private func signInIfStale(then review: @escaping @MainActor () -> Void) {
+        guard !busy, let owner = hub.signedInAccount, !hub.needsAccountSignIn else { return }
+        let authorization = hub.accountAuth
+        setOwnershipBusy(true)
+        Task { @MainActor in
+            let record = (try? await authorization.current()) ?? nil
+            guard hub.accountAuth === authorization, hub.signedInAccount == owner else { setOwnershipBusy(false); refresh(); return }
+            guard let record, record.session.authenticatedAt == nil else { setOwnershipBusy(false); review(); return }
+            let alert = NSAlert()
+            alert.messageText = "Sign in again to continue"
+            alert.informativeText = "Station ownership changes record when you last signed in to Agora.Build, and Astation forgets that when it restarts. Sign in again in your browser, and the review continues."
+            alert.addButton(withTitle: "Sign In…")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { setOwnershipBusy(false); refresh(); return }
+            status.stringValue = "Continue sign-in in your browser..."; status.textColor = .secondaryLabelColor
+            do {
+                try await hub.signInAccount()
+                guard hub.signedInAccount == owner else { throw AccountLoginError.changed }
+                guard try await hub.accountAuth.current()?.session.authenticatedAt != nil else {
+                    throw AccountLoginError.freshProofUnavailable
+                }
+                setOwnershipBusy(false)
+                review()
+            } catch {
+                setOwnershipBusy(false)
+                refresh(message: error as? AccountLoginError == .cancelled ? nil : error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor private func setOwnershipBusy(_ value: Bool) {
+        busy = value
+        stationOwnership.isEnabled = !value && !hub.needsAccountSignIn
+        incomingConsent.isEnabled = stationOwnership.isEnabled
+        signIn.isEnabled = !value && auth?.configuration != nil
+        switchAccount.isEnabled = signIn.isEnabled
+        signOut.isEnabled = !value && hub.signedInAccount != nil
+    }
 
     @MainActor private func reviewOwnership(incoming: Bool) {
         guard !busy, let owner = hub.signedInAccount, !hub.needsAccountSignIn else { return }

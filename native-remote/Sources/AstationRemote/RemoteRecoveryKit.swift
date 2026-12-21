@@ -22,7 +22,7 @@ public enum RemoteRecoveryError: LocalizedError, Equatable {
         case .invalidCheckpoint: return "The saved recovery operation could not be read. Its data was retained."
         case .storageUncertain: return "Recovery is paused because its saved state could not be confirmed. Reload the protected state before retrying."
         case .busy: return "Another recovery operation is in progress."
-        case .confirmationRequired: return "Confirm this recovery operation with Touch ID or your device password."
+        case .confirmationRequired: return "Nothing was signed: the change wasn't confirmed, or something changed while it waited for you. Try again."
         case .requiresReview: return "Recovery stopped because signed membership history could not be reconciled. A trusted manager must review it. The saved operation was retained."
         case .enrollmentPending: return "This device's recovery request is still pending. A trusted manager can approve it now; otherwise the recovery waiting period must finish before pairing or account changes."
         }
