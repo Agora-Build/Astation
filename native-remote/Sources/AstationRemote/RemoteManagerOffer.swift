@@ -310,7 +310,7 @@ extension RemoteRecoveryHTTP {
     }
 
     @MainActor func managerOfferRecord(_ offer: RemoteManagerOffer) async throws -> RemoteManagerOffer.Record {
-        guard offer.body.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        guard offer.body.station == controlStationOrigin else { throw RemoteRecoveryError.requiresReview }
         let record = try await managerOfferRecord(genesis: offer.body.genesis, id: offer.id)
         guard record.offer == offer else { throw RemoteRecoveryTransportError.invalidResponse }
         return record
@@ -319,7 +319,7 @@ extension RemoteRecoveryHTTP {
     @MainActor func managerOfferRecord(genesis: String, id: String) async throws -> RemoteManagerOffer.Record {
         let url = try managerOfferURL(genesis: genesis, id: id)
         let record = try RemoteManagerOffer.Record(await send(url: url, method: "GET", enrollmentErrors: true).1)
-        guard record.offer.id == id, record.offer.body.genesis == genesis, record.offer.body.station == stationOrigin else {
+        guard record.offer.id == id, record.offer.body.genesis == genesis, record.offer.body.station == controlStationOrigin else {
             throw RemoteRecoveryTransportError.invalidResponse
         }
         return record
@@ -353,7 +353,7 @@ extension RemoteRecoveryHTTP {
 
     /// An exact retry gets the same receipt.
     @MainActor func createManagerOffer(_ offer: RemoteManagerOffer) async throws -> RemoteManagerOffer.Record {
-        guard offer.body.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        guard offer.body.station == controlStationOrigin else { throw RemoteRecoveryError.requiresReview }
         let url = try managerOfferURL(genesis: offer.body.genesis, id: offer.id)
         let record = try RemoteManagerOffer.Record(await send(url: url, method: "PUT", body: JSONEncoder().encode(offer),
             enrollmentErrors: true).1)
@@ -363,7 +363,7 @@ extension RemoteRecoveryHTTP {
 
     @MainActor func answerManagerOffer(_ offer: RemoteManagerOffer, decision: RemoteManagerOffer.Decision) async throws
         -> RemoteManagerOffer.Record {
-        guard offer.body.station == stationOrigin else { throw RemoteRecoveryError.requiresReview }
+        guard offer.body.station == controlStationOrigin else { throw RemoteRecoveryError.requiresReview }
         let url = try managerOfferURL(genesis: offer.body.genesis, id: offer.id)
         let record = try RemoteManagerOffer.Record(await send(url: url, method: "POST", body: JSONEncoder().encode(decision),
             enrollmentErrors: true).1)

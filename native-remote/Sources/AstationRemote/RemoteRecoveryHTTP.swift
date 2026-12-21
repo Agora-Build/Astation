@@ -111,7 +111,7 @@ public struct RemoteStationSignerChallenge: Sendable {
 /// TLS/account login limits storage access. Only the shared verifier grants cryptographic trust.
 public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteManagedServiceVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
     let baseURL: URL
-    let stationOrigin: String
+    private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
 
     @MainActor func registerManager(_ identity: RemoteAppleDeviceIdentity, label: String, requireInitialEncryptionOff: Bool,

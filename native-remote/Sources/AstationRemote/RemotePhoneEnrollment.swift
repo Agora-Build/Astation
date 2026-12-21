@@ -248,6 +248,11 @@ public final class RemotePhoneEnrollment {
         return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-request-v1")
     }
 
+    private func managerOfferStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-offer-v1")
+    }
+
     public func managerRequestApproved(in log: MembershipLog) throws -> Bool {
         try RemoteManagerAccessRequest.isApproved(checkpoint: managerRequestStore(for: log).read(), head: log.head().hash)
     }
@@ -356,6 +361,22 @@ public final class RemotePhoneEnrollment {
         let store = try managerRequestStore(for: log)
         return try await RemoteManagerAccessRequest.update(action, name: name, station: station, identity: identity,
             log: log, transport: transport, store: store, now: { self.now().wallMs }, check: check, confirm: confirm)
+    }
+
+    /// A manager's offer of manager access to this device. `confirm` gets the offering manager's name and runs only
+    /// to accept.
+    public func managerOffer(_ action: RemoteManagerOfferAction, current: () -> Bool,
+        confirm: (String) async -> Bool) async throws -> RemoteManagerOfferState {
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        func check() throws {
+            try Task.checkCancellation()
+            guard current(), try localMembership().head() == log.head() else { throw AccountLoginError.changed }
+        }
+        try check()
+        if try activeMemberRoles(in: log).contains("manage") { return .none }
+        return try await RemoteManagerOfferAnswer.update(action, station: station, identity: identity, log: log,
+            transport: transport, store: managerOfferStore(for: log), now: { self.now().wallMs }, check: check,
+            confirm: confirm)
     }
 
     /// Other devices' open manager requests, each verified against the refreshed list this phone manages.

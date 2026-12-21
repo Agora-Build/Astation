@@ -345,7 +345,7 @@ void main() {
     final gateway = ManagerGateway()..managerRequest = true;
     await launch(tester, gateway, 'manager-setup');
     expect(selectedTab(tester), WorkspaceTab.account.index);
-    expect(onScreen(tester, find.text('Request Manager Access')), isTrue);
+    expect(onScreen(tester, find.text('Manager Access')), isTrue);
     expect(find.text('Start device setup'), findsNothing);
     expect(gateway.actions, isEmpty);
     await gateway.dispose();
@@ -418,7 +418,7 @@ void main() {
     ) async {
       final gateway = ManagerGateway()..managerRequest = true;
       await launch(tester, gateway, 'manager-setup', size: size, scale: 1.6);
-      expect(onScreen(tester, find.text('Request Manager Access')), isTrue);
+      expect(onScreen(tester, find.text('Manager Access')), isTrue);
       expect(gateway.actions, isEmpty);
       await gateway.dispose();
     });
