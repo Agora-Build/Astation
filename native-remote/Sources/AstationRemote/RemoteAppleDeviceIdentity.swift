@@ -239,6 +239,16 @@ public final class RemoteAppleDeviceIdentity {
             })
     }
 
+    /// K rotation v2's signer: routine, never prompts (owner decision), its own statements only.
+    public func keySigner() -> RemoteKeySigner {
+        let device = publicIdentity.deviceID
+        return RemoteKeySigner(deviceID: device) { [self] request in
+            try RemoteKeySigner.validate(request, keyID: device, signer: device)
+            try checkStorage()
+            return try RemoteP256Signature.normalize(crypto.signWithoutInteraction(request.input, material: material))
+        }
+    }
+
     /// A typed, read-only report built by the loaded SDK. No routine channel
     /// confirmation, owner prompt, key creation or caller-supplied signing bytes.
     public func verifierReport(log: MembershipLog, anchor: RemoteVerifierReportAnchor, challengeJSON: String, slot: String, origin: String,
