@@ -367,8 +367,8 @@ public final class RemotePhoneEnrollment {
         guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        // The Kit's reads and the handoff's each can make the phone ready without the other, so a failed read shows
-        // only when nothing does. Cancellation and a changed context end activation at once.
+        // The Kit's reads and the handoff each can make the phone ready without the other, so a failure to read,
+        // verify or open one shows only when nothing does. Cancellation and a changed context end activation at once.
         func kept<T>(_ read: () async throws -> T) async throws -> (T?, Error?) {
             do { return (try await read(), nil) }
             catch let error where !(error is CancellationError) && error as? AccountLoginError != .changed { return (nil, error) }
@@ -390,15 +390,21 @@ public final class RemotePhoneEnrollment {
             let latest = read ?? nil
             try check()
             if let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 {
-                try latest.verify(in: log)
-                if saved == nil {
-                    guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
-                    try check()
+                // One that doesn't verify or open is kept like a failed read; declining its signer still ends here.
+                handoffFailure = try await kept { try latest.verify(in: log) }.1
+                if handoffFailure == nil {
+                    if saved == nil {
+                        guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
+                        try check()
+                    }
+                    let (authority, unopened) = try await kept {
+                        try latest.open(log: log, identity: identity.publicIdentity) {
+                            try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+                        }
+                    }
+                    handoffFailure = unopened
+                    if let authority { try store.write(encoder.encode(authority)) }
                 }
-                let authority = try latest.open(log: log, identity: identity.publicIdentity) {
-                    try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
-                }
-                try store.write(encoder.encode(authority))
             }
         }
         let found = try promotedReadiness(in: log)

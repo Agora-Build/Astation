@@ -171,6 +171,53 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
             publicKey: f.identity.publicIdentity.authKey.raw))
     }
 
+    /// A handoff that parses but carries another handoff's signature: it reads, then fails verification.
+    @MainActor
+    private func unverified(_ f: RestoredPhoneFixture) throws -> String {
+        let state = try f.list.state(mode: "on", kid: f.key.kid)
+        let wire = { try JSONSerialization.jsonObject(with: Data(f.list.seal(keys: [f.key], state: state,
+            target: f.phoneID).json().utf8)) as? [String: Any] }
+        var handoff = try XCTUnwrap(wire())
+        handoff["sig"] = try XCTUnwrap(wire())["sig"]
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: handoff), as: UTF8.self)
+        XCTAssertNoThrow(try RemoteManagerHandoff(json: text))
+        return text
+    }
+
+    /// The handoff doesn't verify, but the Kit's keys and another manager's On copy make the restored phone ready, so
+    /// that failure is dropped and no signer is asked about.
+    @MainActor
+    func testARestoredPhoneIsReadyFromItsKitWhenTheHandoffDoesNotVerify() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        f.station.stored["manager-a"] = Data(try RemoteEnrollmentCoding.json(
+            RemoteManagerHandoff.State(f.list.state(mode: "on", kid: f.key.kid))).utf8)
+        f.station.handoff = try unverified(f)
+        var confirmed: [String] = []
+        let activation = try await f.phone().activateManager(current: { true }) { confirmed.append($0); return true }
+        XCTAssertEqual(activation, .ready)
+        XCTAssertTrue(confirmed.isEmpty, "an unverified handoff's signer is never shown")
+        let own = try RemoteManagerHandoff.State.parse(String(decoding: XCTUnwrap(f.station.stored[f.phoneID]), as: UTF8.self))
+        XCTAssertEqual(own.statement, try RemotePairingStatements.accountState(account: f.list.log.accountId(), mode: "on",
+            kid: f.key.kid, epoch: 1))
+    }
+
+    /// With nothing ready, the handoff's verification failure is the one shown, ahead of the copies'.
+    @MainActor
+    func testWithNothingReadyAHandoffThatDoesNotVerifyIsShown() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        f.station.failing = ["manager-a"]
+        f.station.handoff = try unverified(f)
+        do {
+            _ = try await f.phone().activateManager(current: { true }) { _ in true }
+            XCTFail("Nothing made the phone ready")
+        } catch {
+            XCTAssertEqual(error as? RemoteDeviceEnrollmentError, .invalidProof)
+        }
+        XCTAssertTrue(f.station.stored.isEmpty)
+    }
+
     /// When nothing is ready, the handoff's read failure is the one shown, ahead of the copies'.
     @MainActor
     func testWithNothingReadyTheHandoffsReadFailureIsShownFirst() async throws {
