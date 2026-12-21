@@ -3756,12 +3756,12 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             typealias Expired = HostSenderAccessWindowController.ExpiredService
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [old], nowMs: expiry - 1), [])
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [old], nowMs: expiry),
-                           [Expired(id: oldService, name: "Previous test", revoked: false)])
+                           [Expired(id: oldService, name: "Previous test", revoked: false, integrationID: oldID)])
             var revoked = record
             revoked["state"] = "revoked"
             let revokedRecord = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: revoked))
             XCTAssertEqual(HostSenderAccessWindowController.expiredServices(log: log, records: [revokedRecord], nowMs: expiry),
-                           [Expired(id: oldService, name: "Previous test", revoked: true)])
+                           [Expired(id: oldService, name: "Previous test", revoked: true, integrationID: oldID)])
             var rekeyed = record
             rekeyed["r9Svc"] = String(repeating: "A", count: 43)
             let rekeyedRecord = try JSONDecoder().decode(PortalIntegrationRecord.self, from: JSONSerialization.data(withJSONObject: rekeyed))

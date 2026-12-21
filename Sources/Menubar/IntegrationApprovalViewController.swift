@@ -141,6 +141,19 @@ final class IntegrationApprovalViewController: NSViewController {
         reloadRequests(allowSignIn: false)
     }
 
+    /// Selects this integration, loading the list if it never was. An open review keeps its selection.
+    func showIntegration(_ integrationID: String) {
+        _ = view
+        guard approval == nil else { return }
+        if let index = records.firstIndex(where: { $0.id == integrationID }) {
+            picker.selectItem(at: index)
+            selectionChanged()
+        } else {
+            selectedIntegrationID = integrationID
+            if !hasLoadedRequests { reloadRequests(allowSignIn: false) }
+        }
+    }
+
     private func render(busy: Bool = false) {
         loadButton.isEnabled = !busy
         picker.isEnabled = !busy && !records.isEmpty && approval == nil

@@ -1362,7 +1362,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
 
     @MainActor @objc private func showHostSenderAccess() {
-        if hostSenderAccessWindow == nil { hostSenderAccessWindow = HostSenderAccessWindowController(hub: hubManager) }
+        if hostSenderAccessWindow == nil {
+            let window = HostSenderAccessWindowController(hub: hubManager)
+            window.openIntegration = { [weak self] id in self?.showIntegration(id) }
+            hostSenderAccessWindow = window
+        }
         hostSenderAccessWindow?.showWindow(nil)
     }
 
@@ -1527,6 +1531,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     }
     func showDictation() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "dictation") }
     func showSecurity() { showWindow(); tabView?.selectTabViewItem(withIdentifier: "security") }
+
+    @MainActor func showIntegration(_ integrationID: String) {
+        showWindow()
+        tabView?.selectTabViewItem(withIdentifier: "integrations")
+        integrationController.showIntegration(integrationID)
+    }
 
     /// Settings > Security with Review Manager Requests in front, as a manager request notice opens it.
     @MainActor func openManagerRequests() {

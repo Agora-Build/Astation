@@ -22,16 +22,20 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertEqual(required.localizedDescription,
             "Review the processes of astation-mac, astation-phone for device list revision 44 before signing this change.")
         XCTAssertTrue(alert.text.contains("Review Member Processes"))
+        XCTAssertTrue(alert.text.contains("A review stays valid across later device-list changes that leave that device's entry unchanged."))
+        XCTAssertFalse(alert.text.contains("Every device-list change"))
+        XCTAssertNil(alert.integration)
     }
 
     func testAnExpiredServiceNamesItsIntegrationAndSkipsARevokeAlreadyDone() throws {
         typealias C = HostSenderAccessWindowController
         let error = RemoteVerifierGateError.expiredEnrolledService("svc-a")
-        let revoked = try XCTUnwrap(C.blockedChangeAlert(error, expired: [.init(id: "svc-a", name: "Pause test", revoked: true)]))
+        let revoked = try XCTUnwrap(C.blockedChangeAlert(error, expired: [.init(id: "svc-a", name: "Pause test", revoked: true, integrationID: "a")]))
         XCTAssertTrue(revoked.text.hasPrefix("“Pause test” (svc-a) has expired"))
         XCTAssertTrue(revoked.text.contains("already revoked in Agora.Build, so open Integrations, select “Pause test” and choose Remove Revoked Access."))
         XCTAssertFalse(revoked.text.contains("Revoke it"))
-        XCTAssertTrue(revoked.text.contains("review member processes again"))
+        XCTAssertTrue(revoked.text.hasSuffix(" Removing an expired service doesn't reset the process reviews of other devices."))
+        XCTAssertEqual(revoked.integration, "a", "the alert can open Integrations with this service selected")
 
         let live = try XCTUnwrap(C.blockedChangeAlert(error, expired: [.init(id: "svc-a", name: "Pause test", revoked: false)]))
         XCTAssertTrue(live.text.contains("Revoke it in Agora.Build, then open Integrations"))
@@ -43,13 +47,18 @@ final class HostMessagingFeedbackTests: XCTestCase {
 
     func testExpiredServicesAreListedForRemovalNotReview() throws {
         typealias C = HostSenderAccessWindowController
-        let expired = [C.ExpiredService(id: "svc-a", name: "Pause test", revoked: true), .init(id: "svc-b", name: nil, revoked: false)]
+        let expired = [C.ExpiredService(id: "svc-a", name: "Pause test", revoked: true, integrationID: "a"),
+                       .init(id: "svc-b", name: nil, revoked: false)]
         let mixed = try XCTUnwrap(C.blockedChangeAlert(
             AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46, members: ["astation-mac", "svc-a"]), expired: expired))
         XCTAssertEqual(mixed.title, "Review member processes first")
         XCTAssertTrue(mixed.text.contains("These need a current review:\n\n• astation-mac\n\n"))
         XCTAssertTrue(mixed.text.contains("Remove them instead of reviewing them:\n\n• “Pause test” (svc-a): It's already revoked"))
         XCTAssertFalse(mixed.text.contains("svc-b"), "only services the refusal names")
+        XCTAssertEqual(mixed.integration, "a")
+        XCTAssertNil(try XCTUnwrap(C.blockedChangeAlert(AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46,
+            members: ["astation-mac", "svc-a"]), expired: [.init(id: "svc-a", name: nil, revoked: false)])).integration,
+            "a service with no matching integration has nothing to select")
 
         let onlyExpired = try XCTUnwrap(C.blockedChangeAlert(
             AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46, members: ["svc-a", "svc-b"]), expired: expired))
@@ -57,6 +66,10 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertTrue(onlyExpired.text.contains("(revision 46)"))
         XCTAssertTrue(onlyExpired.text.contains("• svc-b: Revoke its integration in Agora.Build if it isn't revoked yet"))
         XCTAssertFalse(onlyExpired.text.contains("Review Member Processes…"))
+        XCTAssertTrue(onlyExpired.text.hasSuffix("\n\nRemoving an expired service doesn't reset the process reviews of other devices."))
+        let unmatchedFirst = try XCTUnwrap(C.blockedChangeAlert(
+            AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 46, members: ["svc-a", "svc-b"]), expired: expired.reversed()))
+        XCTAssertEqual(unmatchedFirst.integration, "a", "the first listed service Integrations can select")
 
         XCTAssertTrue(C.mentionsServices(AstationRecoveryCoordinator.ProcessReviewsRequired(revision: 1, members: ["m"])))
         XCTAssertTrue(C.mentionsServices(RemoteVerifierGateError.expiredEnrolledService("svc-a")))
@@ -112,7 +125,8 @@ final class HostMessagingFeedbackTests: XCTestCase {
         XCTAssertEqual(R.change(busy: false, reviewed: shown, committed: shown, savedChange: true), .savedChange)
         XCTAssertEqual(R.change(busy: false, reviewed: nil, committed: committed, savedChange: false), .notLoaded)
         XCTAssertEqual(R.change(busy: true, reviewed: shown, committed: committed, savedChange: true), .busy)
-        XCTAssertEqual(R.listChanged.message, "The device list changed. Review member processes again, then try again.")
+        XCTAssertEqual(R.listChanged.message,
+                       "The device list changed. Choose Refresh, then try again. Review member processes only if Astation asks.")
     }
 
     func testEveryRefusalSaysWhatToDo() {
@@ -125,7 +139,8 @@ final class HostMessagingFeedbackTests: XCTestCase {
         for refusal in [R.busy, .notLoaded, .inactive, .savedChange, .listChanged] {
             XCTAssertTrue(refusal.message.hasSuffix("."), "\(refusal)")
         }
-        XCTAssertTrue(HostSenderAccessWindowController.listChangedNotice.contains("Review member processes again"))
+        XCTAssertEqual(HostSenderAccessWindowController.listChangedNotice,
+                       "The device list changed. Only devices or integrations it added or changed need a new process review.")
     }
 
     func testDisabledMessagingButtonsSayWhy() {

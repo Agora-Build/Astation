@@ -117,6 +117,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     private var pendingInterrupt: AstationRecoveryCoordinator.HostInterruptReview?
     /// Set when the committed list moved while a task or dialog still used the shown one; says why on follow.
     private var staleNotice: String?
+    /// Opens Settings > Integrations with this integration selected.
+    var openIntegration: ((String) -> Void)?
     private var dialogs = 0
     private var listBinding: RemoteStationListBinding?
     private var bindingRead: Task<Void, Never>?
@@ -273,7 +275,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             case .notLoaded: return "Account or Station access changed. Refresh to review host sending access."
             case .inactive: return "Bring Astation to the front, then try again."
             case .savedChange: return "Continue or cancel the saved change first."
-            case .listChanged: return "The device list changed. Review member processes again, then try again."
+            case .listChanged: return "The device list changed. Choose Refresh, then try again. Review member processes only if Astation asks."
             case .waiting(let hosts):
                 return "Waiting for " + hosts.joined(separator: " and ") + " to connect at the current device list. " +
                     (hosts.count == 1 ? "Keep it" : "Keep them") + " online and choose Refresh."
@@ -284,13 +286,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         static func change(busy: Bool, reviewed: LogHead?, committed: LogHead?, savedChange: Bool) -> Refusal? {
             if busy { return .busy }
             guard let reviewed else { return .notLoaded }
-            // Process reviews pin to a list revision, so a change from an earlier one can't be signed.
+            // A change is drafted from the shown list, so one from an earlier list can't be signed.
             if reviewed != committed { return .listChanged }
             return savedChange ? .savedChange : nil
         }
     }
 
-    static let listChangedNotice = "The device list changed. Review member processes again before changing host sending access."
+    static let listChangedNotice = "The device list changed. Only devices or integrations it added or changed need a new process review."
     static let inactiveReviewText = "Nothing was signed because Astation wasn't the front app when the change was ready to review. Keep Astation in front until the review appears, then try again."
 
     private func refuse(_ refusal: Refusal) {
@@ -353,6 +355,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         let id: String
         let name: String?
         let revoked: Bool
+        var integrationID: String? = nil
     }
 
     static func expiredServices(log: MembershipLog?, records: [PortalIntegrationRecord], nowMs: UInt64) -> [ExpiredService] {
@@ -361,7 +364,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             .map { member in
                 let record = IntegrationApprovalViewController.listedServiceRecord(member.deviceId, records: records, log: log)
                 return ExpiredService(id: member.deviceId, name: record?.name,
-                    revoked: record.map { ["revoking", "revoked"].contains($0.state) } ?? false)
+                    revoked: record.map { ["revoking", "revoked"].contains($0.state) } ?? false, integrationID: record?.id)
             }
     }
 
@@ -386,39 +389,43 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     /// A device-list change stops before its review when a verifier hasn't confirmed support. The status line
-    /// alone reads as a dead button, so these refusals also get an alert saying what to do.
-    static func blockedChangeAlert(_ error: Error, expired: [ExpiredService] = []) -> (title: String, text: String)? {
-        let resetNote = "Removal changes the device list, so review member processes again before signing."
+    /// alone reads as a dead button, so these refusals also get an alert saying what to do. `integration` is the
+    /// first expired service it lists that Integrations can select.
+    static func blockedChangeAlert(_ error: Error, expired: [ExpiredService] = []) -> (title: String, text: String, integration: String?)? {
+        let resetNote = "Removing an expired service doesn't reset the process reviews of other devices."
         if let required = error as? AstationRecoveryCoordinator.ProcessReviewsRequired {
             // An expired service can't report, so reviewing it won't help.
             let lapsed = expired.filter { required.members.contains($0.id) }
             let review = required.members.filter { id in !lapsed.contains { $0.id == id } }
             let removals = lapsed.map { "• " + label($0) + ": " + removalSteps($0) }.joined(separator: "\n")
+            let integration = lapsed.lazy.compactMap(\.integrationID).first
             guard !review.isEmpty else {
                 return ("Remove expired services first",
                     "These services have expired and are still on the account device list (revision \(required.revision)):\n\n" +
-                    removals + "\n\n" + resetNote)
+                    removals + "\n\n" + resetNote, integration)
             }
             return ("Review member processes first",
                 "Astation signs this change only after the processes of every Astation on the account are reviewed for the current device list (revision \(required.revision)) and report. These need a current review:\n\n" +
                 review.map { "• " + $0 }.joined(separator: "\n") +
-                "\n\nChoose Review Member Processes… for each one, and keep each device's Astation open while you confirm so its processes can report. Every device-list change, including this one, needs a fresh review." +
-                (removals.isEmpty ? "" : "\n\nThese services have expired. Remove them instead of reviewing them:\n\n" + removals))
+                "\n\nChoose Review Member Processes… for each one, and keep each device's Astation open while you confirm so its processes can report. A review stays valid across later device-list changes that leave that device's entry unchanged." +
+                (removals.isEmpty ? "" : "\n\nThese services have expired. Remove them instead of reviewing them:\n\n" + removals),
+                integration)
         }
         guard let gate = error as? RemoteVerifierGateError else { return nil }
         if case .expiredEnrolledService(let id) = gate, let service = expired.first(where: { $0.id == id }), service.name != nil {
             return ("This change can't be signed yet",
-                label(service) + " has expired and is still on the account device list. " + removalSteps(service) + " " + resetNote)
+                label(service) + " has expired and is still on the account device list. " + removalSteps(service) + " " + resetNote,
+                service.integrationID)
         }
         switch gate {
         case .unconfirmedHosts(let ids):
             return ("Waiting for Atem hosts",
                 "Astation signs a device-list change only after every Atem host on the account confirms, over a live session with this Mac, that it supports the change. These hosts haven't:\n\n" +
                 ids.map { "• " + $0 }.joined(separator: "\n") +
-                "\n\nStart each one with a current Atem and keep it online, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.")
+                "\n\nStart each one with a current Atem and keep it online, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.", nil)
         case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory, .invalidRoster, .expiredEnrolledService,
              .processConflict, .processMismatch:
-            return ("This change can't be signed yet", gate.localizedDescription)
+            return ("This change can't be signed yet", gate.localizedDescription, nil)
         case .staleMembership, .staleConnection, .expiredProposedService, .unsupportedEntry:
             return nil
         }
@@ -697,7 +704,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 status.stringValue = "Messaging access saved."
             } catch {
                 guard generation == epoch else { return }
-                // A list that moved underneath resets its reviews, whatever the signing step then refused.
+                // A list that moved underneath voids the change drafted from it, whatever the signing step then refused.
                 if !saved && coordinator.committedHead != head { refuse(.listChanged); return }
                 // The checks before the review can take a while; switching away meanwhile skips the review.
                 if inactive { status.stringValue = Self.inactiveReviewText; return }
@@ -713,7 +720,16 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                     let alert = NSAlert()
                     alert.messageText = blocked.title
                     alert.informativeText = blocked.text
-                    alert.beginSheetModal(for: window, completionHandler: nil)
+                    // Opens and selects only: removing the service is its own confirmed signed change.
+                    if let integration = blocked.integration, let open = openIntegration {
+                        alert.addButton(withTitle: "Open Integrations")
+                        alert.addButton(withTitle: "Close").keyEquivalent = "\u{1b}"
+                        alert.beginSheetModal(for: window) { response in
+                            if response == .alertFirstButtonReturn { open(integration) }
+                        }
+                    } else {
+                        alert.beginSheetModal(for: window, completionHandler: nil)
+                    }
                 }
             }
         }
