@@ -19,7 +19,7 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::{ready, Future},
 };
 
@@ -39,16 +39,16 @@ const MOBILE_DELAY_MS: u64 = 60_000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Signed<T> {
-    body: T,
-    sig: String,
+    pub(super) body: T,
+    pub(super) sig: String,
 }
 
 impl<T: Serialize> Signed<T> {
-    fn canonical_body(&self) -> Result<String, Reply> {
+    pub(super) fn canonical_body(&self) -> Result<String, Reply> {
         jcs(&serde_json::to_value(&self.body).map_err(|_| invalid())?).map_err(|_| invalid())
     }
 
-    fn verify(&self, label: &[u8], key: &PublicKey) -> Result<(), Reply> {
+    pub(super) fn verify(&self, label: &[u8], key: &PublicKey) -> Result<(), Reply> {
         let sig = b64u_decode_array::<64>(&self.sig).map_err(|_| invalid())?;
         key.verify_raw(&enc(&[label, self.canonical_body()?.as_bytes()]), &sig)
             .map_err(|_| invalid())
@@ -243,6 +243,33 @@ pub(super) fn collect(records: &mut BTreeMap<String, Record>, presence: &mut BTr
     presence.retain(|_, desk| now < desk.retain_until());
 }
 
+/// Devices with an undecided request at the current head. An offer to one of them is refused.
+pub(super) fn open_targets(records: &BTreeMap<String, Record>, log: &Membership, origin: &str, now: u64) -> BTreeSet<String> {
+    records
+        .values()
+        .filter(|r| r.decision.is_none() && current(&r.request.body, log, origin, now))
+        .map(|r| r.request.body.target.clone())
+        .collect()
+}
+
+/// The PostgreSQL side of `open_targets`, read under the list lock the caller holds.
+pub(super) async fn open_targets_stored(
+    connection: &mut sqlx::PgConnection,
+    log: &Membership,
+    origin: &str,
+    now: u64,
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let rows: Vec<(String, sqlx::types::Json<Record>)> = sqlx::query_as(
+        "SELECT request_id, record FROM station_manager_requests WHERE genesis_hash=$1 AND retain_until_ms > $2",
+    )
+    .bind(log.genesis_hash().to_hex())
+    .bind(now as i64)
+    .fetch_all(&mut *connection)
+    .await?;
+    let records = rows.into_iter().map(|(id, record)| (id, record.0)).collect();
+    Ok(open_targets(&records, log, origin, now))
+}
+
 /// The caller holds the same PostgreSQL lock used to append membership entries.
 pub(super) async fn database(
     connection: &mut sqlx::PgConnection,
@@ -255,6 +282,10 @@ pub(super) async fn database(
     let only_id = match &command {
         Command::Get(id) | Command::Decide(id, _) | Command::Seen(id, _) => Some(id.as_str()),
         Command::Create(..) | Command::Inbox | Command::Presence(_) => None,
+    };
+    let offered = match &command {
+        Command::Create(..) => super::manager_offers::open_targets_stored(connection, log, origin, now).await?,
+        _ => BTreeSet::new(),
     };
     let rows: Vec<(String, sqlx::types::Json<Record>)> = sqlx::query_as(
         "SELECT request_id, record FROM station_manager_requests WHERE genesis_hash=$1
@@ -286,7 +317,7 @@ pub(super) async fn database(
         Command::Presence(signed) => Some(signed.body.device.clone()),
         _ => None,
     };
-    let reply = match apply(&mut records, &mut presence, log, origin, command, now) {
+    let reply = match apply(&mut records, &mut presence, &offered, log, origin, command, now) {
         Ok(reply) => reply,
         Err(error) => return Ok(error),
     };
@@ -371,9 +402,11 @@ fn listing(records: &BTreeMap<String, Record>, presence: &BTreeMap<String, Desk>
     (StatusCode::OK, Json(json!({"now": now, "requests": requests, "recently_expired": recently_expired})))
 }
 
+/// `offered` holds the devices with an open manager offer at the current head.
 pub(super) fn apply(
     records: &mut BTreeMap<String, Record>,
     presence: &mut BTreeMap<String, Desk>,
+    offered: &BTreeSet<String>,
     log: &Membership,
     origin: &str,
     command: Command,
@@ -390,7 +423,7 @@ pub(super) fn apply(
     b64u_decode_array::<32>(&id).map_err(|_| invalid())?;
     if let Command::Create(id, signed) = command {
         let desktop = desktop_until(presence, log).is_some_and(|until| until > now);
-        return create_request(records, log, origin, id, signed, desktop, now);
+        return create_request(records, offered, log, origin, id, signed, desktop, now);
     }
     let record = records
         .get_mut(&id)
@@ -449,8 +482,10 @@ pub(super) fn apply(
     receipt(record)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_request(
     records: &mut BTreeMap<String, Record>,
+    offered: &BTreeSet<String>,
     log: &Membership,
     origin: &str,
     id: String,
@@ -460,10 +495,7 @@ fn create_request(
 ) -> Result<Reply, Reply> {
     let b = &signed.body;
     if b.id != id
-        || b.name.trim() != b.name
-        || b.name.is_empty()
-        || b.name.len() > 80
-        || b.name.chars().any(|c| c.is_control() || is_format(c))
+        || !valid_name(&b.name)
         || b.expires <= b.created
         || b.expires > MAX_INTEGER
         || b.expires - b.created > LIFETIME_MS
@@ -495,6 +527,9 @@ fn create_request(
             Err(changed())
         };
     }
+    if offered.contains(&b.target) {
+        return Err(error(StatusCode::CONFLICT, "manager_offer_open"));
+    }
     if records.len() >= MAX_RECORDS {
         return Err(error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -515,6 +550,14 @@ fn create_request(
     }))
 }
 
+/// 1 to 80 UTF-8 bytes, no surrounding whitespace, no control or format characters.
+pub(super) fn valid_name(name: &str) -> bool {
+    name.trim() == name
+        && !name.is_empty()
+        && name.len() <= 80
+        && !name.chars().any(|c| c.is_control() || is_format(c))
+}
+
 /// Unicode general category Cf, which clients also refuse in names: these characters
 /// can hide or reorder text.
 fn is_format(c: char) -> bool {
@@ -525,12 +568,17 @@ fn is_format(c: char) -> bool {
         | '\u{e0020}'..='\u{e007f}')
 }
 
+/// Strict JSON of at most 64 KiB. `Err(true)` when the body is too large.
+pub(super) async fn read_strict<T: DeserializeOwned>(body: Body) -> Result<T, bool> {
+    let bytes = to_bytes(body, MAX_BODY).await.map_err(|_| true)?;
+    let value = StrictValue::parse(&bytes, MAX_BODY).map_err(|_| false)?;
+    serde_json::from_value(value.value().clone()).map_err(|_| false)
+}
+
 async fn parse<T: DeserializeOwned>(body: Body) -> Result<T, Reply> {
-    let bytes = to_bytes(body, MAX_BODY)
-        .await
-        .map_err(|_| error(StatusCode::PAYLOAD_TOO_LARGE, "manager_request_too_large"))?;
-    let value = StrictValue::parse(&bytes, MAX_BODY).map_err(|_| invalid())?;
-    serde_json::from_value(value.value().clone()).map_err(|_| invalid())
+    read_strict(body).await.map_err(|too_large| {
+        if too_large { error(StatusCode::PAYLOAD_TOO_LARGE, "manager_request_too_large") } else { invalid() }
+    })
 }
 
 async fn perform(
@@ -627,4 +675,4 @@ pub(crate) async fn presence(
 
 #[cfg(test)]
 #[path = "manager_requests_tests.rs"]
-mod tests;
+pub(super) mod tests;
