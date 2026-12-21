@@ -65,7 +65,7 @@ struct AgentLaunchView: View {
                                             Text(record.refusal.map(AgentAuthText.launchRefusal) ?? launchLabel(record.status)).font(.caption).foregroundStyle(.secondary)
                                             if let report = record.report {
                                                 if let refusal = report.refusal, !waiting(record) {
-                                                    Text(AgentAuthText.refusal(refusal, mode: report.auth.mode)).font(.caption).foregroundStyle(.orange)
+                                                    Text(AgentAuthText.refusal(refusal, mode: report.auth.mode, provider: record.profile.provider)).font(.caption).foregroundStyle(.orange)
                                                 } else if let line = AgentAuthText.summary(report, provider: record.profile.provider) {
                                                     Text(line).font(.caption).foregroundStyle(.secondary)
                                                 }

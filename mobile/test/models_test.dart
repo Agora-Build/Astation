@@ -397,6 +397,17 @@ void main() {
       }
     });
 
+    test('codex_args parses for a credentials launch', () {
+      final report = LaunchReceipt.fromJson(
+        launch({
+          'mode': 'credentials',
+          'check': 'refused',
+          'refusal': 'codex_args',
+        }),
+      ).report;
+      expect(report?.refusal, 'codex_args');
+    });
+
     test('profiles and sessions carry modes and models', () {
       final json = workspace()
         ..['profiles'] = [

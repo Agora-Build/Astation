@@ -11,6 +11,9 @@ enum AgentAuthText {
         return value
     }
 
+    /// Whose key Atem Credentials serves the agent: OpenAI's for Codex, otherwise Anthropic's.
+    static func keyName(_ provider: String?) -> String { self.provider(provider ?? "") == "Codex" ? "OpenAI" : "Anthropic" }
+
     static func modeLabel(_ mode: String, provider: String) -> String {
         switch mode {
         case "oauth": return "\(self.provider(provider)) sign-in"
@@ -25,7 +28,7 @@ enum AgentAuthText {
         switch mode {
         case "oauth": return "Your \(name == "Codex" ? "ChatGPT" : name) account, signed in on the host"
         case "env": return "The API key set for this profile on the host"
-        case "credentials": return "Your account's Anthropic key from Atem Credentials, never given to the agent"
+        case "credentials": return "Your account's \(keyName(provider)) key from Atem Credentials, never given to the agent"
         default: return "\(name) as already set up on the host"
         }
     }
@@ -53,17 +56,18 @@ enum AgentAuthText {
         return name
     }
 
-    static func refusal(_ code: String, mode: String? = nil) -> String {
+    static func refusal(_ code: String, mode: String? = nil, provider: String? = nil) -> String {
         switch code {
         case "no_key" where mode == "credentials":
-            return "Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in."
+            return "Atem Credentials has no usable \(keyName(provider)) key for this workspace. Add one in Credentials, or choose another sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
         case "cred_locked": return "Atem Credentials is locked on this host. Unlock it there, then launch again."
-        case "cred_no_grant": return "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again."
+        case "cred_no_grant": return "This host can't read the account's \(keyName(provider)) key yet. Grant it access in Credentials, then launch again."
         case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
         case "settings_key": return "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting."
         case "settings_args": return "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."
+        case "codex_args": return "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in."
         case "sign_in_failed": return "Sign-in didn't finish. Try again."
         case "sign_in_expired": return "Sign-in timed out. Launch again for a new link."
         case "sign_in_link_rejected": return "The host's sign-in link pointed to an unexpected site, so it wasn't shown."

@@ -35,8 +35,25 @@ final class AgentAuthTextTests: XCTestCase {
         XCTAssertEqual(AgentAuthText.launchRefusal("forbidden"), "Launch refused: forbidden")
     }
 
+    func testCredentialsTextsNameTheProvidersKey() {
+        XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "claude"),
+            "Your account's Anthropic key from Atem Credentials, never given to the agent")
+        XCTAssertEqual(AgentAuthText.modeLine("credentials", provider: "codex"),
+            "Your account's OpenAI key from Atem Credentials, never given to the agent")
+        XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "credentials", provider: "codex"),
+            "Atem Credentials has no usable OpenAI key for this workspace. Add one in Credentials, or choose another sign-in.")
+        XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "codex"),
+            "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.")
+        XCTAssertEqual(AgentAuthText.refusal("cred_no_grant", mode: "credentials", provider: "claude"),
+            "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.")
+    }
+
     func testSettingsArgsHasItsOwnTextInEveryMode() {
         let texts = Set(["none", "env", "oauth", "credentials"].map { AgentAuthText.refusal("settings_args", mode: $0) })
         XCTAssertEqual(texts, ["This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."])
+    }
+
+    func testCodexArgsHasItsOwnText() {
+        XCTAssertEqual(AgentAuthText.refusal("codex_args", mode: "credentials"), "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.")
     }
 }

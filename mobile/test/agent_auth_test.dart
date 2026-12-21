@@ -183,6 +183,10 @@ void main() {
         'settings_args',
         "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again.",
       ),
+      (
+        'codex_args',
+        "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.",
+      ),
       ('sign_in_failed', "Sign-in didn't finish. Try again."),
       ('sign_in_expired', 'Sign-in timed out. Launch again for a new link.'),
       (
@@ -297,6 +301,33 @@ void main() {
     };
     expect(messages, hasLength(4));
     expect(messages, isNot(contains('The host refused this launch.')));
+  });
+
+  test('credentials texts name the provider\'s key', () {
+    expect(
+      authModeLine('credentials', 'claude'),
+      "Your account's Anthropic key from Atem Credentials, never given to the agent",
+    );
+    expect(
+      authModeLine('credentials', 'codex'),
+      "Your account's OpenAI key from Atem Credentials, never given to the agent",
+    );
+    expect(
+      launchRefusalMessage('no_key', mode: 'credentials', provider: 'codex'),
+      'Atem Credentials has no usable OpenAI key for this workspace. Add one in Credentials, or choose another sign-in.',
+    );
+    expect(
+      launchRefusalMessage(
+        'cred_no_grant',
+        mode: 'credentials',
+        provider: 'codex',
+      ),
+      "This host can't read the account's OpenAI key yet. Grant it access in Credentials, then launch again.",
+    );
+    expect(
+      launchRefusalMessage('cred_no_grant', mode: 'credentials'),
+      "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.",
+    );
   });
 
   testWidgets('the sign-in card walks from choice to a started agent', (
