@@ -97,6 +97,8 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
             for ((host, id) in room.listen(hosts)) if (links[host]?.id != id) connect(host, id).challenge()
             try {
                 if (withManager { manager, _ -> manager.finishEncryption(current) }) encryptionChanged()
+                try { withManager { manager, _ -> manager.publishAccountState(current) } }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
                 val hasPolicy = withManager { _, identity -> identity.homeCheckpoint(auth.config.station)?.has("account_encryption") == true }
                 if (hasPolicy) checkReplica()
                 ready()

@@ -27,27 +27,34 @@ internal object MobileManagerAccessText {
 
     const val CHECKING = "Checking manager access..."
 
-    /** [expires] formats the code's deadline. */
-    fun of(state: MobileManagerAccessState, expires: (Long) -> String): View = when (state) {
+    private const val RESTORED = "This phone was restored from your Recovery Kit."
+
+    /** [expires] formats the code's deadline. A [restored] phone came from the Recovery Kit, not a manager's approval. */
+    fun of(state: MobileManagerAccessState, restored: Boolean = false, expires: (Long) -> String): View = when (state) {
         MobileManagerAccessState.Available -> View("Ask a manager on your account to approve this device.", primary = "Request Manager Access")
         MobileManagerAccessState.Expired -> View("Your code expired.", primary = "Request Manager Access")
         MobileManagerAccessState.Changed -> View("The device list changed. Request a new code.", primary = "Request Manager Access")
         is MobileManagerAccessState.Waiting -> View("Enter this code on your existing manager. It expires at ${expires(state.expires)}.",
             code = state.code, primary = "Check status", cancel = true)
-        MobileManagerAccessState.Approved -> View("Your manager approved this phone. Finishing manager setup...")
+        MobileManagerAccessState.Approved -> View(if (restored) "$RESTORED Finishing manager setup..."
+            else "Your manager approved this phone. Finishing manager setup...")
         MobileManagerAccessState.Denied -> View("A manager denied this request.", primary = "Request again")
         MobileManagerAccessState.Cancelled -> View("You cancelled this request.", primary = "Request again")
     }
 
-    fun of(activation: MobileManagerActivation): View = when (activation) {
+    fun of(activation: MobileManagerActivation, restored: Boolean = false): View = when (activation) {
         MobileManagerActivation.NOT_MANAGER -> View("Your manager approved this phone. Waiting for it to publish manager access. " +
             "Keep Astation open on that manager. If it can't finish, request a new code.", primary = "Check again", again = true)
-        MobileManagerActivation.WAITING_FOR_HANDOFF -> View("This phone holds manager access. Waiting for a manager to send the " +
-            "account keys. On another manager, open Review Manager Requests.", primary = "Check again")
-        MobileManagerActivation.WAITING_FOR_ENCRYPTION -> View("This phone is a manager. To pair an Atem, turn on encryption on the " +
-            "manager that approved this phone. Then open Review Manager Requests there and check again here.", primary = "Check again")
-        MobileManagerActivation.STALE_HANDOFF -> View("The account keys changed. On another manager, open Review " +
-            "Manager Requests, then check again here.", primary = "Check again")
+        MobileManagerActivation.WAITING_FOR_HANDOFF -> View(if (restored) "$RESTORED Tap Check again to finish manager setup."
+            else "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open " +
+                "Review Manager Requests.", primary = "Check again")
+        MobileManagerActivation.WAITING_FOR_ENCRYPTION -> View(if (restored) "$RESTORED To pair an Atem, it needs your account's " +
+            "encryption setting from another manager. Open Astation on another manager, then check again here."
+            else "This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone. Then " +
+                "open Review Manager Requests there and check again here.", primary = "Check again")
+        MobileManagerActivation.STALE_HANDOFF -> View(if (restored) "The account keys changed. Check again here."
+            else "The account keys changed. On another manager, open Review Manager Requests, then check again here.",
+            primary = "Check again")
         MobileManagerActivation.READY -> View("This phone is now a manager.")
     }
 
@@ -70,6 +77,8 @@ internal class MobileManagerAccessScreen(private val activity: Activity, private
     interface Access {
         suspend fun update(action: MobileManagerAccessAction): MobileManagerAccessState
         suspend fun activate(): MobileManagerActivation
+        /** Restored from the Recovery Kit, whose waiting texts differ from a promoted phone's. */
+        suspend fun restored(): Boolean
     }
 
     private lateinit var scope: CoroutineScope
@@ -189,10 +198,13 @@ internal class MobileManagerAccessScreen(private val activity: Activity, private
             try {
                 val value = access.update(action)
                 if (!active()) return@launch
-                render(value)
-                if (value != MobileManagerAccessState.Approved) return@launch
+                if (value != MobileManagerAccessState.Approved) return@launch render(value)
+                val restored = access.restored()
+                if (!active()) return@launch
+                state = value
+                show(MobileManagerAccessText.of(value, restored) { "" })
                 val activation = access.activate()
-                if (active()) show(MobileManagerAccessText.of(activation))
+                if (active()) show(MobileManagerAccessText.of(activation, restored))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (active()) show(MobileManagerAccessText.failure(failure)) }
             finally { if (generation == id) operation = null }

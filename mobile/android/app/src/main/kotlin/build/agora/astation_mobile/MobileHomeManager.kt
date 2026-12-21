@@ -8,6 +8,7 @@ import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -926,10 +927,33 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun promotedAuthority(state: JSONObject): MobileManagerAuthority? =
         if (MobileManagerAuthority.promoted(state)) runCatching { MobileManagerAuthority.saved(state) }.getOrNull() else null
 
-    private fun readiness(authority: MobileManagerAuthority, state: JSONObject, log: MembershipLog): MobileManagerReadiness {
-        val readiness = authority.readiness(MobileHandoffList.of(log), self(), ownMode(state, log))
-        (readiness as? MobileManagerReadiness.Ready)?.key?.k?.fill(0)
-        return readiness
+    /** A device restored from the Recovery Kit also holds the keys its Kit opened. The caller clears them. */
+    private fun kitAuthority(state: JSONObject): MobileKitAuthority? =
+        if (MobileManagerAuthority.restored(state)) runCatching { MobileKitAuthority.saved(state) }.getOrNull() else null
+
+    /**
+     * What this promoted or restored device's saved handoff and Kit keys allow, with its own signed mode first; null
+     * when it holds neither. A ready key's bytes are cleared: [heldKey] reads it again.
+     */
+    private fun promotedReadiness(state: JSONObject, log: MembershipLog): MobileManagerReadiness? {
+        val handed = promotedAuthority(state)
+        val kit = kitAuthority(state)
+        try {
+            if (handed == null && kit == null) return null
+            val list = MobileHandoffList.of(log)
+            val own = ownMode(state, log)
+            val all = listOf(handed?.readiness(list, self(), own), kit?.readiness(list, self(), own))
+            all.forEach { (it as? MobileManagerReadiness.Ready)?.key?.k?.fill(0) }
+            return MobileManagerReadiness.best(all)
+        } finally { handed?.clear(); kit?.clear() }
+    }
+
+    /** A copy of the current key [kid] from the saved handoff or the Kit's keys. The caller clears it. */
+    private fun heldKey(state: JSONObject, kid: String): ByteArray {
+        fun matching(keys: List<AccountKey>) = keys.any { it.kid == kid && MobileManagerHandoff.kid(it.k) == kid }
+        promotedAuthority(state)?.let { handed -> try { if (matching(handed.keys)) return handed.key(kid) } finally { handed.clear() } }
+        val kit = requireNotNull(kitAuthority(state))
+        try { require(matching(kit.keys)); return kit.key(kid) } finally { kit.clear() }
     }
 
     /** This phone's own signed mode for the newest `k_backup`'s first kid, read without the key its readiness decides. */
@@ -942,24 +966,19 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
 
     private fun managerSetup(state: JSONObject, log: MembershipLog): MobileManagerActivation? {
         if (!MobileManagerAuthority.promoted(state) || !isActiveManager(log)) return null
-        val authority = promotedAuthority(state) ?: return MobileManagerActivation.WAITING_FOR_HANDOFF
-        return try { MobileManagerActivation.of(readiness(authority, state, log)) } finally { authority.clear() }
+        return promotedReadiness(state, log)?.let(MobileManagerActivation::of) ?: MobileManagerActivation.WAITING_FOR_HANDOFF
     }
 
     /**
      * Where this manager's account key and starting mode come from: its own `off_backup`, or for a promoted manager
-     * the handoff it opened (Atem's interim rule). Null when it can't pair hosts.
+     * the handoff it opened, or for a restored one its Kit's keys and a Station copy (Atem's interim rule). Null when it
+     * can't pair hosts.
      */
     private fun encryptionSource(state: JSONObject, log: MembershipLog): MobileAccountEncryption.Source? {
         if (MobileManagerAuthority.promoted(state)) {
-            val authority = promotedAuthority(state) ?: return null
-            val ready = try { readiness(authority, state, log) } finally { authority.clear() }
-            if (ready !is MobileManagerReadiness.Ready) return null
+            val ready = promotedReadiness(state, log) as? MobileManagerReadiness.Ready ?: return null
             val kid = ready.key?.kid
-            return MobileAccountEncryption.Source(kid, ready.mode) {
-                val saved = requireNotNull(promotedAuthority(state))
-                try { saved.key(requireNotNull(kid)) } finally { saved.clear() }
-            }
+            return MobileAccountEncryption.Source(kid, ready.mode) { heldKey(state, requireNotNull(kid)) }
         }
         if (!MobileAccountBackup.matchesKey(state, log)) return null
         return MobileAccountEncryption.Source(log.kBackup()?.kids?.single(), null) {
@@ -1025,11 +1044,14 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /**
-     * Reads this promoted device's latest handoff, verifies it against the refreshed list and saves it opened. [confirm]
-     * runs once, before this device first accepts manager authority. An older or invalid handoff leaves the saved one.
+     * Reads this promoted device's latest handoff, verifies it against the refreshed list and saves it opened. A device
+     * restored from the Recovery Kit also opens the current keys with its Kit and reads the other managers' signed states
+     * the Station keeps. Once ready from a handed or kept state, the phone signs that mode as its own at once. [confirm]
+     * runs once, before this device first accepts a handoff. An older or invalid handoff leaves the saved one.
      */
     suspend fun activateManager(current: () -> Boolean, confirm: suspend () -> Boolean): MobileManagerActivation {
         val handoffs = auth.managerHandoffs(owner, current)
+        val states = auth.managerStates(owner, current)
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -1039,26 +1061,100 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             if (!MobileManagerAuthority.promoted(state)) throw MobileDeviceIdentityFailure("context_changed")
             if (!isActiveManager(log)) return@withList MobileManagerActivation.NOT_MANAGER
             val list = MobileHandoffList.of(log)
+            if (MobileManagerAuthority.restored(state)) {
+                val kit = readKitAuthority(state, log, list, states, current)
+                try {
+                    check()
+                    identity.homeCheckpoint(station, state.put(MobileKitAuthority.KEY, kit.json()))
+                } finally { kit.clear() }
+            }
             val saved = promotedAuthority(state)
-            try {
+            val latest = try {
                 val latest = handoffs.read(log.genesisHash(), identity.deviceId)
                 check()
-                if (latest == null || latest == saved?.handoff || latest.seq < (saved?.handoff?.seq ?: 0) ||
-                    runCatching { latest.verify(list) }.isFailure) {
-                    return@withList saved?.let { MobileManagerActivation.of(readiness(it, state, log)) }
-                        ?: if (latest == null) MobileManagerActivation.WAITING_FOR_HANDOFF else MobileManagerActivation.STALE_HANDOFF
+                if (latest != null && latest != saved?.handoff && latest.seq >= (saved?.handoff?.seq ?: 0) &&
+                    runCatching { latest.verify(list) }.isSuccess) {
+                    if (saved == null) {
+                        if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                        check()
+                    }
+                    val authority = latest.open(list, self(), identity::open)
+                    try { identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json())) }
+                    finally { authority.clear() }
                 }
-                if (saved == null) {
-                    if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
-                    check()
-                }
-                val authority = latest.open(list, self(), identity::open)
-                try {
-                    identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json()))
-                    MobileManagerActivation.of(readiness(authority, state, log))
-                } finally { authority.clear() }
+                latest
             } finally { saved?.clear() }
+            val readiness = promotedReadiness(state, log)
+                ?: return@withList if (latest == null) MobileManagerActivation.WAITING_FOR_HANDOFF else MobileManagerActivation.STALE_HANDOFF
+            if (readiness is MobileManagerReadiness.Ready && readiness.mode != "off") {
+                adoptMode(state, log)
+                publishAccountState(state, log, states)
+            }
+            MobileManagerActivation.of(readiness)
         }
+    }
+
+    /**
+     * The current keys this restored phone's Kit opens, and another current manager's signed state the Station keeps
+     * that verifies here, if any. The caller clears the keys.
+     */
+    private suspend fun readKitAuthority(state: JSONObject, log: MembershipLog, list: MobileHandoffList,
+        states: MobileManagerStateStation, current: () -> Boolean): MobileKitAuthority {
+        if (log.kBackup() == null) return MobileKitAuthority(emptyList(), null, null)
+        val keys = savedKit(state, log).use { kit -> currentRecoveryKeys(state, log, kit, current) }
+        try {
+            val copies = linkedMapOf<String, MobileSignedState>()
+            for (signer in list.otherManagers(identity.deviceId)) states.read(log.genesisHash(), signer)?.let { copies[signer] = it }
+            val chosen = MobileKitAuthority.choose(copies, list, self())
+            return MobileKitAuthority(keys.map { AccountKey(it.kid, it.k.copyOf()) }, chosen?.first, chosen?.second)
+        } finally { keys.forEach { it.k.fill(0) } }
+    }
+
+    /**
+     * Signs the mode a handoff or another manager's Station copy vouched for as this phone's own under its next epoch,
+     * as pairing would, so it no longer depends on that manager staying one. No host is needed. A phone that holds a
+     * state of its own keeps it.
+     */
+    private fun adoptMode(state: JSONObject, log: MembershipLog) {
+        if (state.has("account_encryption")) return
+        val encryption = pairingEncryption(state, log) ?: return
+        val policy = encryption.policy()
+        if (policy.signed != null || policy.mode !in setOf("enabling", "on") || encryption.inherited == null) return
+        val epoch = state.optLong("host_epoch", 0)
+        require(epoch in 0 until MobileManagerCoding.MAX_SAFE)
+        encryption.pairingState(policy, epoch + 1)
+        identity.homeCheckpoint(station, state.put("host_epoch", epoch + 1))
+    }
+
+    /** This phone's own signed Enabling or On state for the newest `k_backup`'s first kid, as the Station keeps it. */
+    private fun ownState(state: JSONObject, log: MembershipLog): MobileSignedState? {
+        val kid = log.kBackup()?.kids?.firstOrNull() ?: return null
+        if (!isActiveManager(log) || !state.has("account_encryption")) return null
+        val unkeyed = MobileAccountEncryption.Source(kid, null) { throw MobileDeviceIdentityFailure("context_changed") }
+        val policy = runCatching { identity.encryption(state, log, unkeyed).policy() }.getOrNull() ?: return null
+        if (policy.mode !in setOf("enabling", "on") || policy.kid != kid) return null
+        return policy.signed?.let(MobileSignedState::policy)
+    }
+
+    /**
+     * Stores this phone's own signed Enabling or On state at the Station unless it already keeps that copy, so a manager
+     * restored from the Recovery Kit can read the account's mode once this phone is lost. Best effort: a later start,
+     * the reviewer or an encryption change tries again.
+     */
+    private suspend fun publishAccountState(state: JSONObject, log: MembershipLog, states: MobileManagerStateStation) {
+        try {
+            val own = ownState(state, log) ?: return
+            if (states.read(log.genesisHash(), identity.deviceId) == own) return
+            states.publish(log.genesisHash(), identity.deviceId, own)
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
+    }
+
+    fun isRestoredManager() = identity.homeCheckpoint(station)?.let(MobileManagerAuthority::restored) == true
+
+    /** On start: the Station keeps this manager's latest signed account state for a restored manager to read. */
+    suspend fun publishAccountState(current: () -> Boolean) {
+        val states = auth.managerStates(owner, current)
+        withList(current) { state, log -> publishAccountState(state, log, states) }
     }
 
     /**
@@ -1125,6 +1221,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             job.ensureActive()
             if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
         }
+        val states = auth.managerStates(owner, current)
         return withList(current) { state, log ->
             val list = MobileHandoffList.of(log)
             val genesis = log.genesisHash()
@@ -1137,7 +1234,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     MobileHandoffMarkers.record(state, genesis, target, marker)
                     identity.homeCheckpoint(station, state)
                 }, handover = { handover?.invoke(log, identity) }
-            ).handOff(targets ?: list.otherManagers(identity.deviceId), ::check)
+            ).handOff(targets ?: list.otherManagers(identity.deviceId), ::check).also { publishAccountState(state, log, states) }
         }
     }
 
@@ -1273,10 +1370,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val (head, reviewed) = withList(current) { state, log -> log.head() to encryption(state, log).policy() }
         require(from in setOf("off", "on") && from == reviewed.mode && reviewed.signed != null)
         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        val states = auth.managerStates(owner, current)
         withList(current) { state, log ->
             require(log.head() == head)
             encryption(state, log).beginChange(reviewed)
             identity.homeCheckpoint(station, state)
+            publishAccountState(state, log, states)
         }
     }
 
@@ -1300,10 +1399,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /** False when nothing waits, or a promoted manager's handoff no longer lets it finish. */
     suspend fun finishEncryption(current: () -> Boolean): Boolean {
         if (identity.homeCheckpoint(station)?.has("encryption_completion") != true) return false
+        val states = auth.managerStates(owner, current)
         return withList(current) { state, log ->
             val encryption = pairingEncryption(state, log) ?: return@withList false
             val finished = encryption.finishAccepted()
             identity.homeCheckpoint(station, state)
+            if (finished) publishAccountState(state, log, states)
             finished
         }
     }

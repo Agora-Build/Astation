@@ -79,6 +79,17 @@ internal sealed class MobileManagerReadiness {
     object WaitingForEncryption : MobileManagerReadiness()
     /** A newer `k_backup` kid this device doesn't hold, or it no longer manages under its own keys. */
     object Stale : MobileManagerReadiness()
+
+    companion object {
+        /**
+         * A promoted or restored device's readiness from everything it holds: ready from any, else waiting for encryption
+         * with current keys, else stale. Null when it holds nothing.
+         */
+        fun best(candidates: List<MobileManagerReadiness?>): MobileManagerReadiness? {
+            val held = candidates.filterNotNull()
+            return held.firstOrNull { it is Ready } ?: held.firstOrNull { it === WaitingForEncryption } ?: held.firstOrNull()
+        }
+    }
 }
 
 /** The Flutter snapshot's `managerSetup`, for a device holding `manage` it got after joining. */
@@ -388,7 +399,10 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
          * A device that joined by invitation, or was restored from the Recovery Kit, pairs hosts only with another
          * manager's handoff (as native-remote's promoted checkpoint).
          */
-        fun promoted(state: JSONObject) = state.optBoolean("joined") || state.has("restore_kit") && state.optBoolean("recovery_active")
+        fun promoted(state: JSONObject) = state.optBoolean("joined") || restored(state)
+
+        /** Restored from the Recovery Kit: its Kit opens the current account keys, so it needs no handoff. */
+        fun restored(state: JSONObject) = state.has("restore_kit") && state.optBoolean("recovery_active")
 
         fun saved(state: JSONObject): MobileManagerAuthority? = state.optJSONObject(KEY)?.let(::parse)
 
@@ -404,6 +418,10 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
                 }.isFailure) return null
             return MobileManagerHandoff.stateMode(state.statement, list.list.account, kid)?.let { Opened(it, kid) }
         }
+
+        /** What a copy the Station keeps vouches for: [handedMode], while [signer] is a current manager. */
+        fun stationMode(state: MobileSignedState?, signer: String, list: MobileHandoffList): Opened? =
+            if (list.isManager(signer)) handedMode(state, signer, list) else null
 
         fun parse(value: JSONObject): MobileManagerAuthority {
             if (MobileManagerCoding.keys(value) - "state" - "opened" != setOf("handoff", "keys", "custody")) throw MobileManagerCoding.invalid()
@@ -425,6 +443,103 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
             }
             return MobileManagerAuthority(MobileManagerHandoff.parse(value.getJSONObject("handoff")), keys, state, custody, opened)
         }
+    }
+}
+
+/**
+ * Kept only in the protected checkpoint of a device restored from the Recovery Kit, which may be the account's only
+ * manager (native-remote's RemoteKitManagerAuthority): the current account keys its Kit opened, and the signed state of
+ * another current manager the Station kept when it last checked, with that manager's ID.
+ */
+internal class MobileKitAuthority(val keys: List<AccountKey>, val signer: String?, val state: MobileSignedState?) {
+    fun json(): JSONObject = JSONObject(MobileManagerCoding.jcs(mapOf(
+        "keys" to keys.map { mapOf("kid" to it.kid, "k" to MobileManagerCoding.text(it.k)) }, "signer" to signer,
+        "state" to state?.json())))
+
+    /**
+     * Atem's interim rule (Atem #120) for keys the Kit opened. This device must manage under its own keys and hold a key
+     * for every kid of the newest `k_backup`, each the first 4 bytes of its key's SHA-256. With no `k_backup` the mode
+     * is `off`. Otherwise it is this device's [own] signed mode for the first kid, or else the Station's copy while its
+     * signer is a current manager whose `auth_key` signed it. Nothing else counts.
+     */
+    fun readiness(list: MobileHandoffList, self: MobileManagerSelf, own: String? = null): MobileManagerReadiness {
+        if (list.list.frozen || !list.isManager(self.device) || !self.listed(list.list)) return MobileManagerReadiness.Stale
+        val kids = list.backupKids ?: return MobileManagerReadiness.Ready("off", null)
+        val kid = kids.firstOrNull() ?: return MobileManagerReadiness.Stale
+        if (!kids.all { held -> keys.any { it.kid == held && MobileManagerHandoff.kid(it.k) == held } }) return MobileManagerReadiness.Stale
+        val mode = own ?: signer?.takeIf { it != self.device }?.let { MobileManagerAuthority.stationMode(state, it, list) }?.mode
+        return mode?.let { MobileManagerReadiness.Ready(it, AccountKey(kid, key(kid))) } ?: MobileManagerReadiness.WaitingForEncryption
+    }
+
+    /** A copy of the key [kid]. The caller clears it. */
+    fun key(kid: String): ByteArray = requireNotNull(keys.firstOrNull { it.kid == kid }).k.copyOf()
+
+    fun clear() = keys.forEach { it.k.fill(0) }
+
+    companion object {
+        const val KEY = "manager_kit"
+
+        fun saved(state: JSONObject): MobileKitAuthority? = state.optJSONObject(KEY)?.let(::parse)
+
+        fun parse(value: JSONObject): MobileKitAuthority {
+            if (MobileManagerCoding.keys(value) - "signer" - "state" != setOf("keys")) throw MobileManagerCoding.invalid()
+            val rows = value.getJSONArray("keys")
+            val keys = (0 until rows.length()).map { index ->
+                val row = rows.getJSONObject(index)
+                AccountKey(MobileManagerCoding.string(row, "kid"),
+                    MobileManagerCoding.bytes(MobileManagerCoding.string(row, "k"), 32) ?: throw MobileManagerCoding.invalid())
+            }
+            MobileManagerHandoff.checkKeys(keys)
+            val signer = if (value.isNull("signer")) null else MobileManagerCoding.string(value, "signer").also {
+                if (!MobileManagerHandoff.validID(it)) throw MobileManagerCoding.invalid()
+            }
+            val state = if (value.isNull("state")) null else MobileSignedState.parse(value.getJSONObject("state"))
+            if ((signer == null) != (state == null)) throw MobileManagerCoding.invalid()
+            return MobileKitAuthority(keys, signer, state)
+        }
+
+        /** The copy among [copies] (by signer) this device would use on [list]: an On state before an Enabling one. */
+        fun choose(copies: Map<String, MobileSignedState>, list: MobileHandoffList,
+            self: MobileManagerSelf): Pair<String, MobileSignedState>? {
+            val usable = copies.toSortedMap().mapNotNull { (signer, state) ->
+                if (signer == self.device) null
+                else MobileManagerAuthority.stationMode(state, signer, list)?.let { Triple(signer, state, it.mode) }
+            }
+            return (usable.firstOrNull { it.third == "on" } ?: usable.firstOrNull())?.let { it.first to it.second }
+        }
+    }
+}
+
+/**
+ * Station's copy of each native manager's latest signed account state, under
+ * `/api/remote/v1/logs/{genesis}/account-states/{signer}`. Station is never trusted with it: a reader verifies it
+ * against its own list ([MobileManagerAuthority.stationMode]).
+ */
+internal class MobileManagerStateStation(private val send: suspend (String, String, JSONObject?) -> Pair<Int, JSONObject>) {
+    private fun path(genesis: String, signer: String): String {
+        if (!MobileManagerCoding.hash(genesis) || !MobileManagerHandoff.validID(signer) || signer == "." || signer == "..")
+            throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        return "/api/remote/v1/logs/$genesis/account-states/$signer"
+    }
+
+    private fun code(reply: JSONObject) = reply.optJSONObject("error")?.opt("code")
+
+    /** [signer]'s latest signed state, or null when Station keeps none. */
+    suspend fun read(genesis: String, signer: String): MobileSignedState? {
+        val (status, reply) = send("GET", path(genesis, signer), null)
+        if (status == 404 && code(reply) == "account_state_not_found") return null
+        if (status != 200) throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE)
+        return MobileSignedState.parse(reply)
+    }
+
+    /** Stores this manager's own [state]; false when Station keeps a later one from it. */
+    suspend fun publish(genesis: String, signer: String, state: MobileSignedState): Boolean {
+        val (status, reply) = send("PUT", path(genesis, signer), JSONObject(state.json()))
+        if (status == 409 && code(reply) == "account_state_superseded") return false
+        if (status == 409) throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+        if (status != 200) throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE)
+        if (MobileSignedState.parse(reply) != state) throw MobileManagerCoding.invalid()
+        return true
     }
 }
 
