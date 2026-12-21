@@ -71,14 +71,17 @@ final class HandoffFixture {
         return keys
     }
 
+    /// The sealed envelope, as Station serves it.
+    @discardableResult
     func backUp(_ keys: AccountKey..., version: UInt64 = 1, signer: String = "manager-a",
-        signerKeys: HandoffManagerKeys? = nil) throws {
+        signerKeys: HandoffManagerKeys? = nil) throws -> String {
         let envelope = try sealKBackup(accountId: kit.accountID, genesisHash: kit.genesisHash, blobVersion: version,
             recoveryKey: kit.handle.recoveryKey(), keys: keys)
         let backup = try parseKBackup(envelopeJson: envelope)
         try append(["action": "k_backup", "k_backup": ["blob_version": backup.blobVersion, "kids": keys.map(\.kid),
             "recovery_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(kit.handle.recoveryKey().raw)],
             "backup_hash": backup.backupHash]], signer: signer, keys: signerKeys)
+        return envelope
     }
 
     func state(mode: String, kid: String, account: String = "account-a", signer: P256.Signing.PrivateKey? = nil) throws -> AtemSignedWire {

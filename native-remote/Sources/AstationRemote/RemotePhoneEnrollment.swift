@@ -350,27 +350,42 @@ public final class RemotePhoneEnrollment {
         guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
+        // A handoff or the phone's own state can make it ready without the Kit's reads, so their failure shows only
+        // when nothing does.
+        var kitFailure: Error?
         if try restoredCheckpoint() {
-            let kit = try await readKitAuthority(for: log)
+            var kit: RemoteKitManagerAuthority?
+            do {
+                kit = try await readKitAuthority(for: log)
+            } catch let error where !(error is CancellationError) && error as? AccountLoginError != .changed {
+                kitFailure = error
+            }
             try check()
-            try managerKitStore(for: log).write(encoder.encode(kit))
+            if let kit { try managerKitStore(for: log).write(encoder.encode(kit)) }
         }
-        let store = try managerAuthorityStore(for: log)
-        let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
-        let latest = try await transport.managerHandoff(log: log, target: deviceID)
-        try check()
-        if let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 {
-            try latest.verify(in: log)
-            if saved == nil {
-                guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
-                try check()
+        // The store holds its lock while open, so it closes before the readiness check opens it again.
+        do {
+            let store = try managerAuthorityStore(for: log)
+            let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
+            let latest = try await transport.managerHandoff(log: log, target: deviceID)
+            try check()
+            if let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 {
+                try latest.verify(in: log)
+                if saved == nil {
+                    guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
+                    try check()
+                }
+                let authority = try latest.open(log: log, identity: identity.publicIdentity) {
+                    try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+                }
+                try store.write(encoder.encode(authority))
             }
-            let authority = try latest.open(log: log, identity: identity.publicIdentity) {
-                try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
-            }
-            try store.write(encoder.encode(authority))
         }
-        guard let readiness = try promotedReadiness(in: log) else { return .waitingForHandoff }
+        let found = try promotedReadiness(in: log)
+        if let kitFailure {
+            guard case .ready? = found else { throw kitFailure }
+        }
+        guard let readiness = found else { return .waitingForHandoff }
         if case .ready(let mode, let key?) = readiness, mode != .off {
             let host = try authority(for: log)
             try host.adopt(mode, kid: key.kid)

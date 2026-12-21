@@ -401,6 +401,41 @@ class MobileManagerHandoffTest {
         assertNotNull("cancellation ends the read", cancelled)
     }
 
+    /**
+     * As activation runs for a restored phone: the Station couldn't serve the other managers' copies, but its handoff
+     * makes it ready, so the failure is dropped. With nothing ready, the failure is what the phone shows.
+     */
+    @Test fun aRestoredPhoneFinishesFromItsHandoffWhenTheStationCopiesCantBeRead() = runBlocking {
+        val offline = java.io.IOException("offline")
+        val (kit, failure) = MobileKitAuthority.readKept {
+            val chosen = MobileKitAuthority.read(list(), tablet.self()) { throw offline }
+            MobileKitAuthority(listOf(key()), chosen?.first, chosen?.second)
+        }
+        assertNull(kit)
+        assertSame(offline, failure)
+        val handed = open(seal()).readiness(list(), tablet.self())
+        val ready = MobileKitAuthority.settle(MobileManagerReadiness.best(listOf(handed, null)), failure)
+        assertEquals("on", (ready as MobileManagerReadiness.Ready).mode)
+        assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+
+        val keysOnly = open(seal(state = null)).readiness(list(), tablet.self())
+        for (found in listOf(null, keysOnly, MobileManagerReadiness.Stale)) {
+            assertSame("$found", offline, try { MobileKitAuthority.settle(found, failure); null } catch (e: java.io.IOException) { e })
+            assertSame("without a failure it is what was found", found, MobileKitAuthority.settle(found, null))
+        }
+    }
+
+    @Test fun aChangedContextOrCancellationEndsTheKitReadAtOnce() = runBlocking {
+        val kit = MobileKitAuthority(listOf(key()), "desk", state())
+        assertSame(kit, MobileKitAuthority.readKept { kit }.first)
+        val refused = MobileDeviceIdentityFailure("not_manager")
+        assertSame(refused, MobileKitAuthority.readKept { throw refused }.second)
+        val changed = MobileDeviceIdentityFailure("context_changed")
+        assertSame(changed, try { MobileKitAuthority.readKept { throw changed }; null } catch (e: MobileDeviceIdentityFailure) { e })
+        val cancelled = CancellationException("gone")
+        assertSame(cancelled, try { MobileKitAuthority.readKept { throw cancelled }; null } catch (e: CancellationException) { e })
+    }
+
     /** The list facts [MobileAccountEncryption] reads; any other use fails, as there is no Rust object behind it. */
     private class KidsLog(private val account: String, private val kids: List<String>) : MembershipLog(NoHandle) {
         override fun accountId() = account
