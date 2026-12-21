@@ -1976,7 +1976,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                         override fun afterTextChanged(s: android.text.Editable) {
                             val formatted = MobilePairingCode.formatted(s)
-                            if (formatted != s.toString()) s.replace(0, s.length, formatted)
+                            if (formatted == s.toString()) return
+                            val at = MobilePairingCode.caret(s, android.text.Selection.getSelectionEnd(s).takeIf { it >= 0 } ?: s.length)
+                            s.replace(0, s.length, formatted)
+                            android.text.Selection.setSelection(s, at)
                         }
                     })
                 }
