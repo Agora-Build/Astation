@@ -155,14 +155,62 @@ The subsequent [public command and reconnect](https://github.com/Agora-Build/Por
 also passed on the built-in dev Station. Native-process absence does not prove
 physical Mac shutdown, a full relay-cluster restart or directory reconstruction.
 
-[Astation #64](https://github.com/Agora-Build/Astation/issues/64) remains open
-for the additional actual-host matrix below. The
+[Astation #64](https://github.com/Agora-Build/Astation/issues/64) tracks the
+additional actual-host matrix below. The
 [disposable-host handoff](https://github.com/Agora-Build/Atem/issues/110)
 requests an isolated Station and actual Atem runtime with disposable test
 identities. Preserve the retained Genie runtime, its active integration and
 the working shared dev Station while running destructive membership/routing
 cases on that isolated setup. Atem owns host/shared-client changes; Astation
 owns the relay observer and independent-controller validation.
+
+### Isolated actual-runtime matrix, 2026-12-21
+
+`scripts/routing-matrix/run.py` ran the matrix below against two relay
+replicas (`host-work-api,host-senders`, revision 5d3676e) on real Redis and
+Postgres. The host was the released `atem` 0.12.0 runtime with its own HOME,
+running a scripted agent. No Mac was connected. The native phone code, with
+software keys, was the sole manager only while it paired the host or signed a
+removal. Fresh native controllers did the rest. See
+[local validation](../../docs/r9-local-validation.md#actual-runtime-routing-matrix-64)
+for the procedure. All six scenarios passed in one run of 979 s:
+
+- **Full restart (s1):** both replicas were stopped together and the Redis
+  directory flushed. The turn completed while the relays were down. Both
+  replicas then restarted on the retained Postgres. The host proved its route
+  again 19.9 s after the restart, with a new connection on the other replica,
+  still at head 3. A fresh controller recovered the original completed receipt.
+  The agent received the prompt once.
+- **Push across a full restart (s4):**
+  - A sealed approval hint was ACKed before the restart.
+  - A second approval opened during a 25 s outage. Its hint was ACKed 14 ms
+    after the host proved its route again.
+  - Both answers produced resolved hints, which were ACKed.
+  - The durable ledger holds all four hints as `accepted`, and the turn's
+    receipt was recovered.
+- **Ownerless deadline (s2a):** the room passed its 600 s ownerless deadline,
+  reaching 671 s, with no fixture action. The sweep's heartbeat kept the TTL
+  at about 600 s. The binding and the host socket were unchanged and the host
+  did not reconnect. An approval opened before the deadline was answered after
+  it, and its hints and the receipt crossed it.
+- **TTL lapse (s2b):** the fixture shortened the TTL of the room keys to 1 s,
+  and Redis deleted them. Within 39 s the sweep republished the room from the
+  durable binding, with the same host connection and 0 host reconnects. An
+  approval round and a receipt then succeeded.
+- **Removal while the route proof was pending (s3a):** the front held the
+  host's route proof after a replica restart. The manager committed the
+  removal (head 4). The proof was released 0.54 s later and refused with
+  `unknown_host`, as were the retries. No binding returned.
+- **Removal of a replaced generation (s3b):** the host was re-paired (trust
+  gen 3, head 5) on replica a. A controller on replica b read every 100 ms
+  while the removal committed (head 6).
+  - The relay closed the host with 1013 and the controller channel.
+  - No reply arrived after the commit.
+  - The immediate reconnect with the old generation's proof was refused with
+    `unknown_host`.
+
+Physical Mac shutdown, the provisioned owner ceremony and provider push
+delivery are outside this matrix.
 
 ## Acceptance tests
 

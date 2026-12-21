@@ -64,6 +64,29 @@ No account token, identity or recovery checkpoint is loaded into the user's
 Keychain. The test uses software keys and simulated browser consent, so it does
 not establish the native owner-authentication or real app ceremony pass.
 
+## Actual-runtime routing matrix (#64)
+
+```sh
+cargo build --release --features host-work-api,host-senders --manifest-path relay-server/Cargo.toml
+(cd native-remote && swift build --build-tests)
+RM_SKIP_BUILD=1 python3 scripts/routing-matrix/run.py
+```
+
+`scripts/routing-matrix/` starts two real relay replicas on throwaway Postgres
+and Redis, the loopback issuer and a TCP front. The front logs the host's relay
+control ops (`host_route*`, `push_hint`/`push_ack`, closes) and can hold a
+route proof in transit. The host is the installed `atem` release binary (or
+`RM_ATEM_BIN`), copied into a temporary HOME/XDG tree, running the scripted fake
+Claude Code from the pinned Atem checkout (`RM_FAKE_AGENT` overrides).
+`RoutingMatrixLiveTests` (skipped unless `RM_ROOT` is set) acts as the sole
+manager and as independent controllers, with software keys and file-backed
+checkpoints instead of the Keychain. It needs `initdb`/`postgres`/`psql`,
+`redis-server`, `node`, `tmux` and ports 55471, 56391 and 58460–58463
+(`RM_*_PORT`). The logs (front tap, relays, host, phone, `observations.jsonl`,
+`results.json`) are copied to `RM_EVIDENCE`; everything started is stopped by
+recorded PID and the run directory removed. `--keep` leaves the run up;
+`--only s1,s4,s2,s3` selects scenarios.
+
 ## Joint native app and Genie checklist
 
 Use a dedicated macOS test user or a disposable Mac for the GUI ceremony.
