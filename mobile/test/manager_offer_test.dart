@@ -341,6 +341,53 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('an ended offer Station still holds open is checked again', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
+      ..steps.addAll([
+        ManagerOfferProgress(
+          ManagerOfferState.waiting,
+          device: device,
+          expires: DateTime.utc(2026),
+        ),
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await tester.pump();
+    expect(gateway.calls, ['check']);
+    await tester.pump(const Duration(seconds: 10));
+    expect(gateway.calls, ['check']);
+    await tester.pump(const Duration(seconds: 25));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check', 'check']);
+    expect(find.text('Manager offer to $device'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('an offer finished by itself shows what is still owed', (
+    tester,
+  ) async {
+    const notice =
+        "The account keys weren't sent. On this phone, open Review Manager "
+        'Requests, then send them.';
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
+      ..steps.add(
+        const ManagerOfferProgress(
+          ManagerOfferState.added,
+          device: device,
+          notice: notice,
+        ),
+      );
+    await launch(tester, gateway, 'account');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check']);
+    expect(find.text(notice), findsOneWidget);
+    await gateway.dispose();
+  });
+
   testWidgets('an open offer holds other device changes and reopens', (
     tester,
   ) async {

@@ -301,18 +301,28 @@ class WorkspaceController extends ChangeNotifier {
     final key = (next.context, offer.device, offer.expires);
     if (_settledOffer == key) return;
     _settledOffer = key;
+    // Tried again by the next tick after a pause.
+    void later() {
+      _settleRetry?.cancel();
+      _settleRetry = Timer(const Duration(seconds: 30), () {
+        if (_settledOffer == key) _settledOffer = null;
+      });
+    }
+
     unawaited(() async {
       try {
-        await gateway.checkManagerOffer(next.context, account);
-        if (snapshot?.context == next.context) {
-          _accept(await gateway.readState());
+        final result = await gateway.checkManagerOffer(next.context, account);
+        // Station's clock decides, so a phone running ahead asks again.
+        if (result.state == ManagerOfferState.waiting) return later();
+        if (_disposed || snapshot?.context != next.context) return;
+        // A finished promotion can owe the user a step, such as sending keys.
+        if (result.notice case final notice?) {
+          error = notice;
+          notifyListeners();
         }
+        _accept(await gateway.readState());
       } on Object {
-        // Tried again by the next tick after a pause.
-        _settleRetry?.cancel();
-        _settleRetry = Timer(const Duration(seconds: 30), () {
-          if (_settledOffer == key) _settledOffer = null;
-        });
+        later();
       }
     }());
   }
