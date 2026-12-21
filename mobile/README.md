@@ -165,9 +165,11 @@ During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
 identify the row to review on the managing device. Keep the screen open to
 answer the manager's requests through the selected Station. The count advances
-when the phone verifies Station's receipt for its signed report. Closing the
-screen or backgrounding the app ends the check. Reopen it after the device list
-changes.
+when the phone verifies Station's receipt for its signed report. Locking the
+phone or leaving the app pauses the check; it reopens on return with the same
+process ID. A failed open or poll shows its reason and retries every few
+seconds. Closing the screen ends the check. Reopen it after the device list or
+account changes.
 
 On a managing phone, open **Account → Station → Review Station servers**.
 Check the server names and any removals, then approve the list with your
