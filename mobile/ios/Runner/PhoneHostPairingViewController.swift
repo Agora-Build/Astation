@@ -34,6 +34,7 @@ final class PhoneHostPairingViewController: UIViewController {
     input.autocapitalizationType = .allCharacters
     input.spellCheckingType = .no
     input.keyboardType = .asciiCapable
+    input.addTarget(self, action: #selector(codeChanged), for: .editingChanged)
     message.numberOfLines = 0
     message.font = .preferredFont(forTextStyle: .body)
     message.adjustsFontForContentSizeCategory = true
@@ -118,6 +119,11 @@ final class PhoneHostPairingViewController: UIViewController {
     foreground = true
     view.isHidden = false
     entry()
+  }
+
+  @objc private func codeChanged() {
+    let formatted = PairingCode.formatted(input.text ?? "")
+    if input.text != formatted { input.text = formatted }
   }
 
   @objc private func advance() {

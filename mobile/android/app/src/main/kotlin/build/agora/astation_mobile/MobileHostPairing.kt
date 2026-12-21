@@ -17,6 +17,15 @@ import okio.Buffer
 import org.json.JSONObject
 import uniffi.atem_client_ffi.canonicalJson
 
+/** A pairing code as it is typed: letters and digits upper-cased, with the dash after the fourth once a fifth
+ * follows, so it never needs typing and backspace never stops on it. Nothing is cut, so a long code is refused. */
+internal object MobilePairingCode {
+    fun formatted(raw: CharSequence): String {
+        val characters = raw.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.toString().uppercase(Locale.ROOT)
+        return if (characters.length > 4) characters.take(4) + "-" + characters.drop(4) else characters
+    }
+}
+
 internal class MobileHostPairing(private val auth: MobileAccountAuth, private val owner: String,
     private val identity: MobileDeviceIdentity, private val manager: MobileHomeManager, private val current: () -> Boolean) {
     private data class Introduction(val host: String, val attempt: String)
@@ -24,7 +33,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
 
     suspend fun pair(input: String, knownHosts: Set<String>, allow: suspend (String, String) -> Boolean,
         compare: suspend (String, String, String, Boolean) -> Boolean): MobileHomeRelay.Connection {
-        val code = input.trim().uppercase(Locale.ROOT)
+        val code = MobilePairingCode.formatted(input)
         require(Regex("[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}").matches(code))
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = knownHosts)
         try {
