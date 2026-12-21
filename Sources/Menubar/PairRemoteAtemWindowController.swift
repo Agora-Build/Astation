@@ -1,8 +1,9 @@
 import AppKit
+import AstationRemote
 import Combine
 
 @MainActor
-final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate {
+final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let hub: AstationHubManager
     private var window: NSWindow?
     private let code = NSTextField()
@@ -42,6 +43,7 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate {
         code.placeholderString = "ABCD-2345"
         code.font = .monospacedSystemFont(ofSize: 18, weight: .medium)
         code.setAccessibilityLabel("Atem pairing code")
+        code.delegate = self
         connect.target = self; connect.action = #selector(begin)
         connect.keyEquivalent = "\r"
         cancel.target = self; cancel.action = #selector(cancelPairing)
@@ -82,6 +84,11 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func begin() { hub.connectToRelay(code: code.stringValue) }
+
+    func controlTextDidChange(_ notification: Notification) {
+        let formatted = PairingCode.formatted(code.stringValue)
+        if code.stringValue != formatted { code.stringValue = formatted }
+    }
     @objc private func cancelPairing() { hub.cancelRemotePairing() }
     func windowWillClose(_ notification: Notification) { hub.cancelRemotePairing() }
 }

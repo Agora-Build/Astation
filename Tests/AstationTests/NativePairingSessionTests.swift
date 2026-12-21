@@ -201,6 +201,16 @@ final class NativePairingSessionTests: XCTestCase {
         XCTAssertTrue(f.sockets.isEmpty)
     }
 
+    func testACodeTypedWithoutItsDashPairsAndALongCodeIsRefused() async throws {
+        let f = PairingTestFixture()
+        defer { f.pairing.cancel() }
+        f.pairing.start(code: "abcd2345"); await f.drain()
+        XCTAssertEqual(f.urls.map(\.absoluteString), ["wss://test-station.example/ws?role=astation&code=ABCD-2345"])
+        f.pairing.start(code: "ABCD-23456"); await f.drain()
+        XCTAssertEqual(f.pairing.state, .failed("Enter the eight-character pairing code shown by Atem, for example ABCD-2345."))
+        XCTAssertEqual(f.urls.count, 1)
+    }
+
     func testDelayedAuthorizationIsFencedByAccountChange() async throws {
         let f = PairingTestFixture()
         var continuation: CheckedContinuation<Void, Never>?

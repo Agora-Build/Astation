@@ -1969,7 +1969,16 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val field = EditText(this@MainActivity).apply {
                     isSingleLine = true
                     hint = "ABCD-2345"
-                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
+                        android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                        override fun afterTextChanged(s: android.text.Editable) {
+                            val formatted = MobilePairingCode.formatted(s)
+                            if (formatted != s.toString()) s.replace(0, s.length, formatted)
+                        }
+                    })
                 }
                 val instructions = """
                     If Atem uses a different Station, set it on the host first.

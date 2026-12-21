@@ -26,6 +26,16 @@ public enum NativePairingState: Equatable {
     }
 }
 
+/// A pairing code as it is typed: letters and digits upper-cased, with the dash after the fourth once a fifth
+/// follows, so it never needs typing and backspace never stops on it. Nothing is cut, so a long code is refused.
+public enum PairingCode {
+    public static func formatted(_ raw: String) -> String {
+        let characters = raw.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.uppercased()
+        guard characters.count > 4 else { return characters }
+        return String(characters.prefix(4)) + "-" + String(characters.dropFirst(4))
+    }
+}
+
 @MainActor
 public final class NativePairingSession {
     public struct Peer: Equatable {
@@ -85,7 +95,7 @@ public final class NativePairingSession {
     }
 
     public func start(code rawCode: String) {
-        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let code = PairingCode.formatted(rawCode)
         if state.active && self.code == code && captured == context() { return }
         cancel()
         self.code = code
