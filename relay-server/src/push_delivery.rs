@@ -14,8 +14,8 @@ use crate::push_tokens::{PushPlatform, RegisteredPushToken};
 use atem_client::{
     membership::Membership,
     push::{
-        guard, AlertHint, Hint, HintState, Identity, Reported, TaskHint, UnlockHint,
-        UnlockHintState, Verifier, CLIENT_SKEW_MS, TASK_KIND, UNLOCK_KIND,
+        guard, AlertHint, Hint, HintState, Identity, KeyHint, KeyHintState, Reported, TaskHint,
+        UnlockHint, UnlockHintState, Verifier, CLIENT_SKEW_MS, KEY_KIND, TASK_KIND, UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -27,6 +27,9 @@ pub enum PushNotice {
     Unlock(UnlockHint),
     /// Only ever addressed to the task's sender device.
     Task(TaskHint),
+    /// Silent (owner, 2026-12-20): never sent to a provider. Custodians read
+    /// it from the Station while the app runs.
+    Key(KeyHint),
 }
 
 impl PushNotice {
@@ -42,6 +45,9 @@ impl PushNotice {
             Some(kind) if kind == TASK_KIND => {
                 TaskHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Task)
             }
+            Some(kind) if kind == KEY_KIND => {
+                KeyHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Key)
+            }
             Some(_) => AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome),
             None => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
         }
@@ -53,15 +59,18 @@ impl PushNotice {
             Self::Outcome(hint) => hint.identity(),
             Self::Unlock(hint) => hint.identity(),
             Self::Task(hint) => hint.identity(),
+            Self::Key(hint) => hint.identity(),
         }
     }
 
-    fn collapse_id(&self) -> &str {
+    fn collapse_id(&self) -> String {
         match self {
-            Self::Approval(hint) => &hint.key().approval_id,
-            Self::Outcome(hint) => &hint.key().alert_id,
-            Self::Unlock(hint) => &hint.key().unlock_id,
-            Self::Task(hint) => &hint.key().hint_id,
+            Self::Approval(hint) => hint.key().approval_id.clone(),
+            Self::Outcome(hint) => hint.key().alert_id.clone(),
+            Self::Unlock(hint) => hint.key().unlock_id.clone(),
+            Self::Task(hint) => hint.key().hint_id.clone(),
+            // One per host across episodes, never the need_id.
+            Self::Key(hint) => hint.key().collapse_id(),
         }
     }
 
@@ -71,6 +80,7 @@ impl PushNotice {
             Self::Outcome(hint) => hint.object(),
             Self::Unlock(hint) => hint.object(),
             Self::Task(hint) => hint.object(),
+            Self::Key(hint) => hint.object(),
         }
     }
 
@@ -86,9 +96,14 @@ impl PushNotice {
                 UnlockHintState::Resolved { .. } => true,
             },
             Self::Task(hint) => hint.device_id() == device,
+            Self::Key(hint) => match hint.state() {
+                KeyHintState::Open { device_id, .. } => device_id == device,
+                KeyHintState::Resolved { .. } => true,
+            },
         }
     }
 
+    /// Whether a provider may carry it; `prepare` refuses the rest.
     fn valid(&self) -> bool {
         let id = self.collapse_id();
         let sealed = match self {
@@ -96,8 +111,9 @@ impl PushNotice {
             Self::Outcome(hint) => hint.check_sealed(),
             Self::Unlock(hint) => hint.check_sealed(),
             Self::Task(hint) => hint.check_sealed(),
+            Self::Key(_) => return false,
         };
-        uuid::Uuid::parse_str(id).is_ok() && id.len() == 36 && sealed.is_ok()
+        uuid::Uuid::parse_str(&id).is_ok() && id.len() == 36 && sealed.is_ok()
     }
 
     fn data(&self) -> Value {
@@ -114,6 +130,8 @@ impl PushNotice {
             Self::Unlock(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Unlock(hint) => guard(hint.expires_at()),
             Self::Task(hint) => guard(hint.expires_at()),
+            Self::Key(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
+            Self::Key(hint) => guard(hint.expires_at()),
         };
         (end / 1000).min(i64::MAX as u64) as i64
     }
@@ -123,6 +141,7 @@ impl PushNotice {
             Self::Approval(hint) => matches!(hint.state(), HintState::Resolved { .. }),
             Self::Outcome(_) | Self::Task(_) => false,
             Self::Unlock(hint) => matches!(hint.state(), UnlockHintState::Resolved { .. }),
+            Self::Key(hint) => matches!(hint.state(), KeyHintState::Resolved { .. }),
         }
     }
 
@@ -132,6 +151,7 @@ impl PushNotice {
             Self::Outcome(_) => json!({"title":"Task outcome needs review", "body":"Open Astation to review this task."}),
             Self::Unlock(_) => json!({"title":"Host unlock requested", "body":"Open Astation to review this request."}),
             Self::Task(_) => json!({"title":"Task updated", "body":"Open Astation to see your task."}),
+            Self::Key(_) => json!({"title":"Host needs a key", "body":"Open Astation to answer this host."}),
         }
     }
 
@@ -1095,6 +1115,28 @@ mod tests {
         // The sealed task, state and detail never reach a provider in the clear.
         assert!(!payload.to_string().contains("66666666-6666-4666-8666-666666666666"));
         assert!(AlertHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
+    }
+
+    #[tokio::test]
+    async fn key_notices_are_never_prepared_for_a_provider() {
+        use crate::remote_api::push_ingress::tests::keys::NEED;
+        let f = Fixture::new(700_000);
+        let open = f.key_open(NEED, "phone", f.created, f.created + 900_000);
+        let open = PushNotice::verify_reporting(&open, &f.log, f.created).unwrap();
+        assert!(matches!(open, PushNotice::Key(_)) && open.addressed_to("phone") && !open.addressed_to("tablet"));
+        // One collapse id per host, never the need_id.
+        assert_eq!(open.collapse_id(), f.need_key(NEED).collapse_id());
+        assert_eq!(open.collapse_id(), f.need_key("88888888-8888-4888-8888-888888888888").collapse_id());
+        let resolved = f.key_resolved(NEED, f.created, f.created + 900_000);
+        let resolved = PushNotice::verify_reporting(&resolved, &f.log, f.created).unwrap();
+        assert!(resolved.resolved() && resolved.addressed_to("tablet"));
+        let (delivery, transport, _) = fcm_delivery(vec![]);
+        for notice in [&open, &resolved] {
+            assert!(!notice.valid());
+            assert_eq!(delivery.send_at(&fcm_token(), notice, 700).await, PushDeliveryResult::Rejected);
+        }
+        assert!(transport.requests.lock().unwrap().is_empty());
+        assert!(UnlockHint::verify(open.object(), &f.log, f.created, Verifier::Relay).is_err());
     }
 
     #[test]

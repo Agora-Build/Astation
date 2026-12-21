@@ -100,9 +100,30 @@ and `enc_kid` are this device's, open it to `{task_id, state, detail}`, and
 keep a task's latest in a `HintBook`. The state is a nudge: `work_query`
 stays the authority. Errors as above, with 503 `task_hints_unavailable`.
 
+`GET /logs/{genesis_hash}/key-hints/{device_id}`
+
+The same reply for a custodian's `key_needed` hints (K rotation v2; Atem
+e2e-encryption.md "The `key_needed` push hint", session-v1 R9.9), read as the
+unlock hints are: every accepted open hint addressed to `device_id` and every
+accepted resolved hint of the list, until its `expires_at` + 300 s, oldest
+`created_at` first. The Station accepts them as unlock hints (`KeyHint::verify`
+as the relay; a custodian promoted during an episode gets an open with the
+episode's `expires_at`, any other window is `invalid_times`; a resolved hint
+dominates its episode's opens, a resend of one included). Each episode has its
+own `need_id`, so back-to-back episodes of one need are listed side by side
+until each is stale. Verify each with `verify_key_hint` as the client, keep
+them in a `HintBook` (`offer_key`), open an open hint to `{kid, need}`, and
+answer over the host's channel with `key_get` and `key_put`. A notification,
+if any, collapses on `KeyNeedKey::collapse_id` (one per host, never the
+`need_id`). Errors as above, with 503 `key_hints_unavailable`.
+
 ### Provider delivery
 
 None in this release: a custodian sees unlock hints only by polling the route
 above. Provider push (APNs and FCM) comes in a later release. The Station
 already builds its payload, `{"r9_hint":"<signed hint JSON text>"}` collapsed on
 the `unlock_id`, but nothing schedules or sends it.
+
+`key_needed` hints never get a provider push (owner, 2026-12-20: silent). The
+Mac answers them in the background and phones while in the foreground, both
+from the route above; the Station refuses to prepare one for a provider.

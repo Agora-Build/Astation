@@ -6,8 +6,11 @@ use crate::cluster::redis::bus::RedisBus;
 use crate::cluster::redis::RedisConn;
 use crate::identity_store::{IdentityStore, PgIdentityStore};
 
+mod key_backups;
+
 pub const USAGE: &str = "usage: station-relay-server admin forget-key <astation_id>\n\
        station-relay-server admin migrate-room-owners <genesis_hash>\n\
+       station-relay-server admin key-backups\n\
        station-relay-server admin delegated-recovery status|fence\n\
        station-relay-server admin delegated-recovery release-signing-hold\n\
        station-relay-server admin delegated-recovery review-publication <process-export> [<process-export> ...]\n\
@@ -25,6 +28,10 @@ pub const USAGE: &str = "usage: station-relay-server admin forget-key <astation_
 Deletes the Astation's registered relay key (DATABASE_URL, required) and\n\
 announces it on relay:broadcast (REDIS_URL, optional) so every relay\n\
 replica drops the cached key at once. Bindings are kept.\n\
+\n\
+key-backups only reads (DATABASE_URL): each device list's account, head, newest\n\
+k_backup kids and the Station's stored encryption mode/kid for the account,\n\
+flagging lists with no k_backup or whose stored kid isn't kids[0].\n\
 \n\
 delegated-recovery uses DATABASE_URL, PUBLIC_BASE_URL and\n\
 STATION_DELEGATED_RECOVERY_GENERATION. status and inspect only read. list-roots\n\
@@ -77,9 +84,13 @@ pub async fn main(args: &[String]) -> i32 {
         return delegated_recovery(&args[1..]).await;
     }
     let (command, id) = match args {
-        [command, id] if command == "forget-key" && !id.is_empty() => (command, id),
+        [command] if command == "key-backups" => (command.as_str(), ""),
+        [command, id] if command == "forget-key" && !id.is_empty() => (command.as_str(), id.as_str()),
         [command, genesis] if command == "migrate-room-owners"
-            && crate::remote_api::recovery::delegated_recovery::canonical_genesis(genesis) => (command, genesis),
+            && crate::remote_api::recovery::delegated_recovery::canonical_genesis(genesis) =>
+        {
+            (command.as_str(), genesis.as_str())
+        }
         _ => {
             eprintln!("{USAGE}");
             return 2;
@@ -100,6 +111,15 @@ pub async fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if command == "key-backups" {
+        return match key_backups::report(&pool, |line| println!("{line}")).await {
+            Ok(()) => 0,
+            Err(_) => {
+                eprintln!("could not read the device lists and encryption states");
+                1
+            }
+        };
+    }
     if command == "migrate-room-owners" {
         let scope = crate::account_identity::room_ownership_scope(
             std::env::var("PUBLIC_BASE_URL").ok().as_deref(),
@@ -576,6 +596,7 @@ mod tests {
         assert_eq!(main(&[]).await, 2);
         assert_eq!(main(&["forget-key".to_string()]).await, 2);
         assert_eq!(main(&["drop-everything".to_string(), "x".to_string()]).await, 2);
+        assert_eq!(main(&["key-backups".into(), "extra".into()]).await, 2);
         assert_eq!(main(&["delegated-recovery".into()]).await, 2);
         assert_eq!(main(&["delegated-recovery".into(), "resume".into()]).await, 2);
         assert_eq!(main(&["delegated-recovery".into(), "fence".into(), "extra".into()]).await, 2);

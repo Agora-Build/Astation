@@ -19,12 +19,12 @@ impl Fixture {
     }
 }
 
-fn vectors() -> Value {
+pub(super) fn vectors() -> Value {
     serde_json::from_str(include_str!("../../fixtures/delegated/r9-vectors-push-hint.json")).unwrap()
 }
 
 /// The vectors' list L (E1–E6, the push-hint vectors' account and genesis).
-fn vector_log() -> Membership {
+pub(super) fn vector_log() -> Membership {
     let recovery: Value =
         serde_json::from_str(include_str!("../../fixtures/recovery-public-vectors.json")).unwrap();
     let entries: Vec<Entry> = ["E1", "E2", "E3", "E4", "E5", "E6"]
@@ -39,7 +39,7 @@ fn vector_log() -> Membership {
         .membership
 }
 
-fn vector_ingress(log: &Membership, hint: &Value) -> Option<Ingress> {
+pub(super) fn vector_ingress(log: &Membership, hint: &Value) -> Option<Ingress> {
     let object = SignedObject::parse(hint.to_string().as_bytes()).ok()?;
     let host = object.body()["host_id"].as_str().unwrap_or("host-a").to_owned();
     let room = host_room(log, "host-a").unwrap().to_owned();
@@ -50,7 +50,7 @@ fn vector_ingress(log: &Membership, hint: &Value) -> Option<Ingress> {
     })
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     vectors()["verifier_now"].as_u64().unwrap()
 }
 

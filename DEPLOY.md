@@ -768,6 +768,16 @@ current proofs for the next sign-in. After a host proves its route or this
 backfill runs, a later account registration or session binding on any replica
 rechecks the proof and retains the room owner in the same transaction.
 
+Before a K rotation v2 release, run `station-relay-server admin key-backups`
+in any relay container. It only reads (`DATABASE_URL`, one read-only
+snapshot): one tab-separated line per device list with its genesis hash,
+account, head sequence, the newest committed `k_backup`'s kids (or `none`) and
+the Station's stored encryption mode/kid for that account (`off` when none),
+then a count. A list is flagged `no k_backup`, `replica kid is not kids[0]` or
+`list unreadable`: an encrypted account's v2 hosts stop syncing until a
+manager signs a state for `kids[0]`. Exit codes: `0` done, `1` a database
+error, `2` bad arguments.
+
 Delegated host-work recovery is separate from relay-key reset. Every relay
 image includes the delegated store; it runs only with
 `STATION_DELEGATED_HOST_WORK=true`, normalized `PUBLIC_BASE_URL` and
