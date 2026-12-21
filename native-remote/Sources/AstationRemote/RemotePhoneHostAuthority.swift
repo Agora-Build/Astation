@@ -356,6 +356,15 @@ final class RemotePhoneHostAuthority {
         try checkedEncryption(in: load(), log: log)?.mode ?? inheritedEncryption(log)
     }
 
+    /// This phone's own signed mode for `kid`, read without `accountKey`, which a promoted phone's readiness decides.
+    /// A record that doesn't validate counts as none; `checkedEncryption` refuses it.
+    func ownMode(kid: String) throws -> RemoteAccountEncryptionMode? {
+        let saved = try load()
+        guard let record = saved.encryption, record.operationKid == kid, (try? record.validate(account: account,
+            signingKey: identity.publicIdentity.authKey.raw, through: saved.epoch)) != nil else { return nil }
+        return record.mode
+    }
+
     func encryptionRecoveryKey(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws -> String {
         let reviewed = try await log(current)

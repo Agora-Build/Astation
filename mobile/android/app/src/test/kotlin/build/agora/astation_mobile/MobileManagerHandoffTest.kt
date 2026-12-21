@@ -26,7 +26,8 @@ class MobileManagerHandoffTest {
     private val account = "account-test"
     private val genesis = "ab".repeat(32)
     private val station = "https://station.test"
-    private val kid = "0a1b2c3d"
+    /** The kid of [key]'s default bytes: the first 4 bytes of their SHA-256, as every real kid is. */
+    private val kid = MobileManagerHandoff.kid(ByteArray(32) { 7 })
     private val hashes = (1L..5L).associateWith { "%02x".format(it).repeat(32) }
 
     private class Device(val id: String, val roles: List<String>, val status: MemberStatusKind = MemberStatusKind.ACTIVE) {
@@ -79,18 +80,19 @@ class MobileManagerHandoffTest {
 
     /** Bytes computed independently from the design's field encoding. */
     @Test fun theStateStatementAndHandoffSigningInputMatchPinnedBytes() {
+        val pinned = "0a1b2c3d"
         assertEquals("000000156174656d2d6163636f756e742d73746174652d76310000000c6163636f756e742d7465737400000008000000000000" +
             "0001000000026f6e000000083061316232633364000000080000000000000007",
-            hex(MobileManagerHandoff.stateStatement(account, "on", kid, 7)))
+            hex(MobileManagerHandoff.stateStatement(account, "on", pinned, 7)))
         val input = MobileManagerHandoff.signingInput(MobileManagerHandoff.Context(account, genesis, "desk", "tablet", 3, "cd".repeat(32)),
             MobileManagerCoding.text(ByteArray(32) { 0x11 }), MobileManagerCoding.text(ByteArray(48) { 0x22 }))
         assertEquals("dfeff57b6848a01d995dd700e7879cb0980a2048787d285bb52296e1eacc552d", sha256(input))
-        assertEquals("on", MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", kid, 7), account, kid))
-        assertEquals("enabling", MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "enabling", kid, 1), account, kid))
-        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "off", kid, 7), account, kid))
-        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", "ffffffff", 7), account, kid))
-        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement("other", "on", kid, 7), account, kid))
-        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", kid, 7) + ByteArray(4), account, kid))
+        assertEquals("on", MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", pinned, 7), account, pinned))
+        assertEquals("enabling", MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "enabling", pinned, 1), account, pinned))
+        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "off", pinned, 7), account, pinned))
+        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", "ffffffff", 7), account, pinned))
+        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement("other", "on", pinned, 7), account, pinned))
+        assertNull(MobileManagerHandoff.stateMode(MobileManagerHandoff.stateStatement(account, "on", pinned, 7) + ByteArray(4), account, pinned))
     }
 
     @Test fun theHandoffSignerSignsOnlyHandoffInputs() {
@@ -183,14 +185,75 @@ class MobileManagerHandoffTest {
         assertSame("another kid", MobileManagerReadiness.WaitingForEncryption, readiness(seal(state = state(kid = "ffffffff"))))
         assertSame("off is not a handed state", MobileManagerReadiness.WaitingForEncryption, readiness(seal(state = state(mode = "off"))))
         assertSame("a rotated backup", MobileManagerReadiness.Stale, readiness(seal(), list(kids = listOf("ffffffff"))))
-        assertSame("signer removed", MobileManagerReadiness.Stale,
-            readiness(seal(), list(desk.info(listOf("view")), phone.info(), tablet.info())))
+        assertEquals("signer demoted after opening", "on",
+            (readiness(seal(), list(desk.info(listOf("view")), phone.info(), tablet.info())) as MobileManagerReadiness.Ready).mode)
         assertSame("target demoted", MobileManagerReadiness.Stale,
             readiness(seal(), list(desk.info(), phone.info(), tablet.info(listOf("view")))))
         assertSame("another identity", MobileManagerReadiness.Stale, readiness(seal(), device = Device("tablet", tablet.roles)))
         assertEquals(MobileManagerActivation.READY, MobileManagerActivation.of(readiness(seal())))
         assertEquals("waitingForEncryption", MobileManagerActivation.of(readiness(seal(state = null))).wire)
         assertNull(MobileManagerActivation.NOT_MANAGER.wire)
+    }
+
+    /** A list after [seq] 3 with [members]; entries up to 3 are the ones the handoffs were sealed at. */
+    private fun later(vararg members: MemberInfo, kids: List<String>? = listOf(kid)) = list(*members, seq = 5, kids = kids)
+
+    /**
+     * A desk promotes the tablet and is lost: the tablet removes it. What it opened stays usable, across a relaunch: the
+     * keys, and the mode verified at opening until it signs its own.
+     */
+    @Test fun aRemovedSignerLeavesTheOpenedKeysAndModeUsable() {
+        val opened = open(seal())
+        assertEquals(MobileManagerAuthority.Opened("on", kid), opened.opened)
+        val relaunched = MobileManagerAuthority.parse(opened.json())
+        assertEquals(opened.opened, relaunched.opened)
+        val gone = later(desk.info(status = MemberStatusKind.REMOVED), phone.info(), tablet.info())
+        assertEquals("opening it again would need a current signer", MobileManagerRequestFailure.REVIEW, reason { open(seal(), gone) })
+        for (authority in listOf(opened, relaunched)) {
+            val ready = authority.readiness(gone, tablet.self()) as MobileManagerReadiness.Ready
+            assertEquals("on", ready.mode)
+            assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+            assertEquals("its own signed state comes first", "enabling",
+                (authority.readiness(gone, tablet.self(), own = "enabling") as MobileManagerReadiness.Ready).mode)
+        }
+    }
+
+    @Test fun aDemotedSignerLeavesTheModeVerifiedAtOpeningAndOnlyThat() {
+        val enabling = open(seal(state = state(mode = "enabling")))
+        // A state that didn't verify at opening is never used, whoever manages later.
+        val foreign = open(seal(state = state(signer = phone)))
+        assertNull(foreign.opened)
+        // While its signer manages, the handed state must still verify as what was opened.
+        val edited = MobileManagerAuthority(enabling.handoff, enabling.keys, enabling.state, opened = MobileManagerAuthority.Opened("on", kid))
+        assertSame(MobileManagerReadiness.WaitingForEncryption, edited.readiness(list(), tablet.self()))
+
+        val demoted = later(desk.info(listOf("view")), phone.info(), tablet.info())
+        assertEquals("enabling", (enabling.readiness(demoted, tablet.self()) as MobileManagerReadiness.Ready).mode)
+        assertSame(MobileManagerReadiness.WaitingForEncryption, foreign.readiness(demoted, tablet.self()))
+        assertEquals("on", (foreign.readiness(demoted, tablet.self(), own = "on") as MobileManagerReadiness.Ready).mode)
+    }
+
+    /** Past the signer, the keys stand for the list's kids by their hashes alone. */
+    @Test fun aBackupKidTheOpenedKeysDontCoverIsStaleWithOrWithoutTheSigner() {
+        val opened = open(seal())
+        val mislabeled = open(seal(keys = listOf(AccountKey(kid, ByteArray(32) { 8 }))))
+        assertSame(MobileManagerReadiness.Stale, mislabeled.readiness(list(), tablet.self(), own = "on"))
+        val gone = desk.info(status = MemberStatusKind.REMOVED)
+        assertTrue(opened.readiness(later(gone, phone.info(), tablet.info()), tablet.self()) is MobileManagerReadiness.Ready)
+        val rotated = later(gone, phone.info(), tablet.info(), kids = listOf(MobileManagerHandoff.kid(ByteArray(32) { 9 }), kid))
+        assertSame(MobileManagerReadiness.Stale, opened.readiness(rotated, tablet.self()))
+        assertSame(MobileManagerReadiness.Stale, opened.readiness(rotated, tablet.self(), own = "on"))
+    }
+
+    @Test fun thisPhoneRemovedOrDemotedIsStaleEvenWithItsOwnState() {
+        val opened = open(seal())
+        val gone = desk.info(status = MemberStatusKind.REMOVED)
+        assertTrue(opened.readiness(later(gone, phone.info(), tablet.info()), tablet.self(), own = "on") is MobileManagerReadiness.Ready)
+        for (self in listOf(tablet.info(listOf("control", "view")), tablet.info(status = MemberStatusKind.REMOVED))) {
+            val list = later(gone, phone.info(), self)
+            assertSame(MobileManagerReadiness.Stale, opened.readiness(list, tablet.self()))
+            assertSame(MobileManagerReadiness.Stale, opened.readiness(list, tablet.self(), own = "on"))
+        }
     }
 
     @Test fun aHomePhonesSavedStateIsReadFromStandardBase64() {

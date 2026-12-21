@@ -176,7 +176,7 @@ final class PhoneManagerAccessViewController: UIViewController {
     case .waitingForEncryption:
       detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone. Then open Review Manager Requests there and check again here."
     case .staleHandoff:
-      detail.text = "The account keys or managers changed. On another manager, open Review Manager Requests, then check again here."
+      detail.text = "The account keys changed. On another manager, open Review Manager Requests, then check again here."
     case .ready:
       detail.text = "This phone is now a manager. You can pair an Atem from Agents."
       primary.isHidden = true

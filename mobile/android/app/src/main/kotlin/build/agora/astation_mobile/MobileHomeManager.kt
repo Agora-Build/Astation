@@ -926,26 +926,34 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private fun promotedAuthority(state: JSONObject): MobileManagerAuthority? =
         if (MobileManagerAuthority.promoted(state)) runCatching { MobileManagerAuthority.saved(state) }.getOrNull() else null
 
-    private fun readiness(authority: MobileManagerAuthority, log: MembershipLog): MobileManagerReadiness {
-        val readiness = authority.readiness(MobileHandoffList.of(log), self())
+    private fun readiness(authority: MobileManagerAuthority, state: JSONObject, log: MembershipLog): MobileManagerReadiness {
+        val readiness = authority.readiness(MobileHandoffList.of(log), self(), ownMode(state, log))
         (readiness as? MobileManagerReadiness.Ready)?.key?.k?.fill(0)
         return readiness
+    }
+
+    /** This phone's own signed mode for the newest `k_backup`'s first kid, read without the key its readiness decides. */
+    private fun ownMode(state: JSONObject, log: MembershipLog): String? {
+        val kid = log.kBackup()?.kids?.firstOrNull() ?: return null
+        if (!state.has("account_encryption")) return null
+        val unkeyed = MobileAccountEncryption.Source(kid, null) { throw MobileDeviceIdentityFailure("context_changed") }
+        return runCatching { identity.encryption(state, log, unkeyed).policy() }.getOrNull()?.takeIf { it.signed != null }?.mode
     }
 
     private fun managerSetup(state: JSONObject, log: MembershipLog): MobileManagerActivation? {
         if (!MobileManagerAuthority.promoted(state) || !isActiveManager(log)) return null
         val authority = promotedAuthority(state) ?: return MobileManagerActivation.WAITING_FOR_HANDOFF
-        return try { MobileManagerActivation.of(readiness(authority, log)) } finally { authority.clear() }
+        return try { MobileManagerActivation.of(readiness(authority, state, log)) } finally { authority.clear() }
     }
 
     /**
      * Where this manager's account key and starting mode come from: its own `off_backup`, or for a promoted manager
-     * the verified handoff (Atem's interim rule). Null when it can't pair hosts.
+     * the handoff it opened (Atem's interim rule). Null when it can't pair hosts.
      */
     private fun encryptionSource(state: JSONObject, log: MembershipLog): MobileAccountEncryption.Source? {
         if (MobileManagerAuthority.promoted(state)) {
             val authority = promotedAuthority(state) ?: return null
-            val ready = try { readiness(authority, log) } finally { authority.clear() }
+            val ready = try { readiness(authority, state, log) } finally { authority.clear() }
             if (ready !is MobileManagerReadiness.Ready) return null
             val kid = ready.key?.kid
             return MobileAccountEncryption.Source(kid, ready.mode) {
@@ -1037,7 +1045,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 check()
                 if (latest == null || latest == saved?.handoff || latest.seq < (saved?.handoff?.seq ?: 0) ||
                     runCatching { latest.verify(list) }.isFailure) {
-                    return@withList saved?.let { MobileManagerActivation.of(readiness(it, log)) }
+                    return@withList saved?.let { MobileManagerActivation.of(readiness(it, state, log)) }
                         ?: if (latest == null) MobileManagerActivation.WAITING_FOR_HANDOFF else MobileManagerActivation.STALE_HANDOFF
                 }
                 if (saved == null) {
@@ -1047,7 +1055,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 val authority = latest.open(list, self(), identity::open)
                 try {
                     identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json()))
-                    MobileManagerActivation.of(readiness(authority, log))
+                    MobileManagerActivation.of(readiness(authority, state, log))
                 } finally { authority.clear() }
             } finally { saved?.clear() }
         }

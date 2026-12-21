@@ -776,6 +776,7 @@ internal interface MobileCustodyIdentity : java.io.Closeable {
 internal class MobileCustodyKeyProvider(override val keyId: String, private val authPublic: ByteArray, private val encPublic: ByteArray,
     private val station: String? = null, private val openIdentity: () -> MobileCustodyIdentity) : MobileCustodyKeys {
     override val approval = MobileUnlockGrantApproval()
+    // Unsynchronized: MainActivity calls attach (withKeys) and lend (handover, inside withManager) only under identityLock.
     private var attached = false
     private var identity: MobileCustodyIdentity? = null
 
