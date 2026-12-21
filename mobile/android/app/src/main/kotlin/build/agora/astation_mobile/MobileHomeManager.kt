@@ -1071,9 +1071,11 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     if (kit != null) identity.homeCheckpoint(station, state.put(MobileKitAuthority.KEY, kit.json()))
                 } finally { kit?.clear() }
             }
+            var handoffFailure: Exception? = null
             val saved = promotedAuthority(state)
             val latest = try {
-                val latest = handoffs.read(log.genesisHash(), identity.deviceId)
+                val (latest, failure) = MobileKitAuthority.readKept { handoffs.read(log.genesisHash(), identity.deviceId) }
+                handoffFailure = failure
                 check()
                 if (latest != null && latest != saved?.handoff && latest.seq >= (saved?.handoff?.seq ?: 0) &&
                     runCatching { latest.verify(list) }.isSuccess) {
@@ -1087,7 +1089,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                 }
                 latest
             } finally { saved?.clear() }
-            val readiness = MobileKitAuthority.settle(promotedReadiness(state, log), kitFailure)
+            // The handoff's failure first, as before the Kit could make the phone ready.
+            val readiness = MobileKitAuthority.settle(promotedReadiness(state, log), handoffFailure ?: kitFailure)
                 ?: return@withList if (latest == null) MobileManagerActivation.WAITING_FOR_HANDOFF else MobileManagerActivation.STALE_HANDOFF
             if (readiness is MobileManagerReadiness.Ready && readiness.mode != "off") {
                 adoptMode(state, log)

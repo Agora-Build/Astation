@@ -527,16 +527,17 @@ internal class MobileKitAuthority(val keys: List<AccountKey>, val signer: String
         }
 
         /**
-         * A restored phone's Kit reads (its keys and the Station's copies) come before its handoff, which can still make
-         * it ready, so a failure is kept for [settle]. Cancellation and a changed context end activation at once.
+         * Activation's reads, a restored phone's Kit (its keys and the Station's copies) and the handoff: each can make
+         * the phone ready without the other, so a failure is kept for [settle]. Cancellation and a changed context end
+         * activation at once.
          */
-        suspend fun readKept(read: suspend () -> MobileKitAuthority): Pair<MobileKitAuthority?, Exception?> =
+        suspend fun <T> readKept(read: suspend () -> T): Pair<T?, Exception?> =
             try { read() to null } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
                 if (failure is MobileDeviceIdentityFailure && failure.reason == "context_changed") throw failure
                 null to failure
             }
 
-        /** What activation finds once the handoff is read: the Kit's failure is thrown only when nothing made it ready. */
+        /** What activation finds once both are read: a kept failure is thrown only when nothing made it ready. */
         fun settle(found: MobileManagerReadiness?, failure: Exception?): MobileManagerReadiness? {
             if (failure != null && found !is MobileManagerReadiness.Ready) throw failure
             return found

@@ -425,6 +425,30 @@ class MobileManagerHandoffTest {
         }
     }
 
+    /**
+     * As activation runs for a restored phone whose handoff can't be read: its Kit's keys and another manager's copy
+     * make it ready, so that failure is dropped. With nothing ready, it is what the phone shows.
+     */
+    @Test fun aRestoredPhoneIsReadyFromItsKitWhenTheHandoffCantBeRead() = runBlocking {
+        val down = MobileManagerHandoffStation { _, _, _ -> 500 to JSONObject() }
+        val (handoff, handoffFailure) = MobileKitAuthority.readKept { down.read(genesis, "tablet") }
+        assertNull(handoff)
+        assertEquals(MobileManagerRequestFailure.UNAVAILABLE, (handoffFailure as MobileManagerRequestFailure).reason)
+        val (kit, kitFailure) = MobileKitAuthority.readKept {
+            val chosen = MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") state() else null }
+            MobileKitAuthority(listOf(key()), chosen?.first, chosen?.second)
+        }
+        assertNull(kitFailure)
+        val found = MobileManagerReadiness.best(listOf(null, kit!!.readiness(list(), tablet.self())))
+        val ready = MobileKitAuthority.settle(found, handoffFailure)
+        assertEquals("on", (ready as MobileManagerReadiness.Ready).mode)
+        assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+        for (none in listOf(null, MobileManagerReadiness.WaitingForEncryption, MobileManagerReadiness.Stale)) {
+            assertSame("$none", handoffFailure,
+                try { MobileKitAuthority.settle(none, handoffFailure); null } catch (e: MobileManagerRequestFailure) { e })
+        }
+    }
+
     @Test fun aChangedContextOrCancellationEndsTheKitReadAtOnce() = runBlocking {
         val kit = MobileKitAuthority(listOf(key()), "desk", state())
         assertSame(kit, MobileKitAuthority.readKept { kit }.first)

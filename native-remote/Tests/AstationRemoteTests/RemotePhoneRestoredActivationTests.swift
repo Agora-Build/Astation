@@ -42,6 +42,7 @@ private final class RestoredStation: @unchecked Sendable {
     var page = Data()
     var envelope = ""
     var handoff: String?
+    var handoffStatus: Int?
     var failing: Set<String> = []
     var reads: [String] = []
     var stored: [String: Data] = [:]
@@ -53,6 +54,7 @@ private final class RestoredStation: @unchecked Sendable {
         case (_, _, "entries"): return (200, page)
         case ("GET", "backups", _): return (200, Data(envelope.utf8))
         case ("GET", "manager-handoffs", _):
+            if let handoffStatus { return (handoffStatus, Data()) }
             guard let handoff else { return (404, Data(#"{"error":{"code":"manager_handoff_not_found"}}"#.utf8)) }
             return (200, Data(handoff.utf8))
         case ("GET", "account-states", let signer):
@@ -147,6 +149,43 @@ final class RemotePhoneRestoredActivationTests: XCTestCase {
             kid: f.key.kid, epoch: 1))
         XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(own.signature, message: own.statement,
             publicKey: f.identity.publicIdentity.authKey.raw))
+    }
+
+    /// The handoff couldn't be read, but the Kit's keys and another manager's On copy make the restored phone ready:
+    /// it signs On as its own at once, so it stays ready once that manager is removed.
+    @MainActor
+    func testARestoredPhoneAdoptsItsKitsModeWhenTheHandoffCannotBeRead() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        f.station.stored["manager-a"] = Data(try RemoteEnrollmentCoding.json(
+            RemoteManagerHandoff.State(f.list.state(mode: "on", kid: f.key.kid))).utf8)
+        f.station.handoffStatus = 500
+        var confirmed: [String] = []
+        let activation = try await f.phone().activateManager(current: { true }) { confirmed.append($0); return true }
+        XCTAssertEqual(activation, .ready)
+        XCTAssertTrue(confirmed.isEmpty, "no handoff was opened")
+        let own = try RemoteManagerHandoff.State.parse(String(decoding: XCTUnwrap(f.station.stored[f.phoneID]), as: UTF8.self))
+        XCTAssertEqual(own.statement, try RemotePairingStatements.accountState(account: f.list.log.accountId(), mode: "on",
+            kid: f.key.kid, epoch: 1))
+        XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(own.signature, message: own.statement,
+            publicKey: f.identity.publicIdentity.authKey.raw))
+    }
+
+    /// When nothing is ready, the handoff's read failure is the one shown, ahead of the copies'.
+    @MainActor
+    func testWithNothingReadyTheHandoffsReadFailureIsShownFirst() async throws {
+        let f = try RestoredPhoneFixture()
+        defer { f.close() }
+        f.station.failing = ["manager-a"]
+        // Unlike the copy's unavailable Station, the handoff's read is refused.
+        f.station.handoffStatus = 401
+        do {
+            _ = try await f.phone().activateManager(current: { true }) { _ in true }
+            XCTFail("Nothing made the phone ready")
+        } catch {
+            guard case .authenticationRequired? = error as? RemoteRecoveryTransportError else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(f.station.stored.isEmpty)
     }
 
     /// With no handoff and no readable copy, nothing makes the phone ready, so it says the Station couldn't be read

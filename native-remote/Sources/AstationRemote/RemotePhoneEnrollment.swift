@@ -350,24 +350,27 @@ public final class RemotePhoneEnrollment {
         guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        // A handoff or the phone's own state can make it ready without the Kit's reads, so their failure shows only
-        // when nothing does.
+        // The Kit's reads and the handoff's each can make the phone ready without the other, so a failed read shows
+        // only when nothing does. Cancellation and a changed context end activation at once.
+        func kept<T>(_ read: () async throws -> T) async throws -> (T?, Error?) {
+            do { return (try await read(), nil) }
+            catch let error where !(error is CancellationError) && error as? AccountLoginError != .changed { return (nil, error) }
+        }
         var kitFailure: Error?
         if try restoredCheckpoint() {
-            var kit: RemoteKitManagerAuthority?
-            do {
-                kit = try await readKitAuthority(for: log)
-            } catch let error where !(error is CancellationError) && error as? AccountLoginError != .changed {
-                kitFailure = error
-            }
+            let (kit, failure) = try await kept { try await readKitAuthority(for: log) }
+            kitFailure = failure
             try check()
             if let kit { try managerKitStore(for: log).write(encoder.encode(kit)) }
         }
+        var handoffFailure: Error?
         // The store holds its lock while open, so it closes before the readiness check opens it again.
         do {
             let store = try managerAuthorityStore(for: log)
             let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
-            let latest = try await transport.managerHandoff(log: log, target: deviceID)
+            let (read, failure) = try await kept { try await transport.managerHandoff(log: log, target: deviceID) }
+            handoffFailure = failure
+            let latest = read ?? nil
             try check()
             if let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 {
                 try latest.verify(in: log)
@@ -382,8 +385,8 @@ public final class RemotePhoneEnrollment {
             }
         }
         let found = try promotedReadiness(in: log)
-        if let kitFailure {
-            guard case .ready? = found else { throw kitFailure }
+        if let failure = handoffFailure ?? kitFailure {
+            guard case .ready? = found else { throw failure }
         }
         guard let readiness = found else { return .waitingForHandoff }
         if case .ready(let mode, let key?) = readiness, mode != .off {
