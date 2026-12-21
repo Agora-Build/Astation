@@ -265,6 +265,36 @@ void main() {
     );
   });
 
+  test('the credentials mode names its key and each refusal', () {
+    expect(authModeLabel('credentials', 'claude'), 'Atem Credentials');
+    expect(
+      launchReportSummary(
+        const LaunchReport(mode: 'credentials', check: 'key'),
+        'claude',
+      ),
+      'Using your key from Atem Credentials',
+    );
+    expect(
+      launchRefusalMessage('no_key', mode: 'credentials'),
+      startsWith('Atem Credentials has no usable Anthropic key'),
+    );
+    expect(
+      launchRefusalMessage('no_key', mode: 'env'),
+      startsWith('This host has no Claude key set.'),
+    );
+    final messages = {
+      for (final code in [
+        'cred_locked',
+        'cred_no_grant',
+        'cred_integrity',
+        'cred_unavailable',
+      ])
+        launchRefusalMessage(code, mode: 'credentials'),
+    };
+    expect(messages, hasLength(4));
+    expect(messages, isNot(contains('The host refused this launch.')));
+  });
+
   testWidgets('the sign-in card walks from choice to a started agent', (
     tester,
   ) async {

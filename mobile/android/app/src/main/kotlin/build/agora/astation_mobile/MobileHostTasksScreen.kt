@@ -91,7 +91,8 @@ internal class MobileHostTasksScreen(private val activity: Activity) {
             val id = when (actions[chosen]) {
                 "Unknown outcomes" -> { reviewOutcomes(tasks.outcomes, host); continue }
                 "Recent tasks" -> {
-                    val index = choose("Recent tasks", recent.map { (id, session) -> "$id\n$session" }) ?: continue
+                    val index = choose("Recent tasks", recent.map { (id, session) ->
+                        listOfNotNull(id, session, tasks.hinted(id)).joinToString("\n") }) ?: continue
                     recent[index].first
                 }
                 "Send a task" -> {

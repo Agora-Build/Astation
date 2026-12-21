@@ -15,6 +15,7 @@ String providerName(String provider) {
 String authModeLabel(String mode, String provider) => switch (mode) {
   'oauth' => '${providerName(provider)} sign-in',
   'env' => 'API key',
+  'credentials' => 'Atem Credentials',
   _ => 'Host setup',
 };
 
@@ -22,6 +23,7 @@ String authModeLine(String mode, String provider) => switch (mode) {
   'oauth' =>
     'Your ${providerName(provider) == 'Codex' ? 'ChatGPT' : providerName(provider)} account, signed in on the host',
   'env' => 'The API key set for this profile on the host',
+  'credentials' => "Your account's Anthropic key from Atem Credentials, never given to the agent",
   _ => '${providerName(provider)} as already set up on the host',
 };
 
@@ -54,8 +56,17 @@ String modelLabel(String name) {
   return name;
 }
 
-String launchRefusalMessage(String refusal) => switch (refusal) {
+String launchRefusalMessage(
+  String refusal, {
+  String? mode,
+}) => switch (refusal) {
+  'no_key' when mode == 'credentials' => 'Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in.',
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
+  'cred_locked' => 'Atem Credentials is locked on this host. Unlock it there, then launch again.',
+  'cred_no_grant' => "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.",
+  'cred_integrity' => "The account's credentials failed a security check, so no key was used. Review Credentials before launching again.",
+  'cred_unavailable' =>
+    "The account's credentials couldn't be read just now. Try again shortly.",
   'settings_key' => "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
   'sign_in_failed' => "Sign-in didn't finish. Try again.",
   'sign_in_expired' => 'Sign-in timed out. Launch again for a new link.',
@@ -70,6 +81,8 @@ String? launchReportSummary(LaunchReport report, String? provider) {
     'signed_in' when provider != null =>
       'Signed in with ${providerName(provider)}',
     'signed_in' => 'Signed in',
+    'key' when report.mode == 'credentials' =>
+      'Using your key from Atem Credentials',
     'key' => "Using the host's API key",
     'not_checked' when report.mode == 'oauth' => 'Sign-in not checked',
     _ => null,

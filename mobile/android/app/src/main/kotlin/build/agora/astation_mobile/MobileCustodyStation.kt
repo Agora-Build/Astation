@@ -20,6 +20,8 @@ internal interface MobileCustodyStationApi {
     /** This device's copy of `host`, as the Station's bytes; null when it holds none. */
     suspend fun copy(genesis: String, host: String, device: String, challenge: String, signature: ByteArray): String?
     suspend fun unlockHints(genesis: String, device: String): List<String>
+    /** The latest `task_status` hint per task this device sent. */
+    suspend fun taskHints(genesis: String, device: String): List<String>
 }
 
 internal class MobileCustodyStationFailure(val status: Int, val code: String) : IOException("The Station refused ($status${
@@ -52,12 +54,16 @@ internal class MobileCustodyStation(private val station: String, private val tok
         }
     }
 
-    override suspend fun unlockHints(genesis: String, device: String): List<String> {
-        val reply = JSONObject(call(url(genesis, "custody", "unlocks", device), "GET", null, MAXIMUM_HINTS))
+    override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
+
+    override suspend fun taskHints(genesis: String, device: String) = hints(url(genesis, "task-hints", device))
+
+    private suspend fun hints(url: String): List<String> {
+        val reply = JSONObject(call(url, "GET", null, MAXIMUM_HINTS))
         val hints = reply.optJSONArray("hints")
-        if (reply.length() != 1 || hints == null || hints.length() > 512) throw IOException("The Station's unlock hints are invalid.")
+        if (reply.length() != 1 || hints == null || hints.length() > 512) throw IOException("The Station's hints are invalid.")
         return (0 until hints.length()).map { index ->
-            (hints.get(index) as? String)?.takeIf { it.toByteArray().size <= 16_384 } ?: throw IOException("The Station's unlock hints are invalid.")
+            (hints.get(index) as? String)?.takeIf { it.toByteArray().size <= 16_384 } ?: throw IOException("The Station's hints are invalid.")
         }
     }
 

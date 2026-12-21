@@ -80,6 +80,8 @@ final class AtemCustodyController {
         var notify: @MainActor (RemoteUnlockCustodian.Notice) -> Void
         /// A custodian session began (sign-in, a list or account change, wake).
         var started: @MainActor () -> Void = {}
+        /// A verified, opened hint about one of this Mac's own tasks.
+        var taskHinted: @MainActor (RemoteTaskHint) -> Void = { _ in }
         var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
         }
@@ -93,6 +95,7 @@ final class AtemCustodyController {
         let custodian: RemoteCustodian
         let station: RemoteCustodyStation
         let hints: RemoteUnlockHints
+        let tasks: RemoteTaskHints
         var flow: RemoteUnlockCustodian!
         var routes: [String: AtemVerificationRoute] = [:]
         var waiting = HintedUnlocks()
@@ -102,6 +105,7 @@ final class AtemCustodyController {
         init(scope: Scope, keys: AstationCustodyKeys, custodian: RemoteCustodian, station: RemoteCustodyStation) {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
+            tasks = RemoteTaskHints(device: scope.device, encKeyID: AstationCustodyKeyProvider.encKeyID, provider: keys)
         }
     }
 
@@ -225,7 +229,9 @@ final class AtemCustodyController {
     func poll() async -> TimeInterval {
         guard let session = current() else { return Self.pollInterval }
         session.waiting.prune(now: env.wall())
-        guard let log = try? env.log(), custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
+        guard let log = try? env.log() else { return Self.pollInterval }
+        await readTaskHints(session, log: log)
+        guard self.session === session, custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
             return Self.pollInterval
         }
         do {
@@ -240,6 +246,24 @@ final class AtemCustodyController {
             if pollFailures == 1 { Log.warn("[Custody] Unlock hints are unavailable: \(error.localizedDescription)") }
             return min(Self.pollInterval * pow(2, Double(min(pollFailures, 8))), Self.maximumPollInterval)
         }
+    }
+
+    /// A sender's task hints ride the same poll; a failure here leaves the unlock poll as it is.
+    private func readTaskHints(_ session: Session, log: MembershipLog) async {
+        guard let member = log.member(deviceId: session.scope.device), member.status == .active,
+              member.roles.contains("control"),
+              let hints = try? await session.station.taskHints(genesis: session.scope.genesis, device: session.scope.device),
+              self.session === session else { return }
+        for json in hints { receiveTaskHint(json) }
+    }
+
+    /// A task hint from the Station's list or a provider's `r9_hint`; false when it isn't one this Mac takes.
+    @discardableResult
+    func receiveTaskHint(_ json: String) -> Bool {
+        guard let session = current(), let log = try? env.log(),
+              let hint = try? session.tasks.receive(json, log: log, now: env.wall()) else { return false }
+        env.taskHinted(hint)
+        return true
     }
 
     // MARK: Manager handoffs

@@ -225,7 +225,7 @@ class AstationApp: NSObject, NSApplicationDelegate {
             }, verifyPush: { [weak hubManager] userInfo, tapped in
                 hubManager?.verifyApprovalPush(userInfo, tapped: tapped)
             }, outcomePush: { [weak self, weak hubManager] userInfo, tapped in
-                if hubManager?.handleUnlockPush(userInfo) == true { return true }
+                if hubManager?.handleUnlockPush(userInfo) == true || hubManager?.handleTaskPush(userInfo) == true { return true }
                 guard let hubManager, let notification = hubManager.handleOutcomePush(userInfo, tapped: tapped) else { return false }
                 if tapped { self?.approvalNotifications?.showOutcomes(source: .notification(notification), hub: hubManager) }
                 return true

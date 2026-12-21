@@ -26,6 +26,8 @@ public protocol RemoteCustodyStation: Sendable {
     func copy(genesis: String, host: String, device: String, challenge: String, signature: Data) async throws -> String?
     /// Every open hint addressed to `device` and every resolved hint, as their signed JSON text.
     func unlockHints(genesis: String, device: String) async throws -> [String]
+    /// `device`'s own `task_status` hints: the latest of each task until it is stale.
+    func taskHints(genesis: String, device: String) async throws -> [String]
 }
 
 public enum RemoteCustodyRead {
@@ -135,7 +137,15 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
     }
 
     public func unlockHints(genesis: String, device: String) async throws -> [String] {
-        var request = URLRequest(url: try url(genesis, ["custody", "unlocks", device]))
+        try await hints(genesis, ["custody", "unlocks", device])
+    }
+
+    public func taskHints(genesis: String, device: String) async throws -> [String] {
+        try await hints(genesis, ["task-hints", device])
+    }
+
+    private func hints(_ genesis: String, _ parts: [String]) async throws -> [String] {
+        var request = URLRequest(url: try url(genesis, parts))
         request.httpMethod = "GET"
         let data = try await call(request, limit: Self.maxHints)
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -55,7 +55,7 @@ internal data class MobileRecentChat(val target: MobileChatTarget, val name: Str
 
 /** Main-thread presentation for one verified host, isolated from the home manager's pairing room. */
 internal class MobileAgentWorkspace(val owner: String, val host: String, val trust: Long,
-    private val current: () -> Boolean, private val changed: () -> Unit) {
+    private val taskHints: MobileTaskHintBoard, private val current: () -> Boolean, private val changed: () -> Unit) {
     var head: String? = null
         private set
     var notice: String? = "Connecting to host..."
@@ -131,7 +131,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                     member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
                     policyRead = MobileHostPolicySession.connected(info.head, policyJournal, client, relay, current).also { it.read() }
                 }
-                tasks = MobileHostTasks(info, journal, { online }, { sessions.values }, mayResolveOutcome, ::exchange)
+                tasks = MobileHostTasks(info, journal, taskHints, { online }, { sessions.values }, mayResolveOutcome, ::exchange)
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
                     profiles.load(now()) { relay.frame(client.sendJson(it, now().toULong())) }

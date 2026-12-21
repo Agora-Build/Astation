@@ -40,8 +40,10 @@ private final class AgentOptionsFixture {
         return String(decoding: try! JSONSerialization.data(withJSONObject: root), as: UTF8.self)
     }
 
-    func refusal(_ code: String, to request: [String: Any]) -> String {
-        let root: [String: Any] = ["type": "session", "data": ["v": 1, "op": "error", "re": request["id"]!, "code": code]]
+    func refusal(_ code: String, to request: [String: Any], detail: String? = nil) -> String {
+        var body: [String: Any] = ["v": 1, "op": "error", "re": request["id"]!, "code": code]
+        if let detail { body["detail"] = detail }
+        let root: [String: Any] = ["type": "session", "data": body]
         return String(decoding: try! JSONSerialization.data(withJSONObject: root), as: UTF8.self)
     }
 
@@ -249,6 +251,23 @@ final class RemoteAgentOptionsTests: XCTestCase {
         XCTAssertEqual(f.last("host_launch")?["auth"] as? String, "none")
         XCTAssertNil(f.last("host_launch")?["model"])
         XCTAssertEqual(f.last("host_launch")?["expires_at"] as? UInt64, f.time + 5 * 60_000)
+    }
+
+    @MainActor
+    func testAProfilePassingSettingsIsRecordedAsSuch() throws {
+        let f = AgentOptionsFixture()
+        f.load(options: [AgentOptionsFixture.option])
+        let profile = try XCTUnwrap(f.client.profiles.first)
+        _ = try XCTUnwrap(f.client.launch(profile, workspace: f.workspace, auth: "oauth"))
+        XCTAssertTrue(f.client.receive(f.refusal("forbidden", to: f.last("host_launch")!,
+            detail: "auth mode `oauth` is not available: the profile's args pass `--settings`")))
+        XCTAssertEqual(f.saved.last?.refusal, RemoteHostWork.forbiddenSettings)
+
+        let g = AgentOptionsFixture()
+        g.load(options: [AgentOptionsFixture.option])
+        _ = try XCTUnwrap(g.client.launch(try XCTUnwrap(g.client.profiles.first), workspace: g.workspace, auth: "env"))
+        XCTAssertTrue(g.client.receive(g.refusal("forbidden", to: g.last("host_launch")!, detail: "auth mode is not approved by the profile")))
+        XCTAssertEqual(g.saved.last?.refusal, "forbidden")
     }
 
     @MainActor

@@ -353,6 +353,12 @@ final class PhoneAgentWorkspace {
     }
   }
 
+  /// A verified hint about one of this phone's tasks on this host: shown until the host answers `work_query`.
+  func taskHinted(_ hint: RemoteTaskHint) {
+    guard isCurrent, hint.host == host, let hostWork else { return }
+    hostWork.taskHinted(hint)
+  }
+
   func refreshPolicy() {
     guard isCurrent else { return }
     policyRead?.read()
@@ -515,9 +521,9 @@ final class PhoneAgentWorkspace {
     }
     out["tasks"] = tasks(of: target).suffix(32).reversed().map { task -> [String: Any] in
       var row: [String: Any] = ["id": task.id]
-      let progress = work.work.first { $0.task_id == task.id }
-      row["state"] = progress?.state ?? "sent"
-      row["detail"] = progress?.detail
+      let shown = work.taskState(task.id)
+      row["state"] = shown?.state ?? "sent"
+      row["detail"] = shown?.detail
       row["prompt"] = taskPrompts[task.id]
       if let at = task.sentAt { row["sentAt"] = dates.string(from: Date(timeIntervalSince1970: Double(at) / 1000)) }
       row["deadline"] = task.deadline

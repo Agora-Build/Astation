@@ -106,6 +106,7 @@ class MobileCustodyTest {
             reads += host
             return copies[host]
         }
+        override suspend fun taskHints(genesis: String, device: String) = emptyList<String>()
         override suspend fun unlockHints(genesis: String, device: String): List<String> {
             hintCalls += 1
             hintsError?.let { throw it }
@@ -192,6 +193,7 @@ class MobileCustodyTest {
             }
             override suspend fun pendingRemoval() = pending
             override suspend fun cancelRemoval(host: String) { cancelled += host; pending = null }
+            override fun taskHinted(hint: MobileTaskHint) {}
             override fun changed() {}
             override fun after(delayMs: Long, work: () -> Unit) {
                 delays += delayMs

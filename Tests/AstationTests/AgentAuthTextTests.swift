@@ -1,3 +1,4 @@
+import AstationRemote
 import XCTest
 @testable import Menubar
 
@@ -21,5 +22,16 @@ final class AgentAuthTextTests: XCTestCase {
         XCTAssertEqual(AgentAuthText.modeLabel("none", provider: "claude"), "Host setup")
         XCTAssertEqual(AgentAuthText.modeLine("oauth", provider: "codex"), "Your ChatGPT account, signed in on the host")
         XCTAssertEqual(AgentAuthText.modeLine("env", provider: "claude"), "The API key set for this profile on the host")
+    }
+
+    func testCredentialsModeAndItsRefusals() {
+        XCTAssertEqual(AgentAuthText.modeLabel("credentials", provider: "claude"), "Atem Credentials")
+        XCTAssertTrue(AgentAuthText.refusal("no_key", mode: "credentials").hasPrefix("Atem Credentials has no usable Anthropic key"))
+        XCTAssertTrue(AgentAuthText.refusal("no_key", mode: "env").hasPrefix("This host has no Claude key set."))
+        let texts = Set(["cred_locked", "cred_no_grant", "cred_integrity", "cred_unavailable"].map { AgentAuthText.refusal($0) })
+        XCTAssertEqual(texts.count, 4)
+        XCTAssertFalse(texts.contains("The host refused this launch."))
+        XCTAssertTrue(AgentAuthText.launchRefusal(RemoteHostWork.forbiddenSettings).hasPrefix("This profile passes its own Claude settings file"))
+        XCTAssertEqual(AgentAuthText.launchRefusal("busy"), "Launch refused: busy")
     }
 }

@@ -46,6 +46,8 @@ final class AtemCustodyControllerTests: XCTestCase {
             if let copyError { throw copyError }
             return copies[host]
         }
+        var taskHintTexts: [String] = []
+        func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
         func unlockHints(genesis: String, device: String) async throws -> [String] {
             if let hintsError { throw hintsError }
             return hints

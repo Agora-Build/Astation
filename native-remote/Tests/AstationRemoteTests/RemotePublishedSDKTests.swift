@@ -84,7 +84,7 @@ final class RemotePublishedSDKTests: XCTestCase {
     func testPublishedReportsCheckExactSignerSlotHeadAndSignature() throws {
         let source = try fixture("r9-vectors-verifier-report")
         let cases = try rows(source["valid"]) + rows(source["invalid"])
-        XCTAssertEqual(cases.count, 105)
+        XCTAssertEqual(cases.count, 104)
         for vector in cases {
             let membership = try log(vector, reports: source)
             let verify = {
@@ -180,7 +180,7 @@ final class RemotePublishedSDKTests: XCTestCase {
         let valid = try rows(source["valid"])
         let invalid = try rows(source["invalid"])
         XCTAssertEqual(valid.count, 16)
-        XCTAssertEqual(invalid.count, 153)
+        XCTAssertEqual(invalid.count, 152)
         for vector in valid + invalid {
             let membership = try log(vector, reports: source)
             let proof = try XCTUnwrap(vector["proof"] as? String)

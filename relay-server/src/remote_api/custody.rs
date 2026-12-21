@@ -371,12 +371,28 @@ impl RecoveryStore {
 
 impl RecoveryStore {
     pub(crate) async fn custody_unlocks(&self, genesis: &str, owner: &str, device: &str) -> Response {
-        let unavailable = || custody_error(StatusCode::SERVICE_UNAVAILABLE, "custody_unlocks_unavailable");
+        self.device_hints(genesis, owner, "custody_unlocks_unavailable", |push, now| push.unlock_hints(device, now))
+            .await
+    }
+
+    pub(crate) async fn task_hints(&self, genesis: &str, owner: &str, device: &str) -> Response {
+        self.device_hints(genesis, owner, "task_hints_unavailable", |push, now| push.task_hints(device, now)).await
+    }
+
+    /// The owner's own root's hints for one device, `{"hints": [r9_hint text, …]}`.
+    async fn device_hints(
+        &self,
+        genesis: &str,
+        owner: &str,
+        unavailable_code: &'static str,
+        read: impl Fn(&super::super::push_ingress::PushState, u64) -> Vec<String>,
+    ) -> Response {
+        let unavailable = || custody_error(StatusCode::SERVICE_UNAVAILABLE, unavailable_code);
         let not_found = || custody_error(StatusCode::NOT_FOUND, "recovery_record_not_found");
         let now = now().wall_ms;
         let hints = if let Some(memory) = &self.memory {
             match memory.lock().await.get(genesis) {
-                Some((subject, root)) if subject == owner => root.push.unlock_hints(device, now),
+                Some((subject, root)) if subject == owner => read(&root.push, now),
                 _ => return not_found(),
             }
         } else if let Some(pool) = &self.pool {
@@ -389,7 +405,7 @@ impl RecoveryStore {
             match saved {
                 Ok(Some((subject, state))) if subject == owner => {
                     match serde_json::from_value::<Root>(state) {
-                        Ok(root) => root.push.unlock_hints(device, now),
+                        Ok(root) => read(&root.push, now),
                         Err(_) => return unavailable(),
                     }
                 }
@@ -416,6 +432,23 @@ pub(crate) async fn unlocks(
         return invalid_custody();
     }
     state.recovery.custody_unlocks(&genesis, &owner, &device).await
+}
+
+/// A native task sender's `task_status` hints (offline-tasks.md §4.4), read
+/// while its app is open. They are sealed to the sender's `enc_key`.
+pub(crate) async fn tasks(
+    State(state): State<AppState>,
+    Path((genesis, device)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match subject(&state, &headers).await {
+        Ok(owner) => owner,
+        Err(reply) => return reply.into_response(),
+    };
+    if !delegated_recovery::canonical_genesis(&genesis) || !id_ok(&device) {
+        return invalid_custody();
+    }
+    state.recovery.task_hints(&genesis, &owner, &device).await
 }
 
 fn custody_error(status: StatusCode, code: &'static str) -> Response {

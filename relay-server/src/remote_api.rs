@@ -51,6 +51,7 @@ pub fn routes() -> Router<AppState> {
             .put(recovery::manager_handoffs::put))
         .route("/logs/:genesis/custody/challenges", axum::routing::post(recovery::custody::challenge))
         .route("/logs/:genesis/custody/unlocks/:device", get(recovery::custody::unlocks))
+        .route("/logs/:genesis/task-hints/:device", get(recovery::custody::tasks))
         .route("/logs/:genesis/hosts/:host/custody/:device", get(recovery::custody::read))
         .route("/logs/:genesis/cred", get(crate::credentials::manager::read_state))
         .route("/logs/:genesis/cred/read", axum::routing::post(crate::credentials::manager::read_rows))

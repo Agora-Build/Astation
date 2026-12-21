@@ -205,6 +205,8 @@ public final class RemoteHostWork {
     public private(set) var cancelRefusals: [String: String] = [:]
     /// What a stop (`work_interrupt`) got, by task ID: `stopping`, `not running`, or Atem's refusal code.
     public private(set) var interruptResults: [String: String] = [:]
+    /// The latest `task_status` hint per task ID, shown until the host answers `work_query` for it.
+    public private(set) var taskHints: [String: RemoteTaskHint] = [:]
     public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
@@ -676,7 +678,9 @@ public final class RemoteHostWork {
                 trackingStatus = exchange.op == "work_enqueue" ? "Atem refused this task (\(code))." : "Atem refused the receipt lookup: \(code)."
             }
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
-                var next = launches; next[index].refusal = code
+                var next = launches
+                next[index].refusal = code == "forbidden" && (data["detail"] as? String)?.hasSuffix(Self.settingsDetail) == true
+                    ? Self.forbiddenSettings : code
                 guard persist(next) else { return true }
                 // The host reserved nothing. Keep the refusal durable until the next actual submission.
                 if code == "busy", data["detail"] as? String == "reading the workspace's project",
@@ -858,6 +862,27 @@ public final class RemoteHostWork {
         return saved ? taskID : nil
     }
 
+    /// A verified hint about one of this sender's tasks. On a link to its host the task is read again
+    /// with `work_query`, the authority; until then (or offline) the hint's state is what there is.
+    public func taskHinted(_ hint: RemoteTaskHint) {
+        guard Self.uuid(hint.taskID), taskHints[hint.taskID].map({ $0.createdAt < hint.createdAt }) ?? true else { return }
+        if taskHints[hint.taskID] == nil, taskHints.count >= 64,
+           let oldest = taskHints.values.min(by: { $0.createdAt < $1.createdAt }) {
+            taskHints[oldest.taskID] = nil
+        }
+        taskHints[hint.taskID] = hint
+        if hint.host == host, canTrackTasks, !pending.values.contains(where: { $0.identity == hint.taskID }) {
+            _ = request("work_query", identity: hint.taskID, fields: ["task_id": hint.taskID])
+        }
+        onChange?()
+    }
+
+    /// The host's answer for a task when there is one, else its latest hint's state.
+    public func taskState(_ taskID: String) -> (state: String, detail: String)? {
+        if let progress = work.first(where: { $0.task_id == taskID }) { return (progress.state, progress.detail) }
+        return taskHints[taskID].map { ($0.state, $0.detail) }
+    }
+
     public func track(taskID: String) {
         guard let host, canTrackTasks else { return }
         guard Self.uuid(taskID), trackedTasks[host]?.contains(taskID) == true || (trackedTasks[host]?.count ?? 0) < 16 else {
@@ -964,6 +989,10 @@ public final class RemoteHostWork {
         }
     }
 
+    /// A launch's `forbidden` because the profile's args pass `--settings` (Atem agent-auth.md §2): no `oauth`
+    /// or `credentials` launch for it. Recorded under this name so the sheet can say why.
+    nonisolated public static let forbiddenSettings = "forbidden_settings"
+    private static let settingsDetail = "is not available: the profile's args pass `--settings`"
     private static let launchOps: Set<String> = ["host_launch", "host_launch_query"]
     private static let reportOps: Set<String> = ["host_launch_report", "host_launch_sign_in"]
 

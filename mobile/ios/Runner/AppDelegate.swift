@@ -537,7 +537,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         guard let self else { return }
         revision += 1
         sink?(snapshot())
-      }))
+      },
+      taskHinted: { [weak self] hint in self?.agents?.taskHinted(hint) }))
     custody = made
     return made
   }

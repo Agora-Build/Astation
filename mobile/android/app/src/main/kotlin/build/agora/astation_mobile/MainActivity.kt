@@ -93,6 +93,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var homeHosts = emptySet<String>()
     private var homeRelay: MobileHomeRelay? = null
     private val custody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
+    private val taskHints = MobileTaskHintBoard()
     private var custodyApprovedAt: Long? = null
     private var custodyLog: Pair<String, uniffi.atem_client_ffi.MembershipLog>? = null
     /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
@@ -899,6 +900,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             withManager(scope, active) { manager, _ -> manager.cancelHostRemoval(host) { current(scope, active) } }
         }
 
+        override fun taskHinted(hint: MobileTaskHint) = taskHints.put(hint)
+
         override fun changed() {
             revision++
             events?.success(snapshot())
@@ -992,7 +995,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         lateinit var workspace: MobileAgentWorkspace
         fun current() = agentWorkspace === workspace && contextId == context && account === active && active.subject == owner &&
             foreground && !isFinishing && !isDestroyed && !getSystemService(KeyguardManager::class.java).isDeviceLocked
-        workspace = MobileAgentWorkspace(owner, host, trust, ::current) { publish() }
+        workspace = MobileAgentWorkspace(owner, host, trust, taskHints, ::current) { publish() }
         agentWorkspace = workspace
         publish()
         agentJob = accountScope.launch {

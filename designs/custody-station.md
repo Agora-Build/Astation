@@ -89,6 +89,17 @@ its `unlock_id`. Errors: 400 `invalid_custody_request`, 401
 
 Poll it while the app runs (a few seconds apart) and on wake.
 
+`GET /logs/{genesis_hash}/task-hints/{device_id}`
+
+The same reply for a task sender's `task_status` hints (Atem offline-tasks.md
+§4.4): the latest accepted hint of each of `device_id`'s tasks (by host, trust
+generation and `hint_id`), until its `expires_at` + 300 s, oldest `created_at`
+first. Any active `control` member reads it on the same poll, custodian or
+not. Verify each with `verify_push_hint` as the client, check the recipient
+and `enc_kid` are this device's, open it to `{task_id, state, detail}`, and
+keep a task's latest in a `HintBook`. The state is a nudge: `work_query`
+stays the authority. Errors as above, with 503 `task_hints_unavailable`.
+
 ### Provider delivery
 
 None in this release: a custodian sees unlock hints only by polling the route
