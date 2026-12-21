@@ -14,4 +14,10 @@ RUN if [ -n "$ASTATION_WEBAPP_SOURCE_TREE" ]; then \
     printf '{"version":1,"source_tree":"%s"}\n' "$ASTATION_WEBAPP_SOURCE_TREE" \
       > /usr/share/nginx/html/.well-known/astation-webapp-build.json
 
+# Frontend-only readiness. /health reaches the relays, and the ingress drops an
+# unhealthy container, so a relay outage would also take down static pages.
+# Coolify's check replaces this one when enabled; give it the same path.
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1/.well-known/astation-webapp-build.json || exit 1
+
 EXPOSE 80

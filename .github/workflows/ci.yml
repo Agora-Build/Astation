@@ -179,6 +179,13 @@ jobs:
           docker run --detach --name webapp-check \
             --env STATION_RELAY_UPSTREAM=127.0.0.1:9 \
             --publish 127.0.0.1:53001:80 station-webapp:ci
+          # Healthy with no reachable relay, so a relay outage keeps static pages routed.
+          for _ in $(seq 30); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' webapp-check)
+            [ "$health" = healthy ] && break
+            sleep 1
+          done
+          [ "$health" = healthy ] || { echo "webapp container health: $health"; exit 1; }
           CHROME_BIN=google-chrome WEBAPP_TEST_ORIGIN=http://127.0.0.1:53001 WEBAPP_TEST_SOURCE_TREE="$(git rev-parse HEAD:webapp)" node --test webapp/tests/hosting.test.mjs
 
       - name: Verify relay failover and accepted POST replay safety

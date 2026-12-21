@@ -142,15 +142,32 @@ jobs:
             if [ -n "$hook" ]; then echo "::add-mask::$hook"; fi
           done <<< "${RELAY_DEPLOY_HOOKS:-}"
           node .github/scripts/deploy-relays.mjs
-      - name: Deploy webapp and wait for Coolify
+      # The observer samples the public routes for the whole replacement. Until
+      # the frontend serves through the ingress with health-gated overlap
+      # (#109), it only reports; STATION_FRONTEND_OVERLAP=true then fails a
+      # deployment that drops a request or a fresh WebSocket upgrade.
+      - name: Deploy webapp and wait for Coolify, observing public routes
         if: steps.webapp.outputs.deploy == 'true'
         env:
           COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBAPP_WEBHOOK_URL }}
           COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
-        run: node .github/scripts/deploy-coolify.mjs
-      - name: Verify Stoa, Agent, public HTTPS, relay health and identity WebSocket
+          STATION_FRONTEND_OVERLAP: ${{ vars.STATION_FRONTEND_OVERLAP || 'false' }}
+        run: >-
+          node .github/scripts/observe-station.mjs --origin "$STATION_URL" --held 2 --settle 30
+          --strict "$STATION_FRONTEND_OVERLAP" --out "$RUNNER_TEMP/frontend-rollout.jsonl"
+          -- node .github/scripts/deploy-coolify.mjs
+      - name: Keep the frontend rollout samples
+        if: always() && steps.webapp.outputs.deploy == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-rollout-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-rollout.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Verify Stoa, Agent, frontend build, public HTTPS, relay health and identity WebSocket
         env:
           STATION_MIN_REPLICAS: ${{ vars.STATION_MIN_REPLICAS }}
           STATION_REQUIRE_REDIS: ${{ vars.STATION_REQUIRE_REDIS }}
           STATION_EXPECTED_COMMIT: ${{ github.sha }}
-        run: node .github/scripts/verify-station.mjs
+        run: |
+          STATION_EXPECTED_WEBAPP_TREE="$(git rev-parse HEAD:webapp)" node .github/scripts/verify-station.mjs

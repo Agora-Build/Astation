@@ -165,10 +165,17 @@ it supplies no verifier inventory, signing authority or compatibility evidence.
 
 Run the workflow manually on `main` from GitHub Actions to force a webapp
 deployment, including after changing its platform configuration or refreshing
-the nginx base image. The current frontend uses fixed host port `3010`;
-avoiding unnecessary replacements reduces public-route interruptions, but a
-webapp update still needs a separate frontend availability solution before
-claiming uninterrupted deployments.
+the nginx base image. The current frontend uses fixed host port `3010`, so
+Coolify stops the old container before starting the new one and public routes
+return 502 for about 30 seconds. Avoiding unnecessary replacements reduces
+these interruptions; [the frontend overlap plan](docs/plans/2026-12-21-station-frontend-overlap.md)
+moves the tunnel to the Coolify proxy and enables health-gated overlap (#109).
+The webapp deployment step runs `.github/scripts/observe-station.mjs` around
+the replacement and uploads its samples as the `frontend-rollout-<attempt>`
+artifact. It only reports until the repository variable
+`STATION_FRONTEND_OVERLAP` is `true`; then any failed sample fails the run.
+The final check also requires the frontend's build marker to match the
+commit's `webapp/` tree.
 
 Release tags continue to publish versioned and `:latest` images and the macOS
 installer. They do not deploy production; Coolify tracks `:main` so publishing
@@ -255,7 +262,8 @@ Runtime configuration:
   Docker DNS with a one-second cache and keeps the resolved peer list local to
   each request, so replacement cannot invalidate a retry already in progress.
 - Cloudflare: publish `station.agora.build` on the existing Volumetric tunnel
-  with origin `http://10.0.0.1:3010` and a proxied CNAME to that tunnel's
+  with origin `http://172.17.0.1:3010` (the Docker bridge gateway; `10.0.0.1`
+  is the LAN router) and a proxied CNAME to that tunnel's
   `<tunnel-id>.cfargotunnel.com`. TLS terminates at Cloudflare; the tunnel
   forwards `/`, `/stoa/*`, `/agent/*`, `/health`, `/api/*`, and `/ws` to the webapp. `localhost` inside
   the cloudflared container refers to that container, not Volumetric.
@@ -1394,7 +1402,7 @@ pg_restore --clean --if-exists --dbname="$DATABASE_URL" station-YYYY-MM-DD.dump
 
 The production relay already runs independently of the Mac on Volumetric.
 Use `mosh Volumetric` for interactive administration, or the same saved SSH
-alias for automation. Its Cloudflare route is `http://10.0.0.1:3010`; the
+alias for automation. Its Cloudflare route is `http://172.17.0.1:3010`; the
 webapp on that port proxies to the two Coolify relays. Check that origin and
 each replica before treating a public failure as a relay outage. Cloudflare
 may return error 1010 for Python's default User-Agent; use the actual native
@@ -1549,6 +1557,10 @@ through 2027-01-27. Public HTTPS and WSS checks pass. Cloudflare
 DNS/tunnel/certificate management access is separate from the connector's
 runtime token. Do not redirect bearer-authenticated API calls between Station
 origins or accept the earlier hostname as another token audience.
+
+The route's service is now `http://172.17.0.1:3010`, the Docker bridge
+gateway as seen from the `cloudflared` container (tunnel configuration
+version 61, applied 2026-12-08). `10.0.0.1` is Volumetric's LAN router.
 
 Auth remains `https://auth.dev.agora.build`. Its discovery endpoint returned
 HTTPS 200 on 2026-10-30, with issuer exactly matching that origin and a valid
