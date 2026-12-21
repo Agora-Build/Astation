@@ -1048,6 +1048,12 @@ class _MachineCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final live = hosts.any((host) => host.online == true);
     final color = live ? AppColors.live : AppColors.muted;
+    // The ID keeps at most 12 characters of the hostname; a name all its
+    // hosts report is the whole one.
+    final names = {for (final host in hosts) host.hostName};
+    final title = names.length == 1 && names.first != null
+        ? '\u2068${names.first}\u2069'
+        : machine;
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: QuietCard(
@@ -1068,10 +1074,10 @@ class _MachineCard extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Semantics(
-                    label: '$machine, ${live ? 'connected' : 'not connected'}',
+                    label: '$title, ${live ? 'connected' : 'not connected'}',
                     excludeSemantics: true,
                     child: Text(
-                      machine,
+                      title,
                       key: ValueKey('machine-name-$machine'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

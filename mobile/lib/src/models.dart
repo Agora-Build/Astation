@@ -201,7 +201,6 @@ class HostSummary {
 
   /// What a person calls the host (checked by the SDK), never its identity.
   final String? hostName;
-  String get shortId => id.length > 12 ? id.substring(id.length - 12) : id;
 
   /// The machine this Atem runs on, read from its ID. Atem names a host
   /// `<host part>-<8 hex>`; a hostname under 12 characters is padded with a
@@ -223,10 +222,8 @@ class HostSummary {
 
   String get displayName {
     final named = hostName;
-    if (named != null) return '\u2068$named\u2069 · $shortId';
-    return id.toLowerCase().startsWith(name.toLowerCase())
-        ? id
-        : '$name · $shortId';
+    if (named != null) return '\u2068$named\u2069 · $id';
+    return id.toLowerCase().startsWith(name.toLowerCase()) ? id : '$name · $id';
   }
 
   factory HostSummary.fromJson(Map<String, Object?> json) => HostSummary(
