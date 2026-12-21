@@ -303,6 +303,36 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a reopened offer whose first check fails tries again', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, OfferGateway.expires, false)
+      ..steps.add(
+        const ManagerOfferProgress(ManagerOfferState.added, device: device),
+      );
+    await launch(tester, gateway, 'account');
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('open-manager-offer')),
+    );
+    await tester.pumpAndSettle();
+    gateway.refuse = const GatewayFailure(
+      'manager_offer_failed',
+      "Couldn't check the offer. Check the connection and try again.",
+    );
+    await tester.tap(find.byKey(const ValueKey('open-manager-offer')));
+    await tester.pump();
+    await tester.pump();
+    expect(gateway.calls, ['check']);
+    expect(find.text('Manager added'), findsNothing);
+    gateway.refuse = null;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check', 'check']);
+    expect(find.text('Manager added'), findsOneWidget);
+    await gateway.dispose();
+  });
+
   testWidgets('control still changes directly and manage never does', (
     tester,
   ) async {

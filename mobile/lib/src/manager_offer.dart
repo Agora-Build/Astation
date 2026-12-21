@@ -153,7 +153,9 @@ class _ManagerOfferScreenState extends State<ManagerOfferScreen> {
 
   void schedule() {
     timer?.cancel();
-    if (closed || paused || !waiting || !widget.controller.foreground) return;
+    // Also while the first check hasn't answered, so a reopened offer recovers.
+    if (closed || paused || !(waiting || progress == null)) return;
+    if (!widget.controller.foreground) return;
     final mine = attempt;
     timer = Timer(checkEvery, () {
       if (mine == attempt && mounted) unawaited(check());
