@@ -40,6 +40,9 @@ pub(super) mod manager_requests;
 #[path = "manager_handoffs.rs"]
 pub(super) mod manager_handoffs;
 
+#[path = "manager_offers.rs"]
+pub(super) mod manager_offers;
+
 #[path = "manager_accounts.rs"]
 pub(crate) mod manager_accounts;
 
@@ -101,6 +104,8 @@ struct Root {
     manager_presence: BTreeMap<String, manager_requests::Desk>,
     #[serde(skip)]
     manager_handoffs: BTreeMap<String, manager_handoffs::Handoff>,
+    #[serde(skip)]
+    manager_offers: BTreeMap<String, manager_offers::Record>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
@@ -850,6 +855,8 @@ impl RecoveryStore {
             .bind(now().wall_ms as i64).execute(pool).await?;
         sqlx::query("DELETE FROM station_manager_presence WHERE retain_until_ms <= $1")
             .bind(now().wall_ms as i64).execute(pool).await?;
+        sqlx::query("DELETE FROM station_manager_offers WHERE retain_until_ms <= $1")
+            .bind(now().wall_ms as i64).execute(pool).await?;
         crate::credentials::collect_fetch_log(pool, now().wall_ms as i64).await?;
         #[cfg(feature = "host-senders")]
         if self.active_delegated_binding().is_some() {
@@ -1027,6 +1034,13 @@ impl RecoveryStore {
             log.advance(&clock);
             return manager_requests::database(connection, &log, &origin, command, clock.wall_ms).await;
         }
+        if let Operation::ManagerOffer { origin, command } = operation {
+            let Some(root) = root else { return Ok(error(StatusCode::NOT_FOUND, "recovery_record_not_found")) };
+            let clock = now();
+            let Ok(mut log) = Membership::from_stored(&root.account, &hash, &root.membership) else { return Ok(unavailable()) };
+            log.advance(&clock);
+            return manager_offers::database(connection, &log, &origin, command, clock.wall_ms).await;
+        }
         if let Operation::ManagerHandoff(command) = operation {
             let Some(root) = root else { return Ok(error(StatusCode::NOT_FOUND, "recovery_record_not_found")) };
             let clock = now();
@@ -1162,6 +1176,7 @@ pub(super) enum Operation {
     DeviceEnrollment(device_enrollment::Command),
     ManagerRequest { origin: String, command: manager_requests::Command },
     ManagerHandoff(manager_handoffs::Command),
+    ManagerOffer { origin: String, command: manager_offers::Command },
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
     Delegated { origin: String, binding: Option<HostBinding>, command: delegated::Command },
@@ -1207,6 +1222,7 @@ fn apply(
                 manager_requests: Default::default(),
                 manager_presence: Default::default(),
                 manager_handoffs: Default::default(),
+                manager_offers: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
                 custody: Default::default(),
@@ -1229,8 +1245,15 @@ fn apply(
             }
         }
         Operation::DeviceEnrollment(command) => device_enrollment::apply(&mut root.enrollments, command, clock.wall_ms)?,
-        Operation::ManagerRequest { origin, command } => manager_requests::apply(
-            &mut root.manager_requests, &mut root.manager_presence, &log, &origin, command, clock.wall_ms)?,
+        Operation::ManagerRequest { origin, command } => {
+            let offered = manager_offers::open_targets(&root.manager_offers, &log, &origin, clock.wall_ms);
+            manager_requests::apply(&mut root.manager_requests, &mut root.manager_presence, &offered, &log, &origin,
+                command, clock.wall_ms)?
+        }
+        Operation::ManagerOffer { origin, command } => {
+            let requested = manager_requests::open_targets(&root.manager_requests, &log, &origin, clock.wall_ms);
+            manager_offers::apply(&mut root.manager_offers, &requested, &log, &origin, command, clock.wall_ms)?
+        }
         Operation::ManagerHandoff(command) => manager_handoffs::apply(&mut root.manager_handoffs, &log, command)?,
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
@@ -1251,6 +1274,7 @@ fn apply(
             root.push.collect(clock.wall_ms);
             device_enrollment::collect(&mut root.enrollments, clock.wall_ms);
             manager_requests::collect(&mut root.manager_requests, &mut root.manager_presence, clock.wall_ms);
+            manager_offers::collect(&mut root.manager_offers, clock.wall_ms);
             verifier_reports::collect(&mut root.verifier_reports, clock.wall_ms);
             (StatusCode::OK, Json(json!({})))
         }

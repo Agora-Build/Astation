@@ -82,6 +82,12 @@ fn request(f: &Fixture, target: (&str, [u8; 32]), created: u64) -> Signed<Reques
     sign(REQUEST, body, target.1)
 }
 
+/// A signed request from `target` with commitments for the fixture's managers, "desk" and "phone".
+pub(crate) fn create_command(f: &Fixture, target: (&str, [u8; 32]), created: u64) -> Command {
+    let r = request(f, target, created);
+    Command::Create(r.body.id.clone(), r)
+}
+
 fn presence(f: &Fixture, device: (&str, [u8; 32]), at: u64, active: bool) -> Command {
     let body = Presence {
         station: ORIGIN.into(),
@@ -126,7 +132,7 @@ struct Station {
 
 impl Station {
     fn run(&mut self, f: &Fixture, command: Command, now: u64) -> Result<Value, (StatusCode, Value)> {
-        match apply(&mut self.records, &mut self.presence, &f.log, ORIGIN, command, now) {
+        match apply(&mut self.records, &mut self.presence, &BTreeSet::new(), &f.log, ORIGIN, command, now) {
             Ok((StatusCode::OK, Json(body))) => Ok(body),
             Ok((status, Json(body))) | Err((status, Json(body))) => Err((status, body["error"]["code"].clone())),
         }

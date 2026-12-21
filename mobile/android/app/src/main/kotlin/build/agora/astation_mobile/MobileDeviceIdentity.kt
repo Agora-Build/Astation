@@ -494,6 +494,18 @@ internal class MobileDeviceIdentity private constructor(
         return sign(decision.signingInput)
     }
 
+    /** This device's answer to a manager offer, while the list names it an active member that doesn't manage. */
+    @Synchronized
+    fun signManagerOfferAnswer(answer: MobileManagerOfferDraft, log: MembershipLog): ByteArray {
+        checkStorage()
+        val member = log.member(deviceId)
+        if (answer.signer != deviceId || log.frozen() != null || member == null || member.kind != "native" ||
+            member.status != MemberStatusKind.ACTIVE || "manage" in member.roles || member.authKey.alg != KeyAlg.P256 ||
+            !member.authKey.raw.contentEquals(authPublic) || member.encKey?.raw?.contentEquals(encryptionPublic) != true)
+            throw MobileDeviceIdentityFailure("context_changed")
+        return sign(answer.signingInput)
+    }
+
     /** The routine signature of a manager presence or seen report (only those inputs); neither can decide a request. */
     @Synchronized
     fun signManagerReport(input: ByteArray): ByteArray {

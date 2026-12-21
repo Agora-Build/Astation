@@ -194,7 +194,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
         val recentChats: List<MobileRecentChat>, val canExportKit: Boolean, val managerRequestAvailable: Boolean,
-        val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?)
+        val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?, val managerOffers: Boolean)
 
     private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
         !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
@@ -494,7 +494,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
             manages && hasSavedKit(state), requestable, requestable && MobileManagerAccessJournal.approved(
                 state.optJSONObject(MobileManagerAccessJournal.KEY), log.genesisHash(), identity.deviceId, log.head().hash),
-            managerSetup(state, log))
+            managerSetup(state, log), !manages && log.frozen() == null &&
+                log.member(identity.deviceId)?.let { it.kind == "native" && it.status == MemberStatusKind.ACTIVE } == true)
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -964,6 +965,25 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         }
     }
 
+    /** On a phone that doesn't manage: its saved answer to a manager offer, settled, or else the open offer to it. */
+    suspend fun managerOffer(current: () -> Boolean): MobileManagerOfferState {
+        val offers = auth.managerOffers(owner, current)
+        val job = currentCoroutineContext()
+        return withList(current, managerRequired = false) { state, log ->
+            val list = MobileManagerList.of(log)
+            val saved = MobileManagerOfferAnswer.saved(state)
+            if (list.isManager(identity.deviceId)) {
+                if (saved != null) identity.homeCheckpoint(station, state.apply { remove(MobileManagerOffer.KEY) })
+                return@withList MobileManagerOfferState.Manager
+            }
+            if (saved != null) return@withList settleOfferAnswer(state, saved, offers, list, sent = false)
+            offers.open(list, identity.deviceId) {
+                job.ensureActive()
+                if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+            } ?: MobileManagerOfferState.None
+        }
+    }
+
     /**
      * Reads this promoted device's latest handoff, verifies it against the refreshed list and saves it opened. [confirm]
      * runs once, before this device first accepts manager authority. An older or invalid handoff leaves the saved one.
@@ -1083,6 +1103,56 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     /** On opening the reviewer: every other manager without a handoff, or with this phone's under an older marker. */
     suspend fun fillManagerHandoffs(current: () -> Boolean) {
         handOff(null, current)
+    }
+
+    /**
+     * Accepts [review] after [confirm], the owner's device credential, or declines it. The signed answer is saved before
+     * it is sent; [now] is Station's clock when the owner answered.
+     */
+    suspend fun answerManagerOffer(review: MobileManagerOfferReview, accept: Boolean, now: Long, current: () -> Boolean,
+        confirm: suspend () -> Boolean): MobileManagerOfferState {
+        if (review.device != identity.deviceId) throw MobileDeviceIdentityFailure("context_changed")
+        val offers = auth.managerOffers(owner, current)
+        val started = SystemClock.elapsedRealtime()
+        fun stationNow() = now + SystemClock.elapsedRealtime() - started
+        withList(current, managerRequired = false) { state, log ->
+            val saved = MobileManagerOfferAnswer.saved(state)
+            if (saved != null && saved.offer != review.envelope) throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+            if (saved == null) review.prepare(accept, station, MobileManagerList.of(log), stationNow())
+        }
+        if (accept && !confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+        return withList(current, managerRequired = false) { state, log ->
+            val list = MobileManagerList.of(log)
+            val saved = MobileManagerOfferAnswer.saved(state)
+            // An answer already saved for this offer is sent again with the same bytes, never signed twice.
+            if (saved != null) {
+                if (saved.offer != review.envelope) throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+                return@withList settleOfferAnswer(state, saved, offers, list, sent = false)
+            }
+            val draft = review.prepare(accept, station, list, stationNow())
+            val answer = MobileManagerOfferAnswer(review.envelope, draft.signed(identity.signManagerOfferAnswer(draft, log), list))
+            identity.homeCheckpoint(station, state.put(MobileManagerOffer.KEY, answer.json()))
+            settleOfferAnswer(state, answer, offers, list, sent = true)
+        }
+    }
+
+    /** Sends or reads back [saved] and judges it. Only an accepted answer stays saved, until the role arrives. */
+    private suspend fun settleOfferAnswer(state: JSONObject, saved: MobileManagerOfferAnswer, offers: MobileManagerOfferStation,
+        list: MobileManagerList, sent: Boolean): MobileManagerOfferState {
+        val body = saved.offer.body
+        var closed: String? = null
+        val record = try {
+            val read = if (sent) offers.send(saved) else offers.record(body.genesis, body.id)
+            if (!sent && read.decision == null && read.offer == saved.offer) offers.send(saved) else read
+        } catch (failure: MobileManagerRequestFailure) {
+            if (failure.reason !in setOf(MobileManagerRequestFailure.NOT_FOUND, MobileManagerRequestFailure.EXPIRED,
+                    MobileManagerRequestFailure.CHANGED)) throw failure
+            closed = failure.reason
+            null
+        }
+        val judged = MobileManagerOfferState.judge(saved, record, closed, list, identity.deviceId)
+        if (judged !is MobileManagerOfferState.Accepted) identity.homeCheckpoint(station, state.apply { remove(MobileManagerOffer.KEY) })
+        return judged
     }
 
     /** The custodian's list, stored or refreshed from the Station. The caller owns the snapshot. */

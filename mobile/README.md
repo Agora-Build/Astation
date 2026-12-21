@@ -472,7 +472,7 @@ never opens over another screen or sheet. An unknown target is ignored.
 | `trusted-devices` | **Account → Trusted devices**, expanded |
 | `paired-hosts` | **Account → Paired hosts**, expanded |
 | `device-compatibility` | **Account**, scrolled to **Device compatibility**. Tap it to open the screen, which answers verifier requests while open |
-| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, it scrolls to **Request Manager Access** or **Finish Manager Setup** |
+| `manager-setup` | The **Device access** setup sheet on a phone not yet set up. On an enrolled phone, it scrolls to **Manager Access** or **Finish Manager Setup** |
 | `custody` | **Chats**, scrolled to the unlock requests |
 
 On Android the device list loads after sign-in, so a section waits for it, for

@@ -110,7 +110,7 @@ public struct RemoteStationSignerChallenge: Sendable {
 
 /// TLS/account login limits storage access. Only the shared verifier grants cryptographic trust.
 public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport, RemoteManagedServiceVerifierTransport, RemoteVerifierReportTransport, @unchecked Sendable {
-    private let baseURL: URL
+    let baseURL: URL
     private let stationOrigin: String
     public var controlStationOrigin: String { stationOrigin }
 
@@ -917,6 +917,10 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
     }
 
+    func send(url: URL, method: String, body: Data? = nil, enrollmentErrors: Bool = false) async throws -> (Int, Data) {
+        try await perform(url: url, method: method, body: body, enrollmentErrors: enrollmentErrors)
+    }
+
     private func path(_ genesis: String, _ suffix: String) -> URL {
         baseURL.appendingPathComponent(genesis, isDirectory: true).appendingPathComponent(suffix)
     }
@@ -948,14 +952,20 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             let body = try Self.dictionary(data)
             let code = (body["error"] as? [String: Any])?["code"] as? String
             switch (response.statusCode, code) {
-            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"), (404, "manager_handoff_not_found"):
+            case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"), (404, "manager_handoff_not_found"),
+                 (404, "manager_offer_not_found"):
                 throw RemoteDeviceEnrollmentTransportError.notFound
             case (404, "recovery_record_not_found"): throw RemoteRecoveryTransportError.recordNotFound
             case (409, "device_enrollment_conflict"), (409, "device_enrollment_request_required"): throw RemoteDeviceEnrollmentTransportError.conflict
-            case (409, "manager_request_changed"), (409, "manager_handoff_changed"), (409, "manager_handoff_superseded"):
+            case (409, "manager_request_changed"), (409, "manager_handoff_changed"), (409, "manager_handoff_superseded"),
+                 (409, "manager_offer_changed"):
                 throw RemoteDeviceEnrollmentTransportError.conflict
-            case (410, "manager_request_expired"), (410, "device_enrollment_closed"): throw RemoteDeviceEnrollmentTransportError.closed
-            case (429, "manager_request_limit"), (429, "device_enrollment_limit"): throw RemoteDeviceEnrollmentTransportError.limit
+            case (409, "manager_request_open"): throw RemoteManagerOfferError.requestOpen
+            case (409, "manager_offer_open"): throw RemoteManagerOfferError.offerOpen
+            case (410, "manager_request_expired"), (410, "device_enrollment_closed"), (410, "manager_offer_expired"):
+                throw RemoteDeviceEnrollmentTransportError.closed
+            case (429, "manager_request_limit"), (429, "device_enrollment_limit"), (429, "manager_offer_limit"):
+                throw RemoteDeviceEnrollmentTransportError.limit
             default: throw RemoteRecoveryTransportError.invalidResponse
             }
         }

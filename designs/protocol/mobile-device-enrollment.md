@@ -329,11 +329,13 @@ Every current manager can decide, and adding a manager always requires
 explicit consent. Notices reach an active desktop manager first and phones
 later ([routing](#routing-manager-request-notices)). The reverse flow starts
 when a manager selects a specific device on the same account. The target
-accepts on-device and completes verification if needed. A surviving manager
+accepts on-device and completes verification if needed
+([manager offers](../manager-offers.md)). A surviving manager
 can revoke a lost device. Losing the last manager requires the Recovery Kit.
 Station implements the enrolled requester's inbox and decision receipt. An
-enrolled iPhone or Android phone can open **Account → Request Manager Access**, confirm
-locally, and show the six-digit code. On reopening the screen, it reconciles
+enrolled iPhone or Android phone can open **Account → Manager Access**, tap
+**Request Manager Access**, confirm locally, and show the six-digit code. On
+reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
 **Settings → Security → Review Manager Requests**. On a manager phone, open

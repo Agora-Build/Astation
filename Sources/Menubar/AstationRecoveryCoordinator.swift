@@ -53,6 +53,13 @@ enum HostRemovalError: LocalizedError, Equatable {
     }
 }
 
+/// Where this Mac's open manager offer stands. Each case names the offered device.
+enum ManagerOfferStatus: Equatable {
+    case none
+    case waiting(target: String, expires: UInt64)
+    case added(String), declined(String), withdrawn(String), expired(String), changed(String)
+}
+
 enum ManagerPromotionError: LocalizedError {
     case backupIncomplete
 
@@ -80,6 +87,14 @@ final class AstationRecoveryCoordinator {
         let target: String
         let roles: [String]
         let body: String
+        /// Set for a manager offer: the role is signed with the offer and sent only after the target accepts.
+        var offer: ManagerOfferProgress?
+    }
+    private struct ManagerOfferProgress: Codable, Equatable {
+        /// Saved before the PUT; nil while the offer isn't signed yet.
+        var signed: RemoteManagerOffer?
+        /// Saved before the role's first append, once the target's signed acceptance verified.
+        var accepted = false
     }
     private struct Saved: Codable {
         var version = 2
@@ -1005,6 +1020,8 @@ final class AstationRecoveryCoordinator {
         guard winner == .approved, approving, !Self.promoted(review.target, in: log) else {
             return try finishedApproval(winner, review: review, log: log)
         }
+        // An open offer's entry is sent only on that offer's own acceptance.
+        guard saved.managerPromotion?.offer == nil else { throw RemoteRecoveryError.busy }
         if saved.managerPromotion?.target != review.target {
             guard review.head == log.head().hash else {
                 throw RemoteManagerReviewError.notFinished(name: review.name,
@@ -1025,13 +1042,137 @@ final class AstationRecoveryCoordinator {
 
     var pendingManagerPromotion: String? { saved.managerPromotion?.target }
 
-    /// Finishes a promotion interrupted after its approval, without asking to approve again.
+    /// Finishes a promotion interrupted after its approval, without asking to approve again. An offer is finished
+    /// only once its target has accepted.
     func resumeManagerPromotion(current: () -> Bool) async throws -> String? {
         try begin(); defer { busy = false }
         guard let target = saved.managerPromotion?.target else { return nil }
+        if saved.managerPromotion?.offer != nil {
+            _ = try await settleManagerOffer(withdraw: false, current: current)
+            return target
+        }
         _ = try await managerAccessContext(current: current)
         try await completePromotion(confirmedAt: nil, current: current)
         return target
+    }
+
+    /// The devices this Mac can offer manager access to, from the refreshed list.
+    func managerOfferCandidates(current: () -> Bool) async throws -> [String] {
+        try begin(); defer { busy = false }
+        let (_, log) = try await managerAccessContext(current: current)
+        return RemoteManagerOffer.candidates(in: log, manager: managerID)
+    }
+
+    /// Offers manager access to `target` after `confirm`, the owner's device authentication. The `set_roles` entry is
+    /// signed under the same confirmation and kept here; it is sent only after the target's signed acceptance.
+    func offerManagerAccess(to target: String, name: String, current: () -> Bool,
+        confirm: () async throws -> Void) async throws -> ManagerOfferStatus {
+        try begin(); defer { busy = false }
+        guard saved.managerPromotion == nil else { throw RemoteRecoveryError.busy }
+        let (station, log) = try await managerAccessContext(current: current)
+        let body = try RemoteManagerOffer.draft(station: station.controlStationOrigin, log: log, manager: managerID,
+            target: target, name: name, now: now().wallMs)
+        try preparePromotion(target: target, log: log, offer: true)
+        var sent = false
+        defer { if !sent { try? discardManagerOffer() } }
+        try await confirm()
+        let confirmedAt = Self.clock().monoMs
+        guard current(), !Task.isCancelled, let promotion = saved.managerPromotion, let publisher = publication else {
+            throw AccountLoginError.changed
+        }
+        let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: promotion.body, keyID: managerID)
+        _ = try publisher.sign(provider: try await confirmed(request, at: confirmedAt), keyID: managerID)
+        let signature = try identity.signManagerOffer(RemoteManagerOffer.signingInput(body), log: log, managerID: managerID)
+        let offer = try RemoteManagerOffer.signed(body, signature: signature, log: log)
+        try persist { $0.managerPromotion?.offer?.signed = offer }
+        sent = true
+        do { try await station.publishManagerOffer(offer, log: log) }
+        catch let error as RemoteManagerOfferError {
+            try discardManagerOffer()
+            throw error
+        } catch RemoteDeviceEnrollmentTransportError.conflict {
+            try discardManagerOffer()
+            return .changed(target)
+        }
+        return .waiting(target: target, expires: offer.expires)
+    }
+
+    /// Reads the open offer's answer and finishes or discards it. A lost PUT is sent again while the offer can still
+    /// be answered.
+    func managerOfferStatus(current: () -> Bool) async throws -> ManagerOfferStatus {
+        try begin(); defer { busy = false }
+        return try await settleManagerOffer(withdraw: false, current: current)
+    }
+
+    /// Withdraws the open offer. If the target accepted first, the acceptance stands and the promotion finishes.
+    func withdrawManagerOffer(current: () -> Bool) async throws -> ManagerOfferStatus {
+        try begin(); defer { busy = false }
+        return try await settleManagerOffer(withdraw: true, current: current)
+    }
+
+    private func settleManagerOffer(withdraw: Bool, current: () -> Bool) async throws -> ManagerOfferStatus {
+        guard let promotion = saved.managerPromotion, let progress = promotion.offer else { return .none }
+        let target = promotion.target
+        guard let offer = progress.signed else {
+            try discardManagerOffer()
+            return .none
+        }
+        let (station, log) = try await managerAccessContext(current: current)
+        if !progress.accepted {
+            var outcome: RemoteManagerOffer.Outcome?
+            do {
+                do { outcome = try await station.managerOfferOutcome(offer, log: log) }
+                catch RemoteDeviceEnrollmentTransportError.notFound where now().wallMs < offer.expires {
+                    outcome = try await station.publishManagerOffer(offer, log: log)
+                }
+                guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
+                if outcome == nil, withdraw {
+                    outcome = try await station.withdrawManagerOffer(offer, manager: managerID, log: log) { input in
+                        try self.identity.signManagerOffer(input, log: log, managerID: self.managerID)
+                    }
+                }
+            } catch RemoteDeviceEnrollmentTransportError.closed {
+                try discardManagerOffer()
+                return .expired(target)
+            } catch RemoteDeviceEnrollmentTransportError.notFound {
+                try discardManagerOffer()
+                return .expired(target)
+            } catch RemoteDeviceEnrollmentTransportError.conflict {
+                try discardManagerOffer()
+                return .changed(target)
+            }
+            switch outcome {
+            case nil: return .waiting(target: target, expires: offer.expires)
+            case .declined?:
+                try discardManagerOffer()
+                return .declined(target)
+            case .withdrawn?:
+                try discardManagerOffer()
+                return .withdrawn(target)
+            case .accepted?:
+                try persist { $0.managerPromotion?.offer?.accepted = true }
+            }
+        }
+        do { try await completePromotion(confirmedAt: nil, current: current) }
+        catch RemoteRecoveryError.requiresReview {
+            // Another list change took the offer's place before the role was added; its entry can't apply now.
+            try discardManagerOffer()
+            guard saved.managerPromotion == nil else { throw RemoteRecoveryError.requiresReview }
+            return .changed(target)
+        }
+        return .added(target)
+    }
+
+    /// Drops an offer whose role entry was never sent: one not accepted, or one whose entry lost its place.
+    private func discardManagerOffer() throws {
+        guard let promotion = saved.managerPromotion, let progress = promotion.offer else { return }
+        if progress.accepted, let checkpoint = saved.publication, let kit = try currentKit() {
+            let candidate = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
+                genesisHash: kit.genesisHash, now: now(), persist: { _ in })
+            guard try candidate.outstanding() == nil else { return }
+        }
+        try persist { $0.publication = nil; $0.managerPromotion = nil }
+        publication = nil
     }
 
     /// Mac-level manager capabilities: a promoted device can also launch and control agents.
@@ -1039,7 +1180,7 @@ final class AstationRecoveryCoordinator {
         Array(Set(roles).union(["control", "manage", "view"])).sorted()
     }
 
-    private func preparePromotion(target: String, log: MembershipLog) throws {
+    private func preparePromotion(target: String, log: MembershipLog, offer: Bool = false) throws {
         try requireNoPendingRemoval()
         guard saved.publication == nil, saved.managerPromotion == nil, publication == nil,
               saved.hostBody == nil, saved.serviceApproval == nil, saved.serviceRemoval == nil else {
@@ -1063,7 +1204,8 @@ final class AstationRecoveryCoordinator {
         let stamp = now().wallMs
         guard try log.checkChange(actionJson: action, nowMs: stamp) == nil else { throw RemoteRecoveryError.requiresReview }
         let promotion = ManagerPromotion(target: target, roles: roles,
-            body: try log.draftEntry(signer: managerID, signedAt: stamp, actionJson: action))
+            body: try log.draftEntry(signer: managerID, signedAt: stamp, actionJson: action),
+            offer: offer ? ManagerOfferProgress() : nil)
         let candidate = RemoteMembershipPublication(log: log, persist: { [unowned self] bytes in
             try self.persist { $0.publication = bytes; $0.managerPromotion = promotion }
         })
@@ -1076,6 +1218,7 @@ final class AstationRecoveryCoordinator {
 
     private func discardUnsignedPromotion() throws {
         guard saved.managerPromotion != nil else { return }
+        if saved.managerPromotion?.offer != nil { return try discardManagerOffer() }
         if let checkpoint = saved.publication, let kit = try currentKit() {
             let candidate = try publication ?? RemoteMembershipPublication(checkpoint: checkpoint, accountID: accountID,
                 genesisHash: kit.genesisHash, now: now(), persist: { _ in })

@@ -8386,6 +8386,10 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         let lock = NSLock()
         private let log: MembershipLog
         private var requests: [String: (request: String, decision: String?)] = [:]
+        private var offers: [String: (offer: String, decision: String?)] = [:]
+        /// Answers offer reads and answers with this error code, as Station does once an offer closes.
+        var closeOffers: (status: Int, code: String)?
+        var loseOfferPutReply = false
         private var handoffs: [String: Data] = [:]
         private var reports: [(path: String, body: Data)] = []
         private(set) var appends = 0
@@ -8401,6 +8405,11 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
         func loseNextDecisionAndReadBack() { lock.withLock { loseDecision = true } }
         func add(request id: String, json: String) { lock.withLock { requests[id] = (json, nil) } }
+        /// The offers this Mac made, as signed.
+        func offerJSON() -> [String] { lock.withLock { offers.values.map(\.offer) } }
+        /// Records `json` as the offer's answer unless one already won.
+        func answer(offer id: String, json: String) { lock.withLock { if offers[id]?.decision == nil { offers[id]?.decision = json } } }
+        func close(_ status: Int, _ code: String) { lock.withLock { closeOffers = (status, code) } }
         /// Presence and seen bodies, by the path's last component.
         func reports(_ last: String) -> [Data] { lock.withLock { reports.filter { $0.path == last }.map(\.body) } }
         private var holdEntries: DispatchSemaphore?
@@ -8472,6 +8481,32 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                     if requests[parts[7]]?.decision == nil { requests[parts[7]]?.decision = String(decoding: body, as: UTF8.self) }
                     if loseDecision { loseDecision = false; failRecordRead = true; throw URLError(.networkConnectionLost) }
                     return (200, try XCTUnwrap(record(parts[7])))
+                case ("manager-offers", 8, _):
+                    let id = parts[7]
+                    if let closed = closeOffers {
+                        return (closed.status, try JSONSerialization.data(withJSONObject: ["error": ["code": closed.code]]))
+                    }
+                    let row = { (stored: (offer: String, decision: String?)) in
+                        Data("{\"offer\":\(stored.offer),\"decision\":\(stored.decision ?? "null")}".utf8)
+                    }
+                    switch method {
+                    case "PUT":
+                        let text = String(decoding: body, as: UTF8.self)
+                        if offers[id] == nil { offers[id] = (text, nil) }
+                        if loseOfferPutReply { loseOfferPutReply = false; throw URLError(.networkConnectionLost) }
+                        return (200, row(try XCTUnwrap(offers[id])))
+                    case "GET":
+                        guard let stored = offers[id] else { return try notFound("manager_offer_not_found") }
+                        return (200, row(stored))
+                    default:
+                        guard let stored = offers[id] else { return try notFound("manager_offer_not_found") }
+                        let text = String(decoding: body, as: UTF8.self)
+                        if let winner = stored.decision, try canonicalJson(json: winner) != canonicalJson(json: text) {
+                            return (409, try JSONSerialization.data(withJSONObject: ["error": ["code": "manager_offer_changed"]]))
+                        }
+                        if stored.decision == nil { offers[id]?.decision = text }
+                        return (200, row(try XCTUnwrap(offers[id])))
+                    }
                 case ("manager-presence", 7, "POST"):
                     reports.append(("manager-presence", body))
                     return (200, try JSONSerialization.data(withJSONObject: ["until": AstationRecoveryCoordinator.clock().wallMs + 30_000]))
@@ -8975,5 +9010,171 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertEqual(log.member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
         let resumedAgain = try await coordinator!.resumeManagerPromotion(current: { true })
         XCTAssertNil(resumedAgain)
+    }
+}
+
+extension AstationRecoveryCoordinatorTests {
+    /// The offer this Mac stored at the stub Station.
+    private func storedOffer(_ station: ManagerPromotionHTTPStub.Station) throws -> RemoteManagerOffer {
+        let rows = station.offerJSON()
+        XCTAssertEqual(rows.count, 1)
+        return try RemoteEnrollmentCoding.parse(RemoteManagerOffer.self, XCTUnwrap(rows.first))
+    }
+
+    /// The offered phone's own signed answer.
+    private func phoneAnswer(_ offer: RemoteManagerOffer, phone: PromotionPhone, accept: Bool) throws -> String {
+        let body = try offer.answer(accept ? .accepted : .declined)
+        let sig = try RemoteP256Signature.normalize(phone.key.signature(for: RemoteManagerOffer.decisionInput(body)).rawRepresentation)
+        return try RemoteEnrollmentCoding.json(RemoteManagerOffer.Decision(body: body, sig: RemoteEnrollmentCoding.text(sig)))
+    }
+
+    func testAManagerOfferPublishesTheRoleOnlyAfterTheDeviceAcceptsUnderOneConfirmation() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        let candidates = try await coordinator.managerOfferCandidates(current: { true })
+        XCTAssertEqual(candidates, [phone.id])
+        let prompts = h.ownerRequests.count
+        var confirmations = 0
+        let status = try await coordinator.offerManagerAccess(to: phone.id, name: "Truck", current: { true }) { confirmations += 1 }
+        guard case .waiting(let target, let expires) = status else { return XCTFail("\(status)") }
+        XCTAssertEqual(target, phone.id)
+        let offer = try storedOffer(station)
+        XCTAssertEqual(offer.expires, expires)
+        XCTAssertEqual(offer.body.name, "Truck")
+        XCTAssertEqual(offer.body.head, try station.snapshot().head().hash)
+        XCTAssertNoThrow(try offer.verify(station: "https://configured.example", log: station.snapshot(),
+            now: AstationRecoveryCoordinator.clock().wallMs))
+        // The role is signed but stays on this Mac until the device accepts.
+        XCTAssertEqual(station.appendCount(), 0)
+        XCTAssertEqual(coordinator.pendingManagerPromotion, phone.id)
+        guard case .waiting = try await coordinator.managerOfferStatus(current: { true }) else { return XCTFail("still open") }
+        XCTAssertEqual(station.appendCount(), 0)
+        // Another change to the list waits while the signed role is held.
+        do { try await coordinator.removeTrustedDevice(phone.id, current: { true }) {}; XCTFail("busy") }
+        catch { XCTAssertEqual(error as? RemoteRecoveryError, .busy) }
+
+        station.answer(offer: offer.id, json: try phoneAnswer(offer, phone: phone, accept: true))
+        let result1 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result1, .added(phone.id))
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(h.ownerRequests.count, prompts, "the offer's confirmation also signed the role")
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        let log = try station.snapshot()
+        XCTAssertEqual(log.member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+        XCTAssertEqual(station.appendCount(), 1)
+        let handoff = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+        XCTAssertEqual(handoff.signer, "manager-a")
+        let result2 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result2, ManagerOfferStatus.none)
+        let result3 = try await coordinator.managerOfferCandidates(current: { true })
+        XCTAssertEqual(result3, [])
+    }
+
+    func testADeclinedWithdrawnExpiredOrChangedOfferNeverPublishesTheRole() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        func offer() async throws -> RemoteManagerOffer {
+            _ = try await coordinator.offerManagerAccess(to: phone.id, name: "Truck", current: { true }) {}
+            return try XCTUnwrap(station.offerJSON().compactMap { try? RemoteEnrollmentCoding.parse(RemoteManagerOffer.self, $0) }
+                .max { $0.body.created < $1.body.created })
+        }
+
+        let declined = try await offer()
+        station.answer(offer: declined.id, json: try phoneAnswer(declined, phone: phone, accept: false))
+        let result4 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result4, .declined(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+
+        let withdrawn = try await offer()
+        let result5 = try await coordinator.withdrawManagerOffer(current: { true })
+        XCTAssertEqual(result5, .withdrawn(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        // The device's acceptance arrives too late: the withdrawal won.
+        station.answer(offer: withdrawn.id, json: try phoneAnswer(withdrawn, phone: phone, accept: true))
+        let result6 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result6, ManagerOfferStatus.none)
+
+        _ = try await offer()
+        station.close(410, "manager_offer_expired")
+        let result7 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result7, .expired(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+
+        station.closeOffers = nil
+        _ = try await offer()
+        station.close(409, "manager_offer_changed")
+        let result8 = try await coordinator.managerOfferStatus(current: { true })
+        XCTAssertEqual(result8, .changed(phone.id))
+        XCTAssertNil(coordinator.pendingManagerPromotion)
+        XCTAssertEqual(station.appendCount(), 0)
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "view"])
+    }
+
+    func testAWithdrawalThatLosesToAnAcceptanceFinishesThePromotion() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        _ = try await coordinator.offerManagerAccess(to: phone.id, name: "Truck", current: { true }) {}
+        let offer = try storedOffer(station)
+        station.answer(offer: offer.id, json: try phoneAnswer(offer, phone: phone, accept: true))
+        let result9 = try await coordinator.withdrawManagerOffer(current: { true })
+        XCTAssertEqual(result9, .added(phone.id))
+        XCTAssertEqual(try station.snapshot().member(deviceId: phone.id)?.roles, ["control", "manage", "view"])
+    }
+
+    /// A lost PUT is found again, and a lost append reply after a restart sends nothing new and asks nothing again.
+    func testLostOfferAndAppendRepliesAreReconciledAfterARestartWithoutAnotherPrompt() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator(transport: promotionHTTP())
+        let prompts = h.ownerRequests.count
+        station.loseOfferPutReply = true
+        do {
+            _ = try await coordinator!.offerManagerAccess(to: phone.id, name: "Truck", current: { true }) {}
+            XCTFail("the reply was lost")
+        } catch {}
+        XCTAssertEqual(coordinator!.pendingManagerPromotion, phone.id)
+        guard case .waiting = try await coordinator!.managerOfferStatus(current: { true }) else { return XCTFail("found again") }
+        let offer = try storedOffer(station)
+        station.answer(offer: offer.id, json: try phoneAnswer(offer, phone: phone, accept: true))
+        station.loseNextAppendReply()
+        do { _ = try await coordinator!.managerOfferStatus(current: { true }); XCTFail("the append reply was lost") }
+        catch {}
+        coordinator = nil
+        coordinator = try h.coordinator(transport: promotionHTTP())
+        XCTAssertEqual(coordinator!.pendingManagerPromotion, phone.id)
+        // Review Manager Requests finishes it too.
+        let result10 = try await coordinator!.resumeManagerPromotion(current: { true })
+        XCTAssertEqual(result10, phone.id)
+        XCTAssertNil(coordinator!.pendingManagerPromotion)
+        XCTAssertEqual(station.appendCount(), 1)
+        XCTAssertEqual(h.ownerRequests.count, prompts)
+        XCTAssertNotNil(station.handoff(phone.id))
+    }
+
+    /// Before the device accepts, reopening Review Manager Requests only reads the offer.
+    func testReviewManagerRequestsNeverPublishesAnUnansweredOffer() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let (station, phone) = try await promotionStation(h)
+        defer { ManagerPromotionHTTPStub.install(nil) }
+        let coordinator = try h.coordinator(transport: promotionHTTP())
+        _ = try await coordinator.offerManagerAccess(to: phone.id, name: "Truck", current: { true }) {}
+        let result11 = try await coordinator.resumeManagerPromotion(current: { true })
+        XCTAssertEqual(result11, phone.id)
+        XCTAssertEqual(coordinator.pendingManagerPromotion, phone.id)
+        XCTAssertEqual(station.appendCount(), 0)
+        // A device answer forged with another key is refused, and nothing is published.
+        let offer = try storedOffer(station)
+        let stranger = PromotionPhone(id: phone.id, key: P256.Signing.PrivateKey(), encryption: phone.encryption)
+        station.answer(offer: offer.id, json: try phoneAnswer(offer, phone: stranger, accept: true))
+        do { _ = try await coordinator.managerOfferStatus(current: { true }); XCTFail("forged") }
+        catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentError, .invalidProof) }
+        XCTAssertEqual(station.appendCount(), 0)
     }
 }

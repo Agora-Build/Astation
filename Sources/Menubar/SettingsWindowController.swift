@@ -49,6 +49,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var recoverySetupButton: NSButton?
     private var deviceEnrollmentWindow: DeviceEnrollmentWindowController?
     private var managerAccessWindow: ManagerAccessWindowController?
+    private var managerOfferWindow: ManagerOfferWindowController?
     private var removeDeviceButton: NSButton?
     private var trustedDeviceStatusLabel: NSTextField?
     private var finishHostRemovalButton: NSButton?
@@ -650,6 +651,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let managerRequests = NSButton(title: "Review Manager Requests...", target: self, action: #selector(showManagerRequests))
         managerRequests.bezelStyle = .rounded
         content.addArrangedSubview(managerRequests)
+        let managerOffer = NSButton(title: "Offer Manager Access...", target: self, action: #selector(showManagerOffer))
+        managerOffer.bezelStyle = .rounded
+        content.addArrangedSubview(managerOffer)
         let removeDevice = NSButton(title: "Remove a Device...", target: self, action: #selector(removeTrustedDevice))
         removeDevice.bezelStyle = .rounded
         removeDeviceButton = removeDevice
@@ -1254,6 +1258,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     @MainActor @objc private func showManagerRequests() {
         if managerAccessWindow == nil { managerAccessWindow = ManagerAccessWindowController(hub: hubManager) }
         managerAccessWindow?.showWindow(nil)
+    }
+
+    @MainActor @objc private func showManagerOffer() {
+        if managerOfferWindow == nil { managerOfferWindow = ManagerOfferWindowController(hub: hubManager) }
+        managerOfferWindow?.showWindow(nil)
     }
 
     private func setTrustedDeviceStatus(_ message: String, isError: Bool) {

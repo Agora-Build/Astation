@@ -174,7 +174,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
           show("The request expired. On the requesting device, tap Request Manager Access for a new code. Then tap Check again.",
             again: "Check again")
         } else {
-          show("No pending requests. On the other device, open Account and tap Request Manager Access. When it shows a code, tap Check again.",
+          show("No pending requests. On the other device, open Account > Manager Access and tap Request Manager Access. When it shows a code, tap Check again.",
             again: "Check again")
         }
         preferred = nil

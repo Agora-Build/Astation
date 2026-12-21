@@ -280,7 +280,7 @@ final class ManagerAccessWindowController: NSWindowController, NSWindowDelegate,
         } else if inbox.recentlyExpired || !inbox.requests.isEmpty {
             showExpired()
         } else {
-            showMessage("No pending requests", detail: "On the other device, open Account and tap Request Manager Access. When it shows a code, click Refresh here.")
+            showMessage("No pending requests", detail: "On the other device, open Account > Manager Access and tap Request Manager Access. When it shows a code, click Refresh here.")
         }
     }
 
