@@ -14,33 +14,41 @@ Future<void> lifecycle(
   await tester.pumpAndSettle();
 }
 
+/// Starts the app in [start], with its host offline as after a cancelled
+/// device credential prompt, and returns the connects so far.
+Future<int> offline(
+  WidgetTester tester,
+  PreviewGateway gateway,
+  AppLifecycleState start,
+) async {
+  addTearDown(
+    () => tester.binding.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    ),
+  );
+  tester.binding.handleAppLifecycleStateChanged(start);
+  await launch(tester, gateway, null);
+  gateway.genieOnline = false;
+  gateway.emit();
+  await tester.pumpAndSettle();
+  return gateway.connects.length;
+}
+
 void main() {
   testWidgets('a prompt over the app does not reconnect a host, leaving does', (
     tester,
   ) async {
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
     final gateway = PreviewGateway(signedIn: true);
-    await launch(tester, gateway, null);
-    // The device credential prompt was cancelled, so the host isn't connected.
-    gateway.genieOnline = false;
-    gateway.emit();
-    await tester.pumpAndSettle();
-    final before = gateway.connects.length;
+    final before = await offline(tester, gateway, AppLifecycleState.resumed);
 
-    // The first change applies even when the app started in front, as after
-    // a launch behind the lock screen that the owner then unlocked.
-    await lifecycle(tester, [AppLifecycleState.resumed]);
-    expect(gateway.connects, hasLength(before + 1));
-
-    await lifecycle(tester, [
-      AppLifecycleState.inactive,
-      AppLifecycleState.resumed,
-    ]);
-    expect(gateway.connects, hasLength(before + 1));
+    // The first prompt after a launch in front, then another.
+    for (var prompt = 0; prompt < 2; prompt++) {
+      await lifecycle(tester, [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+      expect(gateway.connects, hasLength(before));
+    }
 
     await lifecycle(tester, [
       AppLifecycleState.inactive,
@@ -50,7 +58,22 @@ void main() {
       AppLifecycleState.inactive,
       AppLifecycleState.resumed,
     ]);
-    expect(gateway.connects, hasLength(before + 2));
+    expect(gateway.connects, hasLength(before + 1));
+    await gateway.dispose();
+  });
+
+  testWidgets('a launch behind the lock screen reconnects once unlocked', (
+    tester,
+  ) async {
+    final gateway = PreviewGateway(signedIn: true);
+    final before = await offline(tester, gateway, AppLifecycleState.paused);
+
+    await lifecycle(tester, [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]);
+    expect(gateway.connects, hasLength(before + 1));
     await gateway.dispose();
   });
 }

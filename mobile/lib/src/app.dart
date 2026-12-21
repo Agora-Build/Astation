@@ -19,12 +19,16 @@ class AstationApp extends StatefulWidget {
 
 class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
   late final controller = WorkspaceController(widget.gateway);
-  // Unknown until the first change, which always applies.
+  // In front if the app already is at start; otherwise unknown until the
+  // first change, which then applies.
   bool? _away;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _away = false;
+    }
     unawaited(controller.start());
   }
 
