@@ -182,6 +182,13 @@ vetoed, removed or substituted device gains nothing. Signed manager approval
 is refreshed from the chain before pairing. The original native device ID and
 keys are never replaced by the kit.
 
+An active replacement phone pairs with the current K set its kit opens. It
+learns the account's encryption mode from its own signed state, or from a
+current manager's signed state that Station keeps for it. The phone verifies
+that state itself, then signs the mode as its own. See "Account states the
+Station keeps" in `protocol/mobile-device-enrollment.md`. The Mac's own kit
+restore still reads the relay's unsigned mode.
+
 ## Current Validation and Remaining Gates
 
 Tests exercise strict format/integrity and v2 known answers, exact retries,
