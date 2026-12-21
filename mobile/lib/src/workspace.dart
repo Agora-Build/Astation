@@ -923,6 +923,9 @@ class _AgentsHomeState extends State<AgentsHome> {
                       managerSetup: 'waitingForHandoff' || 'staleHandoff',
                     ) =>
                       'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
+                    // Only an Android manager promoted after joining: it can't pair hosts yet.
+                    WorkspaceSnapshot(managerSetup: 'ready') =>
+                      'This phone is a manager. It can\'t pair an Atem yet.',
                     WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account encryption settings before it can pair a host.',
                     WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
                     WorkspaceSnapshot(managerRequestAvailable: true) => 'Request manager access in Account to pair an Atem from this phone.',
