@@ -386,4 +386,24 @@ struct RemoteKitManagerAuthority: Codable, Equatable {
         }
         return (usable.first { $0.mode == .on } ?? usable.first).map { ($0.signer, $0.state) }
     }
+
+    /// The copy `choose` picks among the other current managers' copies `copy` reads, none without a `k_backup`. A copy
+    /// that can't be read doesn't keep another that verifies from counting. With none verified, the first failed read
+    /// is thrown, so the phone can retry rather than wait for encryption.
+    @MainActor
+    static func read(in log: MembershipLog, identity: RemoteDevicePublicIdentity,
+        copy: (String) async throws -> AtemSignedWire?) async throws -> (signer: String, state: AtemSignedWire)? {
+        guard log.kBackup() != nil else { return nil }
+        var copies: [String: AtemSignedWire] = [:]
+        var failure: Error?
+        for member in log.members() where member.deviceId != identity.deviceID
+            && RemoteManagerHandoff.isManager(member.deviceId, in: log) {
+            do { copies[member.deviceId] = try await copy(member.deviceId) }
+            catch let cancelled as CancellationError { throw cancelled }
+            catch { failure = failure ?? error }
+        }
+        if let chosen = choose(copies, in: log, identity: identity) { return chosen }
+        if let failure { throw failure }
+        return nil
+    }
 }

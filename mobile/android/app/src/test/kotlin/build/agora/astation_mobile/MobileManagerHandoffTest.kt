@@ -10,14 +10,18 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.KBackupInfo
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.NoHandle
 import uniffi.atem_client_ffi.PublicKeyData
 
 class MobileManagerHandoffTest {
@@ -371,6 +375,75 @@ class MobileManagerHandoffTest {
         assertTrue(MobileManagerAuthority.restored(JSONObject().put("restore_kit", "kit").put("recovery_active", true)))
         assertFalse("joined", MobileManagerAuthority.restored(JSONObject().put("joined", true)))
         assertFalse("restore pending", MobileManagerAuthority.restored(JSONObject().put("restore_kit", "kit")))
+    }
+
+    /** One manager's copy that can't be read doesn't keep another's from counting. With none verified, the failed read is thrown. */
+    @Test fun anUnreadableCopyDoesntHideAnotherAndIsThrownWhenNoneVerifies() = runBlocking {
+        val copy = state(signer = phone)
+        val offline = java.io.IOException("offline")
+        val reads = mutableListOf<String>()
+        val chosen = MobileKitAuthority.read(list(), tablet.self()) { signer ->
+            reads += signer
+            if (signer == "desk") throw offline
+            copy
+        }
+        assertEquals("phone" to copy, chosen)
+        assertEquals("every other current manager, never this phone", setOf("desk", "phone"), reads.toSet())
+        for (other in listOf(null, state(signer = phone, mode = "off"))) {
+            assertSame(offline, try {
+                MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") throw offline else other }; null
+            } catch (failure: java.io.IOException) { failure })
+        }
+        assertNull(MobileKitAuthority.read(list(), tablet.self()) { null })
+        val cancelled = try {
+            MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") throw CancellationException("gone") else copy }; null
+        } catch (failure: CancellationException) { failure }
+        assertNotNull("cancellation ends the read", cancelled)
+    }
+
+    /** The list facts [MobileAccountEncryption] reads; any other use fails, as there is no Rust object behind it. */
+    private class KidsLog(private val account: String, private val kids: List<String>) : MembershipLog(NoHandle) {
+        override fun accountId() = account
+        override fun kBackup() = KBackupInfo(1uL, kids, PublicKeyData(KeyAlg.ED25519, ByteArray(32)), "ab".repeat(32))
+    }
+
+    /**
+     * After a K rotation the phone's own state for the older kid no longer counts. Activation from another manager's
+     * Station copy replaces it with the phone's own for the newest kid, which outlives the copy's signer. A failed save
+     * leaves the state as it was.
+     */
+    @Test fun activationAfterARotationReplacesTheOlderKidsStateAndOutlivesTheCopysSigner() {
+        val older = MobileManagerHandoff.kid(ByteArray(32) { 6 })
+        val rotated = listOf(kid, older)
+        val saved = JSONObject().put("account", account)
+        fun encryption(kids: List<String>, inherited: String?) = MobileAccountEncryption(saved, KidsLog(account, kids),
+            tablet.auth, MobileAccountEncryption.Source(kids.first(), inherited) { error("no key needed") }, tablet::sign)
+        // As MobileHomeManager.ownMode reads it.
+        fun own(kids: List<String>) = runCatching { encryption(kids, null).policy() }.getOrNull()?.takeIf { it.signed != null }?.mode
+        assertTrue(encryption(listOf(older), "on").adopt {})
+        assertEquals("on", own(listOf(older)))
+
+        val kit = MobileKitAuthority(listOf(key(), key(older, 6)), "desk", state(mode = "enabling"))
+        assertNull(own(rotated))
+        val ready = kit.readiness(list(kids = rotated), tablet.self(), own(rotated)) as MobileManagerReadiness.Ready
+        assertEquals("enabling", ready.mode)
+        val before = JSONObject(saved.toString()).toString()
+        assertThrows(IllegalStateException::class.java) { encryption(rotated, ready.mode).adopt { error("storage") } }
+        assertEquals("a failed save changes nothing", before, JSONObject(saved.toString()).toString())
+
+        // As activateManager does once ready.
+        var saves = 0
+        assertTrue(encryption(rotated, ready.mode).adopt { saves++ })
+        assertEquals(1, saves)
+        assertEquals("enabling", own(rotated))
+        assertNull(own(listOf(older)))
+        assertEquals(2L, saved.getLong("host_epoch"))
+        assertFalse("its own state for the newest kid is kept", encryption(rotated, "on").adopt { fail("saved") })
+
+        val gone = later(desk.info(status = MemberStatusKind.REMOVED), phone.info(), tablet.info(), kids = rotated)
+        assertSame(MobileManagerReadiness.WaitingForEncryption, kit.readiness(gone, tablet.self()))
+        assertEquals("its own adopted state outlives the copy's signer", "enabling",
+            (kit.readiness(gone, tablet.self(), own(rotated)) as MobileManagerReadiness.Ready).mode)
     }
 
     @Test fun theStationKeepsEachManagersOwnSignedState() = runBlocking {

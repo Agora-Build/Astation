@@ -1,6 +1,6 @@
 package build.agora.astation_mobile
 
-import android.util.Base64
+import com.google.crypto.tink.subtle.Base64
 import org.json.JSONObject
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MembershipLog

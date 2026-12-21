@@ -356,38 +356,41 @@ final class RemotePhoneHostAuthority {
         try checkedEncryption(in: load(), log: log)?.mode ?? inheritedEncryption(log)
     }
 
-    /// This phone's own signed mode for `kid`, read without `accountKey`, which a promoted phone's readiness decides.
     /// A record that doesn't validate counts as none; `checkedEncryption` refuses it.
-    func ownMode(kid: String) throws -> RemoteAccountEncryptionMode? {
-        let saved = try load()
+    private func ownRecord(in saved: Saved, kid: String) -> RemotePhoneEncryptionRecord? {
         guard let record = saved.encryption, record.operationKid == kid, (try? record.validate(account: account,
             signingKey: identity.publicIdentity.authKey.raw, through: saved.epoch)) != nil else { return nil }
-        return record.mode
+        return record
+    }
+
+    /// This phone's own signed mode for `kid`, read without `accountKey`, which a promoted phone's readiness decides.
+    func ownMode(kid: String) throws -> RemoteAccountEncryptionMode? {
+        ownRecord(in: try load(), kid: kid)?.mode
     }
 
     /// This phone's own signed Enabling or On state for `kid`, as the Station keeps a copy of it.
     func ownState(kid: String) throws -> AtemSignedWire? {
-        let saved = try load()
-        guard let record = saved.encryption, record.operationKid == kid, [.enabling, .on].contains(record.mode),
-              (try? record.validate(account: account, signingKey: identity.publicIdentity.authKey.raw,
-                  through: saved.epoch)) != nil else { return nil }
+        guard let record = ownRecord(in: try load(), kid: kid), [.enabling, .on].contains(record.mode) else { return nil }
         return record.signed
     }
 
     /// Takes `mode` for `kid`, which a handoff or another manager's Station copy vouched for, as this phone's own signed
     /// state under its next epoch, as pairing would, so the phone no longer depends on that manager staying one. No
-    /// host is needed. A phone that already holds a state of its own keeps it.
+    /// host is needed. A phone keeps its own state for `kid`; any other record, as an older kid's after a K rotation,
+    /// no longer counts and is replaced.
     func adopt(_ mode: RemoteAccountEncryptionMode, kid: String) throws {
         guard mode == .enabling || mode == .on, AtemStatementReader.validKid(kid) else {
             throw RemotePhonePairingError.encryptionStateRequired
         }
-        guard try load().encryption == nil else { return }
+        guard ownRecord(in: try load(), kid: kid) == nil else { return }
         try update { state in
-            guard state.encryption == nil else { return }
+            guard ownRecord(in: state, kid: kid) == nil else { return }
             guard state.epoch < UInt64.max else { throw RemoteRecoveryError.invalidCheckpoint }
             let epoch = state.epoch + 1
             let signed = try identity.accountState(account: account, mode: mode, kid: kid, epoch: epoch)
             state.encryption = RemotePhoneEncryptionRecord(mode: mode, operationKid: kid, started: epoch, epoch: epoch, signed: signed)
+            // A host's report accepted for the replaced record can't finish this one.
+            state.completion = nil
             state.epoch = epoch
         }
     }

@@ -880,6 +880,47 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
         XCTAssertThrowsError(try authority.adopt(.off, kid: key.kid))
     }
 
+    /// After a K rotation the phone's own state for the older kid no longer counts. Activation from another manager's
+    /// Station copy replaces it with the phone's own for the newest kid, which outlives the copy's signer.
+    func testActivationAfterARotationReplacesTheOlderKidsStateAndOutlivesTheCopysSigner() throws {
+        let f = try PhoneManagerFixture()
+        let older = f.list.accountKey, newest = HandoffFixture.key(0x66)
+        try f.list.backUp(older)
+        var key = older
+        var saved: Data?
+        let authority = RemotePhoneHostAuthority(identity: f.identity, account: f.log.accountId(), genesis: f.log.genesisHash(),
+            append: { _, _ in throw RemoteRecoveryError.busy }, now: { f.clock }, read: { saved }, write: { saved = $0 },
+            accountKey: { _ in key }, localMembership: { f.log }, refresh: { _ in f.log })
+        try authority.adopt(.on, kid: older.kid)
+        XCTAssertEqual(try authority.ownMode(kid: older.kid), .on)
+
+        try f.list.backUp(newest, older, version: 2)
+        key = newest
+        let lost = try f.list.addManager("mac-b")
+        let copy = try f.list.state(mode: "enabling", kid: newest.kid, signer: lost.key)
+        let chosen = try XCTUnwrap(RemoteKitManagerAuthority.choose(["mac-b": copy], in: f.log,
+            identity: f.identity.publicIdentity))
+        let kit = RemoteKitManagerAuthority(keys: [newest, older], signer: chosen.signer, state: chosen.state)
+        func readiness() throws -> RemoteManagerReadiness {
+            kit.readiness(in: f.log, identity: f.identity.publicIdentity, own: try authority.ownMode(kid: newest.kid))
+        }
+        XCTAssertNil(try authority.ownMode(kid: newest.kid))
+        XCTAssertThrowsError(try authority.encryptionMode(in: f.log), "the older kid's record can't pair")
+        XCTAssertEqual(try readiness(), .ready(mode: .enabling, key: newest))
+
+        // As activateManager does once ready.
+        try authority.adopt(.enabling, kid: newest.kid)
+        let own = try XCTUnwrap(authority.ownState(kid: newest.kid))
+        XCTAssertEqual(own.statement, try RemotePairingStatements.accountState(account: f.log.accountId(), mode: "enabling",
+            kid: newest.kid, epoch: 2))
+        XCTAssertNil(try authority.ownMode(kid: older.kid))
+        XCTAssertEqual(try authority.encryptionMode(in: f.log), .enabling)
+
+        try f.list.append(["action": "remove", "device_id": "mac-b"])
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity.publicIdentity), .waitingForEncryption)
+        XCTAssertEqual(try readiness(), .ready(mode: .enabling, key: newest), "its own adopted state outlives the copy's signer")
+    }
+
     /// An Off record is the phone's own too, but the Station keeps no copy of it.
     func testAnOwnOffStateIsNeverOfferedToTheStation() throws {
         let f = try PhoneManagerFixture()

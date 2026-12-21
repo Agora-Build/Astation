@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -1103,27 +1104,19 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         if (log.kBackup() == null) return MobileKitAuthority(emptyList(), null, null)
         val keys = savedKit(state, log).use { kit -> currentRecoveryKeys(state, log, kit, current) }
         try {
-            val copies = linkedMapOf<String, MobileSignedState>()
-            for (signer in list.otherManagers(identity.deviceId)) states.read(log.genesisHash(), signer)?.let { copies[signer] = it }
-            val chosen = MobileKitAuthority.choose(copies, list, self())
+            val chosen = MobileKitAuthority.read(list, self()) { states.read(log.genesisHash(), it) }
             return MobileKitAuthority(keys.map { AccountKey(it.kid, it.k.copyOf()) }, chosen?.first, chosen?.second)
         } finally { keys.forEach { it.k.fill(0) } }
     }
 
     /**
-     * Signs the mode a handoff or another manager's Station copy vouched for as this phone's own under its next epoch,
-     * as pairing would, so it no longer depends on that manager staying one. No host is needed. A phone that holds a
-     * state of its own keeps it.
+     * Signs the mode a handoff or another manager's Station copy vouched for as this phone's own (see
+     * [MobileAccountEncryption.adopt]). No host is needed.
      */
     private fun adoptMode(state: JSONObject, log: MembershipLog) {
-        if (state.has("account_encryption")) return
-        val encryption = pairingEncryption(state, log) ?: return
-        val policy = encryption.policy()
-        if (policy.signed != null || policy.mode !in setOf("enabling", "on") || encryption.inherited == null) return
-        val epoch = state.optLong("host_epoch", 0)
-        require(epoch in 0 until MobileManagerCoding.MAX_SAFE)
-        encryption.pairingState(policy, epoch + 1)
-        identity.homeCheckpoint(station, state.put("host_epoch", epoch + 1))
+        if (!isActiveManager(log)) return
+        val source = encryptionSource(state, log) ?: return
+        identity.encryption(state, log, source).adopt { identity.homeCheckpoint(station, it) }
     }
 
     /** This phone's own signed Enabling or On state for the newest `k_backup`'s first kid, as the Station keeps it. */
@@ -1146,7 +1139,9 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val own = ownState(state, log) ?: return
             if (states.read(log.genesisHash(), identity.deviceId) == own) return
             states.publish(log.genesisHash(), identity.deviceId, own)
-        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
+        } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
+            Log.d("AstationManagerStates", "Couldn't store this phone's account state at the Station: ${failure.javaClass.simpleName}")
+        }
     }
 
     fun isRestoredManager() = identity.homeCheckpoint(station)?.let(MobileManagerAuthority::restored) == true

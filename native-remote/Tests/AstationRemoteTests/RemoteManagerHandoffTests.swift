@@ -443,6 +443,51 @@ final class RemoteManagerHandoffTests: XCTestCase {
         XCTAssertEqual(RemoteManagerReadiness.best([nil, ready]), ready)
     }
 
+    /// One manager's copy that can't be read doesn't keep another's from counting. With none verified, a failed read
+    /// is thrown so the phone can retry; with none failed, it waits for encryption.
+    @MainActor
+    func testAnUnreadableCopyDoesntHideAnotherAndIsThrownWhenNoneVerifies() async throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let mac = try f.addManager("mac-b")
+        let copy = try f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key)
+        let offline = URLError(.notConnectedToInternet)
+        var reads: [String] = []
+        let chosen = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+            reads.append(signer)
+            if signer == "manager-a" { throw offline }
+            return copy
+        }
+        XCTAssertEqual(chosen?.signer, "mac-b")
+        XCTAssertEqual(chosen?.state, copy)
+        XCTAssertEqual(Set(reads), ["manager-a", "mac-b"], "every other current manager, never this phone")
+
+        for other in [nil, try f.state(mode: "off", kid: f.accountKey.kid, signer: mac.key)] {
+            do {
+                _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+                    if signer == "manager-a" { throw offline }
+                    return other
+                }
+                XCTFail("nothing verified")
+            } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
+        }
+        let none = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { _ in nil }
+        XCTAssertNil(none)
+        do {
+            _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+                if signer == "manager-a" { throw CancellationError() }
+                return copy
+            }
+            XCTFail("cancellation ends the read")
+        } catch is CancellationError {}
+
+        let fresh = try HandoffFixture()
+        let unkeyed = try await RemoteKitManagerAuthority.read(in: fresh.log, identity: fresh.identity) { _ in
+            XCTFail("no k_backup, nothing to read"); return nil
+        }
+        XCTAssertNil(unkeyed)
+    }
+
     @MainActor
     func testStationKeepsEachManagersOwnSignedState() async throws {
         let f = try HandoffFixture()

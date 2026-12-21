@@ -622,16 +622,20 @@ and still pair hosts as the only manager.
   checks. Its mode is its own signed state, else a Station copy whose signer
   is a current manager, checked on the phone against that manager's
   `auth_key`, this account, that kid and `enabling` or `on`. A copy counts
-  only while its signer stays a manager.
+  only while its signer stays a manager. A copy that can't be read doesn't
+  stop another from counting. If none verifies and a read failed, setup
+  reports the connection error so the owner can retry.
 - Without any of these, the device waits for a manager that holds a current
   state. Station's unsigned encryption status is never used.
 
 Once the device is ready from a handed state or a Station copy, it signs that
 mode for that kid as its own account state under its next epoch at once. No
 host is needed, so the device stops depending on the other manager staying
-one. It then stores the new state at the Station. A device that already holds
-a state of its own keeps it. A restored phone can thus remove the lost manager
-it read the mode from and keep pairing hosts.
+one. It then stores the new state at the Station. A device keeps a state of
+its own only when it is for that kid. A state for an older kid, left from
+before a K rotation, no longer counts, so the new state replaces it. A restored
+phone can thus remove the lost manager it read the mode from and keep pairing
+hosts.
 
 A promoted manager starts its own policy from that inherited mode. Accounts
 never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),

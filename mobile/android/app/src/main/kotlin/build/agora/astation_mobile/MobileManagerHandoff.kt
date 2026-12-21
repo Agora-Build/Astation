@@ -4,6 +4,7 @@ import com.google.crypto.tink.hybrid.internal.sealManagerHandoff
 import com.google.crypto.tink.subtle.Base64
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
@@ -506,6 +507,23 @@ internal class MobileKitAuthority(val keys: List<AccountKey>, val signer: String
                 else MobileManagerAuthority.stationMode(state, signer, list)?.let { Triple(signer, state, it.mode) }
             }
             return (usable.firstOrNull { it.third == "on" } ?: usable.firstOrNull())?.let { it.first to it.second }
+        }
+
+        /**
+         * The copy [choose] picks among the other current managers' copies [copy] reads. A copy that can't be read
+         * doesn't keep another that verifies from counting. With none verified, the first failed read is thrown, so the
+         * phone can retry rather than wait for encryption.
+         */
+        suspend fun read(list: MobileHandoffList, self: MobileManagerSelf,
+            copy: suspend (String) -> MobileSignedState?): Pair<String, MobileSignedState>? {
+            val copies = linkedMapOf<String, MobileSignedState>()
+            var failure: Exception? = null
+            for (signer in list.otherManagers(self.device)) {
+                try { copy(signer)?.let { copies[signer] = it } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { failure = failure ?: error }
+            }
+            return choose(copies, list, self) ?: failure?.let { throw it }
         }
     }
 }

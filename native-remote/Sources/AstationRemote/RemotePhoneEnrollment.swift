@@ -383,13 +383,9 @@ public final class RemotePhoneEnrollment {
     /// that verifies here, if any.
     private func readKitAuthority(for log: MembershipLog) async throws -> RemoteKitManagerAuthority {
         let keys = try await recoveryKitAndKeys(for: log, checkpoint: saved()).1
-        var copies: [String: AtemSignedWire] = [:]
-        if log.kBackup() != nil {
-            for member in log.members() where member.deviceId != deviceID && RemoteManagerHandoff.isManager(member.deviceId, in: log) {
-                copies[member.deviceId] = try await transport.managerAccountState(log: log, signer: member.deviceId)
-            }
+        let chosen = try await RemoteKitManagerAuthority.read(in: log, identity: identity.publicIdentity) {
+            try await transport.managerAccountState(log: log, signer: $0)
         }
-        let chosen = RemoteKitManagerAuthority.choose(copies, in: log, identity: identity.publicIdentity)
         return RemoteKitManagerAuthority(keys: keys, signer: chosen?.signer, state: chosen?.state)
     }
 
