@@ -449,6 +449,24 @@ class MobileManagerHandoffTest {
         }
     }
 
+    /**
+     * As activation runs for a restored phone whose handoff verifies but doesn't open: its Kit's keys and another
+     * manager's copy make it ready, so that failure is dropped. With nothing ready, it is what the phone shows.
+     */
+    @Test fun aRestoredPhoneIsReadyFromItsKitWhenTheHandoffDoesntOpen() = runBlocking {
+        val handoff = seal()
+        handoff.verify(list())
+        val (opened, unopened) = MobileKitAuthority.readKept {
+            handoff.open(list(), tablet.self(), { enc, ciphertext, info, aad -> MobileHpke.open(phone.x25519, enc, ciphertext, info, aad) })
+        }
+        assertNull(opened)
+        assertNotNull(unopened)
+        val kit = MobileKitAuthority(listOf(key()), "desk", state())
+        val ready = MobileKitAuthority.settle(MobileManagerReadiness.best(listOf(null, kit.readiness(list(), tablet.self()))), unopened)
+        assertEquals("on", (ready as MobileManagerReadiness.Ready).mode)
+        assertSame(unopened, try { MobileKitAuthority.settle(null, unopened); null } catch (e: Exception) { e })
+    }
+
     @Test fun aChangedContextOrCancellationEndsTheKitReadAtOnce() = runBlocking {
         val kit = MobileKitAuthority(listOf(key()), "desk", state())
         assertSame(kit, MobileKitAuthority.readKept { kit }.first)

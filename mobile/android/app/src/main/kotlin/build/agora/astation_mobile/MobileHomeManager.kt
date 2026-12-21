@@ -1208,9 +1208,13 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                         if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
                         check()
                     }
-                    val authority = latest.open(list, self(), identity::open)
-                    try { identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json())) }
-                    finally { authority.clear() }
+                    // One that doesn't open is kept like a failed read, as one that doesn't verify is passed over.
+                    val (authority, unopened) = MobileKitAuthority.readKept { latest.open(list, self(), identity::open) }
+                    handoffFailure = unopened
+                    if (authority != null) {
+                        try { identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json())) }
+                        finally { authority.clear() }
+                    }
                 }
                 latest
             } finally { saved?.clear() }
