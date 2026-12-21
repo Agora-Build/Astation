@@ -270,6 +270,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
     }
 
     static let listChangedNotice = "The device list changed. Review member processes again before changing host sending access."
+    static let inactiveReviewText = "Nothing was signed because Astation wasn't the front app when the change was ready to review. Keep Astation in front until the review appears, then try again."
 
     private func refuse(_ refusal: Refusal) {
         status.stringValue = refusal.message
@@ -644,12 +645,13 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
         task = Task { [weak self] in
             guard let self else { return }
             defer { finishTask() }
-            var saved = false
+            var saved = false, inactive = false
             do {
                 let collect = try hub.hostMembershipCollector(for: coordinator, current: active)
                 let action = try await change()
                 try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
-                    guard active(), NSApp.isActive, let body = request.bodyJson else { return false }
+                    guard active(), let body = request.bodyJson else { return false }
+                    guard NSApp.isActive else { inactive = true; return false }
                     return self.reviewMessagingChange(action, body: body, station: coordinator.relayURL)
                 }, current: active)
                 saved = true
@@ -662,6 +664,8 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 guard generation == epoch else { return }
                 // A list that moved underneath resets its reviews, whatever the signing step then refused.
                 if !saved && coordinator.committedHead != head { refuse(.listChanged); return }
+                // The checks before the review can take a while; switching away meanwhile skips the review.
+                if inactive { status.stringValue = Self.inactiveReviewText; return }
                 status.stringValue = error.localizedDescription
                 var expired: [ExpiredService] = []
                 if Self.mentionsServices(error) {

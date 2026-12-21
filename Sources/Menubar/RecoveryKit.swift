@@ -56,16 +56,32 @@ enum RecoveryKit {
 
 /// Touch ID, or the Mac's password when Touch ID isn't available or fails.
 enum DeviceOwnerAuth {
+    /// The LAError code name, so a cancelled prompt can be told apart from one the system dismissed.
+    static func failure(_ error: Error?) -> String {
+        guard let error = error as? LAError else { return error.map { "\($0)" } ?? "unknown" }
+        switch error.code {
+        case .userCancel: return "cancelled by the user"
+        case .appCancel: return "cancelled by Astation"
+        case .systemCancel: return "cancelled by the system (another app came to the front)"
+        case .authenticationFailed: return "authentication failed"
+        case .notInteractive: return "no prompt could be shown"
+        case .passcodeNotSet: return "no Mac password is set"
+        case .biometryLockout: return "Touch ID is locked out"
+        default: return "LAError \(error.code.rawValue)"
+        }
+    }
+
     /// Calls `completion` on the main queue with whether the user authenticated.
     static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            Log.error("[RecoveryKit] Device owner authentication unavailable: \(error?.localizedDescription ?? "unknown")")
+            Log.error("[OwnerAuth] Unavailable (\(reason)): \(failure(error))")
             DispatchQueue.main.async { completion(false) }
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+            if !ok { Log.warn("[OwnerAuth] Not confirmed (\(reason)): \(failure(error))") }
             DispatchQueue.main.async { completion(ok) }
         }
     }
