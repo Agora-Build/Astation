@@ -301,6 +301,30 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: material))
     }
 
+    /// An offer of manager access this device makes as a current manager of `log`, after the owner confirmed it.
+    func signManagerOffer(_ body: RemoteManagerOffer.Body, log: MembershipLog) throws -> Data {
+        guard body.manager == publicIdentity.deviceID else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try requireManager(log)
+        return try RemoteP256Signature.normalize(crypto.sign(RemoteManagerOffer.signingInput(body), material: material))
+    }
+
+    /// This manager's withdrawal of an offer; nothing else is signed here.
+    func signManagerOfferWithdrawal(_ body: RemoteManagerOffer.Decision.Body, log: MembershipLog) throws -> Data {
+        guard body.signer == publicIdentity.deviceID, body.answer.action == "cancel" else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try requireManager(log)
+        return try RemoteP256Signature.normalize(crypto.sign(RemoteManagerOffer.decisionInput(body), material: material))
+    }
+
+    private func requireManager(_ log: MembershipLog) throws {
+        let device = publicIdentity
+        guard log.frozen() == nil, let member = log.member(deviceId: device.deviceID), member.kind == "native",
+              member.status == .active, member.roles.contains("manage"), member.authKey == device.authKey,
+              member.encKey == device.encryptionKey else { throw RemoteDeviceIdentityError.invalidIdentity }
+        try checkStorage()
+    }
+
     static let managerHandoffPrefix = encodeFields(fields: [Data(RemoteManagerHandoff.label.utf8)])
 
     /// A manager handoff this device seals (`astation-manager-handoff-v2` inputs only), as a current manager of `log`.

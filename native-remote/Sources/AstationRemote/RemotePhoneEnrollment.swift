@@ -60,6 +60,8 @@ public final class RemotePhoneEnrollment {
     private weak var activeHostPairing: RemotePhonePairing?
     private var hostAuthority: RemotePhoneHostAuthority?
     private var invitations: RemotePhoneDeviceInvitations?
+    /// Held for the enrollment's lifetime, as its store's lock is.
+    private var offerMaker: (genesis: String, offers: RemotePhoneManagerOffers)?
     private var homeEncryptionChanged: (() async -> Void)?
     private weak var homeLink: RemotePhoneHomeLink?
     private var homeConnectionID: UUID?
@@ -253,6 +255,21 @@ public final class RemotePhoneEnrollment {
         return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-offer-v1")
     }
 
+    private func managerOffers(for log: MembershipLog) throws -> RemotePhoneManagerOffers {
+        if let offerMaker, offerMaker.genesis == log.genesisHash() { return offerMaker.offers }
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        let store = try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-offers-made-v1")
+        let offers = RemotePhoneManagerOffers(identity: identity, transport: transport, now: now, read: store.read,
+            write: store.write, append: transport.append(genesisHash:request:))
+        offerMaker = (log.genesisHash(), offers)
+        return offers
+    }
+
+    /// Refuses a list change while this phone's own manager offer could still land.
+    private func requireNoOpenOffer(_ log: MembershipLog) throws {
+        if try managerOffers(for: log).blocks(log) { throw RemoteManagerOfferError.offerWaiting }
+    }
+
     public func managerRequestApproved(in log: MembershipLog) throws -> Bool {
         try RemoteManagerAccessRequest.isApproved(checkpoint: managerRequestStore(for: log).read(), head: log.head().hash)
     }
@@ -379,6 +396,97 @@ public final class RemotePhoneEnrollment {
             confirm: confirm)
     }
 
+    /// Whether a manager has an open offer to this phone that verifies against the saved list. Nothing is answered here.
+    public func hasManagerOffer(current: () -> Bool) async throws -> Bool {
+        let log = try localMembership()
+        guard try !activeMemberRoles(in: log).contains("manage") else { return false }
+        let (stationNow, offers) = try await transport.managerOffers(log: log)
+        guard current() else { throw AccountLoginError.changed }
+        return offers.contains { $0.body.target == deviceID && (try? $0.verify(station: station, log: log, now: stationNow)) != nil }
+    }
+
+    /// The offer this manager phone made that is still open, or accepted and not yet finished, from its saved state.
+    public func openManagerOffer() throws -> (device: String, expires: UInt64, accepted: Bool)? {
+        let log = try localMembership()
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        let offers = try managerOffers(for: log)
+        guard let journal = try offers.saved(), try journal.accepted || offers.blocks(log) else { return nil }
+        return (journal.offer.target, journal.offer.expires, journal.accepted)
+    }
+
+    /// Offers `device` manager access after `confirm`, as the Mac does: one confirmation signs the offer and the
+    /// device's role entry, which is sent only after the device accepts. The other devices this phone can offer to are
+    /// `RemoteManagerOffer.candidates`.
+    public func offerManagerAccess(to device: String, name: String, current: () -> Bool,
+        confirm: () async -> Bool) async throws -> RemotePhoneManagerOfferStatus {
+        let (offers, genesis) = try await beginManagerOffers(current: current)
+        let status: RemotePhoneManagerOfferStatus
+        do {
+            defer { busy = false }
+            status = try await offers.offer(to: device, name: name, membership: {
+                try await self.offerMembership(genesis: genesis, current: current)
+            }, canSign: { log in
+                guard try !self.makeInvitations(for: log).hasOutstanding(in: log),
+                      try !self.authority(for: log).hasOutstanding(in: log),
+                      try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
+                    throw RemoteRecoveryError.busy
+                }
+            }, check: {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            }, confirm: confirm)
+        }
+        return try await handedOff(status, current: current)
+    }
+
+    /// Where this phone's offer stands, finishing an accepted one without a new confirmation. With `withdraw`, an open
+    /// offer is withdrawn; an acceptance that won first still finishes.
+    public func managerOfferStatus(withdraw: Bool = false, current: () -> Bool) async throws -> RemotePhoneManagerOfferStatus {
+        let (offers, genesis) = try await beginManagerOffers(current: current)
+        let status: RemotePhoneManagerOfferStatus
+        do {
+            defer { busy = false }
+            status = try await offers.settle(withdraw: withdraw, membership: {
+                try await self.offerMembership(genesis: genesis, current: current)
+            }, check: {
+                try Task.checkCancellation()
+                guard current() else { throw AccountLoginError.changed }
+            })
+        }
+        return try await handedOff(status, current: current)
+    }
+
+    /// Marks this enrollment busy for one offer step; the caller clears it.
+    private func beginManagerOffers(current: () -> Bool) async throws -> (RemotePhoneManagerOffers, String) {
+        try await waitForMembershipRefresh(current: current)
+        guard !busy else { throw RemoteRecoveryError.busy }
+        let local = try localMembership()
+        try requireHomeManager(in: local)
+        let offers = try managerOffers(for: local)
+        busy = true
+        return (offers, local.genesisHash())
+    }
+
+    private func offerMembership(genesis: String, current: () -> Bool) async throws -> MembershipLog {
+        let log = try await refreshMembership(current: current)
+        try Task.checkCancellation()
+        guard current() else { throw AccountLoginError.changed }
+        try requireHomeManager(in: log)
+        guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
+        return log
+    }
+
+    /// A device the list now names a manager gets the account keys, as after an approved request.
+    private func handedOff(_ status: RemotePhoneManagerOfferStatus, current: () -> Bool) async throws
+        -> RemotePhoneManagerOfferStatus {
+        guard case .added(let device) = status else { return status }
+        do { _ = try await handOffMissing(to: [device], current: current) }
+        catch RemotePhoneManagerHandoffError.keysNotHeld { throw RemoteManagerReviewError.keysNotHeld(name: device) }
+        catch let error where error is CancellationError || error as? AccountLoginError == .changed { throw error }
+        catch { throw RemoteManagerReviewError.keysNotSent(name: device) }
+        return status
+    }
+
     /// Other devices' open manager requests, each verified against the refreshed list this phone manages.
     public func managerRequestInbox(current: () -> Bool) async throws -> RemoteManagerInbox {
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -406,6 +514,8 @@ public final class RemotePhoneEnrollment {
     /// device became a manager without one.
     public func decideManagerRequest(_ review: RemoteManagerAccessReview, code: String?, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
+        // An open offer's entry is sent only on that offer's own acceptance, so an approval couldn't add its role.
+        if code != nil { try requireNoOpenOffer(localMembership()) }
         let result = try await RemotePhoneManagerReview(identity: identity, transport: transport, now: now).decide(review,
             code: code, current: current, confirm: confirm, membership: {
                 let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -1153,6 +1263,7 @@ public final class RemotePhoneEnrollment {
               installed == nil || installed?.hostTrustGen == memberHost.hostTrustGen, previous != nil || !retirePrevious,
               try !decisionPublisher(genesis: genesis).hasOutstanding(in: log),
               try await transport.offersHostMessagingEnrollment() else { throw RemoteRecoveryError.requiresReview }
+        try requireNoOpenOffer(log)
         try await withHostVerifierLinks(current: current, confirm: confirmConnections) { latest, links in
             guard latest.head() == log.head(), latest.genesisHash() == genesis, let target = links[host],
                   target.hostVerifierInventory(member: deviceID, log: latest) != nil else { throw RemoteChannelError.staleLink }
@@ -1643,6 +1754,7 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
+                try self.requireNoOpenOffer(log)
             })
         invitations = manager
         return manager
@@ -1707,15 +1819,13 @@ public final class RemotePhoneEnrollment {
         return RemotePhoneTrustedDevice.active(in: log, excluding: deviceID)
     }
 
-    public func changeManagerAccess(genesis: String, head: String, device: String, roles: [String],
-        current: () -> Bool, confirm: () async -> Bool) async throws {
-        try await publishDecision(.setRoles(device: device, roles: roles), genesis: genesis, head: head,
-            current: current) { _ in await confirm() }
-    }
-
+    /// Grants or removes control, or removes manage. A device becomes a manager only by accepting an offer
+    /// (`offerManagerAccess`) or through its own approved request.
     public func changeDeviceRole(_ role: RemotePhoneTrustedDevice.Role, on row: RemotePhoneTrustedDevice, allow: Bool,
         current: () -> Bool, confirm: () async -> Bool) async throws {
-        guard row.roles.contains(role.rawValue) != allow else { throw RemoteRecoveryError.requiresReview }
+        guard row.roles.contains(role.rawValue) != allow, role != .manage || !allow else {
+            throw RemoteRecoveryError.requiresReview
+        }
         let roles = allow ? (row.roles + [role.rawValue]).sorted() : row.roles.filter { $0 != role.rawValue }
         try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
             head: row.head, current: current) { _ in await confirm() }
@@ -1753,6 +1863,7 @@ public final class RemotePhoneEnrollment {
         guard log.genesisHash() == genesis else { throw RemoteRecoveryError.requiresReview }
         guard try !makeInvitations(for: log).hasOutstanding(in: log),
               try !authority(for: log).hasOutstanding(in: log) else { throw RemoteRecoveryError.busy }
+        try requireNoOpenOffer(log)
         return log
     }
 
@@ -1848,6 +1959,7 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
+                try self.requireNoOpenOffer(log)
             }, localMembership: { [weak self] in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.localMembership()
