@@ -170,6 +170,7 @@ Custodians read with these routes, specified in
 | POST | `/logs/{genesis_hash}/custody/challenges` | A custodian's single-use 60-second read challenge |
 | GET | `/logs/{genesis_hash}/hosts/{host_id}/custody/{device_id}` | The custodian's own copy, its exact bytes, with a signed challenge |
 | GET | `/logs/{genesis_hash}/custody/unlocks/{device_id}` | The custodian's accepted `unlock_requested` hints |
+| GET | `/logs/{genesis_hash}/task-hints/{device_id}` | A task sender's latest accepted `task_status` hint per task |
 
 Custodians see unlock hints only by polling the unlocks route; provider push
 comes in a later release.
