@@ -182,7 +182,10 @@ Only a verified, committed matching `add` permits the key handoff:
 `request` is the request hash used by the safety code. `seq/head` identify the
 accepted signed head, and `entry` is the exact manager-signed native `add` hash.
 The authenticated plaintext is `{keys: [{kid, k}, ...]}`, with 1-32 distinct
-32-byte account data keys. It is sealed only to the request's exact X25519 key,
+32-byte account data keys: the newest `k_backup`'s, in its order. A promoted
+Android phone takes them from its manager handoff before its enrolled keys,
+so its invitations follow rotations; a promoted iPhone still sends the keys it
+enrolled with. It is sealed only to the request's exact X25519 key,
 using the existing RFC 9180 suite DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 /
 ChaCha20-Poly1305. HPKE info is
 `encodeFields("astation-device-handoff-hpke-v1", invitation, request)`; AAD is the
@@ -517,9 +520,10 @@ time **Review Manager Requests** opens:
   `k_backup` hash and the mode it vouches for. A home phone that approved
   while Off thus sends its state once its owner turns encryption on.
 
-An iPhone includes its custody copies as the Mac does. Android has no bridge
-yet and sends none, so a promoted manager unlocks a locked host only after
-that host seals it a copy of its own.
+A phone includes its custody copies as the Mac does, read once per head for
+every target, and only when its custodian is running for that list. Its
+marker leaves the copies out, so a phone's own handoff isn't sealed again
+just to carry different copies.
 
 `custody` is the bridge ([Atem's design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md),
 "The bridge while locked"), so a manager promoted while a host is locked can
@@ -541,9 +545,13 @@ copies out is read again each time the manager window opens and resealed
 when it would carry different copies. The target checks each entry again
 with `check_bridge` against its own floor, raises any release alarm as a read
 would, and keeps the entry, with its key, as that host's floor until the host
-seals it a copy of its own.
+seals it a copy of its own. A phone takes the copies after **Finish Manager
+Setup** and when its custodian starts, then drops them from the saved handoff.
+Android keeps each key in its protected home checkpoint, not in its custody
+record, while that copy is the floor.
 
-On the target, **Account → Finish Manager Setup** refreshes the list, reads
+On the target (a promoted phone, or one restored from the Recovery Kit),
+**Account → Finish Manager Setup** refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Before
 it first accepts manager authority, the device asks for Face ID. It saves the
 opened keys and state in device-only storage. It applies
@@ -590,8 +598,6 @@ change; a locked host is covered by the bridge until its next unlock.
   handoff.
 - Existing-host unlock custody for every manager, the manager-selected device
   flow, provider push for manager request notices, and revoking a lost manager.
-  A promoted Android phone can't pair hosts yet, and Android handoffs carry no
-  custody copies until Android supports custody bridges.
   [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
   will make custody follow the device list. Atem defers a kit-restored manager
   until `recovery_add` is approved or 24 hours have passed.

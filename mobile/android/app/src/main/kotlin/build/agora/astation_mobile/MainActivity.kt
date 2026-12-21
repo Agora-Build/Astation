@@ -810,7 +810,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         override suspend fun keys(scope: MobileCustody.Scope): MobileCustodyKeys {
             val active = requireNotNull(account)
             val (auth, enc) = withManager(scope, active) { _, identity -> identity.authPublicKey to identity.encryptionPublicKey }
-            return MobileCustodyKeyProvider(scope.device, auth, enc) {
+            return MobileCustodyKeyProvider(scope.device, auth, enc, scope.station) {
                 check(current(scope, active))
                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, scope.owner, existingOnly = true)
             }
@@ -911,6 +911,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val (scope, active) = scoped()
             if (managerJob != null) throw MobileDeviceIdentityFailure("busy")
             withManager(scope, active) { manager, _ -> manager.cancelHostRemoval(host) { current(scope, active) } }
+        }
+
+        override suspend fun bridge(log: uniffi.atem_client_ffi.MembershipLog,
+            take: (String?, List<MobileCustodyBridge>) -> MobileCustodyReceipt): MobileCustodyReceipt {
+            val (scope, active) = scoped()
+            return withManager(scope, active) { manager, _ -> manager.takeCustodyBridge(log, take) }
         }
 
         override fun taskHinted(hint: MobileTaskHint) = taskHints.put(hint)
@@ -1328,9 +1334,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
             override suspend fun seen(review: MobileManagerReview) = withManager { it.reportManagerSeen(review, ::current) }
 
-            override suspend fun handOff(target: String) = withManager { it.handOffManager(target, ::current) }
+            override suspend fun handOff(target: String) = withManager { it.handOffManager(target, ::current, custody::handover) }
 
-            override suspend fun fillHandoffs() = withManager { it.fillManagerHandoffs(::current) }
+            override suspend fun fillHandoffs() = withManager { it.fillManagerHandoffs(::current, custody::handover) }
 
             override suspend fun decide(review: MobileManagerReview, code: String?) = withManager { manager ->
                 val action = if (code == null) "Deny" else "Approve"
@@ -1403,7 +1409,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 device.activateManager(::current) {
                     current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
                 }
-            }
+            }.also { custody.receiveBridge() }
         }
         val target = object : MobileManagerOfferFlow.Target {
             /** The state read to choose this screen, used once so the offer opens without a second read. */

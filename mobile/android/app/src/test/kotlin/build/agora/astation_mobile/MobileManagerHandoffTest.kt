@@ -73,7 +73,7 @@ class MobileManagerHandoffTest {
         MobileManagerHandoff.seal(list, signer.id, target, keys, state, signer::sign)
 
     private fun open(handoff: MobileManagerHandoff, list: MobileHandoffList = list(), device: Device = tablet) =
-        handoff.open(list, device.self()) { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }
+        handoff.open(list, device.self(), { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) })
 
     private fun reason(block: () -> Unit): String = try { block(); "none" } catch (failure: MobileManagerRequestFailure) { failure.reason }
 
@@ -318,6 +318,72 @@ class MobileManagerHandoffTest {
             catch (failure: MobileManagerRequestFailure) { failure.reason })
         assertEquals(MobileManagerRequestFailure.REVIEW, try { station(200, JSONObject()).read(genesis, ".."); "none" }
             catch (failure: MobileManagerRequestFailure) { failure.reason })
+    }
+
+    // The bridge.
+
+    private val bridgeHost: (String) -> String = { JSONObject(it).getString("host_id") }
+    private fun bridge(host: String, byte: Int = 5) =
+        MobileCustodyBridge.of(JSONObject().put("host_id", host).toString(), ByteArray(32) { byte.toByte() })
+
+    private fun openBridged(handoff: MobileManagerHandoff, device: Device = tablet) = handoff.open(list(), device.self(),
+        { enc, ciphertext, info, aad -> MobileHpke.open(device.x25519, enc, ciphertext, info, aad) }, bridgeHost)
+
+    @Test fun aHandoffCarriesItsBridgeUntilTheCustodianTakesIt() {
+        val bridges = listOf(bridge("h1"), bridge("h2", 6))
+        val authority = openBridged(MobileManagerHandoff.seal(list(), "desk", "tablet", listOf(key()), state(), desk::sign, bridges))
+        assertEquals(bridges, authority.custody)
+        val saved = MobileManagerAuthority.parse(authority.json())
+        assertEquals(bridges, saved.custody)
+        assertEquals(1, saved.keys.size)
+        val taken = MobileManagerAuthority.parse(saved.withoutCustody().json())
+        assertTrue(taken.custody.isEmpty())
+        assertEquals(saved.handoff, taken.handoff)
+        assertEquals(saved.state, taken.state)
+        assertTrue(open(seal()).custody.isEmpty())
+    }
+
+    @Test fun aBridgeTheTargetCantCarryNeverOpens() {
+        fun sealed(vararg bridges: MobileCustodyBridge) =
+            MobileManagerHandoff.seal(list(), "desk", "tablet", listOf(key()), null, desk::sign, bridges.toList())
+        assertThrows(MobileManagerRequestFailure::class.java) { openBridged(sealed(bridge("h1"), bridge("h1", 6))) }
+        assertThrows(MobileManagerRequestFailure::class.java) { openBridged(sealed(MobileCustodyBridge("not a copy", bridge("h1").storageKey))) }
+        assertThrows(MobileManagerRequestFailure::class.java) {
+            openBridged(sealed(MobileCustodyBridge(bridge("h1").custody, MobileManagerCoding.text(ByteArray(16)))))
+        }
+        assertThrows(MobileManagerRequestFailure::class.java) { sealed(*(0..64).map { bridge("h$it") }.toTypedArray()) }
+    }
+
+    private class Handing(val perTarget: Map<String, List<MobileCustodyBridge>>) : MobileCustodyHanding {
+        val asked = mutableListOf<String>()
+        var wiped = 0
+        override fun bridges(receiver: String): MobileCustodyBridging {
+            asked += receiver
+            return MobileCustodyBridging(perTarget[receiver].orEmpty(), emptyList())
+        }
+        override fun wipe() { wiped++ }
+    }
+
+    @Test fun eachTargetGetsTheCopiesCheckedForItReadOnceAndWiped() = runBlocking {
+        val station = FakeStation()
+        val handing = Handing(mapOf("phone" to listOf(bridge("h1")), "tablet" to listOf(bridge("h1"), bridge("h1", 6), bridge("h2"))))
+        var reads = 0
+        MobileManagerHandoffs(station.station, list(), "desk", "h1:on", contents = { listOf(key()) to state() }, sign = desk::sign,
+            sealed = { null }, record = { _, _ -> }, handover = { reads++; handing }, host = bridgeHost).handOff(listOf("phone", "tablet")) {}
+        assertEquals(1, reads)
+        assertEquals(listOf("phone", "tablet"), handing.asked)
+        assertEquals(1, handing.wiped)
+        fun carried(target: Device) = MobileManagerHandoff.parse(JSONObject(station.stored.getValue(target.id))).open(list(), target.self(),
+            { enc, ciphertext, info, aad -> MobileHpke.open(target.x25519, enc, ciphertext, info, aad) }, bridgeHost).custody
+        assertEquals(listOf(bridge("h1")), carried(phone))
+        // A second copy of one host is left out by the fit.
+        assertEquals(listOf(bridge("h1"), bridge("h2")), carried(tablet))
+
+        // Without the keys nothing is read.
+        var unread = 0
+        MobileManagerHandoffs(FakeStation().station, list(), "desk", "h1:on", contents = { null }, sign = desk::sign,
+            sealed = { null }, record = { _, _ -> }, handover = { unread++; handing }, host = bridgeHost).handOff(listOf("tablet")) {}
+        assertEquals(0, unread)
     }
 
     // The requester.

@@ -1,5 +1,6 @@
 package build.agora.astation_mobile
 
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AppKeyProvider
@@ -22,9 +23,11 @@ import uniffi.atem_client_ffi.UnlockRef
 import uniffi.atem_client_ffi.UnlockReleaseAlarm
 import uniffi.atem_client_ffi.UnlockReleased
 import uniffi.atem_client_ffi.custodianNow
+import uniffi.atem_client_ffi.custodyCheckBridge
 import uniffi.atem_client_ffi.custodyFloorRaise
 import uniffi.atem_client_ffi.custodyParse
 import uniffi.atem_client_ffi.custodyReadCopy
+import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.unlockCheckRequest
 import uniffi.atem_client_ffi.unlockReleaseAlarm
 import uniffi.atem_client_ffi.unlockReleased
@@ -36,6 +39,10 @@ internal interface MobileCustodyKeys : AppKeyProvider {
     val keyId: String
     val approval: MobileUnlockGrantApproval
     fun signRead(input: ByteArray): ByteArray
+    /** The key protected storage keeps for [host]'s bridged [copy], or null. The caller clears it. */
+    fun bridgeKey(host: String, copy: String): ByteArray? = null
+    /** Runs [block] with these keys on an [identity] the caller already holds open. */
+    suspend fun <T> lend(identity: MobileCustodyIdentity, block: suspend () -> T): T = block()
 
     companion object { const val ENC = "enc" }
 }
@@ -43,11 +50,13 @@ internal interface MobileCustodyKeys : AppKeyProvider {
 /**
  * The custodian reader (e2e-encryption.md "Unlock custody (#234)"): per host, keyed by the copy's own
  * `host_id`, the floor, the copy that set it and the release log; one high-water clock stored before
- * use. The shared core judges every check.
+ * use. The shared core judges every check. A floor a manager handoff's bridge set is marked with the
+ * handing manager; [bridgeKey] reads its key from protected storage, only while the identity is at hand.
  */
 internal class MobileCustodian(val account: String, val genesis: String, val device: String, private val encKeyId: String,
     private val provider: AppKeyProvider, checkpoint: ByteArray?, private val persist: (ByteArray) -> Unit,
-    private val wall: () -> Long = System::currentTimeMillis) : CustodianClock {
+    private val wall: () -> Long = System::currentTimeMillis,
+    private val bridgeKey: (host: String, copy: String) -> ByteArray? = { _, _ -> null }) : CustodianClock {
 
     /** A copy this custodian may release from. `storageKey` is plain: wiped once the grant holds it or the read is dropped. */
     class Held(val copy: String, val storageKey: ByteArray, val body: CustodyBodyInfo) {
@@ -72,8 +81,9 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
     class KeyStoreUnavailable : Exception("This phone's key store is unavailable.")
     class StorageUncertain : Exception("This phone could not save its custody record.")
 
+    /** [bridged] names the handing manager when [copy] came in its handoff (sealed to it, not to this device). */
     private data class Host(val floor: CustodyFloor? = null, val copy: String? = null,
-        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList())
+        val releases: List<UnlockReleased> = emptyList(), val alarmed: List<String> = emptyList(), val bridged: String? = null)
 
     private var highWater = 0uL
     private var hosts = mapOf<String, Host>()
@@ -126,7 +136,7 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
                 alarm = found
                 entry = entry.copy(alarmed = (entry.alarmed + found.released).takeLast(MAXIMUM_RELEASES))
             }
-            if (raised.moved) entry = entry.copy(floor = raised.floor, copy = objectJson)
+            if (raised.moved) entry = entry.copy(floor = raised.floor, copy = objectJson, bridged = null)
             if (raised.moved || alarm != null) save(changed = mapOf(opened.hostId to entry))
             Read.Held(Held(objectJson, opened.storageKey, opened.body), alarm)
         } catch (error: AtemException.Custody) {
@@ -148,6 +158,7 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         val saved = hosts[host] ?: return null
         val copy = saved.copy ?: return null
         val floor = saved.floor ?: return null
+        if (saved.bridged != null) return bridgedHeld(host, saved)
         return try {
             val opened = open(copy, log, floor, now)
             Held(copy, opened.storageKey, opened.body)
@@ -155,6 +166,117 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
             if (error.code == "unavailable") throw KeyStoreUnavailable()
             null
         }
+    }
+
+    // The bridge
+
+    /**
+     * The bridged copy that is [host]'s floor, with its key: what this custodian holds while the Station has no copy of
+     * its own. The core judges it again at each request (`no_custody` once its host is gone or paired again), whoever it
+     * was sealed to; it isn't checked against the handing manager's standing again.
+     */
+    @Synchronized fun bridged(host: String): Held? = hosts[host]?.let { bridgedHeld(host, it) }
+
+    /** Every host whose floor a bridge set, with that copy. */
+    @Synchronized fun bridgedCopies(): Map<String, String> =
+        hosts.mapNotNull { (host, entry) -> entry.copy?.takeIf { entry.bridged != null }?.let { host to it } }.toMap()
+
+    private fun bridgedHeld(host: String, saved: Host): Held? {
+        val copy = saved.copy ?: return null
+        if (saved.bridged == null) return null
+        val body = try { custodyParse(copy).body } catch (_: AtemException) { return null }
+        return bridgeKey(host, copy)?.let { Held(copy, it, body) }
+    }
+
+    /**
+     * The receiving manager's side: each bridged copy checked by the core's `check_bridge` at [log]'s head against this
+     * custodian's floor, then kept as the host's floor until a copy of its own replaces it. The caller keeps the keys of
+     * the receipt's `kept` in protected storage. A copy at the floor's order leaves the floor as it is; a bridged copy
+     * that already set it is kept again, so a key whose save failed is saved on the next try. Nothing refused is kept.
+     */
+    @Synchronized fun receive(bridges: List<MobileCustodyBridge>, handing: String, log: MembershipLog): MobileCustodyReceipt {
+        if (bridges.isEmpty()) return MobileCustodyReceipt(emptyList(), emptyList(), emptyMap(), bridgedCopies())
+        val now = advance()
+        var next = hosts
+        val refused = mutableListOf<MobileCustodyRefusal>()
+        val alarms = mutableListOf<UnlockReleaseAlarm>()
+        val kept = mutableMapOf<String, MobileCustodyBridge>()
+        for (bridge in bridges) {
+            val host = try { MobileCustodyBridge.host(bridge.custody) } catch (_: Exception) { "" }
+            val key = MobileManagerCoding.bytes(bridge.storageKey, 32)
+            try {
+                if (key == null) { refused += MobileCustodyRefusal(host, "malformed"); continue }
+                val saved = next[host]
+                val read = custodyCheckBridge(log, bridge.custody, handing, device, saved?.floor, now, key)
+                val raised = custodyFloorRaise(saved?.floor, read)
+                var entry = saved ?: Host()
+                val found = unlockReleaseAlarm(entry.releases, bridge.custody)
+                if (found != null && found.released !in entry.alarmed) {
+                    alarms += found
+                    entry = entry.copy(alarmed = (entry.alarmed + found.released).takeLast(MAXIMUM_RELEASES))
+                }
+                if (raised.moved) entry = entry.copy(floor = raised.floor, copy = bridge.custody, bridged = handing)
+                if (entry.bridged != null && entry.copy == bridge.custody) kept[host] = bridge
+                next = next + (host to entry)
+            } catch (error: AtemException.Custody) { refused += MobileCustodyRefusal(host, error.code) }
+            catch (_: AtemException) { refused += MobileCustodyRefusal(host, "malformed") }
+            finally { key?.fill(0) }
+        }
+        val changed = next.filter { (host, entry) -> hosts[host] != entry }
+        if (changed.isNotEmpty()) save(changed = changed)
+        return MobileCustodyReceipt(refused, alarms, kept, bridgedCopies())
+    }
+
+    /**
+     * The handing manager's side: each current host's copy for this custodian, fetched and read now at [log]'s head (a
+     * lower copy answers from the floor's). Only a key store that fails twice throws: nothing was decided, so the handoff
+     * waits for its next try. Any other copy that can't be fetched or read is listed and left out; after a failure that
+     * isn't one host's, the rest aren't fetched.
+     */
+    suspend fun handover(log: MembershipLog, fetch: suspend (String) -> String?,
+        notify: (MobileUnlockCustodian.Notice) -> Unit): MobileCustodyHandover {
+        val held = mutableListOf<Held>()
+        val unread = mutableListOf<MobileCustodyRefusal>()
+        var stopped: String? = null
+        try {
+            for (host in hosts(log)) {
+                val stop = stopped
+                if (stop != null) { unread += MobileCustodyRefusal(host, stop); continue }
+                val copy = try { fetch(host) } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) {
+                    if (error is MobileCustodyStationFailure && error.status !in setOf(401, 429, 503)) {
+                        unread += MobileCustodyRefusal(host, "fetch_failed")
+                    } else {
+                        stopped = "station_unavailable"
+                        unread += MobileCustodyRefusal(host, "station_unavailable")
+                    }
+                    continue
+                } ?: continue
+                // Another host's copy in this slot would raise that host's floor and bridge it twice.
+                val served = try { MobileCustodyBridge.host(copy) } catch (_: AtemException) { null }
+                if (served != null && served != host) { unread += MobileCustodyRefusal(host, "not_this_host"); continue }
+                val outcome = try { try { read(copy, log) } catch (_: KeyStoreUnavailable) { read(copy, log) } }
+                    catch (error: KeyStoreUnavailable) { throw error }
+                    catch (_: Exception) { unread += MobileCustodyRefusal(host, "read_failed"); continue }
+                when (outcome) {
+                    is Read.Held -> {
+                        outcome.alarm?.let { notify(MobileUnlockCustodian.Notice.ReleaseAlarm(it)) }
+                        held += outcome.held
+                    }
+                    is Read.Fallback -> {
+                        if (outcome.hostFault) notify(MobileUnlockCustodian.Notice.HostCopyUnreadable(host, outcome.code))
+                        val floor = outcome.held
+                        if (floor != null) held += floor else unread += MobileCustodyRefusal(host, outcome.code)
+                    }
+                    Read.ListBehind -> unread += MobileCustodyRefusal(host, "list_behind")
+                    is Read.Refused -> unread += MobileCustodyRefusal(host, outcome.code)
+                }
+            }
+        } catch (error: Throwable) {
+            held.forEach(Held::wipe)
+            throw error
+        }
+        return MobileCustodyHandover(this, log, held, unread)
     }
 
     // Checking a request
@@ -205,6 +327,7 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         host.floor?.let { row.put("floor", JSONObject().put("host_trust_gen", it.hostTrustGen.toLong()).put("epoch", it.epoch.toLong())
             .put("body_hash", it.bodyHash)) }
         host.copy?.let { row.put("copy", it) }
+        host.bridged?.let { row.put("bridged", it) }
         row.put("releases", JSONArray(host.releases.map {
             JSONObject().put("host_trust_gen", it.hostTrustGen.toLong()).put("epoch", it.epoch.toLong()).put("storage_kid", it.storageKid)
                 .put("created_at", it.createdAt.toLong()).put("released_at", it.releasedAt.toLong())
@@ -224,10 +347,19 @@ internal class MobileCustodian(val account: String, val genesis: String, val dev
         }
         val alarmed = row.getJSONArray("alarmed").let { list -> (0 until list.length()).map(list::getString) }
         if (releases.size > MAXIMUM_RELEASES || alarmed.size > MAXIMUM_RELEASES) throw StorageUncertain()
-        return Host(floor, row.optString("copy").takeIf { row.has("copy") }, releases, alarmed)
+        return Host(floor, row.optString("copy").takeIf { row.has("copy") }, releases, alarmed,
+            row.optString("bridged").takeIf { row.has("bridged") })
     }
 
-    companion object { const val MAXIMUM_RELEASES = 64 }
+    companion object {
+        const val MAXIMUM_RELEASES = 64
+
+        /** The hosts current at [log]'s head, by their `add_host` entries. */
+        fun hosts(log: MembershipLog): List<String> = log.entries().mapNotNull { entry ->
+            val body = try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { return@mapNotNull null }
+            if (body.opt("action") != "add_host") null else body.optJSONObject("host")?.opt("host_id") as? String
+        }.distinct().filter { log.host(it) != null }.sorted()
+    }
 }
 
 /** The owner's approval of one exact unlock grant (its statement and `body_json`), given in the prompt and

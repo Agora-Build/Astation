@@ -94,6 +94,13 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         /** A removal a failure left signed and saved. */
         suspend fun pendingRemoval(): Pair<String, ULong>?
         suspend fun cancelRemoval(host: String)
+        /**
+         * A promoted manager's handed-on copies, handed to [take] with the identity open (none: an empty list). The keys
+         * of the floors it reports bridged stay in protected storage; the copies then leave the saved handoff, unless a
+         * list behind them asks to take them again.
+         */
+        suspend fun bridge(log: MembershipLog, take: (handing: String?, bridges: List<MobileCustodyBridge>) -> MobileCustodyReceipt):
+            MobileCustodyReceipt? = null
         /** A verified hint about a task this phone sent. */
         fun taskHinted(hint: MobileTaskHint)
         fun changed()
@@ -148,6 +155,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val waiting = mutableMapOf<String, MutableMap<String, Waiting>>()
         /** Hints for this phone whose sealed part didn't open, by `unlock_id`: failures in a row. */
         val unopened = mutableMapOf<String, Int>()
+        /** The saved handoff's copies are still to be taken. */
+        var bridgePending = true
     }
 
     private var session: Session? = null
@@ -161,6 +170,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private val queue = mutableListOf<Entry>()
     private val removalList = mutableListOf<Removal>()
     private val noticeList = mutableListOf<Notice>()
+    private val bridgeRefusalsShown = mutableSetOf<String>()
 
     val requests: List<Request> get() = queue.map { it.request }
     val removals: List<Removal> get() = removalList.toList()
@@ -252,6 +262,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** One poll; returns the delay before the next. Failures double it up to a minute. */
     suspend fun poll(): Long {
         val session = current() ?: return POLL_MS
+        takeBridge(session)
         val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
         readTaskHints(session, log)
         if (this.session !== session || custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
@@ -411,6 +422,57 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     fun dismissRemoval(host: String) {
         removalList.removeAll { it.host == host }
         env.changed()
+    }
+
+    // The bridge
+
+    /** After a manager activation: the handoff it saved may carry copies handed on to this phone. */
+    suspend fun receiveBridge() {
+        val session = current() ?: return
+        session.bridgePending = true
+        takeBridge(session)
+    }
+
+    /** Takes a promoted manager's handed-on copies once per handoff; until that works, each poll tries again. */
+    private suspend fun takeBridge(session: Session) {
+        if (!session.bridgePending) return
+        try {
+            val log = env.log()
+            val receipt = env.bridge(log) { handing, bridges ->
+                session.custodian.receive(if (handing == null) emptyList() else bridges, handing.orEmpty(), log)
+            }
+            if (this.session !== session) return
+            if (receipt != null) {
+                for (alarm in receipt.alarms) notify(MobileUnlockCustodian.Notice.ReleaseAlarm(alarm))
+                // A list behind the copy is taken again once the list catches up.
+                if (receipt.retake) return
+                for (refusal in receipt.refused) {
+                    if (refusal.code in OVERTAKEN || !bridgeRefusalsShown.add(refusal.host + " " + refusal.code)) continue
+                    post("${label(refusal.host)}'s Handed-On Key Copy Was Refused", "The copy of this host's storage key another " +
+                        "manager handed to this phone didn't check (${refusal.code}). This phone answers its unlocks once it has a copy of its own.")
+                }
+            }
+            session.bridgePending = false
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {}
+    }
+
+    /**
+     * This phone's copies for the manager handoffs it seals at [log]'s head, read now (see [MobileCustodian.handover])
+     * through [identity], which the caller holds open. Null when custody isn't running for that list here or this phone
+     * isn't one of its custodians.
+     */
+    suspend fun handover(log: MembershipLog, identity: MobileCustodyIdentity): MobileCustodyHanding? {
+        // The caller holds the identity: a session isn't opened here.
+        val session = session ?: return null
+        val scope = session.scope
+        if (session.custodian.storageUncertain || env.scope() != scope || scope.genesis != log.genesisHash() ||
+            custodyStanding(log, scope.device) != CustodyStanding.CUSTODIAN) return null
+        return session.keys.lend(identity) {
+            session.custodian.handover(log, { host ->
+                MobileCustodyRead.copy(session.station, scope.genesis, host, scope.device) { session.keys.signRead(it) }
+            }) { if (this.session === session) notify(it) }
+        }
     }
 
     // Notices
@@ -583,12 +645,13 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                 val keys = env.keys(scope)
                 val store = env.store(scope)
                 val custodian = MobileCustodian(log.accountId(), scope.genesis, scope.device, MobileCustodyKeys.ENC, keys, store.read(),
-                    store::write, env::wall)
+                    store::write, env::wall, keys::bridgeKey)
                 if (env.scope() != scope) return@withLock null
                 val made = Session(scope, keys, custodian, env.station(scope))
                 made.flow = MobileUnlockCustodian(custodian, flowEnvironment(made), work)
                 session = made
                 offered = scope
+                takeBridge(made)
                 env.pendingRemoval()?.let { (host, generation) ->
                     if (session === made) offerRemoval(host, generation, "Removing it didn't finish.")
                 }
@@ -666,6 +729,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         const val MAXIMUM_NOTICES = 8
         const val MAXIMUM_PRESENTED = 64
 
+        /** Refusals of a copy that is no longer current (a newer copy, or the host or this phone's standing changed): nothing to show. */
+        val OVERTAKEN = setOf("stale", "host_not_current", "host_trust_gen_not_current", "not_a_custodian")
+
         fun pollDelay(failures: Int): Long = minOf(POLL_MS shl minOf(failures, 8), MAXIMUM_POLL_MS)
 
         fun removalReason(error: Exception): String = when ((error as? MobileDeviceIdentityFailure)?.reason) {
@@ -699,11 +765,16 @@ internal interface MobileCustodyIdentity : java.io.Closeable {
     fun signUnlockGrant(request: SignRequest, approval: MobileUnlockGrantApproval): ByteArray
     fun signCustodyRead(input: ByteArray): ByteArray
     fun openCustody(enc: ByteArray, ct: ByteArray, info: ByteArray, aad: ByteArray): ByteArray
+    /** The key a manager handoff handed on for [host]'s bridged [copy], kept in [station]'s home checkpoint. */
+    fun custodyBridgeKey(station: String, host: String, copy: String): ByteArray? = null
 }
 
-/** This phone's custody keys, attached to its identity only inside [attach]; the identity opens on first use. */
+/**
+ * This phone's custody keys, attached to its identity only inside [attach] or [lend]; [attach] opens it on first use.
+ * Bridged keys are read from [station]'s home checkpoint.
+ */
 internal class MobileCustodyKeyProvider(override val keyId: String, private val authPublic: ByteArray, private val encPublic: ByteArray,
-    private val openIdentity: () -> MobileCustodyIdentity) : MobileCustodyKeys {
+    private val station: String? = null, private val openIdentity: () -> MobileCustodyIdentity) : MobileCustodyKeys {
     override val approval = MobileUnlockGrantApproval()
     private var attached = false
     private var identity: MobileCustodyIdentity? = null
@@ -718,6 +789,20 @@ internal class MobileCustodyKeyProvider(override val keyId: String, private val 
             identity = null
         }
     }
+
+    override suspend fun <T> lend(identity: MobileCustodyIdentity, block: suspend () -> T): T {
+        check(!attached)
+        if (identity.deviceId != keyId) throw MobileDeviceIdentityFailure("context_changed")
+        attached = true
+        this.identity = identity
+        // The lender closes it.
+        try { return block() } finally {
+            attached = false
+            this.identity = null
+        }
+    }
+
+    override fun bridgeKey(host: String, copy: String): ByteArray? = station?.let { identity().custodyBridgeKey(it, host, copy) }
 
     private fun identity(): MobileCustodyIdentity {
         if (!attached) throw MobileDeviceIdentityFailure("context_changed")

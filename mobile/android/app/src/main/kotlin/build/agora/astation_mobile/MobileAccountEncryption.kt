@@ -14,20 +14,29 @@ import uniffi.atem_client_ffi.encodeFields
 
 /** The protected home-manager checkpoint owns the signed account mode and its high-water mark. */
 internal class MobileAccountEncryption(private val state: JSONObject, private val log: MembershipLog,
-    private val managerKey: ByteArray, private val sign: (ByteArray) -> ByteArray) {
+    private val managerKey: ByteArray, private val source: Source, private val sign: (ByteArray) -> ByteArray) {
     private val account = log.accountId()
     private val backupKid: String?
     data class Policy(val mode: String, val kid: String?, val started: Long, val epoch: Long, val signed: String?) {
         val grantsKey get() = mode != "off"
     }
 
+    /**
+     * The account key for the newest `k_backup`'s first kid ([kid], null without one): a home phone's own, or the one
+     * handed to a promoted manager with the mode it starts from ([inherited]). [key] returns a copy the caller clears.
+     */
+    class Source(val kid: String?, val inherited: String?, val key: () -> ByteArray)
+
     init {
-        require(state.getString("account") == account && MobileAccountBackup.matchesKey(state, log))
-        backupKid = log.kBackup()?.kids?.single()
+        require(state.getString("account") == account && source.kid == log.kBackup()?.kids?.firstOrNull())
+        backupKid = source.kid
     }
 
+    /** The mode before this phone signs one of its own: Off, or what a promoted manager was handed. */
+    val inherited get() = source.inherited
+
     fun policy(): Policy {
-        if (!state.has("account_encryption")) return Policy("off", backupKid, 0, 0, null)
+        if (!state.has("account_encryption")) return Policy(source.inherited ?: "off", backupKid, 0, 0, null)
         val stored = state.getJSONObject("account_encryption")
         val mode = stored.getString("mode")
         val kid = stored.getString("kid")
@@ -49,8 +58,9 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     private fun signed(bytes: ByteArray) = JSONObject().put("statement", base64(bytes)).put("signature", base64(sign(bytes)))
 
     fun recoveryKey(reviewed: Policy): String {
+        // As on iOS, only this phone's own signed state shows the key; a handed mode isn't enough.
         require(reviewed.grantsKey && reviewed.signed != null && policy() == reviewed)
-        val key = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+        val key = source.key()
         val payload = ByteArray(41)
         return try {
             val sha = MessageDigest.getInstance("SHA-256")
@@ -125,7 +135,7 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
             integer(6) >= pin.getLong("verified_at") &&
             integer(7) == 7L && integer(8) == 0L && fields[9].size == 32 &&
             (policy.mode == target || policy.mode == (if (target == "on") "enabling" else "disabling")))
-        val key = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+        val key = source.key()
         val derived = try { Hkdf.computeHkdf("HmacSha256", key, byteArrayOf(), "atem-migration-proof-v1".toByteArray(), 32) }
             finally { key.fill(0) }
         try {
@@ -201,7 +211,7 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
     fun grant(policy: Policy, host: String, recipient: ByteArray): JSONObject {
         val kid = requireNotNull(policy.kid)
         require(policy.grantsKey && kid == backupKid)
-        val key = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+        val key = source.key()
         val info = encodeFields(listOf("atem-grant-info-v1".toByteArray(), account.toByteArray(), "K".toByteArray(),
             host.toByteArray(), recipient, kid.toByteArray(), byteArrayOf()))
         val (enc, cipher) = try { MobileHpke.sealStorageKey(recipient, key, info) } finally { key.fill(0) }
