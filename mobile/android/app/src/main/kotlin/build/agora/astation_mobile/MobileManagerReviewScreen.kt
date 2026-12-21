@@ -40,6 +40,10 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
         suspend fun inbox(): MobileManagerInbox
         suspend fun seen(review: MobileManagerReview)
         suspend fun decide(review: MobileManagerReview, code: String?): MobileManagerResolution
+        /** Seals the account keys to [target], now a manager, unless Station holds a handoff for it. */
+        suspend fun handOff(target: String): MobileHandoffOutcome
+        /** Hands off to every other manager without one, or holding this phone's under an older marker. */
+        suspend fun fillHandoffs()
     }
 
     sealed interface Answer {
@@ -63,6 +67,8 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
 
     suspend fun run(preselect: String?) {
         settle()
+        // A manager left without its account keys, as after a lost reply, gets them now; retried on the next open.
+        try { reviewer.fillHandoffs() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
         var select = preselect
         var choose = false
         var notice: String? = null
@@ -147,15 +153,24 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
             when (outcome) {
                 MobileManagerResolution.APPROVED -> if (code == null) ui.inform("Already a manager",
                     "${review.name} is already a manager of this account, so it wasn't denied.")
-                    else ui.inform("Manager added", added("${review.name} (${review.target})"))
+                    else ui.inform("Manager added", added(review.name, review.target))
                 MobileManagerResolution.DENIED -> ui.inform("Request denied", "The device can request access again from Account.")
                 MobileManagerResolution.CANCELLED -> ui.inform("Request cancelled", "The requesting device cancelled its request.")
             }
         }
     }
 
-    private fun added(device: String) = "$device can now manage this account. This phone doesn't hand over the account " +
-        "keys: open Review Manager Requests on a manager Mac to send them, then finish setup on that device."
+    /** Hands [target], now a manager, the account keys, and says how that went. */
+    private suspend fun added(name: String, target: String): String {
+        val outcome = try { reviewer.handOff(target) } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        return when (outcome) {
+            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> "On $name, open Account and tap Finish Manager Setup."
+            MobileHandoffOutcome.NO_KEYS -> "$name is now a manager, but this phone doesn't hold the current account keys. " +
+                "Open Review Manager Requests on another manager to send them."
+            null -> "$name is now a manager, but its account keys weren't sent. Open Review Manager Requests again to send them."
+        }
+    }
 
     /** Null once the code expires. */
     private suspend fun show(review: MobileManagerReview, notice: String?, remaining: Long): Answer? = coroutineScope {
@@ -186,7 +201,7 @@ internal class MobileManagerReviewFlow(private val reviewer: Reviewer, private v
             Owed.BACK -> false
             Owed.PUBLISH -> try {
                 reviewer.publish(promotion)
-                ui.inform("Manager added", added(device))
+                ui.inform("Manager added", added(promotion.name, promotion.device))
                 true
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {

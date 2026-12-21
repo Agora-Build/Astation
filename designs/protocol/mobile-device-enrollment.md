@@ -332,7 +332,7 @@ when a manager selects a specific device on the same account. The target
 accepts on-device and completes verification if needed. A surviving manager
 can revoke a lost device. Losing the last manager requires the Recovery Kit.
 Station implements the enrolled requester's inbox and decision receipt. An
-enrolled iPhone can open **Account → Request Manager Access**, confirm
+enrolled iPhone or Android phone can open **Account → Request Manager Access**, confirm
 locally, and show the six-digit code. On reopening the screen, it reconciles
 the saved signed request with Station and verifies the winning decision
 against the reviewed device list. On a Mac manager, open
@@ -462,9 +462,8 @@ A phone manager follows the same rules. Android saves the approved request
 before it submits the decision, or before it finishes an approval that
 already won. Its reviewer shows a saved approval's device
 by name and ID, and finishes it only if the approval verifies at the current
-list head, or discards it. Phones don't send the handoff yet. A manager Mac
-sends it the next time its Review Manager Requests window opens, so an account
-without a Mac manager can't finish a promotion a phone approved.
+list head, or discards it. Once the role is on the list, the phone seals the
+handoff itself, so an account without a Mac manager can finish a promotion.
 
 The manager then seals the account keys and its custody copies (the bridge,
 below) to the target. Station keeps the latest copy for each target:
@@ -499,6 +498,26 @@ current key first. `state` is the signer's signed `atem-account-state-v1`. A
 Mac includes it only when its mode is `enabling` or `on` for the newest
 `k_backup`'s first kid. On opening the manager window, the Mac reseals to every
 other P-256 manager whose list head, mode or kid changed.
+
+A manager phone seals the same object with the keys it holds: a home phone's
+own key or its Recovery Kit's, or a promoted phone's handed-off and enrolled
+keys. It sends a handoff only when it holds every kid of the newest
+`k_backup`. Its `state` is its own signed Enabling or On state. A promoted
+phone without one signs the mode handed to it under its own next epoch, as
+pairing would, without adopting it. The phone hands off right after its
+approval's role entry, under that approval's confirmation, and again each
+time **Review Manager Requests** opens:
+
+- A manager without a handoff at the Station gets one.
+- Another manager's handoff is never replaced, since a Mac's may carry custody
+  copies a phone can't.
+- The phone's own handoff is sealed again once its marker changes: the
+  `k_backup` hash and the mode it vouches for. A home phone that approved
+  while Off thus sends its state once its owner turns encryption on.
+
+An iPhone includes its custody copies as the Mac does. Android has no bridge
+yet and sends none, so a promoted manager unlocks a locked host only after
+that host seals it a copy of its own.
 
 `custody` is the bridge ([Atem's design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md),
 "The bridge while locked"), so a manager promoted while a host is locked can
@@ -564,11 +583,13 @@ change; a locked host is covered by the bridge until its next unlock.
   reply.
 - Physically exercise manager request routing: a Mac notice first, phone
   cards at once without an active Mac and at 60 seconds when unseen, and one
-  decision closing every notice. Then approve from each phone and finish the
-  promotion with a Mac handoff.
+  decision closing every notice. Then approve from each phone, with Android
+  as requester too, and finish the promotion with the approving phone's
+  handoff.
 - Existing-host unlock custody for every manager, the manager-selected device
-  flow, phone-sealed manager handoffs, requesting manager access from Android,
-  provider push for manager request notices, and revoking a lost manager.
+  flow, provider push for manager request notices, and revoking a lost manager.
+  A promoted Android phone can't pair hosts yet, and Android handoffs carry no
+  custody copies until Android supports custody bridges.
   [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
   will make custody follow the device list. Atem defers a kit-restored manager
   until `recovery_add` is approved or 24 hours have passed.

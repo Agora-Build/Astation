@@ -18,6 +18,7 @@ import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.HostSenderStateInfo
+import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.AppendRequest
 import uniffi.atem_client_ffi.membershipRequiredVersion
 import uniffi.atem_client_ffi.BindingAction
@@ -192,7 +193,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     data class Directory(val hosts: Map<String, Long>, val genesis: String, val head: String, val canPair: Boolean,
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
-        val recentChats: List<MobileRecentChat>, val canExportKit: Boolean)
+        val recentChats: List<MobileRecentChat>, val canExportKit: Boolean, val managerRequestAvailable: Boolean,
+        val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?)
 
     private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
         !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
@@ -481,13 +483,18 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val matches = manages && MobileAccountBackup.matchesKey(state, log)
         val policy = if (matches) identity.encryption(state, log).policy() else null
         val hasInvitationKeys = state.has("off_backup") || state.optBoolean("recovery_active") || state.optBoolean("joined")
+        val requestable = state.optBoolean("joined") && !manages && log.member(identity.deviceId)?.let {
+            it.kind == "native" && it.authKey.alg == KeyAlg.P256
+        } == true
         Directory(hosts, log.genesisHash(), log.head().hash,
             matches, if (manages) hosts.keys.filter { MobileHostPins.verifiedPin(it, state, log) != null }.toSet() else emptySet(),
             policy?.mode?.takeIf { policy.signed != null }, if (manages) MobileRecoveryRequest.pending(log, now()) else emptyList(),
             manages && log.kBackup() != null && hasInvitationKeys, manages,
             if (manages) MobileTrustedDevice.active(log, identity.deviceId) else emptyList(), identity.deviceId,
             runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
-            manages && hasSavedKit(state))
+            manages && hasSavedKit(state), requestable, requestable && MobileManagerAccessJournal.approved(
+                state.optJSONObject(MobileManagerAccessJournal.KEY), log.genesisHash(), identity.deviceId, log.head().hash),
+            managerSetup(state, log))
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -912,6 +919,172 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         identity.homeCheckpoint(station, state.apply { remove(MobileManagerPendingPromotion.KEY) })
     }
 
+    private fun self() = MobileManagerSelf(identity.deviceId, identity.authPublicKey, identity.encryptionPublicKey)
+
+    /** A joined device holds `manage` only through a promotion, and the account keys through a manager's handoff. */
+    private fun promotedAuthority(state: JSONObject): MobileManagerAuthority? =
+        if (state.optBoolean("joined")) runCatching { MobileManagerAuthority.saved(state) }.getOrNull() else null
+
+    private fun activation(authority: MobileManagerAuthority, log: MembershipLog): MobileManagerActivation {
+        val readiness = authority.readiness(MobileHandoffList.of(log), self())
+        (readiness as? MobileManagerReadiness.Ready)?.key?.k?.fill(0)
+        return MobileManagerActivation.of(readiness)
+    }
+
+    private fun managerSetup(state: JSONObject, log: MembershipLog): MobileManagerActivation? {
+        if (!state.optBoolean("joined") || !isActiveManager(log)) return null
+        return promotedAuthority(state)?.let { activation(it, log) } ?: MobileManagerActivation.WAITING_FOR_HANDOFF
+    }
+
+    /**
+     * This joined device's own manager request, named [name] (see [MobileManagerAccessJournal.update]). Approved at
+     * once when the list already names it a manager.
+     */
+    suspend fun managerAccess(action: MobileManagerAccessAction, name: String, current: () -> Boolean,
+        confirm: suspend () -> Boolean): MobileManagerAccessState {
+        val requests = auth.managerRequests(owner, current)
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return withList(current, managerRequired = false) { state, log ->
+            if (!state.optBoolean("joined")) throw MobileDeviceIdentityFailure("context_changed")
+            if (isActiveManager(log)) return@withList MobileManagerAccessState.Approved
+            val list = MobileManagerList.of(log)
+            val self = self()
+            MobileManagerAccessJournal.update(action, list, self, station, requests,
+                load = { state.optJSONObject(MobileManagerAccessJournal.KEY) },
+                save = { identity.homeCheckpoint(station, state.put(MobileManagerAccessJournal.KEY, it)) },
+                now = { now().wallMs.toLong() }, check = ::check, confirm = confirm,
+                create = {
+                    MobileManagerAccessRequest.create(list, self, station, name, now().wallMs.toLong(), identity::sharedSecret,
+                        sign = { identity.signManagerAccessRequest(it, log) })
+                }, cancel = { identity.cancelManagerAccess(it.request) })
+        }
+    }
+
+    /**
+     * Reads this promoted device's latest handoff, verifies it against the refreshed list and saves it opened. [confirm]
+     * runs once, before this device first accepts manager authority. An older or invalid handoff leaves the saved one.
+     */
+    suspend fun activateManager(current: () -> Boolean, confirm: suspend () -> Boolean): MobileManagerActivation {
+        val handoffs = auth.managerHandoffs(owner, current)
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return withList(current, managerRequired = false) { state, log ->
+            if (!state.optBoolean("joined")) throw MobileDeviceIdentityFailure("context_changed")
+            if (!isActiveManager(log)) return@withList MobileManagerActivation.NOT_MANAGER
+            val list = MobileHandoffList.of(log)
+            val saved = promotedAuthority(state)
+            val latest = handoffs.read(log.genesisHash(), identity.deviceId)
+            check()
+            if (latest == null || latest == saved?.handoff || latest.seq < (saved?.handoff?.seq ?: 0) ||
+                runCatching { latest.verify(list) }.isFailure) {
+                return@withList saved?.let { activation(it, log) }
+                    ?: if (latest == null) MobileManagerActivation.WAITING_FOR_HANDOFF else MobileManagerActivation.STALE_HANDOFF
+            }
+            if (saved == null) {
+                if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                check()
+            }
+            val authority = latest.open(list, self(), identity::open)
+            identity.homeCheckpoint(station, state.put(MobileManagerAuthority.KEY, authority.json()))
+            activation(authority, log)
+        }
+    }
+
+    /**
+     * Every key of [log]'s newest `k_backup` this phone holds, its first kid first; none without one. Null when it
+     * doesn't hold them all, so another manager must hand them off. The caller clears them.
+     */
+    private suspend fun handoffKeys(state: JSONObject, log: MembershipLog, current: () -> Boolean): List<AccountKey>? {
+        val backup = log.kBackup() ?: return emptyList()
+        if (!backup.recoveryKey.raw.contentEquals(log.recoveryKey().raw)) return null
+        val held = when {
+            // A promoted phone's handoff is newer than the keys it enrolled with.
+            state.optBoolean("joined") -> promotedAuthority(state)?.keys.orEmpty() + joinedKeys(state)
+            MobileAccountBackup.matchesKey(state, log) -> listOf(AccountKey(backup.kids.single(),
+                MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)))
+            hasSavedKit(state) -> savedKit(state, log).use { kit -> currentRecoveryKeys(state, log, kit, current) }
+            else -> return null
+        }
+        return try {
+            backup.kids.map { kid -> AccountKey(kid, (held.firstOrNull { it.kid == kid } ?: return null).k.copyOf()) }
+        } finally { held.forEach { it.k.fill(0) } }
+    }
+
+    private fun joinedKeys(state: JSONObject): List<AccountKey> {
+        val rows = state.optJSONArray("keys") ?: return emptyList()
+        return (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            AccountKey(row.getString("kid"), MobileDeviceEnrollment.bytes(row.getString("k"), 32))
+        }
+    }
+
+    /**
+     * The mode this phone vouches for in a handoff, for the newest `k_backup`'s first kid: a home phone's own signed
+     * Enabling or On, or the mode handed to a promoted phone.
+     */
+    private fun handoffMode(state: JSONObject, log: MembershipLog): String? {
+        val kid = log.kBackup()?.kids?.firstOrNull() ?: return null
+        val modes = setOf("enabling", "on")
+        if (state.optBoolean("joined")) {
+            val ready = promotedAuthority(state)?.readiness(MobileHandoffList.of(log), self()) as? MobileManagerReadiness.Ready
+                ?: return null
+            ready.key?.k?.fill(0)
+            return ready.mode.takeIf { it in modes && ready.key?.kid == kid }
+        }
+        if (!MobileAccountBackup.matchesKey(state, log)) return null
+        val policy = identity.encryption(state, log).policy()
+        return policy.mode.takeIf { it in modes && policy.signed != null && policy.kid == kid }
+    }
+
+    /** This phone's signed state for [mode]. A promoted phone signs it under its next epoch, as pairing would, without adopting it. */
+    private fun handoffState(state: JSONObject, log: MembershipLog, mode: String?): MobileSignedState? {
+        mode ?: return null
+        if (!state.optBoolean("joined")) return MobileSignedState.policy(requireNotNull(identity.encryption(state, log).policy().signed))
+        val epoch = state.optLong(MANAGER_STATE_EPOCH, 0)
+        require(epoch in 0 until MobileManagerCoding.MAX_SAFE)
+        identity.homeCheckpoint(station, state.put(MANAGER_STATE_EPOCH, epoch + 1))
+        return identity.signAccountState(log, mode, requireNotNull(log.kBackup()).kids.first(), epoch + 1)
+    }
+
+    /** Hands [targets] (every other manager when null) the account keys at the refreshed head, as [MobileManagerHandoffs] decides. */
+    private suspend fun handOff(targets: List<String>?, current: () -> Boolean): Map<String, MobileHandoffOutcome> {
+        val handoffs = auth.managerHandoffs(owner, current)
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        return withList(current) { state, log ->
+            val list = MobileHandoffList.of(log)
+            val genesis = log.genesisHash()
+            val mode = handoffMode(state, log)
+            MobileManagerHandoffs(handoffs, list, identity.deviceId, MobileHandoffMarkers.of(log.kBackup()?.backupHash, mode),
+                contents = { handoffKeys(state, log, current)?.let { it to handoffState(state, log, mode) } },
+                sign = { identity.signManagerHandoff(it, log) },
+                sealed = { MobileHandoffMarkers.sealed(state, genesis, it) },
+                record = { target, marker ->
+                    MobileHandoffMarkers.record(state, genesis, target, marker)
+                    identity.homeCheckpoint(station, state)
+                }).handOff(targets ?: list.otherManagers(identity.deviceId), ::check)
+        }
+    }
+
+    /** After an approval: [target], now a manager, gets the account keys unless Station holds a handoff for it. */
+    suspend fun handOffManager(target: String, current: () -> Boolean): MobileHandoffOutcome =
+        handOff(listOf(target), current)[target] ?: throw MobileManagerRequestFailure(MobileManagerRequestFailure.CHANGED)
+
+    /** On opening the reviewer: every other manager without a handoff, or with this phone's under an older marker. */
+    suspend fun fillManagerHandoffs(current: () -> Boolean) {
+        handOff(null, current)
+    }
+
     /** The custodian's list, stored or refreshed from the Station. The caller owns the snapshot. */
     suspend fun custodyMembership(refresh: Boolean, current: () -> Boolean): MembershipLog =
         withList(current, managerRequired = false, refresh = refresh) { _, log -> log.snapshot() }
@@ -1276,6 +1449,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     companion object {
+        private const val MANAGER_STATE_EPOCH = "manager_state_epoch"
+
         /** The genesis of the device list a home checkpoint holds, or null before it holds one. */
         internal fun listGenesis(state: JSONObject): String? = when {
             state.optBoolean("joined") -> state.optString("genesis").takeIf(MobileDeviceEnrollment::hash)

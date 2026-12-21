@@ -12,7 +12,7 @@ import org.json.JSONObject
  */
 internal class MobileManagerRequestStation(private val station: String,
     private val log: (String) -> Unit = { Log.w("AstationManagerRequests", it) },
-    private val send: suspend (String, String, JSONObject?) -> Pair<Int, JSONObject>) {
+    private val send: suspend (String, String, JSONObject?) -> Pair<Int, JSONObject>) : MobileManagerAccessTransport {
 
     private fun path(genesis: String, id: String? = null, seen: Boolean = false): String {
         if (!MobileManagerCoding.hash(genesis) || (id != null && MobileManagerCoding.bytes(id, 32) == null))
@@ -36,6 +36,19 @@ internal class MobileManagerRequestStation(private val station: String,
     }
 
     suspend fun record(genesis: String, id: String): MobileManagerRecord = MobileManagerRecord.parse(perform("GET", path(genesis, id)))
+
+    private suspend fun own(request: MobileManagerEnvelope, method: String, body: Map<String, Any?>?): MobileManagerRecord {
+        if (request.body.station != station) throw MobileManagerRequestFailure(MobileManagerRequestFailure.REVIEW)
+        val reply = perform(method, path(request.body.genesis, request.body.id), body?.let { JSONObject(MobileManagerCoding.jcs(it)) })
+        return MobileManagerRecord.parse(reply)
+    }
+
+    override suspend fun read(request: MobileManagerEnvelope) = own(request, "GET", null)
+
+    override suspend fun submit(request: MobileManagerEnvelope) = own(request, "PUT", request.json())
+
+    override suspend fun cancel(request: MobileManagerEnvelope, decision: MobileManagerSignedDecision) =
+        own(request, "POST", decision.json())
 
     /**
      * Verified, undecided requests, timed by the listing's `now` (Station's clock). Station's names are discovery hints:

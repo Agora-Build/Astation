@@ -380,11 +380,13 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Approves `review` with the code shown on the requesting device, or denies it when `code` is nil, after
-    /// `confirm`. An approval also publishes the device's manager roles; its account keys come from a Mac's handoff.
+    /// `confirm`. An approval also publishes the device's manager roles, then hands it the account keys unless the
+    /// Station already holds a handoff for it. Throws `RemoteManagerReviewError.keysNotSent` or `.keysNotHeld` when the
+    /// device became a manager without one.
     public func decideManagerRequest(_ review: RemoteManagerAccessReview, code: String?, current: () -> Bool,
         confirm: () async -> Bool) async throws -> RemoteManagerAccessState {
-        try await RemotePhoneManagerReview(identity: identity, transport: transport, now: now).decide(review, code: code,
-            current: current, confirm: confirm, membership: {
+        let result = try await RemotePhoneManagerReview(identity: identity, transport: transport, now: now).decide(review,
+            code: code, current: current, confirm: confirm, membership: {
                 let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
                 try requireHomeManager(in: log)
                 return log
@@ -394,6 +396,77 @@ public final class RemotePhoneEnrollment {
                 try await publishDecision(change, genesis: reviewed.genesisHash(), head: reviewed.head().hash,
                     current: current, reusing: confirmation) { _ in await confirm() }
             })
+        guard result == .approved, code != nil else { return result }
+        do { _ = try await handOffMissing(to: [review.target], current: current) }
+        catch RemotePhoneManagerHandoffError.keysNotHeld { throw RemoteManagerReviewError.keysNotHeld(name: review.name) }
+        catch let error where error is CancellationError || error as? AccountLoginError == .changed { throw error }
+        catch { throw RemoteManagerReviewError.keysNotSent(name: review.name) }
+        return result
+    }
+
+    /// Hands the account keys to every other current manager the Station holds no handoff for, as after a lost reply,
+    /// and seals this phone's own again once its keys or state changed, as after turning on encryption. Returns the
+    /// managers handed to.
+    public func sendMissingManagerHandoffs(current: () -> Bool) async throws -> [String] {
+        try await handOffMissing(to: nil, current: current)
+    }
+
+    private func managerHandoffStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-handoffs-v1")
+    }
+
+    private func handOffMissing(to targets: [String]?, current: () -> Bool) async throws -> [String] {
+        let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
+        try requireHomeManager(in: log)
+        let store = try managerHandoffStore(for: log)
+        func markers() throws -> [String: String] {
+            try store.read().map { try PropertyListDecoder().decode([String: String].self, from: $0) } ?? [:]
+        }
+        let handoffs = RemotePhoneManagerHandoffs(identity: identity, transport: transport,
+            keys: { [weak self] log in
+                guard let self else { throw AccountLoginError.changed }
+                return try await self.handoffKeys(for: log)
+            }, mode: { [weak self] log in try? self?.authority(for: log).handoffMode(in: log) },
+            state: { [weak self] log in
+                // Without a state of this phone's own the keys still go: the target waits for one.
+                try? self?.authority(for: log).handoffState(in: log)
+            }, handover: { [weak self] log in try await self?.custody?.handover(log: log) },
+            sealed: { try markers()[$0] },
+            record: { target, marker in
+                var saved = try markers()
+                saved[target] = marker
+                try store.write(PropertyListEncoder().encode(saved))
+            })
+        return try await handoffs.handOff(to: targets ?? log.members().map(\.deviceId), log: log) {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+    }
+
+    /// Every key of `log`'s newest `k_backup` this phone holds, its first kid first; none when there is no
+    /// `k_backup`. Nil when it doesn't hold them all, so another manager must hand them off.
+    private func handoffKeys(for log: MembershipLog) async throws -> [AccountKey]? {
+        guard let backup = log.kBackup() else { return [] }
+        guard backup.recoveryKey == log.recoveryKey() else { return nil }
+        let checkpoint = try saved()
+        var held: [AccountKey]
+        switch checkpoint {
+        case .home(let home) where home.offBackup?.matches(log) == true:
+            held = home.offBackup.map { [$0.accountKey] } ?? []
+        case .home, .replacement:
+            (_, held) = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint)
+        case .enrolled(let data):
+            // A promoted phone's handoff is newer than the keys it enrolled with.
+            let handed = try promotedAuthority(in: log)?.keys.map {
+                AccountKey(kid: $0.kid, k: try RemoteEnrollmentCoding.bytes($0.k, count: 32))
+            }
+            held = (handed ?? []) + (try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner,
+                station: station, identity: identity.publicIdentity, now: now()).accountKeys)
+        default: return nil
+        }
+        let keys = backup.kids.compactMap { kid in held.first { $0.kid == kid } }
+        return keys.count == backup.kids.count ? keys : nil
     }
 
     /// This manager showed `review` to its owner in the unlocked foreground app.

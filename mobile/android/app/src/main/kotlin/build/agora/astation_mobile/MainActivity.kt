@@ -81,6 +81,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var processInspectionId: Int? = null
     private var hostSendingChangeId: Int? = null
     private var managesList = false
+    private var managerRequestAvailable = false
+    private var managerRequestApproved = false
+    private var managerSetup: MobileManagerActivation? = null
+    private var managerAccessScreen: MobileManagerAccessScreen? = null
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
@@ -184,6 +188,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "recoveryKitAvailable" to recoveryKitAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
         "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
+        "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" && managerRequestAvailable),
+        "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
         "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
@@ -239,6 +245,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             deviceInvitationAvailable = false
             recoveryKitAvailable = false
             managesList = false
+            managerRequestAvailable = false
+            managerRequestApproved = false
+            managerSetup = null
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -345,6 +354,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     deviceInvitationAvailable = directory.canInvite
                     recoveryKitAvailable = directory.canExportKit
                     managesList = directory.managesList
+                    managerRequestAvailable = directory.managerRequestAvailable
+                    managerRequestApproved = directory.managerRequestApproved
+                    managerSetup = directory.managerSetup
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -374,6 +386,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     deviceInvitationAvailable = false
                     recoveryKitAvailable = false
                     managesList = false
+                    managerRequestAvailable = false
+                    managerRequestApproved = false
+                    managerSetup = null
                     encryptionMode = null
                     notice = if (removed) null else directoryUnavailable
                     publish()
@@ -528,6 +543,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "pairHost" -> startHostPairing(call.argument<String>("context"), result)
             "inviteDevice" -> inviteDevice(call, result)
             "reviewManagerRequests" -> reviewManagerRequests(call, result)
+            "requestManagerAccess" -> requestManagerAccess(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
             "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
@@ -1306,6 +1322,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
             override suspend fun seen(review: MobileManagerReview) = withManager { it.reportManagerSeen(review, ::current) }
 
+            override suspend fun handOff(target: String) = withManager { it.handOffManager(target, ::current) }
+
+            override suspend fun fillHandoffs() = withManager { it.fillManagerHandoffs(::current) }
+
             override suspend fun decide(review: MobileManagerReview, code: String?) = withManager { manager ->
                 val action = if (code == null) "Deny" else "Approve"
                 manager.decideManagerRequest(review, code, ::current, confirm = {
@@ -1330,6 +1350,64 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 // Read the inbox again at once: a decision closes its card.
                 managerRequestJob?.cancel()
                 managerRequestJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    /** The name a manager request shows: the device name the owner set, else the model. */
+    private fun managerRequestName(): String {
+        val named = if (Build.VERSION.SDK_INT >= 25)
+            android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) else null
+        return listOfNotNull(named, Build.MODEL).map { it.trim() }.firstOrNull(MobileManagerReview::validName) ?: "Android phone"
+    }
+
+    private fun requestManagerAccess(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
+            result.error("context_changed", "Reopen manager access for this account.", null)
+            return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                operation(MobileHomeManager(this@MainActivity, active, owner, identity))
+            }
+        }
+        val name = managerRequestName()
+        val access = object : MobileManagerAccessScreen.Access {
+            override suspend fun update(action: MobileManagerAccessAction) = withManager { manager ->
+                manager.managerAccess(action, name, ::current) {
+                    current() && foreground && confirmOwner("Request manager access", "Request manager access for this device.")
+                }
+            }
+
+            override suspend fun activate() = withManager { manager ->
+                manager.activateManager(::current) {
+                    current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
+                }
+            }
+        }
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val screen = MobileManagerAccessScreen(this@MainActivity, access, ::current)
+                managerAccessScreen = screen
+                screen.run()
+                result.success(null)
+            } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
+            catch (_: Exception) {
+                result.error("manager_access", "Check the Station connection and reopen manager access.", null)
+            } finally {
+                managerAccessScreen = null
+                managerJob = null
                 publish()
                 refreshHosts()
             }
@@ -1971,10 +2049,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         super.onResume()
         resumed = true
         updateManagerRequestPolling()
+        managerAccessScreen?.resume()
     }
 
     override fun onPause() {
         resumed = false
+        // The device credential prompt pauses this activity; its request keeps running.
+        if (credential == null) managerAccessScreen?.pause()
         if (updateManagerRequestPolling()) { revision++; events?.success(snapshot()) }
         super.onPause()
     }
