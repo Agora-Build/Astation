@@ -15,9 +15,22 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         let seq: UInt64
         let head: String
     }
+    /// A signed `atem-account-state-v1` as handoffs and the Station carry it: both fields unpadded base64url.
     struct State: Codable, Equatable, Sendable {
         let statement: String
         let signature: String
+
+        init(_ wire: AtemSignedWire) {
+            statement = RemoteEnrollmentCoding.text(wire.statement)
+            signature = RemoteEnrollmentCoding.text(wire.signature)
+        }
+
+        /// Exactly the two fields, an 8 KiB statement at most and a 64-byte signature.
+        static func parse(_ text: String) throws -> AtemSignedWire {
+            let value = try RemoteEnrollmentCoding.parse(Self.self, text)
+            return AtemSignedWire(statement: try RemoteEnrollmentCoding.bytes(value.statement, maximum: 8192),
+                signature: try RemoteEnrollmentCoding.bytes(value.signature, count: 64))
+        }
     }
     struct Payload: Codable {
         let keys: [RemoteDeviceEnrollmentHandoff.Key]
@@ -111,8 +124,7 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
 
     private static func payloadBytes(keys: [AccountKey], state: AtemSignedWire?, custody: [RemoteCustodyBridge]) throws -> Data {
         let payload = Payload(keys: keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) },
-            state: state.map { State(statement: RemoteEnrollmentCoding.text($0.statement),
-                signature: RemoteEnrollmentCoding.text($0.signature)) }, custody: custody)
+            state: state.map(State.init), custody: custody)
         return Data(try RemoteEnrollmentCoding.json(payload).utf8)
     }
 
@@ -170,6 +182,14 @@ public struct RemoteManagerHandoff: Codable, Equatable, Sendable {
         _ = try RemoteEnrollmentCoding.bytes(enc, count: 32)
         _ = try RemoteEnrollmentCoding.bytes(sig, count: 64)
         _ = try ciphertextBytes()
+    }
+
+    /// The mode and kid a signed account state from the manager `signer` vouches for on `log`, by the rule a phone
+    /// restored from the Recovery Kit reads the Station's copy with. A manager compares it with its own state.
+    @MainActor
+    public static func vouchedState(_ state: AtemSignedWire, signer: String, in log: MembershipLog)
+        -> (mode: RemoteAccountEncryptionMode, kid: String)? {
+        RemoteManagerAuthority.stationMode(state, signer: signer, in: log).map { ($0.mode, $0.kid) }
     }
 
     @MainActor
@@ -271,15 +291,15 @@ struct RemoteManagerAuthority: Codable, Equatable {
               let member = log.member(deviceId: identity.deviceID), member.authKey == identity.authKey,
               member.encKey == identity.encryptionKey else { return .stale }
         guard let backup = log.kBackup() else { return .ready(mode: .off, key: nil) }
-        guard let kid = backup.kids.first, let key = currentKey(kids: backup.kids) else { return .stale }
+        guard let kid = backup.kids.first, let key = Self.currentKey(kids: backup.kids, in: keys) else { return .stale }
         if let own { return .ready(mode: own, key: key) }
         guard let opened, opened.kid == kid, !RemoteManagerHandoff.isManager(handoff.signer, in: log)
                 || Self.handedMode(state, signer: handoff.signer, in: log) == opened else { return .waitingForEncryption }
         return .ready(mode: opened.mode, key: key)
     }
 
-    /// The key for `kids`' first, when every one of them is held and matches its key.
-    private func currentKey(kids: [String]) -> AccountKey? {
+    /// The key for `kids`' first, when every one of them is in `keys` and matches its key.
+    static func currentKey(kids: [String], in keys: [RemoteDeviceEnrollmentHandoff.Key]) -> AccountKey? {
         var first: AccountKey?
         for kid in kids {
             guard let saved = keys.first(where: { $0.kid == kid }),
@@ -304,5 +324,66 @@ struct RemoteManagerAuthority: Codable, Equatable {
               (try? AtemStatementReader.text(fields[4])) == kid,
               (try? AtemStatementReader.number(fields[5])) != nil else { return nil }
         return Opened(mode: mode, kid: kid)
+    }
+
+    /// What a copy the Station keeps vouches for: `handedMode`, while `signer` is a current manager (Atem's interim
+    /// rule). Station's word that it is current never counts.
+    @MainActor
+    static func stationMode(_ state: AtemSignedWire?, signer: String, in log: MembershipLog) -> Opened? {
+        RemoteManagerHandoff.isManager(signer, in: log) ? handedMode(state, signer: signer, in: log) : nil
+    }
+}
+
+extension RemoteManagerReadiness {
+    /// A promoted or restored device's readiness from everything it holds: ready from any, else waiting for encryption
+    /// with current keys, else stale. Nil when it holds nothing.
+    static func best(_ candidates: [RemoteManagerReadiness?]) -> RemoteManagerReadiness? {
+        let held = candidates.compactMap { $0 }
+        if let ready = held.first(where: { if case .ready = $0 { return true } else { return false } }) { return ready }
+        return held.contains(.waitingForEncryption) ? .waitingForEncryption : held.first
+    }
+}
+
+/// Kept only in the protected storage of a device restored from the Recovery Kit, which may be the account's only
+/// manager: the current account keys its Kit opened, and the signed state of another current manager the Station kept
+/// when it last checked, with that manager's ID.
+struct RemoteKitManagerAuthority: Codable, Equatable {
+    let keys: [RemoteDeviceEnrollmentHandoff.Key]
+    let signer: String?
+    let state: AtemSignedWire?
+
+    init(keys: [AccountKey], signer: String?, state: AtemSignedWire?) {
+        self.keys = keys.map { .init(kid: $0.kid, k: RemoteEnrollmentCoding.text($0.k)) }
+        self.signer = signer
+        self.state = state
+    }
+
+    /// Atem's interim rule (Atem #120) for keys the Kit opened. This device must manage under its own keys and hold a
+    /// key for every kid of the newest `k_backup`, each the first 4 bytes of its key's SHA-256. With no `k_backup` the
+    /// mode is `off`. Otherwise it is this device's `own` signed mode for the first kid, or else the Station's copy
+    /// while its signer is a current manager whose `auth_key` signed it. Nothing else counts.
+    @MainActor
+    func readiness(in log: MembershipLog, identity: RemoteDevicePublicIdentity,
+        own: RemoteAccountEncryptionMode? = nil) -> RemoteManagerReadiness {
+        guard log.frozen() == nil, RemoteManagerHandoff.isManager(identity.deviceID, in: log),
+              let member = log.member(deviceId: identity.deviceID), member.authKey == identity.authKey,
+              member.encKey == identity.encryptionKey else { return .stale }
+        guard let backup = log.kBackup() else { return .ready(mode: .off, key: nil) }
+        guard let key = RemoteManagerAuthority.currentKey(kids: backup.kids, in: keys) else { return .stale }
+        if let own { return .ready(mode: own, key: key) }
+        guard let signer, signer != identity.deviceID,
+              let copy = RemoteManagerAuthority.stationMode(state, signer: signer, in: log) else { return .waitingForEncryption }
+        return .ready(mode: copy.mode, key: key)
+    }
+
+    /// The copy among `copies` (by signer) this device would use on `log`: an On state before an Enabling one.
+    @MainActor
+    static func choose(_ copies: [String: AtemSignedWire], in log: MembershipLog,
+        identity: RemoteDevicePublicIdentity) -> (signer: String, state: AtemSignedWire)? {
+        let usable = copies.sorted { $0.key < $1.key }.compactMap { signer, state in
+            signer == identity.deviceID ? nil : RemoteManagerAuthority.stationMode(state, signer: signer, in: log)
+                .map { (signer: signer, state: state, mode: $0.mode) }
+        }
+        return (usable.first { $0.mode == .on } ?? usable.first).map { ($0.signer, $0.state) }
     }
 }

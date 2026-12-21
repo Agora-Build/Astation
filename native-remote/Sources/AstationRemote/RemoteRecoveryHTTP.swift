@@ -917,6 +917,36 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
     }
 
+    private func managerStateURL(genesis: String, signer: String) throws -> URL {
+        guard RemoteRecoveryKit.validHash(genesis), RemoteRecoveryKit.validID(signer) else { throw RemoteRecoveryError.requiresReview }
+        return path(genesis, "account-states").appendingPathComponent(signer)
+    }
+
+    /// The latest signed account state Station keeps for the manager `signer`, or nil when it keeps none. Station is
+    /// never trusted with it: the reader verifies it against its own list (`RemoteManagerAuthority.stationMode`).
+    @MainActor public func managerAccountState(log: MembershipLog, signer: String) async throws -> AtemSignedWire? {
+        let url = try managerStateURL(genesis: log.genesisHash(), signer: signer)
+        let data: Data
+        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
+        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
+        return try RemoteManagerHandoff.State.parse(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Stores this manager's own signed account state. False when Station keeps a later one from it.
+    @MainActor @discardableResult
+    public func publishManagerAccountState(_ state: AtemSignedWire, signer: String, log: MembershipLog) async throws -> Bool {
+        let url = try managerStateURL(genesis: log.genesisHash(), signer: signer)
+        let wire = RemoteManagerHandoff.State(state)
+        let data: Data
+        do { data = try await perform(url: url, method: "PUT", body: Data(try RemoteEnrollmentCoding.json(wire).utf8),
+            enrollmentErrors: true).1 }
+        catch RemoteDeviceEnrollmentTransportError.superseded { return false }
+        guard try RemoteManagerHandoff.State.parse(String(decoding: data, as: UTF8.self)) == state else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        return true
+    }
+
     func send(url: URL, method: String, body: Data? = nil, enrollmentErrors: Bool = false) async throws -> (Int, Data) {
         try await perform(url: url, method: method, body: body, enrollmentErrors: enrollmentErrors)
     }
@@ -953,13 +983,14 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
             let code = (body["error"] as? [String: Any])?["code"] as? String
             switch (response.statusCode, code) {
             case (404, "manager_request_not_found"), (404, "device_enrollment_not_found"), (404, "manager_handoff_not_found"),
-                 (404, "manager_offer_not_found"):
+                 (404, "manager_offer_not_found"), (404, "account_state_not_found"):
                 throw RemoteDeviceEnrollmentTransportError.notFound
             case (404, "recovery_record_not_found"): throw RemoteRecoveryTransportError.recordNotFound
             case (409, "device_enrollment_conflict"), (409, "device_enrollment_request_required"): throw RemoteDeviceEnrollmentTransportError.conflict
             case (409, "manager_request_changed"), (409, "manager_handoff_changed"), (409, "manager_handoff_superseded"),
-                 (409, "manager_offer_changed"):
+                 (409, "manager_offer_changed"), (409, "account_state_changed"):
                 throw RemoteDeviceEnrollmentTransportError.conflict
+            case (409, "account_state_superseded"): throw RemoteDeviceEnrollmentTransportError.superseded
             case (409, "manager_request_open"): throw RemoteManagerOfferError.requestOpen
             case (409, "manager_offer_open"): throw RemoteManagerOfferError.offerOpen
             case (410, "manager_request_expired"), (410, "device_enrollment_closed"), (410, "manager_offer_expired"):

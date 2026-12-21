@@ -838,6 +838,65 @@ final class RemotePhoneManagerHandoffsTests: XCTestCase {
         XCTAssertEqual(try authority.handoffState(in: f.log), signed)
     }
 
+    /// A phone restored from the Recovery Kit after the only other manager was lost: its Kit opened the current keys
+    /// and the Station kept that manager's signed On state. The phone signs the mode as its own at once, with no host,
+    /// so it stays ready once the lost manager is removed and its copy no longer counts.
+    func testARestoredPhoneAdoptsAStationCopyAndStaysReadyAfterTheLostManagerIsRemoved() throws {
+        let f = try PhoneManagerFixture()
+        let key = f.list.accountKey
+        try f.list.backUp(key)
+        let lost = try f.list.addManager("mac-b")
+        let copy = try f.list.state(mode: "on", kid: key.kid, signer: lost.key)
+        let chosen = try XCTUnwrap(RemoteKitManagerAuthority.choose(["mac-b": copy], in: f.log,
+            identity: f.identity.publicIdentity))
+        let kit = RemoteKitManagerAuthority(keys: [key], signer: chosen.signer, state: chosen.state)
+        var saved: Data?
+        let authority = RemotePhoneHostAuthority(identity: f.identity, account: f.log.accountId(), genesis: f.log.genesisHash(),
+            append: { _, _ in throw RemoteRecoveryError.busy }, now: { f.clock }, read: { saved }, write: { saved = $0 },
+            accountKey: { _ in key }, localMembership: { f.log }, refresh: { _ in f.log })
+        func readiness() throws -> RemoteManagerReadiness {
+            kit.readiness(in: f.log, identity: f.identity.publicIdentity, own: try authority.ownMode(kid: key.kid))
+        }
+        XCTAssertEqual(try readiness(), .ready(mode: .on, key: key))
+        XCTAssertNil(try authority.ownState(kid: key.kid))
+
+        try authority.adopt(.on, kid: key.kid)
+        let own = try XCTUnwrap(authority.ownState(kid: key.kid))
+        XCTAssertEqual(own.statement, try RemotePairingStatements.accountState(account: f.log.accountId(), mode: "on",
+            kid: key.kid, epoch: 1))
+        XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(own.signature, message: own.statement,
+            publicKey: f.identity.publicIdentity.authKey.raw))
+        XCTAssertEqual(try authority.encryptionMode(in: f.log), .on)
+        XCTAssertEqual(try authority.handoffState(in: f.log), own, "it hands on the state it now signs")
+        XCTAssertNil(try authority.ownState(kid: "89abcdef"))
+
+        try f.list.append(["action": "remove", "device_id": "mac-b"])
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity.publicIdentity), .waitingForEncryption)
+        XCTAssertEqual(try readiness(), .ready(mode: .on, key: key), "its own state outlives the lost manager")
+
+        // A state it already holds is kept, and only Enabling or On can be adopted.
+        try authority.adopt(.enabling, kid: key.kid)
+        XCTAssertEqual(try authority.ownState(kid: key.kid), own)
+        XCTAssertThrowsError(try authority.adopt(.off, kid: key.kid))
+    }
+
+    /// An Off record is the phone's own too, but the Station keeps no copy of it.
+    func testAnOwnOffStateIsNeverOfferedToTheStation() throws {
+        let f = try PhoneManagerFixture()
+        let key = f.list.accountKey
+        try f.list.backUp(key)
+        let signed = try f.identity.accountState(account: f.log.accountId(), mode: .off, kid: nil, epoch: 1)
+        var saved: Data? = try PropertyListEncoder().encode(SeededHostJournal(epoch: 1, pins: [:],
+            encryption: RemotePhoneEncryptionRecord(mode: .off, operationKid: key.kid, started: 1, epoch: 1, signed: signed)))
+        let authority = RemotePhoneHostAuthority(identity: f.identity, account: f.log.accountId(), genesis: f.log.genesisHash(),
+            append: { _, _ in throw RemoteRecoveryError.busy }, now: { f.clock }, read: { saved }, write: { saved = $0 },
+            accountKey: { _ in key }, localMembership: { f.log }, refresh: { _ in f.log })
+        XCTAssertEqual(try authority.ownMode(kid: key.kid), .off)
+        XCTAssertNil(try authority.ownState(kid: key.kid))
+        try authority.adopt(.on, kid: key.kid)
+        XCTAssertEqual(try authority.ownMode(kid: key.kid), .off, "adopting never replaces the phone's own state")
+    }
+
     func testAPromotedPhoneVouchesForItsInheritedModeUnderItsOwnNextEpoch() throws {
         let f = try promoted()
         let key = f.list.accountKey

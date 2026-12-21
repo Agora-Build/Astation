@@ -365,6 +365,33 @@ final class RemotePhoneHostAuthority {
         return record.mode
     }
 
+    /// This phone's own signed Enabling or On state for `kid`, as the Station keeps a copy of it.
+    func ownState(kid: String) throws -> AtemSignedWire? {
+        let saved = try load()
+        guard let record = saved.encryption, record.operationKid == kid, [.enabling, .on].contains(record.mode),
+              (try? record.validate(account: account, signingKey: identity.publicIdentity.authKey.raw,
+                  through: saved.epoch)) != nil else { return nil }
+        return record.signed
+    }
+
+    /// Takes `mode` for `kid`, which a handoff or another manager's Station copy vouched for, as this phone's own signed
+    /// state under its next epoch, as pairing would, so the phone no longer depends on that manager staying one. No
+    /// host is needed. A phone that already holds a state of its own keeps it.
+    func adopt(_ mode: RemoteAccountEncryptionMode, kid: String) throws {
+        guard mode == .enabling || mode == .on, AtemStatementReader.validKid(kid) else {
+            throw RemotePhonePairingError.encryptionStateRequired
+        }
+        guard try load().encryption == nil else { return }
+        try update { state in
+            guard state.encryption == nil else { return }
+            guard state.epoch < UInt64.max else { throw RemoteRecoveryError.invalidCheckpoint }
+            let epoch = state.epoch + 1
+            let signed = try identity.accountState(account: account, mode: mode, kid: kid, epoch: epoch)
+            state.encryption = RemotePhoneEncryptionRecord(mode: mode, operationKid: kid, started: epoch, epoch: epoch, signed: signed)
+            state.epoch = epoch
+        }
+    }
+
     func encryptionRecoveryKey(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
         confirm: () async -> Bool) async throws -> String {
         let reviewed = try await log(current)
