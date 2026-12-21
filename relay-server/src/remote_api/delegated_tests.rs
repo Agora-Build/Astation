@@ -163,6 +163,7 @@ fn root(f: &Fixture) -> Root {
         manager_presence: Default::default(),
         manager_handoffs: Default::default(),
         manager_offers: Default::default(),
+        manager_states: Default::default(),
         verifier_reports: Default::default(),
         delegated: Default::default(),
         custody: Default::default(),
