@@ -109,7 +109,9 @@ internal class MobileManagerOfferScreen(private val activity: Activity, target: 
     }
 
     override suspend fun waiting(message: String): Boolean {
-        val (dialog, closed) = waitDialog?.takeIf { it.first.isShowing }?.also { it.first.setMessage(message) } ?: run {
+        // Closed while a check ran: that choice stands.
+        waitDialog?.let { (dialog, closed) -> if (closed.isCompleted || !dialog.isShowing) { endWaiting(); return false } }
+        val (dialog, closed) = waitDialog?.also { it.first.setMessage(message) } ?: run {
             val closed = CompletableDeferred<Unit>()
             val dialog = AlertDialog.Builder(activity).setTitle(TITLE).setMessage(message)
                 .setNegativeButton("Close") { _, _ -> closed.complete(Unit) }

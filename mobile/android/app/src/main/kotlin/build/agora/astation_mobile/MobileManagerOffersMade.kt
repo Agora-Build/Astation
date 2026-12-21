@@ -73,7 +73,12 @@ internal object MobileManagerOfferMaking {
                 var record = try { station.record(body.genesis, body.id) }
                 catch (failure: MobileManagerRequestFailure) {
                     if (failure.reason != MobileManagerRequestFailure.NOT_FOUND || now >= body.expires) throw failure
-                    station.create(made.offer)
+                    try { station.create(made.offer) }
+                    catch (refused: MobileManagerRequestFailure) {
+                        // As on the first send, only a lost reply can leave the offer at Station.
+                        if (refused.reason != MobileManagerRequestFailure.UNAVAILABLE) save(null)
+                        throw refused
+                    }
                 }
                 if (record.offer != made.offer) throw MobileManagerCoding.invalid()
                 if (record.decision == null && withdraw) {

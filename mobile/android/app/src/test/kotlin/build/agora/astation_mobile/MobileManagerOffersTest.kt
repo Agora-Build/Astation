@@ -402,6 +402,7 @@ class MobileManagerOffersTest {
         var expired = false
         var changed = false
         var down = false
+        var requestOpen = false
         val calls = mutableListOf<String>()
         val posted = mutableListOf<MobileManagerOfferDecision>()
         val client = MobileManagerOfferStation(station, {}) { method, _, body -> handle(method, body) }
@@ -411,7 +412,8 @@ class MobileManagerOffersTest {
             if (down) return 503 to error("recovery_storage_unavailable")
             val record = stored
             when (method) {
-                "PUT" -> if (record == null) stored = MobileManagerOfferRecord(MobileManagerOfferEnvelope.parse(body!!), null)
+                "PUT" -> if (requestOpen) return 409 to error("manager_request_open")
+                    else if (record == null) stored = MobileManagerOfferRecord(MobileManagerOfferEnvelope.parse(body!!), null)
                 "POST" -> {
                     record ?: return 404 to error("manager_offer_not_found")
                     val decision = MobileManagerOfferDecision.parse(body!!).also { posted += it }
@@ -538,6 +540,13 @@ class MobileManagerOffersTest {
         val late = Settling()
         assertEquals(progress(MobileManagerOfferProgress.State.EXPIRED), late.settle(at = made.offer.body.expires))
         assertEquals(listOf("GET"), late.station.calls)
+    }
+
+    @Test fun aResendRefusedBesideTheDevicesOwnRequestEndsTheOffer() = runBlocking {
+        val run = Settling().apply { station.requestOpen = true }
+        assertEquals(MobileManagerRequestFailure.REQUEST_OPEN, reason { runBlocking { run.settle() } })
+        assertEquals(listOf("GET", "PUT"), run.station.calls)
+        assertNull(run.journal)
     }
 
     @Test fun theSavedOfferRoundTripsAndBlocksOnlyItsOwnHead() {

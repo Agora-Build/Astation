@@ -316,6 +316,31 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a failed settle of an ended offer tries again later', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, DateTime.utc(2026), false)
+      ..refuse = const GatewayFailure(
+        'manager_offer_failed',
+        "Couldn't check the offer. Check the connection and try again.",
+      )
+      ..steps.add(
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      );
+    await launch(tester, gateway, 'account');
+    await tester.pump();
+    expect(gateway.calls, ['check']);
+    gateway.refuse = null;
+    await tester.pump(const Duration(seconds: 10));
+    expect(gateway.calls, ['check']);
+    await tester.pump(const Duration(seconds: 25));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check', 'check']);
+    expect(find.text('Manager offer to $device'), findsNothing);
+    await gateway.dispose();
+  });
+
   testWidgets('an open offer holds other device changes and reopens', (
     tester,
   ) async {

@@ -43,6 +43,7 @@ class WorkspaceController extends ChangeNotifier {
   final DateTime Function() now;
   WorkspaceSnapshot? snapshot;
   (String, String, DateTime)? _settledOffer;
+  Timer? _settleRetry;
   WorkspaceCatalog? _catalog;
   int _catalogGeneration = 0;
   WorkspaceTab tab = WorkspaceTab.chats;
@@ -307,7 +308,11 @@ class WorkspaceController extends ChangeNotifier {
           _accept(await gateway.readState());
         }
       } on Object {
-        // Opening the offer checks again.
+        // Tried again by the next tick after a pause.
+        _settleRetry?.cancel();
+        _settleRetry = Timer(const Duration(seconds: 30), () {
+          if (_settledOffer == key) _settledOffer = null;
+        });
       }
     }());
   }
@@ -1873,6 +1878,7 @@ class WorkspaceController extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _expiry?.cancel();
+    _settleRetry?.cancel();
     _openTargetExpiry?.cancel();
     unawaited(_subscription?.cancel());
     super.dispose();
