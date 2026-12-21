@@ -1165,9 +1165,11 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
       let generation = verifierGeneration
       Task { @MainActor in
+        let sameContext = {
+          self.verifierGeneration == generation && self.accountLogin === login && login.subject == owner && self.contextID == epoch
+        }
         let current = {
-          self.verifierGeneration == generation && self.accountLogin === login && login.subject == owner && self.contextID == epoch &&
-            UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
+          sameContext() && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
         }
         do {
           guard current() else { throw AccountLoginError.changed }
@@ -1189,11 +1191,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             reply(answered)
           }
         } catch {
-          let retired = !current() || error as? AccountLoginError == .changed || error as? RemoteVerifierGateError == .staleMembership ||
-            [.wrongContext, .removed, .notManager].contains(error as? RemoteDeviceEnrollmentError)
+          // Leaving the foreground can beat Flutter's lifecycle event here; the screen pauses and reopens, so it isn't a change.
+          let away = sameContext() && !current()
+          let retired = !away && (!current() || error as? AccountLoginError == .changed || error as? RemoteVerifierGateError == .staleMembership ||
+            [.wrongContext, .removed, .notManager].contains(error as? RemoteDeviceEnrollmentError))
           if retired && verifierGeneration == generation { verifierGeneration = UUID(); verifierCheck = nil }
           reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
-            message: retired ? "The device or list changed. Reopen the check from Account." : Self.verifierFailureText(error), details: nil))
+            message: retired ? "The device or list changed. Reopen the check from Account."
+              : away ? "Paused while Astation is in the background." : Self.verifierFailureText(error), details: nil))
         }
       }
     case "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice":
