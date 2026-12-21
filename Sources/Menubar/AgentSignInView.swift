@@ -15,6 +15,7 @@ enum AgentAuthText {
         switch mode {
         case "oauth": return "\(self.provider(provider)) sign-in"
         case "env": return "API key"
+        case "credentials": return "Atem Credentials"
         default: return "Host setup"
         }
     }
@@ -24,6 +25,7 @@ enum AgentAuthText {
         switch mode {
         case "oauth": return "Your \(name == "Codex" ? "ChatGPT" : name) account, signed in on the host"
         case "env": return "The API key set for this profile on the host"
+        case "credentials": return "Your account's Anthropic key from Atem Credentials, never given to the agent"
         default: return "\(name) as already set up on the host"
         }
     }
@@ -51,9 +53,15 @@ enum AgentAuthText {
         return name
     }
 
-    static func refusal(_ code: String) -> String {
+    static func refusal(_ code: String, mode: String? = nil) -> String {
         switch code {
+        case "no_key" where mode == "credentials":
+            return "Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
+        case "cred_locked": return "Atem Credentials is locked on this host. Unlock it there, then launch again."
+        case "cred_no_grant": return "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again."
+        case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
+        case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
         case "settings_key": return "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting."
         case "sign_in_failed": return "Sign-in didn't finish. Try again."
         case "sign_in_expired": return "Sign-in timed out. Launch again for a new link."
@@ -63,12 +71,19 @@ enum AgentAuthText {
         }
     }
 
+    /// A `host_launch` refusal; `forbidden_settings` is RemoteHostWork's name for the `--settings` case.
+    static func launchRefusal(_ code: String) -> String {
+        code == RemoteHostWork.forbiddenSettings
+            ? "This profile passes its own Claude settings file, so it can't use Claude sign-in or Atem Credentials. Choose another sign-in."
+            : "Launch refused: \(code)"
+    }
+
     /// The mode, how the host checked it, and the model, or nil with nothing to say.
     static func summary(_ report: RemoteLaunchReport, provider: String) -> String? {
         let check: String?
         switch report.auth.check {
         case "pending": check = "Checking sign-in"
-        case "key": check = "Using the host's API key"
+        case "key": check = report.auth.mode == "credentials" ? "Using your key from Atem Credentials" : "Using the host's API key"
         case "signed_in": check = "Signed in with \(self.provider(provider))"
         case "signing_in": check = "Waiting for sign-in"
         case "not_checked": check = report.auth.mode == "oauth" ? "Sign-in not checked" : nil

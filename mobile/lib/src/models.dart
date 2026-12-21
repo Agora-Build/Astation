@@ -848,7 +848,7 @@ class LaunchReport {
     this.signIn,
   });
 
-  /// `none`, `env` or `oauth`.
+  /// `none`, `env`, `oauth` or `credentials`.
   final String mode;
 
   /// `pending`, `key`, `signed_in`, `signing_in`, `not_checked` or `refused`.
@@ -856,7 +856,9 @@ class LaunchReport {
   final String? model;
 
   /// With `refused`: `no_key`, `settings_key`, `sign_in_failed`,
-  /// `sign_in_expired`, `sign_in_link_rejected` or `sign_in_canceled`.
+  /// `sign_in_expired`, `sign_in_link_rejected`, `sign_in_canceled`, or for
+  /// `credentials` `cred_locked`, `cred_no_grant`, `cred_integrity` or
+  /// `cred_unavailable`.
   final String? refusal;
   final LaunchSignIn? signIn;
 
@@ -875,7 +877,7 @@ class LaunchReport {
     final check = _string(json, 'check');
     final refusal = json['refusal'] == null ? null : _string(json, 'refusal');
     final model = json['model'];
-    if (!const {'none', 'env', 'oauth'}.contains(mode) ||
+    if (!const {'none', 'env', 'oauth', 'credentials'}.contains(mode) ||
         !const {
           'pending',
           'key',
@@ -894,6 +896,10 @@ class LaunchReport {
               'sign_in_expired',
               'sign_in_link_rejected',
               'sign_in_canceled',
+              'cred_locked',
+              'cred_no_grant',
+              'cred_integrity',
+              'cred_unavailable',
             }.contains(refusal)) ||
         (check == 'signing_in') != (json['signIn'] != null)) {
       throw const FormatException('Invalid launch report.');
@@ -1028,7 +1034,12 @@ class LaunchProfile {
     try {
       auth = json['auth'] == null
           ? const []
-          : _strings(json['auth'], const {'env', 'oauth', 'none'}, maximum: 3);
+          : _strings(json['auth'], const {
+              'env',
+              'oauth',
+              'none',
+              'credentials',
+            }, maximum: 4);
     } on FormatException {
       auth = const [];
     }

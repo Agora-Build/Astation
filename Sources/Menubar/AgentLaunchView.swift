@@ -62,10 +62,10 @@ struct AgentLaunchView: View {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(record.profile.label).font(.body.weight(.medium))
-                                            Text(record.refusal.map { "Launch refused: \($0)" } ?? launchLabel(record.status)).font(.caption).foregroundStyle(.secondary)
+                                            Text(record.refusal.map(AgentAuthText.launchRefusal) ?? launchLabel(record.status)).font(.caption).foregroundStyle(.secondary)
                                             if let report = record.report {
                                                 if let refusal = report.refusal, !waiting(record) {
-                                                    Text(AgentAuthText.refusal(refusal)).font(.caption).foregroundStyle(.orange)
+                                                    Text(AgentAuthText.refusal(refusal, mode: report.auth.mode)).font(.caption).foregroundStyle(.orange)
                                                 } else if let line = AgentAuthText.summary(report, provider: record.profile.provider) {
                                                     Text(line).font(.caption).foregroundStyle(.secondary)
                                                 }

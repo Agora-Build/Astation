@@ -346,6 +346,41 @@ void main() {
       expect(LaunchReceipt.fromJson(launch(null)).report, isNull);
     });
 
+    test('the credentials mode and its refusals parse', () {
+      final json = workspace()
+        ..['profiles'] = [
+          profile({
+            'auth': ['credentials', 'oauth', 'env', 'none'],
+          }),
+        ];
+      expect(WorkspaceSnapshot.fromJson(json).profiles.single.auth, [
+        'credentials',
+        'oauth',
+        'env',
+        'none',
+      ]);
+      final key = LaunchReceipt.fromJson(
+        launch({'mode': 'credentials', 'check': 'key'}),
+      ).report;
+      expect(key?.mode, 'credentials');
+      for (final refusal in [
+        'no_key',
+        'cred_locked',
+        'cred_no_grant',
+        'cred_integrity',
+        'cred_unavailable',
+      ]) {
+        final report = LaunchReceipt.fromJson(
+          launch({
+            'mode': 'credentials',
+            'check': 'refused',
+            'refusal': refusal,
+          }),
+        ).report;
+        expect(report?.refusal, refusal);
+      }
+    });
+
     test('profiles and sessions carry modes and models', () {
       final json = workspace()
         ..['profiles'] = [
@@ -377,11 +412,11 @@ void main() {
       for (final auth in [
         ['native'],
         ['default'],
-        ['credentials'],
+        ['keychain'],
         ['env', 'env'],
         <String>[],
         'env',
-        ['env', 'oauth', 'none', 'env'],
+        ['env', 'oauth', 'none', 'credentials', 'env'],
       ]) {
         expect(LaunchProfile.fromJson(profile({'auth': auth})).auth, isEmpty);
       }

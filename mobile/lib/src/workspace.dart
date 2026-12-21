@@ -1761,6 +1761,7 @@ Future<void> showLaunchAgent(
                         switch (receipt?.status) {
                           _ when refusal != null => launchRefusalMessage(
                             refusal,
+                            mode: report?.mode,
                           ),
                           'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
                           'started'
@@ -1781,6 +1782,8 @@ Future<void> showLaunchAgent(
                             'busy' =>
                               'Atem was busy when it received this launch.',
                             'forbidden' => 'Atem did not allow this profile and workspace for this phone.',
+                            // The native side's name for `forbidden` because the profile's args pass `--settings`.
+                            'forbidden_settings' => "This profile passes its own Claude settings file, so it can't use Claude sign-in or Atem Credentials. Choose another sign-in.",
                             'invalid_request' => 'Atem could not accept the launch request as sent.',
                             'request_id_reused' => 'Atem already has a different launch under this request ID. Check the agents on this host.',
                             _ => 'The host refused this launch.',
@@ -1873,6 +1876,7 @@ Future<void> showLaunchAgent(
                       const {
                         'busy',
                         'forbidden',
+                        'forbidden_settings',
                         'invalid_request',
                       }.contains(receipt?.refusalCode) &&
                       scope != null)
