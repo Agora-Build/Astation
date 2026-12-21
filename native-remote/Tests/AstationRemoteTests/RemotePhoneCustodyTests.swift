@@ -70,6 +70,8 @@ final class PhoneCustodyStation: RemoteCustodyStation, @unchecked Sendable {
         reads.append((host, challenge, signature))
         return copies[host]
     }
+    var taskHintTexts: [String] = []
+    func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
     func unlockHints(genesis: String, device: String) async throws -> [String] {
         hintCalls += 1
         if let hintsError { throw hintsError }

@@ -281,6 +281,15 @@ private struct AgentReceiptLookupView: View {
                 }
                 .textSelection(.enabled)
             }
+            ForEach(work.taskHints.values.filter { hint in !work.work.contains { $0.task_id == hint.taskID } }
+                .sorted { $0.createdAt < $1.createdAt }, id: \.taskID) { hint in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Task \(hint.taskID)").font(.caption.monospaced())
+                    Text(workLabel(hint.state)).font(.callout)
+                    if !hint.detail.isEmpty { Text(hint.detail).font(.caption).foregroundStyle(.secondary) }
+                }
+                .textSelection(.enabled)
+            }
             ForEach(work.work) { task in
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Task \(task.id)").font(.caption.monospaced())

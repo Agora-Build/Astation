@@ -167,6 +167,8 @@ public final class RemotePhoneCustody {
         public var pendingRemoval: @MainActor () -> (host: String, generation: UInt64)?
         public var cancelRemoval: @MainActor (_ host: String) throws -> Void
         public var changed: @MainActor () -> Void
+        /// A verified, opened hint about one of this phone's own tasks.
+        public var taskHinted: @MainActor (RemoteTaskHint) -> Void
         public var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
         /// The wait between polls.
         public var pause: (TimeInterval) async -> Void
@@ -187,6 +189,7 @@ public final class RemotePhoneCustody {
             pendingRemoval: @escaping @MainActor () -> (host: String, generation: UInt64)? = { nil },
             cancelRemoval: @escaping @MainActor (String) throws -> Void = { _ in },
             changed: @escaping @MainActor () -> Void = {},
+            taskHinted: @escaping @MainActor (RemoteTaskHint) -> Void = { _ in },
             after: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
             },
@@ -196,7 +199,8 @@ public final class RemotePhoneCustody {
             self.store = store; self.sendLink = sendLink; self.connect = connect; self.hostName = hostName
             self.bridge = bridge; self.bridgeTaken = bridgeTaken
             self.authenticate = authenticate; self.revoke = revoke; self.pendingRemoval = pendingRemoval
-            self.cancelRemoval = cancelRemoval; self.changed = changed; self.after = after; self.pause = pause
+            self.cancelRemoval = cancelRemoval; self.changed = changed; self.taskHinted = taskHinted
+            self.after = after; self.pause = pause
             self.wall = wall
         }
     }
@@ -260,6 +264,7 @@ public final class RemotePhoneCustody {
         let custodian: RemoteCustodian
         let station: RemoteCustodyStation
         let hints: RemoteUnlockHints
+        let tasks: RemoteTaskHints
         var flow: RemoteUnlockCustodian!
         /// Home links with an unlock on them, by link key.
         var links: [String: String] = [:]
@@ -278,6 +283,7 @@ public final class RemotePhoneCustody {
         init(scope: Scope, keys: RemotePhoneCustodyKeys, custodian: RemoteCustodian, station: RemoteCustodyStation) {
             self.scope = scope; self.keys = keys; self.custodian = custodian; self.station = station
             hints = RemoteUnlockHints(device: scope.device, encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys)
+            tasks = RemoteTaskHints(device: scope.device, encKeyID: RemotePhoneCustodyKeyProvider.encKeyID, provider: keys)
         }
     }
 
@@ -393,10 +399,11 @@ public final class RemotePhoneCustody {
     public func poll() async -> TimeInterval {
         guard let session = current() else { return Self.pollInterval }
         takeBridge(session)
-        guard let log = try? env.log(), custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
-            return Self.pollInterval
-        }
+        guard let log = try? env.log() else { return Self.pollInterval }
         let front = self.front
+        await readTaskHints(session, log: log, front: front)
+        guard self.session === session, self.front == front,
+              custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return Self.pollInterval }
         do {
             let hints = try await session.station.unlockHints(genesis: session.scope.genesis, device: session.scope.device)
             pollFailures = 0
@@ -407,6 +414,17 @@ public final class RemotePhoneCustody {
         } catch {
             pollFailures += 1
             return Self.pollDelay(failures: pollFailures)
+        }
+    }
+
+    /// A sender's task hints ride the same poll; a failure here leaves the unlock poll as it is.
+    private func readTaskHints(_ session: Session, log: MembershipLog, front: UUID) async {
+        guard let member = log.member(deviceId: session.scope.device), member.status == .active,
+              member.roles.contains("control"),
+              let hints = try? await session.station.taskHints(genesis: session.scope.genesis, device: session.scope.device),
+              self.session === session, self.front == front else { return }
+        for json in hints {
+            if let hint = try? session.tasks.receive(json, log: log, now: env.wall()) { env.taskHinted(hint) }
         }
     }
 

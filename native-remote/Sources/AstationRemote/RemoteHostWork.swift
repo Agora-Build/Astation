@@ -205,6 +205,8 @@ public final class RemoteHostWork {
     public private(set) var cancelRefusals: [String: String] = [:]
     /// What a stop (`work_interrupt`) got, by task ID: `stopping`, `not running`, or Atem's refusal code.
     public private(set) var interruptResults: [String: String] = [:]
+    /// The latest `task_status` hint per task ID, shown until the host answers `work_query` for it.
+    public private(set) var taskHints: [String: RemoteTaskHint] = [:]
     public var awaitingResolution: Bool { pending.values.contains { $0.op == "work_resolve" } }
     public var onChange: (() -> Void)?
     public var onStarted: ((RemoteLaunchStatus) -> Void)?
@@ -856,6 +858,27 @@ public final class RemoteHostWork {
         else { trackingStatus = failure }
         onChange?()
         return saved ? taskID : nil
+    }
+
+    /// A verified hint about one of this sender's tasks. On a link to its host the task is read again
+    /// with `work_query`, the authority; until then (or offline) the hint's state is what there is.
+    public func taskHinted(_ hint: RemoteTaskHint) {
+        guard Self.uuid(hint.taskID), taskHints[hint.taskID].map({ $0.createdAt < hint.createdAt }) ?? true else { return }
+        if taskHints[hint.taskID] == nil, taskHints.count >= 64,
+           let oldest = taskHints.values.min(by: { $0.createdAt < $1.createdAt }) {
+            taskHints[oldest.taskID] = nil
+        }
+        taskHints[hint.taskID] = hint
+        if hint.host == host, canTrackTasks, !pending.values.contains(where: { $0.identity == hint.taskID }) {
+            _ = request("work_query", identity: hint.taskID, fields: ["task_id": hint.taskID])
+        }
+        onChange?()
+    }
+
+    /// The host's answer for a task when there is one, else its latest hint's state.
+    public func taskState(_ taskID: String) -> (state: String, detail: String)? {
+        if let progress = work.first(where: { $0.task_id == taskID }) { return (progress.state, progress.detail) }
+        return taskHints[taskID].map { ($0.state, $0.detail) }
     }
 
     public func track(taskID: String) {

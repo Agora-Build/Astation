@@ -12,7 +12,7 @@ import uniffi.atem_client_ffi.hostWorkWorkspaceRoutesAllowed
 
 /** One native task sender on an authenticated host attachment. Only original task IDs and session IDs are journaled. */
 internal class MobileHostTasks(private val welcome: WelcomeInfo, private val journal: MobilePromptJournal,
-    private val current: () -> Boolean, private val sessions: () -> Collection<SessionInfo>,
+    private val hints: MobileTaskHintBoard, private val current: () -> Boolean, private val sessions: () -> Collection<SessionInfo>,
     mayResolve: () -> Boolean,
     private val exchange: suspend (String, JSONObject, () -> Unit) -> JSONObject) {
     data class Route(val id: String, val revision: Long, val label: String)
@@ -26,6 +26,9 @@ internal class MobileHostTasks(private val welcome: WelcomeInfo, private val jou
     val outcomes = MobileHostOutcomes(welcome.atemDeviceId, { authorized && "host.alerts" in welcome.features },
         { "host.delegated" in welcome.features && mayResolve() }, exchange)
     val recent get() = if (authorized) journal.recentTasks.asReversed() else emptyList()
+    /** The task's state from its latest hint, shown until `work_query` is read. */
+    fun hinted(id: String) = if (authorized) hints.latest(welcome.accountId, welcome.atemDeviceId, welcome.hostTrustGen, id)
+        ?.let { listOf(it.state, it.detail).filter(String::isNotBlank).joinToString(" - ") } else null
     val running get() = if (canSend) sessions().filter { it.state == "running" }.sortedBy { it.sessionId } else emptyList()
     private fun checkSession(session: SessionInfo) {
         check(canSend && running.any { it.sessionId == session.sessionId && it.processGen == session.processGen })

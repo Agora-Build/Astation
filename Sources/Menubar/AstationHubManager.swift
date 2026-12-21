@@ -618,7 +618,7 @@ class AstationHubManager: ObservableObject {
         let parsed = try signedObjectInfo(json: json)
         guard parsed.bodyType == "atem-push-hint",
               let body = try JSONSerialization.jsonObject(with: Data(parsed.bodyJcs.utf8)) as? [String: Any],
-              body["kind"] as? String != "unlock_requested",
+              body["kind"] as? String != "unlock_requested", body["kind"] as? String != "task_status",
               body["account_id"] as? String == e2eDataAccount, let host = body["host_id"] as? String else { return nil }
         let log = try recoveryCoordinator().channelMembership(hostID: host)
         let scope = log.accountId() + ":" + log.genesisHash()
@@ -724,7 +724,31 @@ class AstationHubManager: ObservableObject {
             },
             revoke: { [weak self] host, generation in self?.removeHostAfterDenial(host, generation: generation) },
             notify: { [weak self] notice in self?.custodyNotice(notice) },
-            started: { [weak self] in self?.offerPendingHostRemoval() })
+            started: { [weak self] in self?.offerPendingHostRemoval() },
+            taskHinted: { [weak self] hint in self?.taskHinted(hint) })
+    }
+
+    /// A hint about one of this Mac's tasks goes to the work tracker of its host's current link, if any.
+    @MainActor private func taskHinted(_ hint: RemoteTaskHint) {
+        guard hint.host.account_id == e2eDataAccount else { return }
+        for client in connectedClients {
+            guard let context = sessionContext(for: client.id), context.account == hint.host.account_id,
+                  context.device == hint.host.atem_device_id,
+                  nativeSessionClients[client.id]?.welcome?.host_trust_gen == hint.host.host_trust_gen,
+                  let work = hostWorkClient(for: client.id) else { continue }
+            work.taskHinted(hint)
+        }
+    }
+
+    /// A pushed `task_status` hint (`r9_hint`): opened only when it is this Mac's own task's.
+    @MainActor func handleTaskPush(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let json = userInfo["r9_hint"] as? String, json.utf8.count <= 16_384,
+              let parsed = try? signedObjectInfo(json: json), parsed.bodyType == "atem-push-hint",
+              let body = try? JSONSerialization.jsonObject(with: Data(parsed.bodyJcs.utf8)) as? [String: Any],
+              body["kind"] as? String == "task_status" else { return false }
+        guard body["account_id"] as? String == e2eDataAccount, atemCustody.receiveTaskHint(json) else { return true }
+        startIdentityRelay()
+        return true
     }
 
     @MainActor private func custodyNoticeName(_ host: String) -> String { host.isEmpty ? "A Host" : custodyHostName(host) }

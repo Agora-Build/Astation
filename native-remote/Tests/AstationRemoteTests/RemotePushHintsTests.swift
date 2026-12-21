@@ -6,6 +6,18 @@ import XCTest
 
 final class RemotePushHintsTests: XCTestCase {
     private func alertFixture() throws -> (MembershipLog, String, UInt64) {
+        let (log, hints, now) = try hostFixture { log, kid, now in
+            [["type": "atem-push-hint", "v": 1, "kind": "outcome_unknown", "account_id": log.accountId(),
+              "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1,
+              "alert_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "created_at": now, "expires_at": now + 60_000,
+              "recipient": ["device_id": "owner", "enc_kid": kid]]]
+        }
+        return (log, hints[0], now)
+    }
+
+    /// Signed hints by host-a to the native member `owner`; each body gets its `sealed_hash`.
+    private func hostFixture(_ bodies: (MembershipLog, String, UInt64) throws -> [[String: Any]]) throws
+        -> (MembershipLog, [String], UInt64) {
         let manager = Curve25519.Signing.PrivateKey(), host = Curve25519.Signing.PrivateKey()
         let encryption = PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)
         let now: UInt64 = 1_794_000_000_000
@@ -40,11 +52,12 @@ final class RemotePushHintsTests: XCTestCase {
         // These bytes exercise signature/seal-integrity routing, not HPKE opening.
         let enc = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
         let ct = Data(repeating: 42, count: 32)
-        body = ["type": "atem-push-hint", "v": 1, "kind": "outcome_unknown", "account_id": log.accountId(),
-            "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1,
-            "alert_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "created_at": now, "expires_at": now + 60_000,
-            "recipient": ["device_id": "owner", "enc_kid": try encKid(encKey: encryption)], "sealed_hash": hashFields(fields: [enc, ct])]
-        return (log, try signed(body, key: host, enc: enc, ct: ct), now)
+        let hints = try bodies(log, try encKid(encKey: encryption), now).map { body in
+            var body = body
+            body["sealed_hash"] = hashFields(fields: [enc, ct])
+            return try signed(body, key: host, enc: enc, ct: ct)
+        }
+        return (log, hints, now)
     }
 
     private func fixture() throws -> (MembershipLog, String, String, String, UInt64) {
@@ -154,6 +167,81 @@ final class RemotePushHintsTests: XCTestCase {
         XCTAssertThrowsError(try hints.target(hintJSON: json, log: log, now: now + 400_000))
     }
 
+    /// A task's later hint wins whatever order they come in (Atem #297 reading 2).
+    @MainActor
+    func testTaskStatusHintsTargetTheTaskAndALaterHintWins() throws {
+        let hintID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let (log, hints, now) = try hostFixture { log, kid, now in
+            [now, now + 1_000].map { created in
+                ["type": "atem-push-hint", "v": 1, "kind": "task_status", "account_id": log.accountId(),
+                 "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1, "hint_id": hintID,
+                 "created_at": created, "expires_at": created + 900_000,
+                 "recipient": ["device_id": "owner", "enc_kid": kid]]
+            }
+        }
+        let (admitted, settled) = (hints[0], hints[1])
+        let expected = TaskHintRef(accountId: log.accountId(), genesisHash: log.genesisHash(), hostId: "host-a",
+            hostTrustGen: 1, hintId: hintID)
+        let content = HintContent.taskStatus(taskId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", state: "completed", detail: "done")
+        for order in [[admitted, settled], [settled, admitted]] {
+            let hints = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "owner",
+                persist: { _ in })
+            XCTAssertEqual(try hints.target(hintJSON: order[0], log: log, now: now + 1_000), .task(expected))
+            let first = try XCTUnwrap(hints.receive(hintJSON: order[0], log: log, now: now + 1_000, open: { _ in content }))
+            XCTAssertEqual(first, RemotePushNotice(target: .task(expected), state: .taskStatus(content)))
+            let second = try hints.receive(hintJSON: order[1], log: log, now: now + 1_000)
+            XCTAssertEqual(second != nil, order[1] == settled, "the earlier hint is ignored after the later one")
+        }
+        let other = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "other", persist: { _ in })
+        XCTAssertThrowsError(try other.receive(hintJSON: settled, log: log, now: now + 1_000), "only the sender's")
+    }
+
+    /// The sender opens its task hints and its host work shows the latest until `work_query` answers.
+    @MainActor
+    func testTaskHintsOpenForTheSenderAndNudgeItsHostWork() throws {
+        let hintID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", taskID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        let (log, hints, now) = try hostFixture { log, kid, now in
+            [now, now + 1_000].map { created in
+                ["type": "atem-push-hint", "v": 1, "kind": "task_status", "account_id": log.accountId(),
+                 "genesis_hash": log.genesisHash(), "host_id": "host-a", "host_trust_gen": 1, "hint_id": hintID,
+                 "created_at": created, "expires_at": created + 900_000,
+                 "recipient": ["device_id": "owner", "enc_kid": kid]]
+            }
+        }
+        let keys = SealedTaskKeys(encryption: try XCTUnwrap(log.member(deviceId: "owner")?.encKey))
+        let reader = RemoteTaskHints(device: "owner", encKeyID: "enc", provider: keys)
+        keys.plain = #"{"detail":"turn done","state":"completed","task_id":"\#(taskID)"}"#
+        let settled = try XCTUnwrap(reader.receive(hints[1], log: log, now: now + 1_000))
+        XCTAssertEqual(settled, RemoteTaskHint(host: RemoteWorkHost(account: log.accountId(), device: "host-a", trust: 1),
+            taskID: taskID, state: "completed", detail: "turn done", createdAt: now + 1_000))
+        keys.plain = #"{"detail":"","state":"queued","task_id":"\#(taskID)"}"#
+        XCTAssertNil(try reader.receive(hints[0], log: log, now: now + 1_000), "the earlier hint after the later")
+        XCTAssertNil(try reader.receive(hints[1], log: log, now: now + 1_000), "a repeat")
+        keys.plain = #"{"detail":"","state":"outcome_unknown","task_id":"\#(taskID)"}"#
+        XCTAssertThrowsError(try RemoteTaskHints(device: "owner", encKeyID: "enc", provider: keys)
+            .receive(hints[1], log: log, now: now + 1_000), "an outcome_unknown state is its alert's, never a task hint's")
+        XCTAssertThrowsError(try RemoteTaskHints(device: "other", encKeyID: "enc", provider: keys)
+            .receive(hints[1], log: log, now: now + 1_000))
+
+        var sent: [[String: Any]] = []
+        let work = RemoteHostWork(load: { [] }, save: { _ in }, clock: { now }, send: { json in
+            let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            sent.append(root?["data"] as? [String: Any] ?? [:])
+            return true
+        })
+        work.taskHinted(settled)
+        XCTAssertTrue(sent.isEmpty, "offline: the hint is shown, nothing is asked")
+        XCTAssertEqual(work.taskState(taskID)?.state, "completed")
+        work.connected(host: settled.host, attachment: UUID().uuidString.lowercased(), features: ["host.work"], control: true)
+        sent.removeAll()
+        work.taskHinted(settled)
+        XCTAssertTrue(sent.isEmpty, "the same hint again")
+        work.taskHinted(RemoteTaskHint(host: settled.host, taskID: taskID, state: "failed", detail: "", createdAt: now + 2_000))
+        XCTAssertEqual(sent.map { $0["op"] as? String }, ["work_query"])
+        XCTAssertEqual(sent.first?["task_id"] as? String, taskID)
+        XCTAssertEqual(work.taskState(taskID)?.state, "failed")
+    }
+
     @MainActor
     func testUnknownOutcomeTamperingOrWrongRecipientCannotCreateANotice() throws {
         let (log, raw, now) = try alertFixture()
@@ -165,4 +253,18 @@ final class RemotePushHintsTests: XCTestCase {
         let other = try RemotePushHints(accountID: log.accountId(), genesisHash: log.genesisHash(), deviceID: "other", persist: { _ in })
         XCTAssertThrowsError(try other.receive(hintJSON: raw, log: log, now: now))
     }
+}
+
+/// Hands the core a fixed plaintext for any sealed part: these tests check routing, not HPKE.
+private final class SealedTaskKeys: AppKeyProvider, @unchecked Sendable {
+    let encryption: PublicKeyData
+    var plain = ""
+    init(encryption: PublicKeyData) { self.encryption = encryption }
+    func publicKey(keyId: String) throws -> PublicKeyData {
+        guard keyId == "enc" else { throw ProviderError.UnknownKey }
+        return encryption
+    }
+    func sign(request: SignRequest) throws -> Data { throw ProviderError.UnknownKey }
+    func x25519(keyId: String, peer: Data) throws -> Data { throw ProviderError.UnknownKey }
+    func hpkeOpen(keyId: String, enc: Data, ct: Data, info: Data, aad: Data) throws -> Data { Data(plain.utf8) }
 }
