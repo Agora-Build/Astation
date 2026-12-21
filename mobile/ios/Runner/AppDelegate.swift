@@ -68,6 +68,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var custodyOwnerUnavailable = false
   /// Other devices' manager requests due on this manager phone, for the account and context it polls for.
   private var managerNotices: (owner: String, context: String, notices: RemotePhoneManagerNotices)?
+  /// A manager's open offer to this phone, seen at the last refresh for this account and context.
+  private var managerOfferSeen: (owner: String, context: String)?
   private var managerPrompt: LAContext?
   private var agents: PhoneAgentWorkspace?
   private var recentChatStore: PhoneRecentChats?
@@ -176,6 +178,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var savedChats: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
     var managerRequests: [[String: Any]] = []
+    var managerOffer: [String: Any]?
+    var managerOfferReceived = false
     var live: PhoneAgentWorkspace?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
@@ -201,6 +205,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               $0.manager == localDeviceID && $0.station == login.configuration.resource
             }.prefix(32).map { ["id": $0.id, "name": $0.name, "device": $0.target, "expires": Int($0.expires)] }
           }
+          if trustedDevices != nil, let open = try? device.openManagerOffer() {
+            managerOffer = ["device": open.device, "expires": Int(open.expires), "accepted": open.accepted]
+          }
           encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
           canExportKit = try device.canExportRecoveryKit(in: membership)
@@ -215,6 +222,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             canRequestManager = membership.frozen() == nil && member.kind == "native" && member.status == .active && !member.roles.contains("manage")
             if canRequestManager {
               managerRequestApproved = (try? device.managerRequestApproved(in: membership)) == true
+              managerOfferReceived = managerOfferSeen.map { $0.owner == owner && $0.context == contextID } == true
             }
           }
           deviceListGenesis = membership.genesisHash()
@@ -271,6 +279,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         canExportKit = false
         recoveries = []
         managerRequests = []
+        managerOffer = nil
+        managerOfferReceived = false
         localDeviceID = ""
         deviceListGenesis = nil
         deviceListHead = nil
@@ -295,6 +305,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "enrollmentAvailable": enrollmentAvailable, "hostPairingAvailable": canPair,
      "nativeScreen": enrollment != nil,
      "managerRequestAvailable": canRequestManager, "managerRequestApproved": managerRequestApproved,
+     "managerOffer": managerOffer as Any? ?? NSNull(), "managerOfferReceived": managerOfferReceived,
      "managerSetup": managerSetup as Any? ?? NSNull(),
      "hostSendingManagementAvailable": trustedDevices != nil,
      "integrationReviewAvailable": trustedDevices != nil,
@@ -647,6 +658,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               return nil
             }
             _ = try await applicant.enrolledHosts(current: current)
+            // A failed check keeps the last answer until the next refresh.
+            if let offered = try? await applicant.hasManagerOffer(current: current), current() {
+              self.managerOfferSeen = offered ? (owner, epoch) : nil
+            }
             if call.method == "refresh", self.contextID == epoch, self.accountLogin === login, login.subject == owner,
                let agents = self.agents, agents.matches(try applicant.localMembership()) { agents.refreshHostDetails() }
           } catch RemoteRecoveryError.busy {
@@ -1224,7 +1239,56 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       default: custody.dismissRemoval(host)
       }
       reply(nil)
-    case "decideRecovery", "changeManagerAccess", "changeDeviceRole", "removeTrustedDevice", "removeHost":
+    case "offerManagerAccess", "checkManagerOffer", "withdrawManagerOffer":
+      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
+            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
+            UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+        reply(FlutterError(code: "context_changed", message: "Open Account again to review manager access.", details: nil)); return
+      }
+      let generation = homeGeneration
+      Task { @MainActor in
+        let current = {
+          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
+            && login.subject == owner && self.enrollment == nil && UIApplication.shared.isProtectedDataAvailable
+            && UIApplication.shared.applicationState != .background
+        }
+        do {
+          guard current() else { throw AccountLoginError.changed }
+          let device = try self.activeApplicant(owner) ?? login.phoneEnrollment()
+          let status: RemotePhoneManagerOfferStatus
+          if call.method == "offerManagerAccess" {
+            guard let genesis = args["genesis"] as? String, let head = args["head"] as? String,
+                  let id = args["device"] as? String, try device.trustedDevices()?.contains(where: {
+              $0.device == id && $0.genesis == genesis && $0.head == head && !$0.roles.contains("manage")
+            }) == true else { throw RemoteRecoveryError.requiresReview }
+            status = try await device.offerManagerAccess(to: id, name: Self.offerName, current: current) {
+              await self.confirmManagerAction("Offer manager access to \(id).", current: current)
+            }
+          } else {
+            status = try await device.managerOfferStatus(withdraw: call.method == "withdrawManagerOffer", current: current)
+          }
+          guard current() else { throw AccountLoginError.changed }
+          self.publish()
+          reply(Self.offerPresentation(status))
+        } catch let error as RemoteManagerReviewError {
+          // The device is a manager now; only its account keys are still owed.
+          self.publish()
+          switch error {
+          case .keysNotSent(let device), .keysNotHeld(let device):
+            reply(["state": "added", "device": device, "notice": error.localizedDescription])
+          default:
+            reply(FlutterError(code: "manager_offer_failed", message: error.localizedDescription, details: nil))
+          }
+        } catch {
+          self.publish()
+          let changed = !current() || error as? AccountLoginError == .changed
+          let message = changed ? "Open Account again to review manager access."
+            : error as? RemoteRecoveryError == .busy ? "Another change is in progress. Try again in a moment."
+            : error.localizedDescription
+          reply(FlutterError(code: changed ? "context_changed" : "manager_offer_failed", message: message, details: nil))
+        }
+      }
+    case "decideRecovery", "changeDeviceRole", "removeTrustedDevice", "removeHost":
       let removing = call.method == "removeTrustedDevice" || call.method == "removeHost"
       guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
             args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
@@ -1256,16 +1320,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           try await device.removeTrustedDevice(genesis: genesis, head: head, device: id, current: current) {
             await self.confirmManagerAction("Remove all Atem access for " + id + " on this device list?", current: current)
           }
-        } else if call.method == "changeDeviceRole" || call.method == "changeManagerAccess" {
-          let roleName = call.method == "changeManagerAccess" ? "manage" : args["role"] as? String
-          guard let roleName, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
+        } else if call.method == "changeDeviceRole" {
+          // Manage is granted only through an offer the device accepts.
+          guard let roleName = args["role"] as? String, let role = RemotePhoneTrustedDevice.Role(rawValue: roleName),
+                role != .manage || !allow,
                 let id = args["device"] as? String, let row = try device.trustedDevices()?.first(where: {
             $0.device == id && $0.genesis == genesis && $0.head == head
           }) else { throw RemoteRecoveryError.requiresReview }
           try await device.changeDeviceRole(role, on: row, allow: allow, current: current) {
             let reason: String
             switch role {
-            case .manage: reason = allow ? "Allow \(id) to manage devices and account access?" : "Remove manager access from \(id)?"
+            case .manage: reason = "Remove manager access from \(id)?"
             case .control: reason = allow ? "Allow \(id) to control agents and answer their approval requests?"
               : "Remove \(id)'s permission to control agents and answer their approval requests?"
             }
@@ -1316,6 +1381,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         reply(FlutterError(code: "context_changed", message: "Reopen manager access for this account.", details: nil))
         return
       }
+      // The screen shows the offer itself; the next refresh brings the notice back if it's still open.
+      managerOfferSeen = nil
       presentEnrollment(reply, destination: .managerAccess)
     case "reviewManagerRequests":
       let request = args["request"]
@@ -1686,6 +1753,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       }
     } catch {
       reply(FlutterError(code: "enrollment_unavailable", message: error.localizedDescription, details: nil))
+    }
+  }
+
+  /// The name the offered device shows. Station refuses control and format characters.
+  private static var offerName: String {
+    let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let valid = !name.isEmpty && name.utf8.count <= 80 && !name.unicodeScalars.contains {
+      $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+    }
+    return valid ? name : "iPhone"
+  }
+
+  private static func offerPresentation(_ status: RemotePhoneManagerOfferStatus) -> [String: Any] {
+    switch status {
+    case .none: return ["state": "none"]
+    case .waiting(let device, let expires): return ["state": "waiting", "device": device, "expires": Int(expires)]
+    case .added(let device): return ["state": "added", "device": device]
+    case .declined(let device): return ["state": "declined", "device": device]
+    case .withdrawn(let device): return ["state": "withdrawn", "device": device]
+    case .expired(let device): return ["state": "expired", "device": device]
+    case .changed(let device): return ["state": "changed", "device": device]
     }
   }
 
