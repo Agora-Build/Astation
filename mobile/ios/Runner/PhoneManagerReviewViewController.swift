@@ -161,6 +161,9 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
       let active = { self.visible && self.generation == id && !Task.isCancelled }
       defer { if generation == id { operation = nil; updateButtons() } }
       do {
+        // A manager left without its account keys, as after a lost reply, gets them now. Retried on the next open.
+        _ = try? await applicant.sendMissingManagerHandoffs(current: active)
+        guard active() else { return }
         let inbox = try await applicant.managerRequestInbox(current: active)
         guard active() else { return }
         let now = Self.wallMs
@@ -295,8 +298,7 @@ final class PhoneManagerReviewViewController: UIViewController, UITextFieldDeleg
         case .approved where entered == nil:
           show("\(review.name) is already a manager of this account, so it wasn't denied.", again: "Check for other requests")
         case .approved:
-          show("Manager added. \(review.name) can now manage this account. To finish its setup, a Mac manager sends it the account keys: on the Mac, open Settings > Security > Review Manager Requests.",
-            again: "Check for other requests")
+          show("Manager added. On \(review.name), open Account and tap Finish Manager Setup.", again: "Check for other requests")
         case .denied: show("Request denied. \(review.name) can request access again from Account.", again: "Check for other requests")
         case .cancelled: show("\(review.name) cancelled its request.", again: "Check for other requests")
         default: show("Check the request's status. Tap Check again for current requests.", again: "Check again")

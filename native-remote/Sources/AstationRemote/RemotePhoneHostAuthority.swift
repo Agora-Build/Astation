@@ -398,6 +398,32 @@ final class RemotePhoneHostAuthority {
         }
     }
 
+    /// The mode this phone vouches for in a manager handoff, for the newest `k_backup`'s first kid: its own signed
+    /// Enabling or On state, or for a promoted phone without one, the mode handed to it.
+    func handoffMode(in log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
+        guard let kid = log.kBackup()?.kids.first else { return nil }
+        if let record = try checkedEncryption(in: load(), log: log) {
+            return [.enabling, .on].contains(record.mode) && record.operationKid == kid ? record.mode : nil
+        }
+        guard let inherited = try inheritedEncryption(log), [.enabling, .on].contains(inherited),
+              try accountKey(log)?.kid == kid else { return nil }
+        return inherited
+    }
+
+    /// This phone's signed state for `handoffMode`. A promoted phone without one signs the mode handed to it under
+    /// its next epoch, as pairing would, without adopting it.
+    func handoffState(in log: MembershipLog) throws -> AtemSignedWire? {
+        guard let mode = try handoffMode(in: log), let kid = log.kBackup()?.kids.first else { return nil }
+        if let record = try checkedEncryption(in: load(), log: log) { return record.signed }
+        var signed: AtemSignedWire?
+        try update { state in
+            guard state.encryption == nil, state.epoch < UInt64.max else { throw RemoteRecoveryError.requiresReview }
+            state.epoch += 1
+            signed = try identity.accountState(account: account, mode: mode, kid: kid, epoch: state.epoch)
+        }
+        return signed
+    }
+
     func hostState(host: String, current: @escaping () -> Bool) async throws -> AtemSignedWire? {
         let log = try await log(current)
         _ = try verifiedPin(in: log, host: host)

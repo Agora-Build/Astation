@@ -126,11 +126,11 @@ final class PhoneManagerAccessViewController: UIViewController {
       detail.text = "Your manager approved this phone. Waiting for it to publish manager access. Keep Astation open on that manager. If it can't finish, request a new code."
       again.isHidden = false
     case .waitingForHandoff:
-      detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On a Mac manager, open Settings > Security > Review Manager Requests."
+      detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open Review Manager Requests."
     case .waitingForEncryption:
-      detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the Mac that approved this phone. Then open Review Manager Requests on that Mac and check again here."
+      detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone. Then open Review Manager Requests there and check again here."
     case .staleHandoff:
-      detail.text = "The account keys or managers changed. On a Mac manager, open Settings > Security > Review Manager Requests, then check again here."
+      detail.text = "The account keys or managers changed. On another manager, open Review Manager Requests, then check again here."
     case .ready:
       detail.text = "This phone is now a manager. You can pair an Atem from Agents."
       primary.isHidden = true

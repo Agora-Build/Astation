@@ -528,3 +528,266 @@ final class RemotePhoneManagerRequestsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(reads, 3)
     }
 }
+
+/// Station's `manager-handoffs/{target}`: the latest handoff per target, as `manager_handoffs.rs` serves it.
+private final class HandoffStation {
+    var stored: [String: RemoteManagerHandoff] = [:]
+    var puts: [String] = []
+    /// Answers a PUT instead of storing it, as when another manager's newer handoff or a list change came first.
+    var refuse: ((String) -> (Int, String))?
+
+    func handle(_ request: URLRequest, genesis: String) throws -> (Int, Data) {
+        let prefix = "/api/remote/v1/logs/\(genesis)/manager-handoffs/"
+        let path = try XCTUnwrap(request.url?.path)
+        XCTAssertTrue(path.hasPrefix(prefix))
+        let target = String(path.dropFirst(prefix.count))
+        if request.httpMethod == "PUT" {
+            puts.append(target)
+            if let (status, code) = refuse?(target) {
+                return (status, Data("{\"error\":{\"code\":\"\(code)\"}}".utf8))
+            }
+            let body = try JSONSerialization.data(withJSONObject: RemoteRecoveryHTTPTests.requestBody(request))
+            let handoff = try RemoteManagerHandoff(json: String(decoding: body, as: UTF8.self))
+            XCTAssertEqual(handoff.target, target)
+            stored[target] = handoff
+            return (200, Data(try handoff.json().utf8))
+        }
+        XCTAssertEqual(request.httpMethod, "GET")
+        guard let handoff = stored[target] else {
+            return (404, Data("{\"error\":{\"code\":\"manager_handoff_not_found\"}}".utf8))
+        }
+        return (200, Data(try handoff.json().utf8))
+    }
+}
+
+private final class Counter { var value = 0 }
+private final class Markers { var saved: [String: String] = [:] }
+
+/// Records what a handoff asked of this phone's custody copies.
+private final class CustodyHandingStub: RemoteCustodyHanding {
+    var receivers: [String] = []
+    func bridges(to receiver: String, log: MembershipLog) throws -> RemoteCustodyBridging {
+        receivers.append(receiver)
+        return .none
+    }
+}
+
+@MainActor
+final class RemotePhoneManagerHandoffsTests: XCTestCase {
+    private func setUp(_ f: PhoneManagerFixture) throws -> (RemoteRecoveryHTTP, HandoffStation) {
+        let station = HandoffStation()
+        let genesis = f.log.genesisHash()
+        let host = "phone-handoff-" + UUID().uuidString.lowercased() + ".example"
+        RecoveryHTTPStub.install(host: host) { try station.handle($0, genesis: genesis) }
+        addTeardownBlock { RecoveryHTTPStub.remove(host: host) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        return (try RemoteRecoveryHTTP(relayURL: "https://" + host, configuration: config, accessToken: { "manager-token" }),
+            station)
+    }
+
+    /// The tablet, promoted on a list with a `k_backup`.
+    private func promoted() throws -> PhoneManagerFixture {
+        let f = try PhoneManagerFixture()
+        try f.list.backUp(f.list.accountKey)
+        try f.list.append(["action": "set_roles", "device_id": "tablet", "roles": ["control", "manage", "view"]])
+        return f
+    }
+
+    private func tablet(_ f: PhoneManagerFixture) -> RemoteDevicePublicIdentity {
+        RemoteDevicePublicIdentity(deviceID: "tablet", authKey: PublicKeyData(alg: .p256, raw: f.tabletAuth.publicKey.x963Representation),
+            encryptionKey: PublicKeyData(alg: .x25519, raw: f.tabletEnc.publicKey.rawRepresentation))
+    }
+
+    private func handoffs(_ f: PhoneManagerFixture, _ http: RemoteRecoveryHTTP, keys: [AccountKey]?, state: AtemSignedWire? = nil,
+        mode: RemoteAccountEncryptionMode? = nil, custody: RemoteCustodyHanding? = nil, keyReads: Counter? = nil,
+        markers: Markers = Markers()) -> RemotePhoneManagerHandoffs {
+        RemotePhoneManagerHandoffs(identity: f.identity, transport: http, keys: { _ in
+            keyReads?.value += 1
+            return keys
+        }, mode: { _ in mode ?? (state == nil ? nil : .on) }, state: { _ in state }, handover: { _ in custody },
+            sealed: { markers.saved[$0] }, record: { markers.saved[$0] = $1 })
+    }
+
+    func testAnApprovingPhoneHandsTheNewManagerEveryKeyAndItsOwnSignedState() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let key = f.list.accountKey
+        let state = try f.identity.accountState(account: f.log.accountId(), mode: .on, kid: key.kid, epoch: 3)
+        let custody = CustodyHandingStub()
+        let sent = try await handoffs(f, http, keys: [key], state: state, custody: custody)
+            .handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, ["tablet"])
+        XCTAssertEqual(custody.receivers, ["tablet"], "the phone's copies are checked for the new manager")
+        let handoff = try XCTUnwrap(station.stored["tablet"])
+        XCTAssertEqual(handoff.signer, f.phone)
+        XCTAssertEqual(handoff.seq, f.log.head().seq)
+        let authority = try handoff.open(log: f.log, identity: tablet(f)) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: f.tabletEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }
+        XCTAssertEqual(authority.readiness(in: f.log, identity: tablet(f)), .ready(mode: .on, key: key))
+
+        // A state another manager signed doesn't verify as this phone's: the new manager waits for encryption.
+        let foreign = try f.list.state(mode: "on", kid: key.kid)
+        station.stored = [:]
+        _ = try await handoffs(f, http, keys: [key], state: foreign).handOff(to: ["tablet"], log: f.log, check: {})
+        let relayed = try XCTUnwrap(station.stored["tablet"]).open(log: f.log, identity: tablet(f)) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: f.tabletEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }
+        XCTAssertEqual(relayed.readiness(in: f.log, identity: tablet(f)), .waitingForEncryption)
+    }
+
+    func testAHandoffTheStationHoldsIsNeverReplaced() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let mac = try f.list.seal(keys: [f.list.accountKey], target: "tablet")
+        station.stored["tablet"] = mac
+        let reads = Counter()
+        let sent = try await handoffs(f, http, keys: [f.list.accountKey], keyReads: reads)
+            .handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(station.puts, [])
+        XCTAssertEqual(reads.value, 0, "keys are read only for a manager without a handoff")
+        XCTAssertEqual(station.stored["tablet"], mac)
+    }
+
+    func testAPhoneWithoutEveryCurrentKeySendsNothing() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let custody = CustodyHandingStub()
+        do {
+            _ = try await handoffs(f, http, keys: nil, custody: custody).handOff(to: ["tablet"], log: f.log, check: {})
+            XCTFail("No keys to hand off")
+        } catch { XCTAssertEqual(error as? RemotePhoneManagerHandoffError, .keysNotHeld) }
+        XCTAssertEqual(station.puts, [])
+        XCTAssertEqual(custody.receivers, [])
+    }
+
+    func testGapFillHandsOnlyOtherManagersWithoutAHandoffAndReadsKeysOnce() async throws {
+        let f = try promoted()
+        try f.add("laptop", roles: ["view"])
+        let (http, station) = try setUp(f)
+        let reads = Counter()
+        let markers = Markers()
+        let custody = CustodyHandingStub()
+        let everyone = f.log.members().map(\.deviceId)
+        XCTAssertEqual(Set(everyone), ["manager-a", f.phone, "tablet", "laptop"])
+        let sent = try await handoffs(f, http, keys: [f.list.accountKey], custody: custody, keyReads: reads, markers: markers)
+            .handOff(to: everyone, log: f.log, check: {})
+        XCTAssertEqual(Set(sent), ["manager-a", "tablet"])
+        XCTAssertEqual(Set(station.puts), ["manager-a", "tablet"])
+        XCTAssertEqual(reads.value, 1)
+        XCTAssertEqual(Set(custody.receivers), ["manager-a", "tablet"])
+        // Every manager now holds one: opening the reviewer again sends nothing.
+        let again = try await handoffs(f, http, keys: [f.list.accountKey], markers: markers)
+            .handOff(to: everyone, log: f.log, check: {})
+        XCTAssertEqual(again, [])
+        XCTAssertEqual(station.puts.count, 2)
+        // Without a record of what it sent, as after a reinstall, this phone seals its own once more.
+        let unknown = try await handoffs(f, http, keys: [f.list.accountKey]).handOff(to: everyone, log: f.log, check: {})
+        XCTAssertEqual(Set(unknown), ["manager-a", "tablet"])
+    }
+
+    func testThisPhonesOwnHandoffIsSealedAgainOnceItsStateChangesAndNoOtherIs() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let key = f.list.accountKey
+        let markers = Markers()
+        // Approved while this phone's encryption was off: keys only, so the new manager waits for encryption.
+        _ = try await handoffs(f, http, keys: [key], markers: markers).handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(markers.saved, ["tablet": RemotePhoneManagerHandoffs.marker(f.log, mode: nil)])
+        let again = try await handoffs(f, http, keys: [key], markers: markers).handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(again, [])
+        XCTAssertEqual(station.puts, ["tablet"])
+        // The owner turned encryption on here: the next open sends the state.
+        let state = try f.identity.accountState(account: f.log.accountId(), mode: .enabling, kid: key.kid, epoch: 2)
+        let resealed = try await handoffs(f, http, keys: [key], state: state, mode: .enabling, markers: markers)
+            .handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(resealed, ["tablet"])
+        let authority = try XCTUnwrap(station.stored["tablet"]).open(log: f.log, identity: tablet(f)) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: f.tabletEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
+        }
+        XCTAssertEqual(authority.readiness(in: f.log, identity: tablet(f)), .ready(mode: .enabling, key: key))
+        // Another manager's handoff, as a Mac's with custody copies, is never replaced, whatever this phone holds.
+        let mac = try f.list.seal(keys: [key], target: "tablet")
+        station.stored["tablet"] = mac
+        markers.saved = [:]
+        _ = try await handoffs(f, http, keys: [key], state: state, markers: markers).handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(station.stored["tablet"], mac)
+        XCTAssertEqual(station.puts.count, 2)
+    }
+
+    func testANewerHandoffThatWonIsAcceptedAndAChangedListIsNot() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        let mac = try f.list.seal(keys: [f.list.accountKey], target: "tablet")
+        station.refuse = { target in
+            station.stored[target] = mac
+            return (409, "manager_handoff_superseded")
+        }
+        let won = try await handoffs(f, http, keys: [f.list.accountKey]).handOff(to: ["tablet"], log: f.log, check: {})
+        XCTAssertEqual(won, [])
+        XCTAssertEqual(station.stored["tablet"], mac)
+        station.stored = [:]
+        station.refuse = { _ in (409, "manager_handoff_changed") }
+        do {
+            _ = try await handoffs(f, http, keys: [f.list.accountKey]).handOff(to: ["tablet"], log: f.log, check: {})
+            XCTFail("The list moved")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+    }
+
+    func testAChangedContextStopsBeforeSealing() async throws {
+        let f = try promoted()
+        let (http, station) = try setUp(f)
+        var checks = 0
+        do {
+            _ = try await handoffs(f, http, keys: [f.list.accountKey]).handOff(to: ["tablet"], log: f.log) {
+                checks += 1
+                if checks > 1 { throw AccountLoginError.changed }
+            }
+            XCTFail("Signed out")
+        } catch { XCTAssertEqual(error as? AccountLoginError, .changed) }
+        XCTAssertEqual(station.puts, [])
+    }
+
+    func testTheHandoffSignerSignsOnlyHandoffsAsACurrentManager() throws {
+        let f = try promoted()
+        let input = RemoteAppleDeviceIdentity.managerHandoffPrefix + Data("context".utf8)
+        let signature = try f.identity.signManagerHandoff(input, log: f.log)
+        XCTAssertNoThrow(try RemoteManagerAccessRequest.verify(key: f.identity.publicIdentity.authKey,
+            sig: RemoteEnrollmentCoding.text(signature), input: input))
+        XCTAssertThrowsError(try f.identity.signManagerHandoff(Data("astation-manager-decision-v1".utf8), log: f.log))
+        XCTAssertThrowsError(try f.identity.signManagerHandoff(encodeFields(fields: [Data(RemoteManagerReport.presenceLabel.utf8)]), log: f.log))
+        try f.list.append(["action": "set_roles", "device_id": f.phone, "roles": ["control", "view"]])
+        XCTAssertThrowsError(try f.identity.signManagerHandoff(input, log: f.log), "no longer a manager")
+    }
+
+    func testAPromotedPhoneVouchesForItsInheritedModeUnderItsOwnNextEpoch() throws {
+        let f = try promoted()
+        let key = f.list.accountKey
+        var saved: Data?
+        var inherited: RemoteAccountEncryptionMode? = .on
+        let authority = RemotePhoneHostAuthority(identity: f.identity, account: f.log.accountId(), genesis: f.log.genesisHash(),
+            append: { _, _ in throw RemoteRecoveryError.busy }, now: { f.clock }, read: { saved }, write: { saved = $0 },
+            accountKey: { _ in key }, inheritedEncryption: { _ in inherited },
+            localMembership: { f.log }, refresh: { _ in f.log })
+        for epoch: UInt64 in [1, 2] {
+            let state = try XCTUnwrap(authority.handoffState(in: f.log))
+            XCTAssertEqual(state.statement, try RemotePairingStatements.accountState(account: f.log.accountId(), mode: "on",
+                kid: key.kid, epoch: epoch))
+            XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(state.signature, message: state.statement,
+                publicKey: f.identity.publicIdentity.authKey.raw))
+        }
+        XCTAssertEqual(try authority.encryptionMode(in: f.log), .on, "the phone still follows the mode handed to it")
+        XCTAssertEqual(try authority.handoffMode(in: f.log), .on)
+        inherited = .off
+        XCTAssertNil(try authority.handoffMode(in: f.log))
+        XCTAssertNil(try authority.handoffState(in: f.log))
+    }
+}

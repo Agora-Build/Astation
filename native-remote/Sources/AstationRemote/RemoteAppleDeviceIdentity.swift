@@ -301,6 +301,21 @@ public final class RemoteAppleDeviceIdentity {
         return try RemoteP256Signature.normalize(crypto.sign(decision.signingInput, material: material))
     }
 
+    static let managerHandoffPrefix = encodeFields(fields: [Data(RemoteManagerHandoff.label.utf8)])
+
+    /// A manager handoff this device seals (`astation-manager-handoff-v2` inputs only), as a current manager of `log`.
+    /// It follows an approval the owner confirmed and carries only what the target may hold as a manager.
+    func signManagerHandoff(_ input: Data, log: MembershipLog) throws -> Data {
+        let device = publicIdentity
+        guard input.starts(with: Self.managerHandoffPrefix), log.frozen() == nil,
+              let member = log.member(deviceId: device.deviceID), member.kind == "native", member.status == .active,
+              member.roles.contains("manage"), member.authKey == device.authKey, member.encKey == device.encryptionKey else {
+            throw RemoteDeviceIdentityError.invalidIdentity
+        }
+        try checkStorage()
+        return try RemoteP256Signature.normalize(crypto.sign(input, material: material))
+    }
+
     /// The routine signature of a manager presence or seen report (`RemoteManagerReport` inputs only). Never prompts.
     func signManagerReport(_ input: Data) throws -> Data {
         guard RemoteManagerReport.isReportInput(input) else { throw RemoteChannelError.invalidInput }

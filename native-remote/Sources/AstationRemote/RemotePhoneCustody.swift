@@ -609,6 +609,18 @@ public final class RemotePhoneCustody {
         } catch {}
     }
 
+    /// This phone's copies for the manager handoffs it seals at `log`'s head, read now (see `RemoteCustodian.handover`),
+    /// or nil when custody isn't running for that list here or this phone isn't one of its custodians.
+    public func handover(log: MembershipLog) async throws -> RemoteCustodyHandover? {
+        guard let session = current(), session.scope.genesis == log.genesisHash(),
+              custodyStanding(log: log, deviceId: session.scope.device) == .custodian else { return nil }
+        let scope = session.scope
+        return try await session.custodian.handover(log: log, fetch: { host in
+            try await RemoteCustodyRead.copy(station: session.station, genesis: scope.genesis, host: host,
+                device: scope.device, sign: session.keys.signRead)
+        }, notify: notify)
+    }
+
     /// Refusals of a copy that is no longer current (a newer copy, or the host or this phone's standing changed):
     /// nothing to show.
     static let overtaken: Set<String> = ["stale", "host_not_current", "host_trust_gen_not_current", "not_a_custodian"]
