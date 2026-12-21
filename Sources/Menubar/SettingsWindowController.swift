@@ -1650,5 +1650,6 @@ extension Notification.Name {
     static let credentialsChanged = Notification.Name("AstationCredentialsChanged")
     static let relayAccountChanged = Notification.Name("AstationRelayAccountChanged")
     static let relayEncryptionChanged = Notification.Name("AstationRelayEncryptionChanged")
+    static let accountKeyChanged = Notification.Name("AstationAccountKeyChanged")
     static let relayIdentityKeyChanged = Notification.Name("AstationRelayIdentityKeyChanged")
 }

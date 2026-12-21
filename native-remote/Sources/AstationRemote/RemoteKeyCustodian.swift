@@ -283,6 +283,11 @@ public struct RemoteKeyCustodian: Sendable {
         public var items: [Outcome.Item] {
             (known.map { [Outcome.Item.state($0.mode, kid: $0.kid)] } ?? []) + grantKids.map { .grant(kid: $0) }
         }
+
+        /// The grants alone, for a state that may not go yet (the Station refused to keep it); nil without grants.
+        public var grantsOnly: Put? {
+            grants.isEmpty ? nil : Put(state: nil, grants: grants, known: nil, signed: false, grantKids: grantKids)
+        }
     }
 
     /// Signs and seals `answer`'s put at `log` (this device's head) for the host whose `key_info` is `info`. The

@@ -28,6 +28,8 @@ public protocol RemoteCustodyStation: Sendable {
     func unlockHints(genesis: String, device: String) async throws -> [String]
     /// `device`'s own `task_status` hints: the latest of each task until it is stale.
     func taskHints(genesis: String, device: String) async throws -> [String]
+    /// Every `key_needed` hint open for `device` and every resolved one (K rotation v2). Silent: no push.
+    func keyHints(genesis: String, device: String) async throws -> [String]
 }
 
 public enum RemoteCustodyRead {
@@ -97,7 +99,7 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
 
     deinit { session.invalidateAndCancel() }
 
-    private func url(_ genesis: String, _ parts: [String]) throws -> URL {
+    func url(_ genesis: String, _ parts: [String]) throws -> URL {
         guard RemoteRecoveryKit.validHash(genesis), parts.allSatisfy(RemoteRecoveryKit.validID) else {
             throw RemoteChannelError.invalidInput
         }
@@ -144,6 +146,10 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
         try await hints(genesis, ["task-hints", device])
     }
 
+    public func keyHints(genesis: String, device: String) async throws -> [String] {
+        try await hints(genesis, ["key-hints", device])
+    }
+
     private func hints(_ genesis: String, _ parts: [String]) async throws -> [String] {
         var request = URLRequest(url: try url(genesis, parts))
         request.httpMethod = "GET"
@@ -154,7 +160,7 @@ public final class RemoteCustodyHTTP: RemoteCustodyStation, @unchecked Sendable 
         return hints
     }
 
-    private func call(_ request: URLRequest, limit: Int) async throws -> Data {
+    func call(_ request: URLRequest, limit: Int) async throws -> Data {
         var request = request
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let token = try await accessToken()

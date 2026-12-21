@@ -255,11 +255,13 @@ final class AtemE2EIdentity {
         var devices: [String: AtemDevicePin] = [:]
         var deviceVerificationEpochs: [String: UInt64] = [:]
         var migrations: [String: AtemEncryptionMigration] = [:]
+        /// K rotation v2, by account.
+        var keys: [String: AtemKeyBook] = [:]
 
         init(material: AtemIdentityMaterial) { self.material = material }
 
         enum CodingKeys: String, CodingKey {
-            case version, material, recoverySaved, epoch, accounts, devices, deviceVerificationEpochs, migrations
+            case version, material, recoverySaved, epoch, accounts, devices, deviceVerificationEpochs, migrations, keys
         }
 
         init(from decoder: Decoder) throws {
@@ -280,6 +282,7 @@ final class AtemE2EIdentity {
                 deviceVerificationEpochs = try values.decode([String: UInt64].self, forKey: .deviceVerificationEpochs)
                 migrations = try values.decode([String: AtemEncryptionMigration].self, forKey: .migrations)
             }
+            keys = try values.decodeIfPresent([String: AtemKeyBook].self, forKey: .keys) ?? [:]
         }
 
         func encode(to encoder: Encoder) throws {
@@ -292,6 +295,7 @@ final class AtemE2EIdentity {
             try values.encode(devices, forKey: .devices)
             try values.encode(deviceVerificationEpochs, forKey: .deviceVerificationEpochs)
             try values.encode(migrations, forKey: .migrations)
+            try values.encode(keys, forKey: .keys)
         }
 
         mutating func advance() throws -> UInt64 {
@@ -433,6 +437,39 @@ final class AtemE2EIdentity {
             throw AtemIdentityError.identityChanged
         }
         return try crypto.sign(request.input, material: record.material)
+    }
+
+    /// K rotation v2's states and grants: routine, as `signChannel` is (owner decision: no Touch ID).
+    func signKeyStatement(_ request: SignRequest, keyID: String, signer: String, expectedPublicKey: Data) throws -> Data {
+        try RemoteKeySigner.validate(request, keyID: keyID, signer: signer)
+        lock.lock(); defer { lock.unlock() }
+        guard let record = try read(create: false),
+              try crypto.signingPublicKey(record.material) == expectedPublicKey else {
+            throw AtemIdentityError.identityChanged
+        }
+        return try crypto.sign(request.input, material: record.material)
+    }
+
+    /// This Mac's K rotation v2 signer for `deviceID`, its own statements only.
+    @MainActor
+    func keySigner(deviceID: String) throws -> RemoteKeySigner {
+        let key = try remotePublicKeys(create: false).signing
+        return RemoteKeySigner(deviceID: deviceID) { [self] request in
+            try signKeyStatement(request, keyID: deviceID, signer: deviceID, expectedPublicKey: key)
+        }
+    }
+
+    func keyBook(account: String) throws -> AtemKeyBook? {
+        lock.lock(); defer { lock.unlock() }
+        return try read(create: false)?.keys[account]
+    }
+
+    func writeKeyBook(_ book: AtemKeyBook, account: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard var record = try read(create: false) else { throw AtemIdentityError.invalidStoredIdentity }
+        guard record.keys[account] != book else { return }
+        record.keys[account] = book
+        try save(record)
     }
 
     func signChannel(_ request: SignRequest, keyID: String, expectedPublicKey: Data) throws -> Data {

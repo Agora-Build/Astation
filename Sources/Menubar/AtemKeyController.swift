@@ -1,0 +1,468 @@
+import AstationRemote
+import AtemClient
+import Foundation
+
+/// What this Mac keeps of K rotation v2 for one account and genesis, in its protected identity record.
+struct AtemKeyBook: Codable, Equatable {
+    struct Signed: Codable, Equatable {
+        let statement: Data
+        let signature: Data
+    }
+
+    var genesis: String
+    /// v2 states this Mac signed.
+    var states: [Signed] = []
+    /// Kids an applied `on` retired for good.
+    var retired: Set<String> = []
+    /// Kids whose `on` this Mac signed or saw count on a host.
+    var on: Set<String> = []
+    /// The kid of the `k_backup` this Mac committed last: the only kid it signs `enabling` for.
+    var committed: String?
+    /// Hashes of this Mac's states the Station keeps.
+    var stored: Set<String> = []
+    /// Hosts whose `key_info` counted `on` for `hostsOnKid`.
+    var hostsOn: Set<String> = []
+    var hostsOnKid: String?
+    /// Why the last rotation stopped; cleared by the next commit.
+    var failure: String?
+
+    init(genesis: String) { self.genesis = genesis }
+
+    var known: [RemoteKeyCustodian.KnownState] {
+        states.compactMap { try? RemoteKeyCustodian.KnownState(statement: $0.statement, signature: $0.signature) }
+    }
+
+    func own(_ mode: KeyModeKind, kid: String, device: String) -> RemoteKeyCustodian.KnownState? {
+        known.first { $0.mode == mode && $0.kid == kid && $0.signer == device }
+    }
+
+    /// Keeps `state`, and only states for kids `listed` still names (at most 16).
+    mutating func keep(_ state: RemoteKeyCustodian.KnownState, listed: [String]) {
+        let signed = Signed(statement: state.statement, signature: state.signature)
+        if !states.contains(signed) { states.append(signed) }
+        let live = Set(listed)
+        states = Array(states.filter { (try? keyStateParse(statement: $0.statement)).map { live.contains($0.kid) } == true }.suffix(16))
+        stored = stored.filter { hash in known.contains { $0.stateHash == hash } }
+    }
+
+    mutating func hostOn(_ host: String, kid: String) {
+        if hostsOnKid != kid { hostsOnKid = kid; hostsOn = [] }
+        hostsOn.insert(host)
+        on.insert(kid)
+    }
+}
+
+/// When the account key must change, and what the next `k_backup` keeps (owner decisions, Astation #327: a removal
+/// and a demotion both rotate; a Mac finishes a rotation by rule, with no prompt).
+enum AtemKeyRotation {
+    static let maximumKids = 8
+
+    /// A `remove`, a `remove_host` or a demotion (a `set_roles` taking `manage` from a member) after the newest
+    /// `k_backup`. False before the first `k_backup`: there is no key to change.
+    static func due(_ log: MembershipLog, now: HostClock) -> Bool {
+        let entries = log.entries()
+        let bodies = entries.map { entry in
+            (try? signedObjectInfo(json: entry)).flatMap {
+                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
+            } ?? [:]
+        }
+        guard let backup = bodies.lastIndex(where: { $0["action"] as? String == "k_backup" }) else { return false }
+        for index in bodies.indices where index > backup {
+            switch bodies[index]["action"] as? String {
+            case "remove", "remove_host":
+                return true
+            case "set_roles":
+                guard let device = bodies[index]["device_id"] as? String,
+                      let roles = bodies[index]["roles"] as? [String], !roles.contains("manage") else { continue }
+                let before = try? MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
+                    entries: Array(entries.prefix(index)), now: now)
+                if before?.member(deviceId: device)?.roles.contains("manage") == true { return true }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    /// The next `k_backup`'s kids: `new`, then the listed kids up to and including the newest one with a known `on`
+    /// (the kids after it are retired), at most 8.
+    static func kids(new: String, listed: [String], on: Set<String>) -> [String] {
+        let kept = listed.firstIndex(where: on.contains).map { Array(listed[...$0]) } ?? listed
+        return Array(([new] + kept.filter { $0 != new }).prefix(maximumKids))
+    }
+}
+
+/// Where the account key stands, for Settings.
+enum AtemKeyStatus: Equatable {
+    case unavailable
+    case noKey
+    case on(kid: String)
+    case rotating(kid: String, hostsOn: Int, hosts: Int)
+    case rotationDue
+    case rotationFailed(String)
+
+    /// `hosts` are the hosts current in `log`; `due` is the coordinator's rotation check.
+    static func read(log: MembershipLog, book: AtemKeyBook?, hosts: [String], due: Bool) -> AtemKeyStatus {
+        guard let current = keyCurrentKid(log: log) else { return .noKey }
+        if let failure = book?.failure, due { return .rotationFailed(failure) }
+        if due { return .rotationDue }
+        let listed = keyListedKids(log: log)
+        if listed.count == 1 { return .on(kid: current) }
+        let on = book?.hostsOnKid == current ? (book?.hostsOn ?? []).intersection(hosts) : []
+        if book?.on.contains(current) == true, on.count == hosts.count { return .on(kid: current) }
+        return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count)
+    }
+
+    var text: String {
+        switch self {
+        case .unavailable: return "The key status is unavailable."
+        case .noKey: return "No key yet. Astation makes one when it backs up your account keys."
+        case .on(let kid): return "On. Key \(kid)."
+        case let .rotating(kid, on, hosts):
+            return "Rotating to key \(kid). \(on) of \(hosts) \(hosts == 1 ? "host is" : "hosts are") on it."
+        case .rotationDue: return "Rotation due. A device or host was removed, so the key needs to change."
+        case .rotationFailed(let reason): return "Rotation failed. \(reason) Astation tries again."
+        }
+    }
+}
+
+/// This Mac as a key custodian of K rotation v2 (e2e-encryption.md "K rotation v2 (#234)"). A host that lacks a
+/// grant, a state or `on` hints `key_needed`; the Mac answers at once in the background, with no notification, over
+/// the host's r9 channel: `key_get`, then `key_put`, then `key_get` again. Signing is routine (no Touch ID).
+/// A state of this Mac's goes to the Station before any host gets it; an `on` the Station refuses for now goes to
+/// no host.
+@MainActor
+final class AtemKeyController {
+    typealias Scope = AtemCustodyController.Scope
+
+    struct Environment {
+        var scope: @MainActor () -> Scope?
+        var log: @MainActor () throws -> MembershipLog
+        /// `K` by kid: every key this Mac holds for the account.
+        var keys: @MainActor (Scope) throws -> [String: Data]
+        var readBook: @MainActor (Scope) throws -> AtemKeyBook?
+        var writeBook: @MainActor (Scope, AtemKeyBook) throws -> Void
+        var signer: @MainActor (Scope) throws -> RemoteKeySigner
+        var station: @MainActor (Scope) throws -> RemoteKeyStation
+        /// Opens the sealed part of a hint (this Mac's `enc` key).
+        var hintKeys: @MainActor (Scope) throws -> AppKeyProvider
+        /// A `host.keys` operation on `host`'s ready r9 channel: its id, or nil when none is ready.
+        var send: @MainActor (_ host: String, RemoteAgentOperation) -> String?
+        /// Hosts with a ready r9 channel that lists `host.keys`.
+        var ready: @MainActor () -> [String]
+        var changed: @MainActor () -> Void = {}
+        var wall: () -> UInt64 = AtemCustodyController.wallMs
+    }
+
+    /// A refused or held-back step waits this long before `key_get` again.
+    static let retryDelay: UInt64 = 60_000
+
+    private struct Host {
+        var exchange = RemoteKeyCustodian.Exchange()
+        var get: String?
+        var put: (id: String, put: RemoteKeyCustodian.Put)?
+        /// A state of this Mac's is on its way to the Station first.
+        var storing = false
+        var retryAt: UInt64?
+    }
+
+    @MainActor
+    private final class Session {
+        let scope: Scope
+        let hints: RemoteKeyHints
+        var hosts: [String: Host] = [:]
+        /// Open needs by host, until they expire or resolve.
+        var needs: [String: UInt64] = [:]
+        var announcing = false
+
+        init(scope: Scope, hints: RemoteKeyHints) { self.scope = scope; self.hints = hints }
+    }
+
+    private let env: Environment
+    private var session: Session?
+
+    init(environment: Environment) { env = environment }
+
+    // MARK: Hints and channels
+
+    /// A `key_needed` hint from the Station's list. True for a new open need this Mac took.
+    @discardableResult
+    func receiveHint(_ json: String) -> Bool {
+        guard let session = current(), let log = try? env.log() else { return false }
+        let event: RemoteKeyHints.Event?
+        do { event = try session.hints.receive(json, log: log, now: env.wall()) }
+        catch { Log.warn("[Keys] A key hint didn't verify or open; ignored"); return false }
+        switch event {
+        case let .open(need, kid, kind, expires)?:
+            session.needs[need.hostId] = expires
+            Log.info("[Keys] \(need.hostId) needs \(kind) for key \(kid)")
+            start(need.hostId, session: session)
+            return true
+        case .resolved(let need, _)?:
+            session.needs[need.hostId] = nil
+            return false
+        case nil:
+            return false
+        }
+    }
+
+    /// The custody poll: its key hints, then any host whose wait is over and the Mac's own pending announcement.
+    func poll(hints: [String]) {
+        guard let session = current() else { return }
+        for json in hints { receiveHint(json) }
+        let now = env.wall()
+        session.needs = session.needs.filter { $0.value > now }
+        for (host, entry) in session.hosts where entry.retryAt.map({ $0 <= now }) == true {
+            session.hosts[host]?.retryAt = nil
+            start(host, session: session)
+        }
+        announce(session)
+    }
+
+    /// An r9 channel to `host` that lists `host.keys` became ready: a new exchange starts with `key_get`.
+    func channelReady(host: String) {
+        guard let session = current() else { return }
+        session.hosts[host] = Host()
+        start(host, session: session)
+    }
+
+    /// `key_info` or `key_put_result` from `host`'s channel.
+    func channelReply(host: String, _ reply: RemoteKeyCustodian.Reply) {
+        guard let session = current() else { return }
+        switch reply {
+        case .info(let info): received(info, host: host, session: session)
+        case .result(let result): received(result, host: host, session: session)
+        }
+    }
+
+    /// The host refused a `key_get` or `key_put` this Mac sent as `re`.
+    func channelRefused(host: String, re: String, code: String) {
+        guard let session = current(), var entry = session.hosts[host], entry.get == re || entry.put?.id == re else { return }
+        entry.get = nil
+        entry.put = nil
+        Log.warn("[Keys] \(host) refused a key operation (\(code))")
+        if RemoteKeyCustodian.Refusal(code: code) == .busy { entry.retryAt = env.wall() + Self.retryDelay }
+        session.hosts[host] = entry
+    }
+
+    /// A `k_backup` this Mac committed names `kid` first. Only now may it sign `enabling` for it (or `on`, when the
+    /// list names one kid); the state goes to the Station, then every ready host gets `key_get`.
+    func committed(kid: String) {
+        guard let session = current() else { return }
+        do {
+            var book = try self.book(session)
+            book.committed = kid
+            book.failure = nil
+            try env.writeBook(session.scope, book)
+        } catch {
+            Log.error("[Keys] The key record is unavailable: \(error.localizedDescription)")
+            return
+        }
+        announce(session)
+    }
+
+    /// A rotation stopped; Settings shows why until the next commit.
+    func rotationFailed(_ reason: String) {
+        guard let session = current(), var book = try? self.book(session) else { return }
+        book.failure = reason
+        try? env.writeBook(session.scope, book)
+        env.changed()
+    }
+
+    /// The kids with an `on` this Mac knows: what a rotation keeps after the new key.
+    func onKids() -> Set<String> {
+        guard let session = current(), let book = try? self.book(session) else { return [] }
+        return book.on
+    }
+
+    func status(log: MembershipLog, hosts: [String], due: Bool) -> AtemKeyStatus {
+        guard let session = current() else { return .unavailable }
+        return AtemKeyStatus.read(log: log, book: try? book(session), hosts: hosts, due: due)
+    }
+
+    /// The account, list or device changed, or the Mac signed out.
+    func reset() { session = nil }
+
+    // MARK: The exchange
+
+    private func start(_ host: String, session: Session) {
+        var entry = session.hosts[host] ?? Host()
+        guard entry.get == nil, entry.put == nil, !entry.storing else { return }
+        guard let id = env.send(host, .keyGet) else { return }
+        entry.get = id
+        session.hosts[host] = entry
+    }
+
+    private func custodian(_ session: Session, book: AtemKeyBook) throws -> RemoteKeyCustodian {
+        RemoteKeyCustodian(device: session.scope.device, keys: try env.keys(session.scope), states: book.known,
+            retired: book.retired, committed: book.committed)
+    }
+
+    private func received(_ info: KeyInfoMessage, host: String, session: Session) {
+        guard var entry = session.hosts[host], entry.get == info.re else { return }
+        entry.get = nil
+        session.hosts[host] = entry
+        do {
+            let log = try env.log()
+            var book = try self.book(session)
+            let before = book
+            let first = try custodian(session, book: book)
+            let head = first.head(log, host: host)
+            // What the host's `on` retires is kept before anything is answered.
+            book.retired.formUnion(first.retiring(info, head: head))
+            if let state = info.state, state.mode == .on, state.kid == head.currentKid, head.hosts.contains(host) {
+                book.hostOn(host, kid: state.kid)
+            }
+            if book != before { try env.writeBook(session.scope, book); env.changed() }
+            let custodian = try custodian(session, book: book)
+            let answer = entry.exchange.next(custodian.answer(info, host: host, head: head))
+            session.hosts[host] = entry
+            guard case .put = answer else {
+                if case .nothing(let reason) = answer, reason != .satisfied, reason != .waiting {
+                    Log.info("[Keys] Nothing to put to \(host) yet (\(reason))")
+                }
+                return
+            }
+            guard let put = try custodian.put(answer, info: info, log: log, signer: env.signer(session.scope)) else { return }
+            if put.signed, let known = put.known {
+                book.keep(known, listed: keyListedKids(log: log))
+                try env.writeBook(session.scope, book)
+            }
+            if let known = put.known, known.signer == session.scope.device, !book.stored.contains(known.stateHash) {
+                session.hosts[host]?.storing = true
+                Task { [weak self] in await self?.storeThenPut(put, known: known, host: host, session: session) }
+            } else {
+                send(put, host: host, session: session)
+            }
+        } catch {
+            Log.warn("[Keys] Answering \(host) failed: \(error.localizedDescription)")
+            session.hosts[host]?.retryAt = env.wall() + Self.retryDelay
+        }
+    }
+
+    /// The Station keeps this Mac's state before any host gets it. An `on` it refuses for now goes to no host:
+    /// the grants go alone, and the host is asked again later.
+    private func storeThenPut(_ put: RemoteKeyCustodian.Put, known: RemoteKeyCustodian.KnownState, host: String,
+                              session: Session) async {
+        let outcome = await store(known, session: session)
+        guard self.session === session else { return }
+        session.hosts[host]?.storing = false
+        switch outcome {
+        case .stored?, .superseded?:
+            send(put, host: host, session: session)
+        case .migrationIncomplete?, nil:
+            session.hosts[host]?.retryAt = env.wall() + Self.retryDelay
+            if let grants = put.grantsOnly { send(grants, host: host, session: session) }
+        }
+    }
+
+    private func send(_ put: RemoteKeyCustodian.Put, host: String, session: Session) {
+        guard let id = env.send(host, .keyPut(state: put.state, grants: put.grants)) else { return }
+        session.hosts[host]?.put = (id, put)
+    }
+
+    private func received(_ result: KeyPutResultInfo, host: String, session: Session) {
+        guard var entry = session.hosts[host], let sent = entry.put, sent.id == result.re else { return }
+        entry.put = nil
+        do {
+            let log = try env.log()
+            var book = try self.book(session)
+            let custodian = try custodian(session, book: book)
+            guard let outcome = custodian.outcome(result, put: sent.put, id: sent.id, head: custodian.head(log, host: host)) else {
+                session.hosts[host] = entry
+                return
+            }
+            book.retired.formUnion(outcome.retire)
+            for item in outcome.results where [.applied, .duplicate].contains(item.outcome) {
+                if case .state(.on, let kid) = item.item, kid == keyCurrentKid(log: log) { book.hostOn(host, kid: kid) }
+            }
+            for item in outcome.refused { Log.warn("[Keys] \(host) refused \(item.item) (\(item.code ?? "refused"))") }
+            entry.exchange.record(outcome)
+            try env.writeBook(session.scope, book)
+            session.hosts[host] = entry
+            env.changed()
+        } catch {
+            Log.warn("[Keys] \(host)'s key result couldn't be kept: \(error.localizedDescription)")
+            session.hosts[host] = entry
+        }
+        start(host, session: session)
+    }
+
+    // MARK: Announcing
+
+    /// After a commit: this Mac's `enabling` for the new kid (`on` when the list names one kid) is signed and stored,
+    /// then every ready host gets `key_get`. Retried at each poll until stored.
+    private func announce(_ session: Session) {
+        guard !session.announcing, let log = try? env.log(), let current = keyCurrentKid(log: log),
+              var book = try? self.book(session), book.committed == current else { return }
+        let mode: KeyModeKind = keyListedKids(log: log).count == 1 ? .on : .enabling
+        if let own = book.own(mode, kid: current, device: session.scope.device), book.stored.contains(own.stateHash) { return }
+        if mode == .enabling, book.own(.on, kid: current, device: session.scope.device) != nil { return }
+        let state: RemoteKeyCustodian.KnownState
+        do {
+            if let own = book.own(mode, kid: current, device: session.scope.device) { state = own }
+            else {
+                guard case .state(let signed) = try env.signer(session.scope).sign(keyStateRequest(log: log,
+                    signer: session.scope.device, mode: mode, kid: current)) else { return }
+                state = try RemoteKeyCustodian.KnownState(signed)
+                book.keep(state, listed: keyListedKids(log: log))
+                try env.writeBook(session.scope, book)
+            }
+        } catch {
+            Log.warn("[Keys] This Mac's \(mode) for key \(current) wasn't signed: \(error.localizedDescription)")
+            return
+        }
+        session.announcing = true
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await self.store(state, session: session)
+            guard self.session === session else { return }
+            session.announcing = false
+            guard outcome == .stored || outcome == .superseded else { return }
+            for host in self.env.ready() { self.start(host, session: session) }
+        }
+    }
+
+    /// Stores this Mac's `state` at the Station, recording it; nil when the Station couldn't be reached.
+    private func store(_ state: RemoteKeyCustodian.KnownState, session: Session) async -> RemoteKeyStateStore? {
+        do {
+            let outcome = try await env.station(session.scope).storeKeyState(state.wire, genesis: session.scope.genesis,
+                signer: session.scope.device)
+            guard self.session === session else { return nil }
+            if outcome != .migrationIncomplete {
+                var book = try self.book(session)
+                book.stored.insert(state.stateHash)
+                if state.mode == .on { book.on.insert(state.kid) }
+                try env.writeBook(session.scope, book)
+                env.changed()
+            } else {
+                Log.info("[Keys] The Station keeps fields under an older key: on for \(state.kid) waits")
+            }
+            return outcome
+        } catch {
+            Log.warn("[Keys] The Station didn't keep this Mac's \(state.mode) for \(state.kid): \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    // MARK: Session
+
+    private func book(_ session: Session) throws -> AtemKeyBook {
+        if let book = try env.readBook(session.scope), book.genesis == session.scope.genesis { return book }
+        return AtemKeyBook(genesis: session.scope.genesis)
+    }
+
+    private func current() -> Session? {
+        guard let scope = env.scope() else { session = nil; return nil }
+        if let session, session.scope == scope { return session }
+        do {
+            let made = Session(scope: scope, hints: RemoteKeyHints(device: scope.device,
+                encKeyID: AstationCustodyKeyProvider.encKeyID, provider: try env.hintKeys(scope)))
+            session = made
+            return made
+        } catch {
+            Log.error("[Keys] This Mac's keys are unavailable: \(error.localizedDescription)")
+            return nil
+        }
+    }
+}

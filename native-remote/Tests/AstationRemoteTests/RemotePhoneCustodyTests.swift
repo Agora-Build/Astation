@@ -72,6 +72,7 @@ final class PhoneCustodyStation: RemoteCustodyStation, @unchecked Sendable {
     }
     var taskHintTexts: [String] = []
     func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
+    func keyHints(genesis: String, device: String) async throws -> [String] { [] }
     func unlockHints(genesis: String, device: String) async throws -> [String] {
         hintCalls += 1
         if let hintsError { throw hintsError }

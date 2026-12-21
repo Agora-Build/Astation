@@ -758,7 +758,41 @@ class AstationHubManager: ObservableObject {
                 self?.offerPendingHostRemoval()
                 self?.publishManagerAccountState()
             },
-            taskHinted: { [weak self] hint in self?.taskHinted(hint) })
+            taskHinted: { [weak self] hint in self?.taskHinted(hint) },
+            keyHints: { [weak self] hints in self?.atemKeys.poll(hints: hints) })
+    }
+
+    @MainActor private func keyEnvironment() -> AtemKeyController.Environment {
+        AtemKeyController.Environment(
+            scope: { [weak self] in self?.custodyScope() },
+            log: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.recoveryCoordinator().custodyMembership()
+            },
+            keys: { scope in
+                Dictionary(try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: scope.account).map { ($0.kid, $0.key) },
+                    uniquingKeysWith: { first, _ in first })
+            },
+            readBook: { [atemE2EIdentity] scope in try atemE2EIdentity.keyBook(account: scope.account) },
+            writeBook: { [atemE2EIdentity] scope, book in try atemE2EIdentity.writeKeyBook(book, account: scope.account) },
+            signer: { [atemE2EIdentity] scope in try atemE2EIdentity.keySigner(deviceID: scope.device) },
+            station: { [accountAuth] scope in
+                try RemoteCustodyHTTP(relayURL: scope.station, accessToken: { try await accountAuth.accessToken(relayURL: scope.station) })
+            },
+            hintKeys: { [atemE2EIdentity] scope in try AstationCustodyKeyProvider(identity: atemE2EIdentity, keyID: scope.device) },
+            send: { [weak self] host, operation in
+                guard let self else { return nil }
+                for link in self.r9Connections.values where link.context.device == host && link.context.account == self.e2eDataAccount {
+                    if let id = link.sendKeys(operation) { return id }
+                }
+                return nil
+            },
+            ready: { [weak self] in
+                guard let self else { return [] }
+                return self.r9Connections.values.filter { $0.context.account == self.e2eDataAccount && $0.advertisesKeys }
+                    .map(\.context.device)
+            },
+            changed: { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) })
     }
 
     /// A hint about one of this Mac's tasks goes to the work tracker of its host's current link, if any.
@@ -1111,6 +1145,7 @@ class AstationHubManager: ObservableObject {
             }.map(\.deviceId)
         })
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
+    @MainActor private(set) lazy var atemKeys = AtemKeyController(environment: keyEnvironment())
 
     /// Station relay URL. Priority: test override > ASTATION_RELAY_URL env var > UserDefaults > default.
     var stationRelayUrl: String {
@@ -2783,6 +2818,13 @@ class AstationHubManager: ObservableObject {
                     switch event {
                     case .ready: self.atemCustody.channelReady(host: context.device); return true
                     case .message(let op, let json): return self.atemCustody.channelEvent(host: context.device, op: op, json: json)
+                    }
+                }, keyEvent: { [weak self] event in
+                    guard let self, context.account == self.e2eDataAccount else { return }
+                    switch event {
+                    case .ready: self.atemKeys.channelReady(host: context.device)
+                    case .reply(let reply): self.atemKeys.channelReply(host: context.device, reply)
+                    case let .refused(re, code): self.atemKeys.channelRefused(host: context.device, re: re, code: code)
                     }
                 }, signedHostControls: { [weak self] log in
                     guard let self, self.sessionContext(for: context.route.clientId) == context,
