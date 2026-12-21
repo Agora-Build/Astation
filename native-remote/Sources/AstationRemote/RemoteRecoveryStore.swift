@@ -70,6 +70,19 @@ public final class RemoteRecoveryStore {
     private var writing = false
     public private(set) var storageUncertain = false
 
+    /// Unsigned test processes lack the Keychain entitlement; a live integration test substitutes both.
+    static var testStorage: (directory: URL, backend: (String) -> RecoveryCheckpointBackend)?
+
+    private static func storageDirectory() throws -> URL {
+        if let testStorage { return testStorage.directory }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
+    }
+
+    private static func backend(_ name: String) -> RecoveryCheckpointBackend {
+        testStorage?.backend(name) ?? KeychainCheckpointBackend(account: name)
+    }
+
     public convenience init(accountID: String, operation: String = "account") throws {
         try self.init(accountID: accountID, operation: operation, lockScope: accountID)
     }
@@ -84,16 +97,14 @@ public final class RemoteRecoveryStore {
             throw RemoteRecoveryError.invalidCheckpoint
         }
         let name = operation + ":" + accountID
-        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
-        try self.init(name: name, directory: directory, backend: KeychainCheckpointBackend(account: name), lockName: lockScope)
+        let directory = try Self.storageDirectory()
+        try self.init(name: name, directory: directory, backend: Self.backend(name), lockName: lockScope)
     }
 
     convenience init(controlJournalScope scope: String, keyScope: String) throws {
-        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
+        let directory = try Self.storageDirectory()
         let name = "control-author:" + scope
-        try self.init(name: name, directory: directory, backend: KeychainCheckpointBackend(account: name),
+        try self.init(name: name, directory: directory, backend: Self.backend(name),
             lockName: "control-author-key:" + keyScope)
     }
 
@@ -135,9 +146,8 @@ public final class RemoteRecoveryStore {
         }
         let scope = try JSONEncoder().encode([pushAccountID, genesisHash, deviceID])
         let name = purpose + ":" + SHA256.hash(data: scope).map { String(format: "%02x", $0) }.joined()
-        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true).appendingPathComponent("Astation/Account Trust", isDirectory: true)
-        try self.init(name: name, directory: directory, backend: KeychainCheckpointBackend(account: name))
+        let directory = try Self.storageDirectory()
+        try self.init(name: name, directory: directory, backend: Self.backend(name))
     }
 
     init(name: String, directory: URL, backend: RecoveryCheckpointBackend, lockName: String? = nil) throws {
