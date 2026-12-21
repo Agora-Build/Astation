@@ -830,6 +830,40 @@ void main() {
     await gateway.dispose();
   });
 
+  testWidgets('a machine card shows the hostname its hosts report', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = PreviewGateway(signedIn: true)
+      ..extraHosts = const [
+        HostSummary(
+          id: 'Brents-Worki-14021bef',
+          name: 'Brents-Worki-14021bef',
+          platform: 'Atem host',
+          online: false,
+          hostName: 'Brents-Working-Truck',
+        ),
+      ];
+    await tester.pumpWidget(AstationApp(gateway: gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agents').last);
+    await tester.pumpAndSettle();
+    final title = find.byKey(const ValueKey('machine-name-Brents-Worki'));
+    expect(tester.widget<Text>(title).data, '\u2068Brents-Working-Truck\u2069');
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('host-name-Brents-Worki-14021bef')),
+          )
+          .data,
+      '\u2068Brents-Working-Truck\u2069 · Brents-Worki-14021bef',
+    );
+    await gateway.dispose();
+  });
+
   testWidgets('Agents pairs an Atem from the plus beside its title', (
     tester,
   ) async {

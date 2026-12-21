@@ -89,7 +89,10 @@ void main() {
         'platform': 'Atem host',
         'hostName': name,
       });
-      expect(host('私のパソコン').displayName, '\u2068私のパソコン\u2069 · 43X-b744b8c3');
+      expect(
+        host('私のパソコン').displayName,
+        '\u2068私のパソコン\u2069 · Genie-0fed43X-b744b8c3',
+      );
       expect(
         host('اللابتوب').displayName,
         startsWith('\u2068اللابتوب\u2069 · '),
