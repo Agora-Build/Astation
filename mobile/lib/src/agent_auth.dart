@@ -12,6 +12,11 @@ String providerName(String provider) {
   return provider;
 }
 
+/// Whose key Atem Credentials serves the agent: OpenAI's for Codex, otherwise
+/// Anthropic's.
+String keyName(String? provider) =>
+    providerName(provider ?? '') == 'Codex' ? 'OpenAI' : 'Anthropic';
+
 String authModeLabel(String mode, String provider) => switch (mode) {
   'oauth' => '${providerName(provider)} sign-in',
   'env' => 'API key',
@@ -23,7 +28,8 @@ String authModeLine(String mode, String provider) => switch (mode) {
   'oauth' =>
     'Your ${providerName(provider) == 'Codex' ? 'ChatGPT' : providerName(provider)} account, signed in on the host',
   'env' => 'The API key set for this profile on the host',
-  'credentials' => "Your account's Anthropic key from Atem Credentials, never given to the agent",
+  'credentials' =>
+    "Your account's ${keyName(provider)} key from Atem Credentials, never given to the agent",
   _ => '${providerName(provider)} as already set up on the host',
 };
 
@@ -59,11 +65,14 @@ String modelLabel(String name) {
 String launchRefusalMessage(
   String refusal, {
   String? mode,
+  String? provider,
 }) => switch (refusal) {
-  'no_key' when mode == 'credentials' => 'Atem Credentials has no usable Anthropic key for this workspace. Add one in Credentials, or choose another sign-in.',
+  'no_key' when mode == 'credentials' =>
+    'Atem Credentials has no usable ${keyName(provider)} key for this workspace. Add one in Credentials, or choose another sign-in.',
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
   'cred_locked' => 'Atem Credentials is locked on this host. Unlock it there, then launch again.',
-  'cred_no_grant' => "This host can't read the account's Anthropic key yet. Grant it access in Credentials, then launch again.",
+  'cred_no_grant' =>
+    "This host can't read the account's ${keyName(provider)} key yet. Grant it access in Credentials, then launch again.",
   'cred_integrity' => "The account's credentials failed a security check, so no key was used. Review Credentials before launching again.",
   'cred_unavailable' =>
     "The account's credentials couldn't be read just now. Try again shortly.",

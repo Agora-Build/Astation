@@ -1768,6 +1768,7 @@ Future<void> showLaunchAgent(
                           _ when refusal != null => launchRefusalMessage(
                             refusal,
                             mode: report?.mode,
+                            provider: launched?.provider,
                           ),
                           'started' when !connected => 'Agent started. Reconnect to this host to open its chat.',
                           'started'
