@@ -226,21 +226,10 @@ wire contract are needed for this setup distinction.
 
 Settings > Station AI has independent MCP, LLM and Agent switches, all off by
 default, with explicit feature/Station/provider consent and Off/Starting/On/Error
-states. Any enabled switch sets whole-account relay-only transport. Astation
-uses R9.8a `host_policy_get/set/result` inside an admitted encrypted `atem-ch1`
-channel. Only a native manager can change policy; plaintext policy messages
-are removed. Save intent and each mutation's original identity/revision before
-sending, then retry that same mutation after a lost reply. Read the current
-policy on each new attachment; an old receipt cannot reverse another manager.
-Only a matching durable confirmation on the selected relay counts toward
-account readiness, and every enrolled host must confirm. Offline hosts stay
-pending. A restricted encrypted policy channel can migrate an existing direct
-link, with agent operations blocked and a bounded close; port 8080's shared
-listener/local HTTP API and credential unlock/sync remain available. See the
-[native policy lifecycle](protocol/host-policy-r9-review.md) and
-[Atem #100](https://github.com/Agora-Build/Atem/pull/100). Actual protected
-native/host/reconnect verification still gates release, and hosted execution
-stays hard disabled.
+states. A switch sets no transport setting: a paired host already links to
+Astation only through the relay, and its local link is for pairing only.
+Actual protected native/host/reconnect verification still gates release, and
+hosted execution stays hard disabled.
 
 Enabling an integration explicitly trusts the selected Station as a decrypting
 endpoint for that integration's scoped agent content. An administrator who

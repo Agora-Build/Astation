@@ -63,14 +63,6 @@ host implementation change. Hosts on a different Station still need an explicit
 transport change and authenticated reconnection; copying their signed enrollment
 does not move a running process or grant a service access to it.
 
-## Relay-only intent
-
-A saved relay-only restriction continues blocking direct connections after a
-Station change. The UI offers **Use Selected Relay Only** to explicitly bind that
-intent to the new origin, instead of offering to turn the old restriction off.
-Only the host's matching durable encrypted acknowledgement marks it confirmed.
-Hosted execution keeps its independent end-to-end release gate.
-
 ## Development server selection
 
 Debug builds default to the dev Portal/Auth and built-in Station. Their General

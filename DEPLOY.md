@@ -1750,20 +1750,15 @@ Settings > Integrations in Astation supplies the native review/owner approval
 flow. The exact reviewed body and signature survive uncertain replies and
 restarts. Provisioning returns a draft, not readiness. Hosted endpoints under
 `/api/agent/v1/integrations/...` remain **hard disabled**, with no environment
-override, until actual Auth/native/host/encrypted relay-only confirmation, reconnect/revocation,
-Mac-off and replica tests pass. Readiness reports cannot advertise Ready with
-this gate closed. Native host-policy reconciliation uses R9.8a through the
-pinned shared client: only a current, correlated, durable response inside an
-admitted native-manager `atem-ch1` channel confirms the selected relay policy.
-Plaintext policy/ACK messages are removed. A confirmation on a direct
-migration channel never establishes relay readiness. Policy confirmation
-against the disposable actual host passed on 2026-10-29. A separate real Codex
-test also passed with native Astation closed while the host reconnected to a
+override, until actual Auth/native/host, reconnect/revocation, Mac-off and
+replica tests pass. Readiness reports cannot advertise Ready with this gate
+closed. A paired host links to Astation only through the relay; its local link
+is for pairing only, so there is no transport setting to confirm. A real Codex
+test passed with native Astation closed while the host reconnected to a
 surviving Station replica and its accepted receipt/response were recovered
 without replay. Both replicas and the same provisioned app were restored.
 Genuine approval/rule cases and actual public HTTP admission still need live
 verification before activation. See the
-[policy review and lifecycle](designs/protocol/host-policy-r9-review.md) and
 [service verification procedure](designs/protocol/station-hosted-agent-api.md#real-host-service-verification).
 MCP, LLM and Discord activation are separate later work.
 See the [typed API](designs/protocol/station-hosted-agent-api.md) and

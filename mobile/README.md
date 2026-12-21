@@ -161,29 +161,6 @@ hosts**, choose **Remove host** and confirm on the phone. The signed removal
 ends that host's current membership in every messaging project. Pairing it
 again requires a fresh verification and new project grants.
 
-To check a host's connection policy, open **Account → Paired hosts** and tap
-the host. Approve the connection on the phone. The row shows whether its
-relay-only policy is on or off once the host reports a durable value on the
-encrypted connection. **Refresh device list** checks the connected host again.
-
-In the development build, **Account → Paired hosts → Host connections** lets the
-manager review the selected Station, every enrolled host and its trust generation,
-then request relay-only or direct and relay connections. The phone checks the signed
-device list before and after owner confirmation and saves the request in protected
-storage. A host paired to this phone receives the reviewed setting in its signed
-Station route offer. A changed roster or Station requires another review. The
-requested setting and each host's confirmed encrypted policy appear separately.
-The selected chat host applies the request on its existing encrypted connection.
-The phone contacts the other reviewed hosts in parallel without changing chats.
-The phone saves the mutation ID and expected revision before sending and reuses
-both after a lost reply. If another manager changed the policy, review **Host
-connections** again. When a signed route reports that direct access is still
-blocked, the phone uses encrypted writes to advance past that routing restriction.
-Account shows how many hosts have acknowledged the saved request. A saved
-acknowledgment records a previous reply. Opening a host checks its live policy.
-An offline host stays pending. To contact all hosts again, confirm the same
-setting in **Host connections**. This retries outstanding mutations.
-
 During a manager's verifier check, open **Account → Device compatibility** on
 the enrolled phone. Its displayed device ID, slot `phone` and SDK process ID
 identify the row to review on the managing device. Keep the screen open to
@@ -305,7 +282,7 @@ Removal**. Leaving the app closes open requests unanswered.
 While the app is open, a verified host can ask it for the selected Station,
 including a custom Station. The phone checks its saved pairing and signed
 device list, sends the endpoint on that connection, and verifies the host's
-receipt. A host with relay-only access keeps that restriction.
+receipt.
 
 On an enrolled iPhone or Android home manager, open **Agents → View agents**, confirm the connection,
 and choose a running agent to read its chat. The chat opens at the latest reply

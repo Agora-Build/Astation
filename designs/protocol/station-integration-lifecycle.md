@@ -149,68 +149,20 @@ prompts/approvals/receipts/events APIs. The HTTP API and its limits are in
 [hosted agent API](station-hosted-agent-api.md).
 
 Activation still requires actual native custom-resource Auth issuance, owner
-confirmation and persistence, a pinned/released host, selected-relay-only
-authenticated, correlated durable policy confirmations, real-agent admission/execution and
-revocation, reconnect, Mac-off and replica tests. Controlled cryptographic
-host tests and test tokens do not satisfy this live gate. There is no
-runtime environment switch to bypass it.
+confirmation and persistence, a pinned/released host, real-agent
+admission/execution and revocation, reconnect, Mac-off and replica tests.
+Controlled cryptographic host tests and test tokens do not satisfy this live
+gate. There is no runtime environment switch to bypass it.
 
-The two Atem #96 findings were addressed by merged
-[Atem #97](https://github.com/Agora-Build/Atem/pull/97), `8815bf7`: the bounded
-writer-receipt barrier and fail-closed policy reads remain part of the host.
-A subsequent review found that the outer policy ACK was forgeable by the
-relay. [Atem #99](https://github.com/Agora-Build/Atem/issues/99) is answered by
-PR #100 at `ed0b45bad5db0a278c63efe8a464f12d4d548465`. Astation accepts R9.8a
-for integration; the relay Rust client retains that pin and the native
-Apple package includes it through the newer PR #113 source above. The
-format review has no remaining critical objection; binding E2E and disposable
-actual-host verification are still release obligations.
-
-### Native transport-policy reconciliation
-
-The native controller saves account, issuer, selected Station and the complete
-reviewed host set before sending. No saved policy means no automatic `false`:
-opening Astation cannot clear another manager's policy. Storage faults block
-admission until reloaded.
-
-A dedicated policy channel uses the same R9 connection/router/shared verifier
-as normal agent channels, but sends only host-policy operations. Each fresh
-attachment reads current policy first. Before a mutation is sent, the journal
-saves its UUID, original expected revision, desired value and account/root/host/
-manager/trust binding. Reconnect retries that exact mutation with fresh wire
-correlation; it never converts a retry into a new decision. A superseded result
-or another manager's conflicting change requires explicit review and apply.
-Uncertain writes are polled within a 15-second monotonic attempt deadline.
-
-Only the shared core's current, bound, durable confirmation can mark a host
-ready. The native adapter also checks the current account, issuer, selected
-Station, device pin, pairing/link generation, membership head and attachment.
-Changed membership is verified before reconnecting. Readiness is never restored
-from disk. Every reviewed host must confirm on the selected relay; offline or
-new unreviewed hosts keep readiness false. Plaintext policy/ACK codecs and
-handlers are removed entirely.
-
-Saving relay-only intent immediately blocks direct terminal/chat/session
-operations. Before an encrypted direct-to-relay policy mutation, stage the
-current selected endpoint using the authenticated station-route handoff.
-Atem flushes its durable result before replacing the transport; native does
-not force a reconnect to a host's stale configured endpoint. A direct
-confirmation never counts as relay readiness. If R9 preparation fails or the
-policy is refused, retain the authenticated control connection with direct
-agent access blocked and request a routing-only relay restriction. A verified
-routing acknowledgment confirms the saved endpoint, not R9 policy readiness.
-Closing an unstaged socket here can trigger an immediate host reconnect loop.
-Direct sockets are excluded from client selection and agent routing. A host
-appears online in relay-only mode only through its authenticated relay link.
-Journal version 3 retains version-1/2 receipts and
-trust floors; old readers fail closed instead of dropping mutation identity. Settings >
-Integrations exposes explicit relay-only and allow-direct actions.
+A paired host links to Astation only through the relay; its local link is for
+pairing only (no pairing record, or a paired host with no device list pinned
+yet). Activation therefore has no transport setting to confirm.
 
 Native approval can publish reviewed service membership while a host is offline;
 that publication does not enable execution. The production gate also prevents
-Ready reports. Before opening it, verify actual encrypted policy and service
-admission, revocation/reconnect, Mac-off and replicas; native cached readiness
-is not Station authority. See the [review and security invariants](host-policy-r9-review.md).
+Ready reports. Before opening it, verify actual service admission,
+revocation/reconnect, Mac-off and replicas; native cached readiness is not
+Station authority.
 
 ## Verification status (2026-10-28)
 
@@ -274,15 +226,11 @@ Latest native pairing checks:
   of its service member before reporting `revoked`; neither the old signed
   approval nor an Auth-only expiry extension authorizes its replacement.
 
-Earlier R9.8a integration checks:
+Earlier integration checks:
 
 - **1,032 provisioned app tests, six environment skips, zero failures**, with
   `ASTATION_REQUIRE_KEYCHAIN_TESTS=1` and no exclusions. The skips concern live
   speech/polishing/screen capture or an unavailable-model branch on this Mac.
-- **43 focused native policy/Hub tests, zero skips/failures**, including durable
-  intent/mutation identity, uncertain writes, duplicates and late replies,
-  reconnect, another manager's decision, stale/revoked/re-paired bindings,
-  offline hosts and direct migration failure/timeout without losing pairing.
 - **139 native library tests, one optional OIDC environment skip, zero failures**,
   plus **23 production Apple consumer assertions**. The published artifact's
   outer digest, payload digests and clean immutable source metadata are verified.
@@ -303,7 +251,7 @@ unauthenticated details returns 401. These are real Auth/Portal/Station results;
 no integration or native approval is inferred from registration.
 
 Portal supplied the awaiting-approval integration ID and Atem delivered the
-disposable policy-capable host and binding E2E, accepted for test integration
+disposable host and binding E2E, accepted for test integration
 at `e7dff6d`. Those deliveries are no longer missing. The current live handoff
 is Atem `03ca230`, whose generation-2 joint ceremony and native service approval
 have completed. Native R9 session admission and fresh replacement-service
@@ -319,8 +267,7 @@ disconnect and recovery of the completed receipt and correlated Codex response.
 A second run passes with the native identity link unavailable; physical
 Mac-off remains separate. Owner-confirmed old-service cleanup also passes as
 recorded below. Remaining checks include actual service approval/rule operations,
-host policy durability, revocation/reconnect, public HTTP admission, Mac-off and
-replica behavior.
+revocation/reconnect, public HTTP admission, Mac-off and replica behavior.
 Hosted execution remains hard disabled without an override. No production
 trust reset, credential-agent restart, Atem checkout edit/build or production
 merge/deploy is part of this verification.

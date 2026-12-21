@@ -150,7 +150,7 @@ See [the integration lifecycle](station-integration-lifecycle.md) and
 [typed API contract](station-hosted-agent-api.md).
 
 Hosted execution stays disabled pending actual custom-resource Auth/native/host
-interoperability, selected-relay-only policy ACKs and Mac-off/replica tests.
+interoperability and Mac-off/replica tests.
 Station AI account-wide settings, integration deletion propagation and Discord
 remain separate increments. Assistant session tokens (`assistant.chat`, `sid`, up to 72 hours) need their
 own active-session verifier; they must not enter the five-minute agent-token
