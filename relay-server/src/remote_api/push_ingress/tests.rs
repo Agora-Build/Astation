@@ -7,6 +7,7 @@ use atem_client::{
 };
 use axum::http::StatusCode;
 
+pub(crate) mod keys;
 mod pending_seens;
 pub(crate) mod tasks;
 pub(crate) mod unlocks;

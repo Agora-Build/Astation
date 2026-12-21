@@ -3,8 +3,8 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS, TASK_KIND,
-        UNLOCK_KIND,
+        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, KEY_KIND, PENDING_SEEN_MS,
+        TASK_KIND, UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -109,8 +109,9 @@ impl PushState {
         {
             let code = if !event.accepted {
                 event.code.as_str()
-            } else if self.task_superseded(&event.ack) {
-                // A task's later hint dominates a resend of an earlier one (reading 2).
+            } else if self.task_superseded(&event.ack) || self.key_need_resolved(&event.ack) {
+                // A task's later hint dominates a resend of an earlier one (reading 2);
+                // a need's resolved hint dominates a resend of its open.
                 "ignored_after_resolved"
             } else {
                 "idempotent"
@@ -189,6 +190,25 @@ impl PushState {
         hints.into_iter().map(|e| e.object.to_string()).collect()
     }
 
+    /// Accepted `key_needed` hints of `device`'s needs: its opens and every
+    /// resolved hint, until `expires_at` + 300 s, oldest first, as `r9_hint`
+    /// texts (an unlock's rule).
+    pub(super) fn key_hints(&self, device: &str, now: u64) -> Vec<String> {
+        let mut hints: Vec<&Event> = self
+            .events
+            .iter()
+            .filter(|e| e.accepted && e.code == "accepted" && e.ack["kind"] == KEY_KIND)
+            .filter(|e| e.ack["state"] == "resolved" || e.ack["device_id"] == device)
+            .filter(|e| {
+                e.object["body"]["expires_at"]
+                    .as_u64()
+                    .is_some_and(|end| end.saturating_add(CLIENT_SKEW_MS) > now)
+            })
+            .collect();
+        hints.sort_by_key(|e| e.object["body"]["created_at"].as_u64());
+        hints.into_iter().map(|e| e.object.to_string()).collect()
+    }
+
     /// The latest accepted `task_status` hint of each of `device`'s tasks (a
     /// later hint dominates an earlier one, whatever order they arrived in),
     /// until `expires_at` + 300 s, oldest first, as `r9_hint` texts. Only the
@@ -233,6 +253,19 @@ impl PushState {
             })
     }
 
+    /// Whether an accepted `key_needed` open (by its ack) has its need's
+    /// resolved hint accepted.
+    fn key_need_resolved(&self, ack: &Value) -> bool {
+        let Ok(Identity::KeyOpen { key, .. }) = Identity::from_ack(ack) else {
+            return false;
+        };
+        self.events.iter().any(|e| {
+            e.accepted
+                && e.code == "accepted"
+                && matches!(Identity::from_ack(&e.ack), Ok(Identity::KeyResolved { key: resolved }) if resolved == key)
+        })
+    }
+
     fn times_match(&self, identity: &Identity, object: &SignedObject) -> bool {
         if identity.task_key().is_some() {
             // Its identity carries created_at: a task's admission and settling
@@ -243,6 +276,13 @@ impl PushState {
             // A later custodian's open carries its own created_at, never another window.
             return self.events.iter().filter(|e| e.accepted).all(|event| {
                 !Identity::from_ack(&event.ack).is_ok_and(|old| old.unlock_key() == Some(key))
+                    || event.object["body"]["expires_at"] == object.body()["expires_at"]
+            });
+        }
+        if let Some(key) = identity.key_need() {
+            // An unlock's rule: a custodian promoted during an episode gets its window.
+            return self.events.iter().filter(|e| e.accepted).all(|event| {
+                !Identity::from_ack(&event.ack).is_ok_and(|old| old.key_need() == Some(key))
                     || event.object["body"]["expires_at"] == object.body()["expires_at"]
             });
         }
