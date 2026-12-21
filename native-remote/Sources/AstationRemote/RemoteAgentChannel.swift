@@ -354,3 +354,18 @@ private final class SharedRemoteChannelCore: RemoteChannelCore {
         }
     }
 }
+
+/// A hello refused `busy` by a host paired during the account's recovery (Atem #304, session-v1 R9.5).
+public enum RemoteHostRecoveryWait {
+    public static func message(for error: Error?) -> String? {
+        guard case .Refused(_, _, _, let next)? = error as? AtemError,
+              case .hostWaitsForRecovery(_, let effectiveAt) = next else { return nil }
+        return message(effectiveAt: effectiveAt)
+    }
+
+    /// `effective_at` is the host's clock; an approval ends the wait earlier.
+    public static func message(effectiveAt: UInt64) -> String {
+        let time = Date(timeIntervalSince1970: TimeInterval(effectiveAt) / 1000).formatted(date: .abbreviated, time: .shortened)
+        return "This host is waiting for the account's recovery. It can be used from \(time), or sooner once a trusted manager approves the recovery."
+    }
+}

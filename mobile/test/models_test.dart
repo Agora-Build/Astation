@@ -384,6 +384,19 @@ void main() {
       }
     });
 
+    test('settings_args parses in every mode', () {
+      for (final mode in ['none', 'env', 'oauth', 'credentials']) {
+        final report = LaunchReceipt.fromJson(
+          launch({
+            'mode': mode,
+            'check': 'refused',
+            'refusal': 'settings_args',
+          }),
+        ).report;
+        expect(report?.refusal, 'settings_args', reason: mode);
+      }
+    });
+
     test('profiles and sessions carry modes and models', () {
       final json = workspace()
         ..['profiles'] = [

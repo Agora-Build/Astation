@@ -1062,7 +1062,7 @@ final class AtemSessionClientTests: XCTestCase {
 
     func testHostWorkFeaturesAreAvailableOnlyWhenAdvertisedByTheAuthenticatedWelcome() throws {
         let f = SessionFixture()
-        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated"]
+        let supported = ["host.launch", "host.work", "host.messages", "host.attachments", "host.alerts", "host.delegated", "host.task_hints"]
         try f.handshake(features: supported + ["future.feature"])
         XCTAssertEqual(f.client.features, Set(supported))
         let old = SessionFixture()

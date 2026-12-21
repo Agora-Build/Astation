@@ -341,7 +341,7 @@ async fn controlled_host_scenario(
                 .iter()
                 .chain(R9_FEATURES)
                 .chain(if scenario.host_work { &["host.launch", "host.work", "host.workspaces", "host.messages", "host.reply"][..] } else { &[] })
-                .chain(if scenario.unresolved_tasks.is_empty() { &[][..] } else { &["host.delegated"] })
+                .chain(if scenario.unresolved_tasks.is_empty() { &[][..] } else { &["host.delegated", "host.task_hints"] })
                 .chain(if scenario.mark_png.is_some() {
                     ["host.work", "host.messages", "host.attachments"].as_slice()
                 } else {

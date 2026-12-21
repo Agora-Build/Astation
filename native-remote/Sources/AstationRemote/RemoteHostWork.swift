@@ -679,8 +679,7 @@ public final class RemoteHostWork {
             }
             if exchange.op == "host_launch", let index = launches.firstIndex(where: { $0.requestID == exchange.identity && $0.host == host }) {
                 var next = launches
-                next[index].refusal = code == "forbidden" && (data["detail"] as? String)?.hasSuffix(Self.settingsDetail) == true
-                    ? Self.forbiddenSettings : code
+                next[index].refusal = code
                 guard persist(next) else { return true }
                 // The host reserved nothing. Keep the refusal durable until the next actual submission.
                 if code == "busy", data["detail"] as? String == "reading the workspace's project",
@@ -989,10 +988,6 @@ public final class RemoteHostWork {
         }
     }
 
-    /// A launch's `forbidden` because the profile's args pass `--settings` (Atem agent-auth.md §2): no `oauth`
-    /// or `credentials` launch for it. Recorded under this name so the sheet can say why.
-    nonisolated public static let forbiddenSettings = "forbidden_settings"
-    private static let settingsDetail = "is not available: the profile's args pass `--settings`"
     private static let launchOps: Set<String> = ["host_launch", "host_launch_query"]
     private static let reportOps: Set<String> = ["host_launch_report", "host_launch_sign_in"]
 

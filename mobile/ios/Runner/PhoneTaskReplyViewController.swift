@@ -270,7 +270,7 @@ final class PhoneTaskReplyViewController: UIViewController {
       connectedHost = host
       let control = welcome.permissions.contains("control")
       work.connected(host: host, attachment: welcome.attachmentGen,
-        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated", "host.routes", "host.workspaces", "host.alerts"]) : [],
+        features: control ? Set(welcome.features).intersection(["host.reply", "host.work", "host.delegated", "host.task_hints", "host.routes", "host.workspaces", "host.alerts"]) : [],
         control: control)
       guard control else { status.text = "This phone needs control access to send tasks and read their replies."; return }
       status.text = work.canReadReply ? "Connected to " + host.atem_device_id : "This Atem does not support reading task replies."
@@ -316,6 +316,8 @@ final class PhoneTaskReplyViewController: UIViewController {
       clearConnection()
       if awaitingResolution {
         status.text = "Atem disconnected before confirming the outcome. Reconnect and check this host's unknown outcomes."
+      } else if let waiting = RemoteHostRecoveryWait.message(for: error) {
+        status.text = waiting
       } else if let refusal = error as? RemoteRelayHandshakeError {
         status.text = "Could not connect to " + host.atem_device_id + ". Station returned HTTP " + String(refusal.statusCode) + "."
       } else if wasConnected {

@@ -31,7 +31,12 @@ final class AgentAuthTextTests: XCTestCase {
         let texts = Set(["cred_locked", "cred_no_grant", "cred_integrity", "cred_unavailable"].map { AgentAuthText.refusal($0) })
         XCTAssertEqual(texts.count, 4)
         XCTAssertFalse(texts.contains("The host refused this launch."))
-        XCTAssertTrue(AgentAuthText.launchRefusal(RemoteHostWork.forbiddenSettings).hasPrefix("This profile passes its own Claude settings file"))
         XCTAssertEqual(AgentAuthText.launchRefusal("busy"), "Launch refused: busy")
+        XCTAssertEqual(AgentAuthText.launchRefusal("forbidden"), "Launch refused: forbidden")
+    }
+
+    func testSettingsArgsHasItsOwnTextInEveryMode() {
+        let texts = Set(["none", "env", "oauth", "credentials"].map { AgentAuthText.refusal("settings_args", mode: $0) })
+        XCTAssertEqual(texts, ["This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."])
     }
 }

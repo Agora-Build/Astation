@@ -3,6 +3,8 @@ package build.agora.astation_mobile
 import com.squareup.moshi.JsonReader
 import java.io.Closeable
 import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
 import java.util.UUID
 import android.os.SystemClock
 import kotlinx.coroutines.channels.Channel
@@ -15,10 +17,25 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
 import okio.ByteString
+import uniffi.atem_client_ffi.AtemException
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.NextStep
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
+
+/** A hello refused `busy` by a host paired during the account's recovery (Atem #304, session-v1 R9.5). */
+internal object MobileHostRecoveryWait {
+    fun message(error: Throwable): String? {
+        val next = (error as? AtemException.Refused)?.next as? NextStep.HostWaitsForRecovery ?: return null
+        return message(next.effectiveAt.toLong())
+    }
+
+    /** `effective_at` is the host's clock; an approval ends the wait earlier. */
+    fun message(effectiveAt: Long, format: DateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)) =
+        "This host is waiting for the account's recovery. It can be used from ${format.format(Date(effectiveAt))}, " +
+            "or sooner once a trusted manager approves the recovery."
+}
 
 /** A member socket carries one independently authenticated SDK channel to the selected host. */
 internal class MobileMemberRelay(station: String, genesis: String, host: String, token: String) : Closeable {

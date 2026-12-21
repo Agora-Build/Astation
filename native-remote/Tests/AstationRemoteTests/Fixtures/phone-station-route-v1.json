@@ -1,5 +1,5 @@
 {
-  "description": "Phone home link stages the selected custom Station while the host keeps its direct block. Synthetic independent HMAC-SHA256 vector.",
+  "description": "Phone home link stages the selected custom Station. Synthetic independent HMAC-SHA256 vector.",
   "test_session_token": "test-only-session-secret",
   "request": {
     "type": "stationRoute",
@@ -18,8 +18,7 @@
           "genesis_hash": "1212121212121212121212121212121212121212121212121212121212121212",
           "host_device_id": "atem-test"
         },
-        "route_revision": 7,
-        "policy_revision": 3
+        "route_revision": 7
       }
     }
   },
@@ -41,12 +40,10 @@
             "genesis_hash": "1212121212121212121212121212121212121212121212121212121212121212",
             "host_device_id": "atem-test"
           },
-          "route_revision": 7,
-          "policy_revision": 3
+          "route_revision": 7
         },
         "relay_url": "https://custom.example:8443",
-        "relay_only": false,
-        "proof": "Vwl_kvJJgTosS7XUvUHASdOPV8uLxNLAgbhauFPZYo8"
+        "proof": "qjlgZC28rkI9jl1YdFZDPRpYBXCis_n1ANl_ivhxxEc"
       }
     }
   },
@@ -69,16 +66,13 @@
               "genesis_hash": "1212121212121212121212121212121212121212121212121212121212121212",
               "host_device_id": "atem-test"
             },
-            "route_revision": 7,
-            "policy_revision": 3
+            "route_revision": 7
           },
           "relay_url": "https://custom.example:8443",
-          "relay_only": false,
-          "proof": "Vwl_kvJJgTosS7XUvUHASdOPV8uLxNLAgbhauFPZYo8"
+          "proof": "qjlgZC28rkI9jl1YdFZDPRpYBXCis_n1ANl_ivhxxEc"
         },
         "route_revision": 8,
-        "direct_blocked": true,
-        "proof": "wE3l5XtuOo-I0MFSsQuuS12kotCK2BDxZy6gd2yasQk"
+        "proof": "6tyf2I3tpBYTgll-Q3bTKMFtrTu3ISBb4f2L3nBINRg"
       }
     }
   }

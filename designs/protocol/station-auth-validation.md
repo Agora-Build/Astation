@@ -93,8 +93,7 @@ authenticated policy feed and exact native service approval for agent
 integration access. Registration and origin selection alone grant no
 execution authority. The hosted release gate remains closed until live
 validation completes. MCP/LLM execution and the old voice bridge stay
-unavailable. Relay-only policy still requires a durable acknowledgment from
-every enrolled host. Auth validation is required on both kinds of Station.
+unavailable. Auth validation is required on both kinds of Station.
 
 Preserve the default's native access contract. Its report identity is provisioned
 internally and uses the existing `station.report` grant and Portal changes/
@@ -171,7 +170,7 @@ ten tasks; an assignment is not a claim that another agent has started it.
 | 5. Typed agent APIs/events/receipts | Station/Astation, shared client from Atem | Typed HTTP/WebSocket shared-client adapter wired; controlled encrypted-host tests pass; hosted execution remains closed. |
 | 6. Durable lifecycle/export/deletion | Station/Astation | Integration-specific persistence and deletion propagation pending. |
 | 7. Station AI settings | Astation | Pending authenticated account-wide configuration. |
-| 8. Relay-only policy and ACKs | Astation + Atem host | Atem [#97](https://github.com/Agora-Build/Atem/pull/97) merged as `8815bf7`; fixes both #96 findings, source/CI reviewed. Release and joint live policy/ACK verification remain. |
+| 8. Relay-only policy and ACKs | Astation + Atem host | Removed by Atem [#303](https://github.com/Agora-Build/Atem/pull/303): a paired host links only through the relay. |
 | 9. Discord | Portal + Station/Astation | Official app after API foundations; own app later. |
 | 10. Joint end-to-end verification | All owners | Local adversarial tests run; live grants/owner/no-Mac/replica matrix pending. |
 

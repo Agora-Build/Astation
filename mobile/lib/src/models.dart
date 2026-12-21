@@ -843,10 +843,10 @@ class LaunchReport {
   final String check;
   final String? model;
 
-  /// With `refused`: `no_key`, `settings_key`, `sign_in_failed`,
-  /// `sign_in_expired`, `sign_in_link_rejected`, `sign_in_canceled`, or for
-  /// `credentials` `cred_locked`, `cred_no_grant`, `cred_integrity` or
-  /// `cred_unavailable`.
+  /// With `refused`: `no_key`, `settings_key`, `settings_args`,
+  /// `sign_in_failed`, `sign_in_expired`, `sign_in_link_rejected`,
+  /// `sign_in_canceled`, or for `credentials` `cred_locked`, `cred_no_grant`,
+  /// `cred_integrity` or `cred_unavailable`.
   final String? refusal;
   final LaunchSignIn? signIn;
 
@@ -880,6 +880,7 @@ class LaunchReport {
             !const {
               'no_key',
               'settings_key',
+              'settings_args',
               'sign_in_failed',
               'sign_in_expired',
               'sign_in_link_rejected',

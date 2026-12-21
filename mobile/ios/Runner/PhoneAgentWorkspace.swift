@@ -110,7 +110,7 @@ final class PhoneAgentWorkspace {
   private var taskPrompts: [String: String] = [:]
   private var taskRoutes: [AtemSessionTarget: Result<[RemoteHostRoute], RemoteHostRouteError>] = [:]
   private var routesAsked: Set<AtemSessionTarget> = []
-  static let taskFeatures = ["host.work", "host.delegated", "host.routes", "host.reply"]
+  static let taskFeatures = ["host.work", "host.delegated", "host.task_hints", "host.routes", "host.reply"]
   /// A task in one of these needs nothing more from its agent.
   static let finishedTaskStates: Set<String> = ["completed", "failed", "cancelled", "expired", "outcome_unknown"]
   /// Atem keeps one awaiting its result until the deadline; deleting it here only stops following it.
@@ -264,7 +264,8 @@ final class PhoneAgentWorkspace {
     case .update(.membershipHead), .update(.fenced):
       fail("Access changed. Reconnect to check the signed device list.")
     case .closed(let error):
-      fail((error as? RemoteRelayHandshakeError)?.localizedDescription ?? "The host disconnected.")
+      fail(RemoteHostRecoveryWait.message(for: error)
+        ?? (error as? RemoteRelayHandshakeError)?.localizedDescription ?? "The host disconnected.")
     default: break
     }
   }

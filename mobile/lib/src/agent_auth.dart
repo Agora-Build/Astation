@@ -68,6 +68,7 @@ String launchRefusalMessage(
   'cred_unavailable' =>
     "The account's credentials couldn't be read just now. Try again shortly.",
   'settings_key' => "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
+  'settings_args' => "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again.",
   'sign_in_failed' => "Sign-in didn't finish. Try again.",
   'sign_in_expired' => 'Sign-in timed out. Launch again for a new link.',
   'sign_in_link_rejected' => "The host's sign-in link pointed to an unexpected site, so it wasn't shown.",

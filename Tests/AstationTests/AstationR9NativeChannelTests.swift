@@ -454,6 +454,11 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertTrue(AstationR9Connection.connectionFailureMessage(RemoteOwnerAuthenticationError.denied).contains("not completed"))
         XCTAssertTrue(AstationR9Connection.connectionFailureMessage(RemoteChannelError.deadlineExceeded).contains("timed out"))
         XCTAssertFalse(AstationR9Connection.connectionFailureMessage(nil).contains("complete r9 device verification"))
+        let waiting = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}",
+            next: .hostWaitsForRecovery(entryHash: String(repeating: "ab", count: 32), effectiveAt: 1_793_350_600_000))
+        XCTAssertEqual(AstationR9Connection.connectionFailureMessage(waiting), RemoteHostRecoveryWait.message(effectiveAt: 1_793_350_600_000))
+        let busy = AtemError.Refused(code: "busy", detail: nil, errorJson: "{}", next: .retryLater)
+        XCTAssertEqual(AstationR9Connection.connectionFailureMessage(busy), AstationR9Connection.connectionFailureMessage(nil))
     }
 
     @MainActor
