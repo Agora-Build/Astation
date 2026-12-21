@@ -14,8 +14,8 @@ use crate::push_tokens::{PushPlatform, RegisteredPushToken};
 use atem_client::{
     membership::Membership,
     push::{
-        guard, AlertHint, Hint, HintState, Identity, Reported, UnlockHint, UnlockHintState,
-        Verifier, CLIENT_SKEW_MS, UNLOCK_KIND,
+        guard, AlertHint, Hint, HintState, Identity, Reported, TaskHint, UnlockHint,
+        UnlockHintState, Verifier, CLIENT_SKEW_MS, TASK_KIND, UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -25,6 +25,8 @@ pub enum PushNotice {
     Approval(Hint),
     Outcome(AlertHint),
     Unlock(UnlockHint),
+    /// Only ever addressed to the task's sender device.
+    Task(TaskHint),
 }
 
 impl PushNotice {
@@ -37,6 +39,9 @@ impl PushNotice {
             Some(kind) if kind == UNLOCK_KIND => {
                 UnlockHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Unlock)
             }
+            Some(kind) if kind == TASK_KIND => {
+                TaskHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Task)
+            }
             Some(_) => AlertHint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Outcome),
             None => Hint::verify_reporting(object, log, now_ms, Verifier::Relay).map(Self::Approval),
         }
@@ -47,6 +52,7 @@ impl PushNotice {
             Self::Approval(hint) => hint.identity(),
             Self::Outcome(hint) => hint.identity(),
             Self::Unlock(hint) => hint.identity(),
+            Self::Task(hint) => hint.identity(),
         }
     }
 
@@ -55,6 +61,7 @@ impl PushNotice {
             Self::Approval(hint) => &hint.key().approval_id,
             Self::Outcome(hint) => &hint.key().alert_id,
             Self::Unlock(hint) => &hint.key().unlock_id,
+            Self::Task(hint) => &hint.key().hint_id,
         }
     }
 
@@ -63,6 +70,7 @@ impl PushNotice {
             Self::Approval(hint) => hint.object(),
             Self::Outcome(hint) => hint.object(),
             Self::Unlock(hint) => hint.object(),
+            Self::Task(hint) => hint.object(),
         }
     }
 
@@ -77,6 +85,7 @@ impl PushNotice {
                 UnlockHintState::Open { device_id, .. } => device_id == device,
                 UnlockHintState::Resolved { .. } => true,
             },
+            Self::Task(hint) => hint.device_id() == device,
         }
     }
 
@@ -86,6 +95,7 @@ impl PushNotice {
             Self::Approval(hint) => hint.check_sealed(),
             Self::Outcome(hint) => hint.check_sealed(),
             Self::Unlock(hint) => hint.check_sealed(),
+            Self::Task(hint) => hint.check_sealed(),
         };
         uuid::Uuid::parse_str(id).is_ok() && id.len() == 36 && sealed.is_ok()
     }
@@ -103,6 +113,7 @@ impl PushNotice {
             Self::Outcome(hint) => guard(hint.expires_at()),
             Self::Unlock(hint) if self.resolved() => hint.expires_at().saturating_add(CLIENT_SKEW_MS),
             Self::Unlock(hint) => guard(hint.expires_at()),
+            Self::Task(hint) => guard(hint.expires_at()),
         };
         (end / 1000).min(i64::MAX as u64) as i64
     }
@@ -110,7 +121,7 @@ impl PushNotice {
     fn resolved(&self) -> bool {
         match self {
             Self::Approval(hint) => matches!(hint.state(), HintState::Resolved { .. }),
-            Self::Outcome(_) => false,
+            Self::Outcome(_) | Self::Task(_) => false,
             Self::Unlock(hint) => matches!(hint.state(), UnlockHintState::Resolved { .. }),
         }
     }
@@ -120,6 +131,7 @@ impl PushNotice {
             Self::Approval(_) => json!({"title":"Agent approval requested", "body":"Open Astation to review this request."}),
             Self::Outcome(_) => json!({"title":"Task outcome needs review", "body":"Open Astation to review this task."}),
             Self::Unlock(_) => json!({"title":"Host unlock requested", "body":"Open Astation to review this request."}),
+            Self::Task(_) => json!({"title":"Task updated", "body":"Open Astation to see your task."}),
         }
     }
 
@@ -1063,6 +1075,26 @@ mod tests {
         // Another kind's verifier never reads it.
         let refused = AlertHint::verify(open.object(), &f.log, f.created, Verifier::Relay);
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn task_notices_go_only_to_the_sender_and_collapse_on_the_hint() {
+        use atem_client::session::host_work::WorkState;
+        let f = Fixture::new(700_000);
+        let hint = f.task("phone", f.created, WorkState::Completed);
+        let notice = PushNotice::verify_reporting(&hint, &f.log, f.created).unwrap();
+        assert!(matches!(notice, PushNotice::Task(_)) && notice.valid());
+        assert!(notice.addressed_to("phone") && !notice.addressed_to("tablet"));
+        assert_eq!(notice.collapse_id(), crate::remote_api::push_ingress::tests::tasks::HINT);
+        assert!(!notice.resolved());
+        assert_eq!(notice.expiration(), ((f.created + 900_000 - 15_000) / 1000) as i64);
+        let payload = notice.apns_payload();
+        assert_eq!(payload["aps"]["alert"]["title"], "Task updated");
+        assert!(payload["aps"].get("category").is_none());
+        assert_eq!(notice.fcm_payload("device-token", 700)["message"]["android"]["notification"]["tag"], notice.collapse_id());
+        // The sealed task, state and detail never reach a provider in the clear.
+        assert!(!payload.to_string().contains("66666666-6666-4666-8666-666666666666"));
+        assert!(AlertHint::verify(notice.object(), &f.log, f.created, Verifier::Relay).is_err());
     }
 
     #[test]

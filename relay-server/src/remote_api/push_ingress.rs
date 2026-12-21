@@ -3,7 +3,8 @@ use atem_client::{
     canonical::{jcs, StrictValue},
     membership::{Action, Membership},
     push::{
-        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS, UNLOCK_KIND,
+        Identity, Refusal, RelayLedger, Seen, Verdict, CLIENT_SKEW_MS, PENDING_SEEN_MS, TASK_KIND,
+        UNLOCK_KIND,
     },
     SignedObject,
 };
@@ -106,9 +107,15 @@ impl PushState {
             .iter()
             .find(|e| jcs(&e.object).ok().as_deref() == Some(&bytes))
         {
-            return Ok(
-                json!({"ack":event.ack, "code":if event.accepted { "idempotent" } else { &event.code }}),
-            );
+            let code = if !event.accepted {
+                event.code.as_str()
+            } else if self.task_superseded(&event.ack) {
+                // A task's later hint dominates a resend of an earlier one (reading 2).
+                "ignored_after_resolved"
+            } else {
+                "idempotent"
+            };
+            return Ok(json!({"ack":event.ack, "code":code}));
         }
 
         let (identity, refusal) = if ingress.seen {
@@ -182,7 +189,56 @@ impl PushState {
         hints.into_iter().map(|e| e.object.to_string()).collect()
     }
 
+    /// The latest accepted `task_status` hint of each of `device`'s tasks (a
+    /// later hint dominates an earlier one, whatever order they arrived in),
+    /// until `expires_at` + 300 s, oldest first, as `r9_hint` texts. Only the
+    /// task's sender is ever named on its hints.
+    pub(super) fn task_hints(&self, device: &str, now: u64) -> Vec<String> {
+        let mut latest: std::collections::BTreeMap<_, &Event> = Default::default();
+        for event in self.events.iter().filter(|e| {
+            e.accepted && e.code == "accepted" && e.ack["kind"] == TASK_KIND && e.ack["device_id"] == device
+        }) {
+            let ack = &event.ack;
+            let task = (ack["host_id"].as_str(), ack["host_trust_gen"].as_u64(), ack["hint_id"].as_str());
+            let later = |e: &Event| e.ack["created_at"].as_u64();
+            if latest.get(&task).is_none_or(|kept| later(kept) < later(event)) {
+                latest.insert(task, event);
+            }
+        }
+        let mut hints: Vec<&Event> = latest
+            .into_values()
+            .filter(|e| {
+                e.object["body"]["expires_at"]
+                    .as_u64()
+                    .is_some_and(|end| end.saturating_add(CLIENT_SKEW_MS) > now)
+            })
+            .collect();
+        hints.sort_by_key(|e| e.ack["created_at"].as_u64());
+        hints.into_iter().map(|e| e.object.to_string()).collect()
+    }
+
+    /// Whether an accepted task hint (by its ack) has a later accepted hint
+    /// of the same task and device.
+    fn task_superseded(&self, ack: &Value) -> bool {
+        ack["kind"] == TASK_KIND
+            && self.events.iter().any(|e| {
+                e.accepted
+                    && e.code == "accepted"
+                    && e.ack["kind"] == TASK_KIND
+                    && e.ack["hint_id"] == ack["hint_id"]
+                    && e.ack["host_id"] == ack["host_id"]
+                    && e.ack["host_trust_gen"] == ack["host_trust_gen"]
+                    && e.ack["device_id"] == ack["device_id"]
+                    && e.ack["created_at"].as_u64() > ack["created_at"].as_u64()
+            })
+    }
+
     fn times_match(&self, identity: &Identity, object: &SignedObject) -> bool {
+        if identity.task_key().is_some() {
+            // Its identity carries created_at: a task's admission and settling
+            // hints are two identities, and the ledger orders them (readings 1, 2).
+            return true;
+        }
         if let Some(key) = identity.unlock_key() {
             // A later custodian's open carries its own created_at, never another window.
             return self.events.iter().filter(|e| e.accepted).all(|event| {
