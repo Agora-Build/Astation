@@ -17,9 +17,14 @@ extension AstationProcessRoster {
         func key(_ value: PublicKeyData?) -> [String] {
             value.map { ["\($0.alg)", $0.raw.base64EncodedString()] } ?? ["", ""]
         }
-        let fields = ["astation-process-roster-member-v1", member.deviceId, member.kind, String(member.roles.count)]
-            + member.roles + ["active", member.pendingEntryHash ?? ""] + key(member.authKey) + key(member.encKey)
-            + [member.scopeJson ?? "", member.expiresAt.map { String($0) } ?? "", member.memberJson]
+        var fields: [String] = ["astation-process-roster-member-v1", member.deviceId, member.kind,
+            String(member.roles.count)]
+        fields += member.roles
+        fields += ["active", member.pendingEntryHash ?? ""]
+        fields += key(member.authKey)
+        fields += key(member.encKey)
+        let expiresAt: String = member.expiresAt.map { String($0) } ?? ""
+        fields += [member.scopeJson ?? "", expiresAt, member.memberJson]
         return hashFields(fields: fields.map { Data($0.utf8) })
     }
 }
