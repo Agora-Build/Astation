@@ -510,6 +510,24 @@ internal class MobileDeviceIdentity private constructor(
         return sign(answer.signingInput)
     }
 
+    /** An offer of manager access this device makes as a current manager of [log], after the owner confirmed it. */
+    @Synchronized
+    fun signManagerOffer(body: MobileManagerOfferBody, log: MembershipLog): String {
+        checkStorage()
+        requireManager(log)
+        if (body.manager != deviceId) throw MobileDeviceIdentityFailure("context_changed")
+        return MobileManagerCoding.text(MobileManagerRequest.normalize(sign(body.signingInput)))
+    }
+
+    /** This manager's withdrawal of its own offer; nothing else is signed here. */
+    @Synchronized
+    fun signManagerOfferWithdrawal(cancel: MobileManagerOfferDecision, log: MembershipLog): ByteArray {
+        checkStorage()
+        requireManager(log)
+        if (cancel.signer != deviceId || cancel.action != "cancel") throw MobileDeviceIdentityFailure("context_changed")
+        return sign(cancel.signingInput)
+    }
+
     /** The routine signature of a manager presence or seen report (only those inputs); neither can decide a request. */
     @Synchronized
     fun signManagerReport(input: ByteArray): ByteArray {

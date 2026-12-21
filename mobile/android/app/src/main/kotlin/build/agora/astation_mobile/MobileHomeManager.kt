@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
@@ -194,7 +195,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val homeHosts: Set<String>, val encryptionMode: String?, val recoveryRequests: List<MobileRecoveryRequest>,
         val canInvite: Boolean, val managesList: Boolean, val trustedDevices: List<MobileTrustedDevice>, val localDevice: String,
         val recentChats: List<MobileRecentChat>, val canExportKit: Boolean, val managerRequestAvailable: Boolean,
-        val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?, val managerOffers: Boolean)
+        val managerRequestApproved: Boolean, val managerSetup: MobileManagerActivation?, val managerOffers: Boolean,
+        val managerOfferMade: MobileManagerOfferMade?, val managerOfferReceived: Boolean?)
 
     private fun hasSavedKit(state: JSONObject) = state.optBoolean("kit_saved") && state.optBoolean("committed") &&
         !state.optBoolean("joined") && (state.has("secret") || state.optBoolean("recovery_active") && state.has("restore_kit"))
@@ -478,8 +480,21 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     suspend fun directory(current: () -> Boolean): Directory = withList(current, managerRequired = false) { state, log ->
+        val job = currentCoroutineContext()
         val hosts = hosts(log)
         val manages = isActiveManager(log)
+        val offerable = !manages && log.frozen() == null &&
+            log.member(identity.deviceId)?.let { it.kind == "native" && it.status == MemberStatusKind.ACTIVE } == true
+        // An open offer to this phone, shown on Account; a failed check is answered null and keeps the last answer.
+        val offered = if (!offerable) false else try {
+            auth.managerOffers(owner, current).open(MobileManagerList.of(log), identity.deviceId) {
+                job.ensureActive()
+                if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+            } != null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        val made = if (!manages) null else runCatching { MobileManagerOfferMade.saved(state, identity.deviceId, station) }.getOrNull()
+            ?.takeIf { it.accepted || it.blocks(log.head().hash) }
         val policy = if (manages) pairingEncryption(state, log)?.policy() else null
         // A promoted manager shows the mode it was handed until it signs its own.
         val mode = policy?.mode?.takeIf { policy.signed != null || policy.grantsKey && MobileManagerAuthority.promoted(state) }
@@ -495,8 +510,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             runCatching { identity.recentChats(station, log.genesisHash()) }.getOrDefault(emptyList()),
             manages && hasSavedKit(state), requestable, requestable && MobileManagerAccessJournal.approved(
                 state.optJSONObject(MobileManagerAccessJournal.KEY), log.genesisHash(), identity.deviceId, log.head().hash),
-            managerSetup(state, log), !manages && log.frozen() == null &&
-                log.member(identity.deviceId)?.let { it.kind == "native" && it.status == MemberStatusKind.ACTIVE } == true)
+            managerSetup(state, log), offerable, made, offered)
     }
 
     suspend fun invitations(current: () -> Boolean): MobileDeviceInvitations {
@@ -994,6 +1008,117 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                     MobileManagerAccessRequest.create(list, self, station, name, now().wallMs.toLong(), identity::sharedSecret,
                         sign = { identity.signManagerAccessRequest(it, log) })
                 }, cancel = { identity.cancelManagerAccess(it.request) })
+        }
+    }
+
+    /**
+     * Offers [target] manager access after [confirm], as the Mac does: one confirmation signs the offer and the device's
+     * `set_roles` entry, which is saved and appended only after the device accepts. An earlier offer is settled first;
+     * one still open must end before another.
+     */
+    suspend fun offerManagerAccess(target: String, name: String, current: () -> Boolean,
+        confirm: suspend () -> Boolean): MobileManagerOfferProgress {
+        val earlier = managerOfferProgress(false, current)
+        when (earlier.state) {
+            MobileManagerOfferProgress.State.WAITING -> throw MobileDeviceIdentityFailure("offer_pending")
+            MobileManagerOfferProgress.State.ADDED -> return earlier
+            else -> {}
+        }
+        if (!MobileManagerReview.validName(name)) throw MobileDeviceIdentityFailure("context_changed")
+        val offers = auth.managerOffers(owner, current)
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        val stamp = now().wallMs
+        val (promotion, body) = withList(current) { state, log ->
+            MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, MobileManagerOfferMade.KEY)
+            // As an approved request promotes: manage comes with control, and nothing is dropped.
+            val promotion = MobileManagerPromotion.of(log, identity.deviceId, target)
+            promotion.body(log, identity.deviceId, true, stamp)
+            promotion to MobileManagerOfferBody(station, log.accountId(), log.genesisHash(), log.head().hash,
+                MobileManagerCoding.text(ByteArray(32).also(SecureRandom()::nextBytes)), identity.deviceId, target, name,
+                stamp.toLong(), stamp.toLong() + MobileManagerOffer.LIFETIME_MS)
+        }
+        val confirmed = MobileOwnerConfirmation.confirm(null, ::now, confirm)
+        val made = withList(current) { state, log ->
+            if (log.head().hash != promotion.head) return@withList null
+            MobileDeviceInvitations.requireFreeSlot(state, log, identity.deviceId, MobileManagerOfferMade.KEY)
+            if (state.has(MobileManagerOfferMade.KEY)) throw MobileDeviceIdentityFailure("offer_pending")
+            val exact = promotion.body(log, identity.deviceId, true, stamp)
+            val signed = EntryPublisher().use { publisher ->
+                publisher.prepare(log, exact)
+                publisher.sign(identity.memberDecisionSigner(promotion, true, stamp, log, exact) {
+                    check()
+                    val time = now()
+                    if (time.wallMs < stamp || !MobileOwnerConfirmation.signable(confirmed, time))
+                        throw MobileDeviceIdentityFailure("confirmation_required")
+                }, identity.deviceId, null)
+            }
+            val offer = MobileManagerOfferEnvelope(body, identity.signManagerOffer(body, log))
+            MobileManagerOfferMade(offer, signed.entryJson, signed.entryHash, signed.expected.seq.toLong() + 1).also {
+                require(it.request == signed)
+                // Saved before the PUT: a lost reply is sent again while the offer can still be answered.
+                identity.homeCheckpoint(station, state.put(MobileManagerOfferMade.KEY, it.json()))
+            }
+        } ?: return MobileManagerOfferProgress(MobileManagerOfferProgress.State.CHANGED, target)
+        val record = try { offers.create(made.offer) }
+        catch (failure: MobileManagerRequestFailure) {
+            if (failure.reason == MobileManagerRequestFailure.UNAVAILABLE) throw failure
+            withList(current, refresh = false) { state, _ ->
+                if (MobileManagerOfferMade.saved(state, identity.deviceId, station) == made)
+                    identity.homeCheckpoint(station, state.apply { remove(MobileManagerOfferMade.KEY) })
+            }
+            if (failure.reason == MobileManagerRequestFailure.CHANGED) return MobileManagerOfferProgress(MobileManagerOfferProgress.State.CHANGED, target)
+            throw failure
+        }
+        if (record.decision != null) return managerOfferProgress(false, current)
+        return MobileManagerOfferProgress(MobileManagerOfferProgress.State.WAITING, target, body.expires)
+    }
+
+    /**
+     * Where this phone's offer stands, finishing an accepted one without a new confirmation. With [withdraw], an open
+     * offer is withdrawn; an acceptance that won first still finishes. A device the list now names a manager gets the
+     * account keys, as after an approved request.
+     */
+    suspend fun managerOfferProgress(withdraw: Boolean, current: () -> Boolean): MobileManagerOfferProgress {
+        val offers = auth.managerOffers(owner, current)
+        val job = currentCoroutineContext()
+        fun check() {
+            job.ensureActive()
+            if (!current() || auth.subject != owner) throw MobileDeviceIdentityFailure("context_changed")
+        }
+        val progress = withList(current) { state, log ->
+            fun save(journal: MobileManagerOfferMade?) = identity.homeCheckpoint(station,
+                if (journal == null) state.apply { remove(MobileManagerOfferMade.KEY) } else state.put(MobileManagerOfferMade.KEY, journal.json()))
+            val made = MobileManagerOfferMade.saved(state, identity.deviceId, station)
+                ?: return@withList MobileManagerOfferProgress(MobileManagerOfferProgress.State.NONE)
+            if (made.offer.body.genesis != log.genesisHash()) {
+                save(null)
+                return@withList MobileManagerOfferProgress(MobileManagerOfferProgress.State.NONE)
+            }
+            MobileManagerOfferMaking.settle(made, MobileManagerList.of(log), offers, identity.deviceId, withdraw, now().wallMs.toLong(),
+                cancel = { identity.signManagerOfferWithdrawal(it, log) }, save = ::save,
+                append = { journal ->
+                    check()
+                    // A conflict means another entry took the slot; the refreshed list shows the role didn't land.
+                    auth.appendManagerEntry(owner, log.genesisHash(), journal.request)
+                    refreshMembership(state, log, ::check)
+                    MobileManagerList.of(log)
+                })
+        }
+        val device = progress.device
+        if (progress.state != MobileManagerOfferProgress.State.ADDED || device == null) return progress
+        val outcome = try { handOffManager(device, current) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        return when (outcome) {
+            MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> progress
+            MobileHandoffOutcome.NO_KEYS -> progress.copy(notice = "$device is now a manager, but this phone doesn't hold the " +
+                "current account keys. Open Review Manager Requests on another manager to send them.")
+            null -> progress.copy(notice = "$device is now a manager, but its account keys weren't sent. Open Review Manager " +
+                "Requests again to send them.")
         }
     }
 

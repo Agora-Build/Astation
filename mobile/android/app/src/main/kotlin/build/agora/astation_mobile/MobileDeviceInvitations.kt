@@ -224,6 +224,10 @@ internal class MobileDeviceInvitations(
             if (operation != "host_publication") state.optJSONObject("host_publication")?.let { pending ->
                 EntryPublisher.resume(pending.getString("prepared")).use { check(it.outstanding()) }
             }
+            // An open offer's entry is sent only on that offer's acceptance.
+            if (operation != MobileManagerOfferMade.KEY) state.optJSONObject(MobileManagerOfferMade.KEY)?.let {
+                if (MobileManagerOfferMade.parse(it).blocks(log.head().hash)) throw MobileDeviceIdentityFailure("offer_pending")
+            }
         }
     }
 }

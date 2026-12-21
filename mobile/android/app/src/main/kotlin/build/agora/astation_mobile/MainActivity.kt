@@ -87,6 +87,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerAccessScreen: MobileManagerAccessScreen? = null
     /** An enrolled member that doesn't manage, so it can answer a manager offer. */
     private var managerOfferAvailable = false
+    /** A manager's open offer to this phone, seen at the last directory refresh. */
+    private var managerOfferReceived = false
+    /** This manager phone's own offer while it's open, or accepted and not yet finished. */
+    private var managerOfferMade: MobileManagerOfferMade? = null
+    private var managerOfferJob: Job? = null
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
@@ -193,6 +198,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
             (managerRequestAvailable || managerOfferAvailable)),
         "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
+        "managerOffer" to managerOfferMade?.takeIf { managesList }?.let {
+            mapOf("device" to it.target, "expires" to it.offer.body.expires, "accepted" to it.accepted)
+        },
+        "managerOfferReceived" to (managerSetupAvailable && managerAccess == "enrolled" && managerOfferAvailable && managerOfferReceived),
         "integrationReviewAvailable" to managesList,
         "hosts" to hostDirectory.map { (id, trust) ->
             val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
@@ -252,6 +261,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerRequestApproved = false
             managerSetup = null
             managerOfferAvailable = false
+            managerOfferReceived = false
+            managerOfferMade = null
+            managerOfferJob?.cancel()
             encryptionMode = null
         }
         if (active == null || owner == null || !managerSetupAvailable) {
@@ -362,6 +374,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerRequestApproved = directory.managerRequestApproved
                     managerSetup = directory.managerSetup
                     managerOfferAvailable = directory.managerOffers
+                    directory.managerOfferReceived?.let { managerOfferReceived = it }
+                    managerOfferMade = directory.managerOfferMade
                     encryptionMode = directory.encryptionMode
                     if (notice == directoryUnavailable) notice = null
                     publish()
@@ -395,6 +409,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerRequestApproved = false
                     managerSetup = null
                     managerOfferAvailable = false
+                    managerOfferReceived = false
+                    managerOfferMade = null
                     encryptionMode = null
                     notice = if (removed) null else directoryUnavailable
                     publish()
@@ -615,7 +631,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (verifierCheck?.id == call.argument<String>("id")) retireVerifierCheck()
                 result.success(null)
             }
-            "decideRecovery", "changeDeviceRole", "changeManagerAccess", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
+            "decideRecovery", "changeDeviceRole", "removeTrustedDevice", "removeHost" -> decideMembership(call, result)
+            "offerManagerAccess" -> offerManagerAccess(call, result)
+            "checkManagerOffer", "withdrawManagerOffer" -> managerOfferStatus(call, result)
             "reviewStationOwnership", "stationOwnership", "changeStationOwnership" -> reviewStationOwnership(call, result)
             "openDeviceTasks" -> openDeviceTasks(result)
             "connectHost" -> connectAgents(call, result)
@@ -1285,6 +1303,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             catch (failure: Exception) {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
                     "approval_pending" -> "Finish the pending signed device-list change, then reopen the invitation."
+                    "offer_pending" -> MobileManagerOfferMade.PENDING
                     "confirmation_required" -> "Device approval cancelled."
                     else -> "Check the Station connection and reopen Add a trusted device to resume."
                 }
@@ -1398,6 +1417,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
         val name = managerRequestName()
+        // The screen shows the offer itself; the next refresh brings the notice back if it's still open.
+        managerOfferReceived = false
         val access = object : MobileManagerAccessScreen.Access {
             override suspend fun update(action: MobileManagerAccessAction) = withDevice { device ->
                 device.managerAccess(action, name, ::current) {
@@ -1434,7 +1455,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 catch (_: Exception) { null }
                 val offer = offered != null && offered != MobileManagerOfferState.None && offered != MobileManagerOfferState.Manager
                 if (offer) target.first = offered
-                if (!offer || MobileManagerOfferScreen(this@MainActivity, target, android.os.SystemClock::elapsedRealtime).run()) {
+                if (!offer || MobileManagerOfferScreen(this@MainActivity, target, android.os.SystemClock::elapsedRealtime) { resumed }.run()) {
                     // Also where an accepted offer's role leads: the role is on the list, so the request screen
                     // goes straight to opening the handoff.
                     val screen = MobileManagerAccessScreen(this@MainActivity, access, ::current)
@@ -1781,9 +1802,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val trusted = trustedDevices.singleOrNull { it.device == call.argument<String>("device") && it.genesis == call.argument<String>("genesis") &&
                 it.head == call.argument<String>("head") }
             if (removing) trusted?.let(::MobileDeviceRemoval) else {
-                val roleName = if (call.method == "changeManagerAccess") "manage" else call.argument<String>("role")
-                MobileTrustedDevice.Role.entries.find { it.wire == roleName }?.let { role ->
-                    trusted?.takeIf { (role.wire in it.roles) != allow }?.copy(changing = role)
+                // Manage is granted only through an offer the device accepts.
+                MobileTrustedDevice.Role.entries.find { it.wire == call.argument<String>("role") }?.let { role ->
+                    trusted?.takeIf { (role.wire in it.roles) != allow && (role != MobileTrustedDevice.Role.MANAGE || allow == false) }
+                        ?.copy(changing = role)
                 }
             }
         }
@@ -1819,6 +1841,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val message = when ((failure as? MobileDeviceIdentityFailure)?.reason) {
                     "confirmation_required" -> "Device access change cancelled."
                     "decision_pending" -> "Retry your previously confirmed decision before choosing another."
+                    "offer_pending" -> MobileManagerOfferMade.PENDING
                     else -> "Refresh the signed device list and check the request before retrying."
                 }
                 result.error("device_decision", message, null)
@@ -1829,6 +1852,99 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             }
         }
     }
+
+    /** Account > Trusted devices on a manager phone: offer a device manager access, as the Mac does. */
+    private fun offerManagerAccess(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        val row = trustedDevices.singleOrNull { it.device == call.argument<String>("device") &&
+            it.genesis == call.argument<String>("genesis") && it.head == call.argument<String>("head") && "manage" !in it.roles }
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner || row == null ||
+            !foreground || !managerSetupAvailable || !managesList || managerAccess != "enrolled" || managerJob != null ||
+            managerOfferJob?.isActive == true) {
+            result.error("context_changed", "Open Account again to review manager access.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        val name = managerRequestName()
+        managerJob = accountScope.launch {
+            try {
+                homeJob?.cancelAndJoin()
+                directoryJob?.cancelAndJoin()
+                val progress = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).offerManagerAccess(row.device, name, ::current) {
+                            current() && foreground && confirmOwner("Offer manager access", "Offer manager access to ${row.device}.")
+                        }
+                    }
+                }
+                result.success(progress.presentation())
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                result.error("context_changed", "Open Account again to review manager access.", null)
+            } catch (failure: Exception) {
+                result.error("manager_offer_failed", managerOfferFailure(failure, "The offer wasn't sent. Check the connection and try again."), null)
+            } finally {
+                managerJob = null
+                publish()
+                refreshHosts()
+            }
+        }
+    }
+
+    /** Where this phone's offer stands; withdraws it on request. No prompt, so the home link keeps running. */
+    private fun managerOfferStatus(call: MethodCall, result: MethodChannel.Result) {
+        val active = account
+        val owner = active?.subject
+        val context = call.argument<String>("context")
+        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
+            !foreground || !managerSetupAvailable || !managesList || managerAccess != "enrolled") {
+            result.error("context_changed", "Open Account again to review manager access.", null); return
+        }
+        if (managerJob != null || managerOfferJob?.isActive == true) {
+            result.error("manager_offer_failed", "Another change is in progress. Try again in a moment.", null); return
+        }
+        fun current() = context == contextId && account === active && active.subject == owner && foreground && !isFinishing && !isDestroyed
+        val withdraw = call.method == "withdrawManagerOffer"
+        managerOfferJob = accountScope.launch {
+            try {
+                val progress = identityLock.withLock {
+                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                        MobileHomeManager(this@MainActivity, active, owner, identity).managerOfferProgress(withdraw, ::current)
+                    }
+                }
+                result.success(progress.presentation())
+                if (current()) {
+                    if (progress.state == MobileManagerOfferProgress.State.WAITING) publish()
+                    else {
+                        managerOfferMade = null
+                        publish()
+                        refreshHosts()
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                result.error("context_changed", "Open Account again to review manager access.", null)
+            } catch (failure: Exception) {
+                result.error("manager_offer_failed", managerOfferFailure(failure,
+                    if (withdraw) "The offer wasn't withdrawn. Check the connection and try again."
+                    else "Couldn't check the offer. Check the connection and try again."), null)
+            } finally {
+                managerOfferJob = null
+            }
+        }
+    }
+
+    private fun managerOfferFailure(failure: Exception, fallback: String) =
+        when ((failure as? MobileManagerRequestFailure)?.reason ?: (failure as? MobileDeviceIdentityFailure)?.reason) {
+            "confirmation_required" -> "The offer wasn't confirmed."
+            "offer_pending" -> MobileManagerOfferMade.PENDING
+            "approval_pending", "decision_pending" -> "Finish the pending signed device-list change first."
+            "context_changed" -> "Open Account again to review manager access."
+            MobileManagerRequestFailure.REQUEST_OPEN ->
+                "This device asked for manager access. Review its request in Review Manager Requests instead."
+            MobileManagerRequestFailure.LIMIT -> "Too many open offers on this account. Try again later."
+            else -> fallback
+        }
 
     private fun startHostPairing(context: String?, result: MethodChannel.Result) {
         val active = account
@@ -1888,8 +2004,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 result.error("pairing_expired", "Pairing expired. Ask Atem for a fresh code and try again.", null)
             } catch (_: kotlinx.coroutines.CancellationException) {
                 result.success(null)
-            } catch (_: Exception) {
-                result.error("pairing_incomplete", "Pairing did not finish. Check the code and the connection, then try again.", null)
+            } catch (failure: Exception) {
+                result.error("pairing_incomplete", if ((failure as? MobileDeviceIdentityFailure)?.reason == "offer_pending")
+                    MobileManagerOfferMade.PENDING else "Pairing did not finish. Check the code and the connection, then try again.", null)
             } finally {
                 waiting?.dismiss()
                 managerJob = null

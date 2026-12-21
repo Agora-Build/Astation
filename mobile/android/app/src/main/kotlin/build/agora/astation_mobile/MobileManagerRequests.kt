@@ -33,6 +33,8 @@ internal class MobileManagerRequestFailure(val reason: String) : Exception("Mana
         const val LIMIT = "limit"
         const val CLOCK = "clock_skew"
         const val UNAVAILABLE = "unavailable"
+        /** The offered device asked for manager access itself. */
+        const val REQUEST_OPEN = "request_open"
     }
 }
 
