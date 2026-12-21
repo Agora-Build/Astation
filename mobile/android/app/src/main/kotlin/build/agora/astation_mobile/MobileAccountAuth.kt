@@ -36,7 +36,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal class MobileLoginFailure(val code: String) : Exception(when (code) {
+internal open class MobileLoginFailure(val code: String) : Exception(when (code) {
     "cancelled" -> "Account sign-in was cancelled."
     "cancelled_after_switch" -> "Your previous account was signed out. Sign in to continue."
     "switch_unconfirmed" -> "The account switch could not be confirmed. Sign in to continue."
@@ -57,6 +57,9 @@ internal class MobileLoginFailure(val code: String) : Exception(when (code) {
     "unavailable" -> "The account service is unavailable. Try again."
     else -> "The account service returned an invalid sign-in."
 })
+
+/** A Station's non-2xx reply. Still `unavailable` to callers that only read the code. */
+internal class MobileStationRefusal(val status: Int, val reason: String) : MobileLoginFailure("unavailable")
 
 internal data class MobileOAuthConfig(val development: Boolean, val station: String = builtInStation(development)) {
     companion object {
@@ -659,8 +662,9 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         if (body == null) require(endpoint == "verifiers" || report)
         else require(endpoint in setOf("verifier-requests", "verifier-reports", "verifiers/services") || report)
         val prefix = if (endpoint == "verifiers/services") "/agora-build/v1" else "/api/remote/v1"
-        return stationJSON(owner, "$prefix/logs/$genesis/$endpoint", body, current) { status, _ ->
-            if (status !in 200..299) throw MobileLoginFailure(if (status == 401) "sign_in_required" else "unavailable")
+        return stationJSON(owner, "$prefix/logs/$genesis/$endpoint", body, current) { status, reply ->
+            if (status == 401) throw MobileLoginFailure("sign_in_required")
+            if (status !in 200..299) throw MobileStationRefusal(status, reply.optJSONObject("error")?.optString("code").orEmpty())
         }
     }
 

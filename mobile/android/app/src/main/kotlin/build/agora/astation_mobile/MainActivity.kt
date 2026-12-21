@@ -1609,10 +1609,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     }
                 }
             } catch (failure: Exception) {
-                val retired = !current() || (failure as? MobileDeviceIdentityFailure)?.reason == "context_changed"
+                val retired = !current() || (failure as? MobileDeviceIdentityFailure)?.reason in setOf("context_changed", "device_removed")
                 if (retired && generation == verifierGeneration) retireVerifierCheck()
                 result.error(if (retired) "context_changed" else "verifier_unavailable",
-                    if (retired) "The device or list changed. Reopen the check from Account." else "Waiting for the selected Station.", null)
+                    if (retired) "The device or list changed. Reopen the check from Account." else verifierFailureText(failure), null)
             }
         }
     }

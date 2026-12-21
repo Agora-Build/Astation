@@ -1193,7 +1193,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             [.wrongContext, .removed, .notManager].contains(error as? RemoteDeviceEnrollmentError)
           if retired && verifierGeneration == generation { verifierGeneration = UUID(); verifierCheck = nil }
           reply(FlutterError(code: retired ? "context_changed" : "verifier_unavailable",
-            message: retired ? "The device or list changed. Reopen the check from Account." : "Waiting for the selected Station.", details: nil))
+            message: retired ? "The device or list changed. Reopen the check from Account." : Self.verifierFailureText(error), details: nil))
         }
       }
     case "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice":
@@ -1546,6 +1546,23 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
 
   private enum Destination: Equatable {
     case setup, tasks, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, RemoteAccountEncryptionMode?)
+  }
+
+  /// A short reason for a check that the screen retries; never the raw error.
+  /// The Station transport folds 409, 410, 429 and 5xx replies into `.unavailable`.
+  private static func verifierFailureText(_ error: Error) -> String {
+    if let code = (error as? URLError)?.code, code != .cancelled { return "Can't reach the Station. Check the connection." }
+    let login = error as? AccountLoginError, station = error as? RemoteRecoveryTransportError
+    if login == .signInRequired || station == .authenticationRequired { return "Sign in to Agora.Build again." }
+    if login == .unavailable { return "Can't reach Agora.Build sign-in. Check the connection." }
+    if login == .storage { return "Unlock this phone to continue." }
+    if error as? RemoteRecoveryError == .busy { return "Another account task is running." }
+    switch station {
+    case .accessDenied?, .permissionRequired?, .registrationRequired?: return "The Station refused this sign-in."
+    case .unavailable?, .recordNotFound?: return "The Station is unavailable right now."
+    case .invalidResponse?: return "The Station's reply could not be verified."
+    default: return "The check failed."
+    }
   }
 
   private func activeApplicant(_ owner: String) -> RemotePhoneEnrollment? {

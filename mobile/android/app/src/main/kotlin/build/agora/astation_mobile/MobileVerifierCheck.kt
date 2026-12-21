@@ -10,6 +10,39 @@ import uniffi.atem_client_ffi.verifierInventory
 import uniffi.atem_client_ffi.verifierReportProcess
 import uniffi.atem_client_ffi.verifyVerifierReport
 
+/** A short reason for a check that the screen retries; never the raw failure. */
+internal fun verifierFailureText(failure: Throwable): String = when (failure) {
+    is MobileStationRefusal -> when (failure.reason) {
+        "verifier_report_not_found", "verifier_report_closed" -> "The manager's request ended."
+        "verifier_report_context_changed" -> "The device list changed on the Station."
+        "delegated_host_work_not_verified" -> "This Station can't run the check yet."
+        else -> when (failure.status) {
+            403 -> "The Station refused this sign-in."
+            429 -> "The Station is busy."
+            in 500..599 -> "The Station is unavailable right now."
+            else -> "The Station refused the check (HTTP ${failure.status})."
+        }
+    }
+    is MobileLoginFailure -> when (failure.code) {
+        "sign_in_required" -> "Sign in to Agora.Build again."
+        // http() also folds failed requests and unreadable replies into this code.
+        "unavailable" -> "Can't reach the Station. Check the connection."
+        "storage" -> "Unlock this phone to continue."
+        "busy" -> "Finish the current sign-in first."
+        "invalid_response" -> "The Station's reply could not be verified."
+        else -> "The check failed."
+    }
+    is MobileEnrollmentTransportFailure -> "The Station couldn't send the device list."
+    is MobileDeviceIdentityFailure -> when (failure.reason) {
+        "locked" -> "Unlock this phone to continue."
+        "storage" -> "Could not save the device list on this phone."
+        "busy" -> "Another account task is running."
+        "recovery_pending" -> "This phone's recovery is still pending."
+        else -> "The check failed."
+    }
+    else -> "The check failed."
+}
+
 internal class MobileVerifierCheck(val member: String, val station: String, log: MembershipLog) {
     val id = UUID.randomUUID().toString()
     val anchor = MobileVerifierReportAnchor(log)
