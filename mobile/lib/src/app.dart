@@ -19,6 +19,8 @@ class AstationApp extends StatefulWidget {
 
 class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
   late final controller = WorkspaceController(widget.gateway);
+  // Unknown until the first change, which always applies.
+  bool? _away;
   @override
   void initState() {
     super.initState();
@@ -28,7 +30,14 @@ class _AstationAppState extends State<AstationApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    unawaited(controller.setForeground(state == AppLifecycleState.resumed));
+    // A system prompt over the app, such as the device credential or Face ID,
+    // only makes it inactive. That isn't leaving, so coming back from it
+    // doesn't reconnect a host, which would ask again after a cancel.
+    if (state == AppLifecycleState.inactive) return;
+    final away = state != AppLifecycleState.resumed;
+    if (away == _away) return;
+    _away = away;
+    unawaited(controller.setForeground(!away));
   }
 
   @override

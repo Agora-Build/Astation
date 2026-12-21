@@ -2185,6 +2185,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     @Suppress("DEPRECATION")
     private suspend fun confirmOwner(title: String, description: String): Boolean {
         if (credential != null) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+            return confirmWithBiometricPrompt(title, description)
+        }
         val prompt = getSystemService(KeyguardManager::class.java).createConfirmDeviceCredentialIntent(title, description) ?: return false
         return suspendCancellableCoroutine { waiter ->
             val request = nextCredentialRequest
@@ -2196,6 +2199,45 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 if (credential === waiter) { credential = null; credentialRequest = null; credentialApproved = false }
             } }
             startActivityForResult(prompt, request)
+        }
+    }
+
+    /**
+     * The same check through BiometricPrompt, for HyperOS: it draws a description (the credential intent's or
+     * BiometricPrompt's) in a one-line slot above the title that a longer one runs over, and a subtitle below the
+     * title with room for several lines. Stock Android keeps a subtitle to one scrolling line, so it keeps the intent.
+     */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun confirmWithBiometricPrompt(title: String, description: String): Boolean {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isDeviceSecure) return false
+        return suspendCancellableCoroutine { waiter ->
+            val cancel = android.os.CancellationSignal()
+            credential = waiter
+            fun finish(approved: Boolean) {
+                if (credential === waiter) credential = null
+                if (waiter.isActive) waiter.resume(approved && !keyguard.isDeviceLocked)
+            }
+            waiter.invokeOnCancellation { runOnUiThread {
+                if (credential === waiter) credential = null
+                cancel.cancel()
+            } }
+            try {
+                android.hardware.biometrics.BiometricPrompt.Builder(this).setTitle(title).setSubtitle(description)
+                    .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    .build()
+                    .authenticate(cancel, mainExecutor, object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) =
+                            finish(true)
+                        // A finger that doesn't match leaves the prompt open; an error or cancel ends it.
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = finish(false)
+                    })
+            } catch (failure: RuntimeException) {
+                // Not shown, so no prompt is open: later ones may ask.
+                if (credential === waiter) credential = null
+                throw failure
+            }
         }
     }
 
