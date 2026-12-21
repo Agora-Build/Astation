@@ -415,7 +415,7 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             return ("Waiting for Atem hosts",
                 "Astation signs a device-list change only after every Atem host on the account confirms, over a live session with this Mac, that it supports the change. These hosts haven't:\n\n" +
                 ids.map { "• " + $0 }.joined(separator: "\n") +
-                "\n\nStart each one with a current Atem and let it connect, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.")
+                "\n\nStart each one with a current Atem and keep it online, or remove the hosts you no longer use: on a phone manager, open Account, then Paired hosts, and choose Remove host from the host's menu.")
         case .unconfirmedVerifiers, .invalidInventory, .downgradedInventory, .invalidRoster, .expiredEnrolledService,
              .processConflict, .processMismatch:
             return ("This change can't be signed yet", gate.localizedDescription)
@@ -681,13 +681,14 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             defer { finishTask() }
             var saved = false, inactive = false
             do {
-                let collect = try hub.hostMembershipCollector(for: coordinator, current: active)
                 let action = try await change()
-                try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
-                    guard active(), let body = request.bodyJson else { return false }
-                    guard NSApp.isActive else { inactive = true; return false }
-                    return self.reviewMessagingChange(action, body: body, station: coordinator.relayURL)
-                }, current: active)
+                try await hub.withHostMembershipCollector(for: coordinator, current: active) { collect in
+                    try await coordinator.approveHostMessaging(action, expected: head, collect: collect, review: { request in
+                        guard active(), let body = request.bodyJson else { return false }
+                        guard NSApp.isActive else { inactive = true; return false }
+                        return self.reviewMessagingChange(action, body: body, station: coordinator.relayURL)
+                    }, current: active)
+                }
                 saved = true
                 guard current() else { return }
                 let updated = try await coordinator.hostSenderMembership()
@@ -811,10 +812,17 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
             var checkingStation: String?
             do {
                 let context = try hub.verifierContext(for: coordinator)
-                let result = try await coordinator.checkMemberProcesses(current: { current() && context() },
-                    transport: hub.verifierTransport(for:current:), reportingHosts: hub.hostsWithLiveVerifierReports(in:)) { origin, checked, total in
-                    checkingStation = origin
-                    self.status.stringValue = "Checking \(origin) (\(checked)/\(total) process slots)..."
+                let hub = self.hub
+                let result = try await hub.withListedHostChannels(for: coordinator) { reach in
+                    if let log = try? coordinator.committedHostSenderMembership() {
+                        self.status.stringValue = "Checking hosts..."
+                        try await reach(log, { current() && context() && !Task.isCancelled })
+                    }
+                    return try await coordinator.checkMemberProcesses(current: { current() && context() },
+                        transport: hub.verifierTransport(for:current:), reportingHosts: hub.hostsWithLiveVerifierReports(in:)) { origin, checked, total in
+                        checkingStation = origin
+                        self.status.stringValue = "Checking \(origin) (\(checked)/\(total) process slots)..."
+                    }
                 }
                 guard current(), context(), !Task.isCancelled else { throw AccountLoginError.changed }
                 let missingRosters = result.stations.filter { $0.serverCount == nil }.count
@@ -1115,18 +1123,17 @@ final class HostSenderAccessWindowController: NSWindowController, NSWindowDelega
                 pending = review
                 let active = { current() && NSApp.isActive && !Task.isCancelled }
                 status.stringValue = "Checking host messaging access..."
-                try await coordinator.commitHostSender(review, collect: { request, log in
-                    let collect = try self.hub.hostMembershipCollector(for: coordinator, current: active)
-                    return try await collect(request, log)
-                }, reviewChange: {
-                    let alert = NSAlert()
-                    alert.messageText = "Confirm host sending change"
-                    alert.informativeText = Self.explanation(review) + "\n\nStation: " + review.stationOrigin
-                    alert.addButton(withTitle: "Confirm..."); alert.addButton(withTitle: "Later")
-                    guard alert.runModal() == .alertFirstButtonReturn else { return false }
-                    self.status.stringValue = "Confirm with Touch ID or your Mac password..."
-                    return true
-                }, current: active)
+                try await hub.withHostMembershipCollector(for: coordinator, current: active) { collect in
+                    try await coordinator.commitHostSender(review, collect: collect, reviewChange: {
+                        let alert = NSAlert()
+                        alert.messageText = "Confirm host sending change"
+                        alert.informativeText = Self.explanation(review) + "\n\nStation: " + review.stationOrigin
+                        alert.addButton(withTitle: "Confirm..."); alert.addButton(withTitle: "Later")
+                        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+                        self.status.stringValue = "Confirm with Touch ID or your Mac password..."
+                        return true
+                    }, current: active)
+                }
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }
                 let log = try await coordinator.hostSenderMembership()
                 guard current(), !Task.isCancelled else { throw AccountLoginError.changed }

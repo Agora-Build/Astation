@@ -75,6 +75,7 @@ final class AstationR9Connection {
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
          verifierGate: RemoteVerifierSigningGate? = nil,
          signedHostControls: ((MembershipLog) throws -> [String])? = nil,
+         transport: RemoteChannelTransport? = nil,
          generation: UUID = UUID()) {
         self.context = context
         self.generation = generation
@@ -93,7 +94,7 @@ final class AstationR9Connection {
             self?.finish("The r9 connection was interrupted. Reconnect to query pending requests.")
         })
         router = RemoteChannelRouter(generation: generation,
-            transport: context.route.clientId.hasPrefix("relay-") ? .relay : .direct) { [weak self] bytes in
+            transport: transport ?? (context.route.clientId.hasPrefix("relay-") ? .relay : .direct)) { [weak self] bytes in
                 guard let self, !self.closed, self.current() else { throw RemoteChannelError.staleLink }
                 try self.queue.enqueue(bytes)
             }

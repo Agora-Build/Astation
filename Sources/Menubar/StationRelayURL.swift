@@ -55,4 +55,22 @@ enum StationRelayURL {
         components.fragment = nil
         return components.url
     }
+
+    /// Station's r9 channel route to one listed host. It carries a bearer token, so plain ws is loopback only.
+    static func channelURL(base: String, genesis: String, host: String) -> URL? {
+        guard var components = URLComponents(string: normalizedBase(base)),
+              let name = components.host?.lowercased(), !name.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        switch components.scheme?.lowercased() {
+        case "https", "wss": components.scheme = "wss"
+        case "http", "ws":
+            guard ["localhost", "127.0.0.1", "::1", "[::1]"].contains(name) else { return nil }
+            components.scheme = "ws"
+        default: return nil
+        }
+        components.percentEncodedPath += "/api/remote/v1/channels"
+        components.queryItems = [URLQueryItem(name: "genesis", value: genesis), URLQueryItem(name: "host", value: host)]
+        return components.url
+    }
 }
