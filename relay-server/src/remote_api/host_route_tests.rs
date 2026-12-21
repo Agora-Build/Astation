@@ -24,6 +24,9 @@ mod verification;
 #[path = "delegated_wire_tests.rs"]
 mod delegated;
 
+#[path = "list_binding_tests.rs"]
+mod list_binding;
+
 pub(crate) fn proof(
     keys: &SoftwareKeys,
     key: &KeyId,

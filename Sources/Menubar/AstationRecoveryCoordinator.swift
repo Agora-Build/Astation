@@ -1472,6 +1472,13 @@ final class AstationRecoveryCoordinator {
         return (try? await station.offersHostMessagingEnrollment()) == true
     }
 
+    /// The committed list's binding at a Station that offers host messaging (the test hook included); nil if unread.
+    func stationListBinding() async -> RemoteStationListBinding? {
+        guard hostMessagingEnrollmentAvailable, let genesis = membershipLog?.genesisHash(),
+              let station = http as? RemoteHostMessagingStation, station.controlStationOrigin == relayURL else { return nil }
+        return try? await station.listBinding(genesisHash: genesis)
+    }
+
     func prepareService(_ approval: RemoteServiceApproval) async throws {
         try begin(); defer { busy = false }
         if approval.sdkPublicKeyJSON != nil, !sdkVerifierEnrollmentAvailable { throw AstationDelegatedControlError.notVerified }

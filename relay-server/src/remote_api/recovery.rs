@@ -750,6 +750,18 @@ impl RecoveryStore {
     pub(super) async fn lock_route_policy(
         &self, db: &mut sqlx::PgConnection,
     ) -> Result<Option<PolicyCheckpoint>, sqlx::Error> {
+        let Some(station) = self.route_policy_station()? else {
+            return Ok(None);
+        };
+        let policy = tokio::time::timeout(PolicyStore::ROUTE_POLICY_WAIT,
+            PolicyStore::lock_before_route(db, station)).await
+            .map_err(|_| sqlx::Error::Protocol("Station route policy wait timed out".into()))?
+            .map_err(|_| sqlx::Error::Protocol("invalid Station route policy".into()))?;
+        Ok(Some(policy))
+    }
+
+    /// Only the built-in Station applies Portal route policy.
+    fn route_policy_station(&self) -> Result<Option<&crate::integration_feed::FeedBinding>, sqlx::Error> {
         let Some(origin) = self
             .delegated_origin
             .get()
@@ -757,13 +769,8 @@ impl RecoveryStore {
         else {
             return Ok(None);
         };
-        let station = self.verifier_portal.get().filter(|s| &s.station_origin == origin)
-            .ok_or_else(|| sqlx::Error::Protocol("missing built-in Station route policy".into()))?;
-        let policy = tokio::time::timeout(PolicyStore::ROUTE_POLICY_WAIT,
-            PolicyStore::lock_before_route(db, station)).await
-            .map_err(|_| sqlx::Error::Protocol("Station route policy wait timed out".into()))?
-            .map_err(|_| sqlx::Error::Protocol("invalid Station route policy".into()))?;
-        Ok(Some(policy))
+        self.verifier_portal.get().filter(|s| &s.station_origin == origin).map(Some)
+            .ok_or_else(|| sqlx::Error::Protocol("missing built-in Station route policy".into()))
     }
 
     async fn route_service(
@@ -1691,6 +1698,29 @@ pub async fn backup(
         .recovery
         .perform(&genesis, &subject, Operation::Get { version })
         .await
+}
+
+/// The list's Agora.Build binding at this Station, read by its owner.
+pub async fn binding(
+    State(state): State<AppState>,
+    Path(genesis): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let subject = match subject(&state, &headers).await {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if !delegated_recovery::canonical_genesis(&genesis) {
+        return invalid();
+    }
+    match state.recovery.list_binding(&genesis, &subject).await {
+        Ok(Some(binding)) => (StatusCode::OK, Json(binding.to_json())),
+        Ok(None) => error(StatusCode::NOT_FOUND, "recovery_record_not_found"),
+        Err(e) => {
+            tracing::warn!(error = %e, "list binding read failed");
+            error(StatusCode::SERVICE_UNAVAILABLE, "list_binding_unavailable")
+        }
+    }
 }
 
 #[cfg(test)]

@@ -130,6 +130,7 @@ With Postgres configured, authenticated account storage is implemented:
 | PUT | `/logs/{genesis_hash}/backups/{blob_version}` | Exact sealed envelope, put-if-absent |
 | GET | `/logs/{genesis_hash}/backups/{blob_version}` | Only a committed-named envelope |
 | POST | `/logs/{genesis_hash}/probes/{host_id}` | One fresh public host accept; 10-second bound |
+| GET | `/logs/{genesis_hash}/binding` | The list's Agora.Build binding at this Station |
 
 These routes require the existing verified account access token; login controls
 storage visibility, never membership. Initial genesis also requires the creator's
@@ -138,6 +139,13 @@ and verify the genesis, signed chain, backup and host challenge. Imported kit
 URLs never receive the user's token. The probe can reach the host with the Mac
 offline but cannot forward a controller handshake finish, encrypted records or
 commands. Details are in [Recovery Kit v2](../designs/recovery-kit-v2.md).
+
+The binding read answers only the list's owner (others get 404) with
+`{"binding": state, "version": n or null}`. `bound` means bound to the caller's
+own account; the other states are `other_account`, `unbound`, `never_bound`,
+`not_required` (no built-in Station policy) and `unavailable` (the Station can't
+judge it now, e.g. a stale policy or a change in flight). On the built-in
+Station, hosts of a `never_bound` or `unbound` list get no mailbox.
 
 A device promoted to native manager in a list owned by the same login subject
 uses that list's data account from its next registration, so its manager room
