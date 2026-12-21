@@ -34,6 +34,14 @@ public enum PairingCode {
         guard characters.count > 4 else { return characters }
         return String(characters.prefix(4)) + "-" + String(characters.dropFirst(4))
     }
+
+    /// `formatted(raw)` with the caret (a UTF-16 offset into `raw`) kept after the same letters and digits, so an
+    /// edit in the middle of a code stays where it was made.
+    public static func formatted(_ raw: String, caret: Int) -> (text: String, caret: Int) {
+        let before = String(decoding: Array(raw.utf16.prefix(max(0, caret))), as: UTF16.self)
+        let kept = before.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.count
+        return (formatted(raw), kept > 4 ? kept + 1 : kept)
+    }
 }
 
 @MainActor

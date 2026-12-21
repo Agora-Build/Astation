@@ -122,8 +122,14 @@ final class PhoneHostPairingViewController: UIViewController {
   }
 
   @objc private func codeChanged() {
-    let formatted = PairingCode.formatted(input.text ?? "")
-    if input.text != formatted { input.text = formatted }
+    let text = input.text ?? ""
+    let caret = input.selectedTextRange.map { input.offset(from: input.beginningOfDocument, to: $0.end) } ?? text.utf16.count
+    let (formatted, at) = PairingCode.formatted(text, caret: caret)
+    guard text != formatted else { return }
+    input.text = formatted
+    if let position = input.position(from: input.beginningOfDocument, offset: at) {
+      input.selectedTextRange = input.textRange(from: position, to: position)
+    }
   }
 
   @objc private func advance() {

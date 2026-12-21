@@ -86,8 +86,11 @@ final class PairRemoteAtemWindowController: NSObject, NSWindowDelegate, NSTextFi
     @objc private func begin() { hub.connectToRelay(code: code.stringValue) }
 
     func controlTextDidChange(_ notification: Notification) {
-        let formatted = PairingCode.formatted(code.stringValue)
-        if code.stringValue != formatted { code.stringValue = formatted }
+        let text = code.stringValue
+        let (formatted, at) = PairingCode.formatted(text, caret: code.currentEditor()?.selectedRange.location ?? text.utf16.count)
+        guard text != formatted else { return }
+        code.stringValue = formatted
+        code.currentEditor()?.selectedRange = NSRange(location: at, length: 0)
     }
     @objc private func cancelPairing() { hub.cancelRemotePairing() }
     func windowWillClose(_ notification: Notification) { hub.cancelRemotePairing() }

@@ -24,6 +24,12 @@ internal object MobilePairingCode {
         val characters = raw.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.toString().uppercase(Locale.ROOT)
         return if (characters.length > 4) characters.take(4) + "-" + characters.drop(4) else characters
     }
+
+    /** Where the caret at [caret] in [raw] goes in `formatted(raw)`: after the same letters and digits. */
+    fun caret(raw: CharSequence, caret: Int): Int {
+        val kept = raw.subSequence(0, caret.coerceIn(0, raw.length)).count { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+        return if (kept > 4) kept + 1 else kept
+    }
 }
 
 internal class MobileHostPairing(private val auth: MobileAccountAuth, private val owner: String,

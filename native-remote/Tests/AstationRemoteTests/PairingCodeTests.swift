@@ -18,6 +18,21 @@ final class PairingCodeTests: XCTestCase {
         }
     }
 
+    func testAnEditInTheMiddleKeepsItsCaret() {
+        // Backspace after the X of VXM6-EEBC, then type X again: the code and caret come back.
+        XCTAssertTrue(PairingCode.formatted("VM6-EEBC", caret: 1) == ("VM6E-EBC", 1))
+        XCTAssertTrue(PairingCode.formatted("VXM6E-EBC", caret: 2) == ("VXM6-EEBC", 2))
+        XCTAssertTrue(PairingCode.formatted("VXM6Z-EEBC", caret: 5) == ("VXM6-ZEEBC", 6), "typed just before the dash")
+    }
+
+    func testTheCaretAtTheEndFollowsTheDash() {
+        XCTAssertTrue(PairingCode.formatted("VXM6E", caret: 5) == ("VXM6-E", 6))
+        XCTAssertTrue(PairingCode.formatted("VXM6-", caret: 5) == ("VXM6", 4))
+        XCTAssertTrue(PairingCode.formatted("vx", caret: 10) == ("VX", 2))
+        XCTAssertTrue(PairingCode.formatted("ÉVX", caret: 2) == ("VX", 1))
+        XCTAssertTrue(PairingCode.formatted("vxm6eebc", caret: 0) == ("VXM6-EEBC", 0))
+    }
+
     func testOnlyAsciiLettersAndDigitsAreKeptAndNoneAreCut() {
         XCTAssertEqual(PairingCode.formatted("VXM6EEBC9"), "VXM6-EEBC9")
         XCTAssertEqual(PairingCode.formatted("VXМ6ÉEBC"), "VX6E-BC")
