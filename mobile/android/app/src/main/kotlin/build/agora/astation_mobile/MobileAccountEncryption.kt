@@ -1,6 +1,6 @@
 package build.agora.astation_mobile
 
-import android.util.Base64
+import com.google.crypto.tink.subtle.Base64
 import com.google.crypto.tink.subtle.Ed25519Verify
 import com.google.crypto.tink.subtle.Hkdf
 import java.nio.ByteBuffer
@@ -48,12 +48,11 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
         val bytes = stateStatement(mode, kid, epoch)
         require(MobileHostPins.bytes(signed, "statement").contentEquals(bytes))
         MobileDeviceEnrollment.verifyP256(managerKey, MobileHostPins.bytes(signed, "signature", 64), bytes)
-        return Policy(mode, kid, started, epoch, canonicalJson(signed.toString()))
+        return Policy(mode, kid, started, epoch, MobileManagerCoding.jcs(signed.keys().asSequence().associateWith(signed::get)))
     }
 
     private fun stateStatement(mode: String, kid: String?, epoch: Long) =
-        encodeFields(listOf("atem-account-state-v1".toByteArray(), account.toByteArray(), number(1), mode.toByteArray(),
-            (if (mode == "off") "" else requireNotNull(kid)).toByteArray(), number(epoch)))
+        MobileManagerHandoff.stateStatement(account, mode, if (mode == "off") "" else requireNotNull(kid), epoch)
 
     private fun signed(bytes: ByteArray) = JSONObject().put("statement", base64(bytes)).put("signature", base64(sign(bytes)))
 
@@ -92,6 +91,31 @@ internal class MobileAccountEncryption(private val state: JSONObject, private va
         }
         state.put("account_encryption", record).put("host_epoch", epoch)
         state.remove("encryption_completion")
+    }
+
+    /**
+     * Signs the Enabling or On mode a promoted manager was handed ([inherited]) as this phone's own under its next
+     * epoch, as pairing would, so it no longer depends on the manager that vouched for it. Its own state for the current
+     * kid is kept; any other record, as an older kid's after a K rotation, no longer counts and is replaced. [state]
+     * changes only once [save] succeeds. Returns whether it signed.
+     */
+    fun adopt(save: (JSONObject) -> Unit): Boolean {
+        if (runCatching { policy() }.getOrNull()?.signed != null) return false
+        val mode = inherited?.takeIf { it == "enabling" || it == "on" } ?: return false
+        val kid = backupKid ?: return false
+        val last = state.optLong("host_epoch", 0)
+        require(last in 0 until MobileManagerCoding.MAX_SAFE)
+        val epoch = last + 1
+        val record = JSONObject().put("mode", mode).put("kid", kid).put("started", epoch).put("epoch", epoch)
+            .put("signed", signed(stateStatement(mode, kid, epoch)))
+        val kept = listOf("account_encryption", "encryption_completion", "host_epoch").associateWith(state::opt)
+        // A host's report accepted for the replaced record can't finish this one.
+        state.put("account_encryption", record).put("host_epoch", epoch).remove("encryption_completion")
+        try { save(state) } catch (failure: Throwable) {
+            kept.forEach { (key, value) -> if (value == null) state.remove(key) else state.put(key, value) }
+            throw failure
+        }
+        return true
     }
 
     private fun nextEpoch(): Long {

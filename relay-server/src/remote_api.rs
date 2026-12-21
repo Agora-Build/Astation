@@ -52,6 +52,8 @@ pub fn routes() -> Router<AppState> {
             .put(recovery::manager_offers::create_offer).post(recovery::manager_offers::decide))
         .route("/logs/:genesis/manager-handoffs/:target", get(recovery::manager_handoffs::get)
             .put(recovery::manager_handoffs::put))
+        .route("/logs/:genesis/account-states/:signer", get(recovery::manager_states::get)
+            .put(recovery::manager_states::put))
         .route("/logs/:genesis/custody/challenges", axum::routing::post(recovery::custody::challenge))
         .route("/logs/:genesis/custody/unlocks/:device", get(recovery::custody::unlocks))
         .route("/logs/:genesis/task-hints/:device", get(recovery::custody::tasks))
@@ -187,6 +189,7 @@ mod tests {
         let root = "a".repeat(64);
         for (method, suffix) in [(Method::GET, "entries"), (Method::POST, "entries"),
             (Method::GET, "backups/1"), (Method::PUT, "backups/1"), (Method::POST, "probes/host-a"),
+            (Method::GET, "account-states/phone"), (Method::PUT, "account-states/phone"),
             (Method::GET, "control/recovery"),
             (Method::GET, "control/recovery/165ec51c-9b59-433a-b43b-fbc6ca805db4/originals"),
             (Method::POST, "control/recovery/165ec51c-9b59-433a-b43b-fbc6ca805db4/signatures")] {

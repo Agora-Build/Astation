@@ -288,9 +288,25 @@ public final class RemotePhoneEnrollment {
         }
     }
 
+    /// A device restored from the Recovery Kit: its Kit opens the current account keys, so it needs no handoff.
+    private func restoredCheckpoint() throws -> Bool {
+        if case .replacement(let recovery) = try saved() { return recovery.active }
+        return false
+    }
+
     private func promotedAuthority(in log: MembershipLog) throws -> RemoteManagerAuthority? {
         guard try promotedCheckpoint(), let bytes = try managerAuthorityStore(for: log).read() else { return nil }
         return try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: bytes)
+    }
+
+    private func managerKitStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
+        let scope = hashFields(fields: [issuer, owner, station, log.genesisHash(), deviceID].map { Data($0.utf8) })
+        return try RemoteRecoveryStore(journalScope: scope, relatedOperation: "manager-kit-v1")
+    }
+
+    private func kitAuthority(in log: MembershipLog) throws -> RemoteKitManagerAuthority? {
+        guard try restoredCheckpoint(), let bytes = try managerKitStore(for: log).read() else { return nil }
+        return try PropertyListDecoder().decode(RemoteKitManagerAuthority.self, from: bytes)
     }
 
     /// The bridge in this device's saved handoff: its signer and the copies it handed on. The custodian takes them
@@ -310,15 +326,15 @@ public final class RemotePhoneEnrollment {
             keys: authority.keys, state: authority.state, custody: [], opened: authority.opened)))
     }
 
+    /// What a promoted or restored device's saved handoff and Kit keys allow, with this phone's own signed mode for the
+    /// newest `k_backup`'s first kid, if it has one. Nil when it holds neither.
     private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
-        guard (try? requireHomeManager(in: log)) != nil, let handed = try promotedAuthority(in: log) else { return nil }
-        return try readiness(of: handed, in: log)
-    }
-
-    /// `handed`'s readiness, with this phone's own signed mode for the newest `k_backup`'s first kid, if it has one.
-    private func readiness(of handed: RemoteManagerAuthority, in log: MembershipLog) throws -> RemoteManagerReadiness {
+        guard (try? requireHomeManager(in: log)) != nil else { return nil }
+        let handed = try promotedAuthority(in: log), kit = try kitAuthority(in: log)
+        guard handed != nil || kit != nil else { return nil }
         let own = try log.kBackup()?.kids.first.flatMap { try authority(for: log).ownMode(kid: $0) }
-        return handed.readiness(in: log, identity: identity.publicIdentity, own: own)
+        return RemoteManagerReadiness.best([handed?.readiness(in: log, identity: identity.publicIdentity, own: own),
+            kit?.readiness(in: log, identity: identity.publicIdentity, own: own)])
     }
 
     private func inheritedEncryption(for log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
@@ -333,8 +349,13 @@ public final class RemotePhoneEnrollment {
         return RemoteManagerActivation(readiness)
     }
 
-    /// Reads this device's latest sealed handoff, verifies it against the signed list and saves it.
-    /// `confirm` runs once, before this device first accepts manager authority.
+    /// Whether this phone was restored from the Recovery Kit, whose waiting texts differ from a promoted phone's.
+    public func isRestoredManager() throws -> Bool { try restoredCheckpoint() }
+
+    /// Reads this device's latest sealed handoff, verifies it against the signed list and saves it. A device restored
+    /// from the Recovery Kit also opens the current keys with its Kit and reads the other managers' signed states
+    /// the Station keeps. Once ready from a handed or kept state, the phone signs that mode as its own at once.
+    /// `confirm` runs once, before this device first accepts a handoff.
     public func activateManager(current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemoteManagerActivation {
         guard try promotedCheckpoint() else { throw RemoteRecoveryError.notCommitted }
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -344,26 +365,76 @@ public final class RemotePhoneEnrollment {
         }
         try check()
         guard try activeMemberRoles(in: log).contains("manage") else { return .notManager }
-        let store = try managerAuthorityStore(for: log)
-        let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
-        let latest = try await transport.managerHandoff(log: log, target: deviceID)
-        try check()
-        guard let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 else {
-            guard let saved else { return .waitingForHandoff }
-            return try RemoteManagerActivation(readiness(of: saved, in: log))
-        }
-        try latest.verify(in: log)
-        if saved == nil {
-            guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
-            try check()
-        }
-        let authority = try latest.open(log: log, identity: identity.publicIdentity) {
-            try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
-        }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try store.write(encoder.encode(authority))
-        return try RemoteManagerActivation(readiness(of: authority, in: log))
+        // The Kit's reads and the handoff's each can make the phone ready without the other, so a failed read shows
+        // only when nothing does. Cancellation and a changed context end activation at once.
+        func kept<T>(_ read: () async throws -> T) async throws -> (T?, Error?) {
+            do { return (try await read(), nil) }
+            catch let error where !(error is CancellationError) && error as? AccountLoginError != .changed { return (nil, error) }
+        }
+        var kitFailure: Error?
+        if try restoredCheckpoint() {
+            let (kit, failure) = try await kept { try await readKitAuthority(for: log) }
+            kitFailure = failure
+            try check()
+            if let kit { try managerKitStore(for: log).write(encoder.encode(kit)) }
+        }
+        var handoffFailure: Error?
+        // The store holds its lock while open, so it closes before the readiness check opens it again.
+        do {
+            let store = try managerAuthorityStore(for: log)
+            let saved = try store.read().map { try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: $0) }
+            let (read, failure) = try await kept { try await transport.managerHandoff(log: log, target: deviceID) }
+            handoffFailure = failure
+            let latest = read ?? nil
+            try check()
+            if let latest, latest != saved?.handoff, latest.seq >= saved?.handoff.seq ?? 0 {
+                try latest.verify(in: log)
+                if saved == nil {
+                    guard await confirm(latest.signer) else { throw RemoteRecoveryError.confirmationRequired }
+                    try check()
+                }
+                let authority = try latest.open(log: log, identity: identity.publicIdentity) {
+                    try identity.open(enc: $0, ciphertext: $1, info: $2, aad: $3)
+                }
+                try store.write(encoder.encode(authority))
+            }
+        }
+        let found = try promotedReadiness(in: log)
+        if let failure = handoffFailure ?? kitFailure {
+            guard case .ready? = found else { throw failure }
+        }
+        guard let readiness = found else { return .waitingForHandoff }
+        if case .ready(let mode, let key?) = readiness, mode != .off {
+            let host = try authority(for: log)
+            try host.adopt(mode, kid: key.kid)
+            await publishAccountState(in: log, current: current)
+        }
+        return RemoteManagerActivation(readiness)
+    }
+
+    /// The current keys this restored phone's Kit opens, and another current manager's signed state the Station keeps
+    /// that verifies here, if any.
+    private func readKitAuthority(for log: MembershipLog) async throws -> RemoteKitManagerAuthority {
+        let keys = try await recoveryKitAndKeys(for: log, checkpoint: saved()).1
+        let chosen = try await RemoteKitManagerAuthority.read(in: log, identity: identity.publicIdentity) {
+            try await transport.managerAccountState(log: log, signer: $0)
+        }
+        return RemoteKitManagerAuthority(keys: keys, signer: chosen?.signer, state: chosen?.state)
+    }
+
+    /// Stores this phone's own signed Enabling or On state at the Station unless it already keeps that copy, so a
+    /// manager restored from the Recovery Kit can read the account's mode once this phone is lost. Best effort:
+    /// a later start, Review Manager Requests or encryption change tries again.
+    func publishAccountState(in log: MembershipLog, current: () -> Bool) async {
+        do {
+            guard (try? requireHomeManager(in: log)) != nil, let kid = log.kBackup()?.kids.first,
+                  let own = try authority(for: log).ownState(kid: kid), current() else { return }
+            if try await transport.managerAccountState(log: log, signer: deviceID) == own { return }
+            guard current() else { return }
+            try await transport.publishManagerAccountState(own, signer: deviceID, log: log)
+        } catch {}
     }
 
     public func hasManagerSetup() throws -> Bool {
@@ -575,10 +646,12 @@ public final class RemotePhoneEnrollment {
                 saved[target] = marker
                 try store.write(PropertyListEncoder().encode(saved))
             })
-        return try await handoffs.handOff(to: targets ?? log.members().map(\.deviceId), log: log) {
+        let sent = try await handoffs.handOff(to: targets ?? log.members().map(\.deviceId), log: log) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
+        await publishAccountState(in: log, current: current)
+        return sent
     }
 
     /// Every key of `log`'s newest `k_backup` this phone holds, its first kid first; none when there is no
@@ -657,6 +730,7 @@ public final class RemotePhoneEnrollment {
         let log = try localMembership()
         try await authority(for: log).setEncryption(from: mode, current: current, confirm: confirm)
         await homeEncryptionChanged?()
+        await publishAccountState(in: log, current: current)
     }
 
     private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
@@ -2020,6 +2094,15 @@ public final class RemotePhoneEnrollment {
         try requireHomeManager(in: membership)
         let authority = try authority(for: membership)
         if try await authority.finishAcceptedEncryption(current: current) { encryptionChanged() }
+        await publishAccountState(in: membership, current: current)
+        // A host's completion turns this phone's state On: the Station's copy follows.
+        let stateChanged = { [weak self] in
+            encryptionChanged()
+            Task { @MainActor [weak self] in
+                guard let self, let log = try? self.localMembership() else { return }
+                await self.publishAccountState(in: log, current: current)
+            }
+        }
         let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label, knownHost: authority.hasPin(host:)) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
@@ -2035,7 +2118,7 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            encryptionChanged: encryptionChanged,
+            encryptionChanged: stateChanged,
             authenticated: hostAuthenticated, custody: custody)
         homeLink = link
         homeEncryptionChanged = {

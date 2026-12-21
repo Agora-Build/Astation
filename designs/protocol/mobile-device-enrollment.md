@@ -509,8 +509,8 @@ A manager phone seals the same object with the keys it holds: a home phone's
 own key or its Recovery Kit's, or a promoted phone's handed-off and enrolled
 keys. It sends a handoff only when it holds every kid of the newest
 `k_backup`. Its `state` is its own signed Enabling or On state. A promoted
-phone without one signs the mode handed to it under its own next epoch, as
-pairing would, without adopting it. The phone hands off right after its
+phone signs the mode handed to it as its own once it activates (below). The
+phone hands off right after its
 approval's role entry, under that approval's confirmation, and again each
 time **Review Manager Requests** opens:
 
@@ -559,6 +559,45 @@ the device asks for Face ID. It saves the opened keys and state in device-only
 storage, with the mode the state verified for then. A newer handoff from a
 current manager replaces the saved one.
 
+A phone restored from the Recovery Kit may be the account's only manager, so
+nobody can hand it off. Its Kit already opens the current keys: **Finish
+Manager Setup** opens the `k_backup` with the Kit and saves the keys in
+device-only storage. It also reads the signed state Station keeps for every
+other current manager, below, and saves one that verifies on the phone, an On
+state before an Enabling one. A handoff still works as for a promoted phone.
+
+### Account states the Station keeps
+
+Station keeps each native manager's latest signed `atem-account-state-v1`, so
+a manager restored from the Recovery Kit can learn the account's mode once
+the others are lost. Station is never trusted with it.
+
+- `GET /api/remote/v1/logs/{genesis}/account-states/{signer}` returns
+  `{statement, signature}`, both unpadded base64url, or `404
+  account_state_not_found`. Only the list's owner reads or writes.
+- `PUT` on the same path stores the manager's own state. Station accepts it
+  only when the signer is a current native manager, the signature verifies
+  against its `auth_key` (P-256, low-S), the statement names this account,
+  its kid is the newest `k_backup`'s first kid and its mode is `enabling` or
+  `on`. Otherwise it answers `409 account_state_changed`, or `400
+  invalid_account_state` for a malformed body. The statement is at most 4,096
+  bytes and the body 8 KiB (`413 account_state_too_large`).
+- Station keeps one state per signer. An exact retry is idempotent and a higher
+  epoch replaces a lower one. A lower or equal epoch with other bytes returns
+  `409 account_state_superseded`.
+- Station drops a copy once its signer stops being a current manager or a
+  newer `k_backup` rotates the key.
+
+Every manager stores its own Enabling or On state whenever it signs one, and
+on start or opening its manager window when Station lacks it. The Mac sends
+it after turning encryption on, after a host's completion turns it On, when
+its custodian starts, after each list change it commits and when the manager
+window opens. A phone sends it
+after activating, changing encryption or finishing a host's completion, when
+its home link starts and when **Review Manager Requests** opens. Each first
+reads Station's copy and sends only when that copy doesn't verify for the
+same mode and kid. A failed send is tried again at the next of these.
+
 The device applies
 [Atem's interim rule](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7644188738)
 before pairing a host, granting K or changing encryption. The saved handoff
@@ -579,8 +618,24 @@ and still pair hosts as the only manager.
   that kid, and be `enabling` or `on`. It is checked again while the signer
   stays a manager. Once the signer is removed or demoted, the mode verified at
   opening is used. A state that didn't verify at opening is never used.
-  Without one, the device waits for a manager to turn encryption on. Station's
-  unsigned encryption status is never used.
+- A restored device with no handoff uses the Kit's keys under the same kid
+  checks. Its mode is its own signed state, else a Station copy whose signer
+  is a current manager, checked on the phone against that manager's
+  `auth_key`, this account, that kid and `enabling` or `on`. A copy counts
+  only while its signer stays a manager. A copy that can't be read doesn't
+  stop another from counting. If none verifies and a read failed, setup
+  reports the connection error so the owner can retry.
+- Without any of these, the device waits for a manager that holds a current
+  state. Station's unsigned encryption status is never used.
+
+Once the device is ready from a handed state or a Station copy, it signs that
+mode for that kid as its own account state under its next epoch at once. No
+host is needed, so the device stops depending on the other manager staying
+one. It then stores the new state at the Station. A device keeps a state of
+its own only when it is for that kid. A state for an older kid, left from
+before a K rotation, no longer counts, so the new state replaces it. A restored
+phone can thus remove the lost manager it read the mode from and keep pairing
+hosts.
 
 A promoted manager starts its own policy from that inherited mode. Accounts
 never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),

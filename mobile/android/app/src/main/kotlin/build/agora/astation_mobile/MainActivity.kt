@@ -1432,6 +1432,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
                 }
             }.also { custody.receiveBridge() }
+
+            override suspend fun restored() = withDevice { it.isRestoredManager() }
         }
         val target = object : MobileManagerOfferFlow.Target {
             /** The state read to choose this screen, used once so the offer opens without a second read. */

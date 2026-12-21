@@ -10,14 +10,18 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.KBackupInfo
 import uniffi.atem_client_ffi.KeyAlg
 import uniffi.atem_client_ffi.MemberInfo
 import uniffi.atem_client_ffi.MemberStatusKind
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.NoHandle
 import uniffi.atem_client_ffi.PublicKeyData
 
 class MobileManagerHandoffTest {
@@ -277,6 +281,269 @@ class MobileManagerHandoffTest {
         assertNull(MobileHandoffMarkers.sealed(state, "cd".repeat(32), "tablet"))
         MobileHandoffMarkers.record(state, "cd".repeat(32), "tablet", "h2:on")
         assertNull("another list starts over", MobileHandoffMarkers.sealed(state, genesis, "phone"))
+    }
+
+    // A phone restored from the Recovery Kit.
+
+    /** [signer]'s key signs a state for any [account]. */
+    private fun stateFor(account: String, signer: Device = desk, mode: String = "on", kid: String = this.kid): MobileSignedState {
+        val statement = MobileManagerHandoff.stateStatement(account, mode, kid, 4)
+        return MobileSignedState(statement, signer.sign(statement))
+    }
+
+    /**
+     * Its Kit opened the current keys. The lost manager's signed state the Station kept counts while that manager is still
+     * a current one, and this phone's own state comes first.
+     */
+    @Test fun aKitRestoredPhoneIsReadyFromItsKitsKeysAndACurrentManagersStationCopy() {
+        for (mode in listOf("enabling", "on")) {
+            val copy = state(mode = mode)
+            assertEquals("desk" to copy, MobileKitAuthority.choose(mapOf("desk" to copy), list(), tablet.self()))
+            val kit = MobileKitAuthority(listOf(key()), "desk", copy)
+            val ready = kit.readiness(list(), tablet.self()) as MobileManagerReadiness.Ready
+            assertEquals(mode, ready.mode)
+            assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+            assertEquals("on", (kit.readiness(list(), tablet.self(), own = "on") as MobileManagerReadiness.Ready).mode)
+            val relaunched = MobileKitAuthority.parse(kit.json())
+            assertEquals("desk", relaunched.signer)
+            assertEquals(copy, relaunched.state)
+            assertEquals(mode, (relaunched.readiness(list(), tablet.self()) as MobileManagerReadiness.Ready).mode)
+        }
+        val off = MobileKitAuthority(emptyList(), null, null).readiness(list(kids = null), tablet.self())
+        assertTrue("no k_backup: Off, with no key", off is MobileManagerReadiness.Ready && off.mode == "off" && off.key == null)
+        assertEquals(MobileManagerActivation.WAITING_FOR_ENCRYPTION,
+            MobileManagerActivation.of(MobileKitAuthority(listOf(key()), null, null).readiness(list(), tablet.self())))
+    }
+
+    /**
+     * Nothing but a current manager's Enabling or On state for the newest kid, signed with its `auth_key`, counts.
+     * Without one the phone waits, even after the manager whose copy it read is removed, unless it signed its own.
+     */
+    @Test fun aRemovedOrNonManagerSignerAnotherKidAccountOrOffStateNeverCounts() {
+        val viewer = Device("viewer", listOf("control", "view"))
+        val members = arrayOf(desk.info(), phone.info(), tablet.info(), viewer.info())
+        val refused = listOf("desk" to state(mode = "off"), "desk" to state(mode = "disabling"), "desk" to state(kid = "ffffffff"),
+            "desk" to stateFor("account-other"), "desk" to state(signer = Device("desk", desk.roles)),
+            "viewer" to state(signer = viewer), "tablet" to state(signer = tablet))
+        for ((signer, copy) in refused) {
+            assertNull(signer, MobileKitAuthority.choose(mapOf(signer to copy), list(*members), tablet.self()))
+            assertSame(signer, MobileManagerReadiness.WaitingForEncryption,
+                MobileKitAuthority(listOf(key()), signer, copy).readiness(list(*members), tablet.self()))
+        }
+        assertNull(MobileKitAuthority.choose(emptyMap(), list(), tablet.self()))
+
+        val kept = MobileKitAuthority(listOf(key()), "desk", state())
+        val gone = later(desk.info(status = MemberStatusKind.REMOVED), phone.info(), tablet.info())
+        assertSame("a removed signer's copy ends", MobileManagerReadiness.WaitingForEncryption, kept.readiness(gone, tablet.self()))
+        assertSame("so does a demoted one's", MobileManagerReadiness.WaitingForEncryption,
+            kept.readiness(later(desk.info(listOf("view")), phone.info(), tablet.info()), tablet.self()))
+        assertEquals("its own signed state outlives the lost manager", "on",
+            (kept.readiness(gone, tablet.self(), own = "on") as MobileManagerReadiness.Ready).mode)
+    }
+
+    @Test fun kitKeysWithoutEveryCurrentKidOrForAnotherIdentityAreStale() {
+        val kit = MobileKitAuthority(listOf(key()), "desk", state())
+        assertSame(MobileManagerReadiness.Stale, kit.readiness(list(), Device("tablet", tablet.roles).self()))
+        assertSame(MobileManagerReadiness.Stale, kit.readiness(list(frozen = true), tablet.self(), own = "on"))
+        assertSame(MobileManagerReadiness.Stale, kit.readiness(list(desk.info(), phone.info(), tablet.info(listOf("view"))),
+            tablet.self(), own = "on"))
+        assertSame(MobileManagerReadiness.Stale,
+            MobileKitAuthority(listOf(AccountKey(kid, ByteArray(32) { 8 })), "desk", state()).readiness(list(), tablet.self(), own = "on"))
+        assertSame(MobileManagerReadiness.Stale,
+            kit.readiness(list(kids = listOf(MobileManagerHandoff.kid(ByteArray(32) { 9 }), kid)), tablet.self(), own = "on"))
+        // A saved authority is read strictly.
+        val json = kit.json()
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileKitAuthority.parse(JSONObject(json.toString()).put("extra", 1)) })
+        assertEquals(MobileManagerRequestFailure.INVALID, reason { MobileKitAuthority.parse(JSONObject(json.toString()).put("state", JSONObject.NULL)) })
+        kit.clear()
+        assertArrayEquals(ByteArray(32), kit.keys.single().k)
+    }
+
+    /** Two managers' copies: an On state before an Enabling one, whatever their order. */
+    @Test fun anOnCopyIsPreferredAndReadyFromAnySourceWins() {
+        val copies = mapOf("desk" to state(mode = "enabling"), "phone" to state(signer = phone, mode = "on"))
+        assertEquals("phone", MobileKitAuthority.choose(copies, list(), tablet.self())?.first)
+        assertEquals("desk", MobileKitAuthority.choose(copies - "phone", list(), tablet.self())?.first)
+
+        val ready = MobileManagerReadiness.Ready("on", null)
+        assertNull(MobileManagerReadiness.best(listOf(null, null)))
+        assertSame(MobileManagerReadiness.Stale, MobileManagerReadiness.best(listOf(MobileManagerReadiness.Stale, null)))
+        assertSame(MobileManagerReadiness.WaitingForEncryption,
+            MobileManagerReadiness.best(listOf(MobileManagerReadiness.Stale, MobileManagerReadiness.WaitingForEncryption)))
+        assertSame(ready, MobileManagerReadiness.best(listOf(MobileManagerReadiness.WaitingForEncryption, ready)))
+        assertSame(ready, MobileManagerReadiness.best(listOf(null, ready)))
+        assertTrue(MobileManagerAuthority.restored(JSONObject().put("restore_kit", "kit").put("recovery_active", true)))
+        assertFalse("joined", MobileManagerAuthority.restored(JSONObject().put("joined", true)))
+        assertFalse("restore pending", MobileManagerAuthority.restored(JSONObject().put("restore_kit", "kit")))
+    }
+
+    /** One manager's copy that can't be read doesn't keep another's from counting. With none verified, the failed read is thrown. */
+    @Test fun anUnreadableCopyDoesntHideAnotherAndIsThrownWhenNoneVerifies() = runBlocking {
+        val copy = state(signer = phone)
+        val offline = java.io.IOException("offline")
+        val reads = mutableListOf<String>()
+        val chosen = MobileKitAuthority.read(list(), tablet.self()) { signer ->
+            reads += signer
+            if (signer == "desk") throw offline
+            copy
+        }
+        assertEquals("phone" to copy, chosen)
+        assertEquals("every other current manager, never this phone", setOf("desk", "phone"), reads.toSet())
+        for (other in listOf(null, state(signer = phone, mode = "off"))) {
+            assertSame(offline, try {
+                MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") throw offline else other }; null
+            } catch (failure: java.io.IOException) { failure })
+        }
+        assertNull(MobileKitAuthority.read(list(), tablet.self()) { null })
+        val cancelled = try {
+            MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") throw CancellationException("gone") else copy }; null
+        } catch (failure: CancellationException) { failure }
+        assertNotNull("cancellation ends the read", cancelled)
+    }
+
+    /**
+     * As activation runs for a restored phone: the Station couldn't serve the other managers' copies, but its handoff
+     * makes it ready, so the failure is dropped. With nothing ready, the failure is what the phone shows.
+     */
+    @Test fun aRestoredPhoneFinishesFromItsHandoffWhenTheStationCopiesCantBeRead() = runBlocking {
+        val offline = java.io.IOException("offline")
+        val (kit, failure) = MobileKitAuthority.readKept {
+            val chosen = MobileKitAuthority.read(list(), tablet.self()) { throw offline }
+            MobileKitAuthority(listOf(key()), chosen?.first, chosen?.second)
+        }
+        assertNull(kit)
+        assertSame(offline, failure)
+        val handed = open(seal()).readiness(list(), tablet.self())
+        val ready = MobileKitAuthority.settle(MobileManagerReadiness.best(listOf(handed, null)), failure)
+        assertEquals("on", (ready as MobileManagerReadiness.Ready).mode)
+        assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+
+        val keysOnly = open(seal(state = null)).readiness(list(), tablet.self())
+        for (found in listOf(null, keysOnly, MobileManagerReadiness.Stale)) {
+            assertSame("$found", offline, try { MobileKitAuthority.settle(found, failure); null } catch (e: java.io.IOException) { e })
+            assertSame("without a failure it is what was found", found, MobileKitAuthority.settle(found, null))
+        }
+    }
+
+    /**
+     * As activation runs for a restored phone whose handoff can't be read: its Kit's keys and another manager's copy
+     * make it ready, so that failure is dropped. With nothing ready, it is what the phone shows.
+     */
+    @Test fun aRestoredPhoneIsReadyFromItsKitWhenTheHandoffCantBeRead() = runBlocking {
+        val down = MobileManagerHandoffStation { _, _, _ -> 500 to JSONObject() }
+        val (handoff, handoffFailure) = MobileKitAuthority.readKept { down.read(genesis, "tablet") }
+        assertNull(handoff)
+        assertEquals(MobileManagerRequestFailure.UNAVAILABLE, (handoffFailure as MobileManagerRequestFailure).reason)
+        val (kit, kitFailure) = MobileKitAuthority.readKept {
+            val chosen = MobileKitAuthority.read(list(), tablet.self()) { if (it == "desk") state() else null }
+            MobileKitAuthority(listOf(key()), chosen?.first, chosen?.second)
+        }
+        assertNull(kitFailure)
+        val found = MobileManagerReadiness.best(listOf(null, kit!!.readiness(list(), tablet.self())))
+        val ready = MobileKitAuthority.settle(found, handoffFailure)
+        assertEquals("on", (ready as MobileManagerReadiness.Ready).mode)
+        assertArrayEquals(ByteArray(32) { 7 }, ready.key!!.k)
+        for (none in listOf(null, MobileManagerReadiness.WaitingForEncryption, MobileManagerReadiness.Stale)) {
+            assertSame("$none", handoffFailure,
+                try { MobileKitAuthority.settle(none, handoffFailure); null } catch (e: MobileManagerRequestFailure) { e })
+        }
+    }
+
+    @Test fun aChangedContextOrCancellationEndsTheKitReadAtOnce() = runBlocking {
+        val kit = MobileKitAuthority(listOf(key()), "desk", state())
+        assertSame(kit, MobileKitAuthority.readKept { kit }.first)
+        val refused = MobileDeviceIdentityFailure("not_manager")
+        assertSame(refused, MobileKitAuthority.readKept { throw refused }.second)
+        val changed = MobileDeviceIdentityFailure("context_changed")
+        assertSame(changed, try { MobileKitAuthority.readKept { throw changed }; null } catch (e: MobileDeviceIdentityFailure) { e })
+        val cancelled = CancellationException("gone")
+        assertSame(cancelled, try { MobileKitAuthority.readKept { throw cancelled }; null } catch (e: CancellationException) { e })
+    }
+
+    /** The list facts [MobileAccountEncryption] reads; any other use fails, as there is no Rust object behind it. */
+    private class KidsLog(private val account: String, private val kids: List<String>) : MembershipLog(NoHandle) {
+        override fun accountId() = account
+        override fun kBackup() = KBackupInfo(1uL, kids, PublicKeyData(KeyAlg.ED25519, ByteArray(32)), "ab".repeat(32))
+    }
+
+    /**
+     * After a K rotation the phone's own state for the older kid no longer counts. Activation from another manager's
+     * Station copy replaces it with the phone's own for the newest kid, which outlives the copy's signer. A failed save
+     * leaves the state as it was.
+     */
+    @Test fun activationAfterARotationReplacesTheOlderKidsStateAndOutlivesTheCopysSigner() {
+        val older = MobileManagerHandoff.kid(ByteArray(32) { 6 })
+        val rotated = listOf(kid, older)
+        val saved = JSONObject().put("account", account)
+        fun encryption(kids: List<String>, inherited: String?) = MobileAccountEncryption(saved, KidsLog(account, kids),
+            tablet.auth, MobileAccountEncryption.Source(kids.first(), inherited) { error("no key needed") }, tablet::sign)
+        // As MobileHomeManager.ownMode reads it.
+        fun own(kids: List<String>) = runCatching { encryption(kids, null).policy() }.getOrNull()?.takeIf { it.signed != null }?.mode
+        assertTrue(encryption(listOf(older), "on").adopt {})
+        assertEquals("on", own(listOf(older)))
+
+        val kit = MobileKitAuthority(listOf(key(), key(older, 6)), "desk", state(mode = "enabling"))
+        assertNull(own(rotated))
+        val ready = kit.readiness(list(kids = rotated), tablet.self(), own(rotated)) as MobileManagerReadiness.Ready
+        assertEquals("enabling", ready.mode)
+        val before = JSONObject(saved.toString()).toString()
+        assertThrows(IllegalStateException::class.java) { encryption(rotated, ready.mode).adopt { error("storage") } }
+        assertEquals("a failed save changes nothing", before, JSONObject(saved.toString()).toString())
+
+        // As activateManager does once ready.
+        var saves = 0
+        assertTrue(encryption(rotated, ready.mode).adopt { saves++ })
+        assertEquals(1, saves)
+        assertEquals("enabling", own(rotated))
+        assertNull(own(listOf(older)))
+        assertEquals(2L, saved.getLong("host_epoch"))
+        assertFalse("its own state for the newest kid is kept", encryption(rotated, "on").adopt { fail("saved") })
+
+        val gone = later(desk.info(status = MemberStatusKind.REMOVED), phone.info(), tablet.info(), kids = rotated)
+        assertSame(MobileManagerReadiness.WaitingForEncryption, kit.readiness(gone, tablet.self()))
+        assertEquals("its own adopted state outlives the copy's signer", "enabling",
+            (kit.readiness(gone, tablet.self(), own(rotated)) as MobileManagerReadiness.Ready).mode)
+    }
+
+    @Test fun theStationKeepsEachManagersOwnSignedState() = runBlocking {
+        val stored = mutableMapOf<String, String>()
+        val paths = mutableListOf<String>()
+        var refuse: String? = null
+        fun error(code: String) = JSONObject().put("error", JSONObject().put("code", code))
+        val station = MobileManagerStateStation { method, path, body ->
+            paths += "$method $path"
+            val signer = path.substringAfterLast('/')
+            when {
+                refuse != null -> 409 to error(refuse!!)
+                method == "GET" -> stored[signer]?.let { 200 to JSONObject(it) } ?: (404 to error("account_state_not_found"))
+                else -> {
+                    assertEquals(setOf("statement", "signature"), body!!.keys().asSequence().toSet())
+                    stored[signer] = body.toString(); 200 to JSONObject(body.toString())
+                }
+            }
+        }
+        val signed = state()
+        assertNull(station.read(genesis, "desk"))
+        assertTrue(station.publish(genesis, "desk", signed))
+        assertEquals(signed, station.read(genesis, "desk"))
+        val prefix = "/api/remote/v1/logs/$genesis/account-states/"
+        assertEquals(listOf("GET ${prefix}desk", "PUT ${prefix}desk", "GET ${prefix}desk"), paths)
+        refuse = "account_state_superseded"
+        assertFalse("Station keeps a later one", station.publish(genesis, "desk", signed))
+        refuse = "account_state_changed"
+        assertEquals(MobileManagerRequestFailure.CHANGED, try { station.publish(genesis, "desk", signed); "none" }
+            catch (failure: MobileManagerRequestFailure) { failure.reason })
+        fun replying(status: Int, reply: JSONObject) = MobileManagerStateStation { _, _, _ -> status to reply }
+        assertEquals(MobileManagerRequestFailure.UNAVAILABLE, try { replying(404, JSONObject()).read(genesis, "desk"); "none" }
+            catch (failure: MobileManagerRequestFailure) { failure.reason })
+        assertEquals(MobileManagerRequestFailure.INVALID, try {
+            replying(200, JSONObject(state(mode = "enabling").json())).publish(genesis, "desk", signed); "none"
+        } catch (failure: MobileManagerRequestFailure) { failure.reason })
+        assertEquals(MobileManagerRequestFailure.INVALID, try {
+            replying(200, JSONObject(signed.json()).put("extra", 1)).read(genesis, "desk"); "none"
+        } catch (failure: MobileManagerRequestFailure) { failure.reason })
+        assertEquals(MobileManagerRequestFailure.REVIEW, try { replying(200, JSONObject()).read(genesis, ".."); "none" }
+            catch (failure: MobileManagerRequestFailure) { failure.reason })
     }
 
     /** Station's latest handoff per target, as relay-server's manager_handoffs keeps it. */
@@ -647,5 +914,23 @@ class MobileManagerHandoffTest {
         assertNull(MobileManagerAccessText.of(MobileManagerActivation.READY).primary)
         assertEquals("Manager access wasn't confirmed.",
             MobileManagerAccessText.failure(MobileDeviceIdentityFailure("confirmation_required")).detail)
+    }
+
+    /** The same words as iOS's PhoneManagerAccessViewController. */
+    @Test fun aPhoneRestoredFromTheKitIsToldWhatItWaitsFor() {
+        assertEquals("This phone was restored from your Recovery Kit. Finishing manager setup...",
+            MobileManagerAccessText.of(MobileManagerAccessState.Approved, restored = true) { "" }.detail)
+        assertEquals("This phone was restored from your Recovery Kit. Tap Check again to finish manager setup.",
+            MobileManagerAccessText.of(MobileManagerActivation.WAITING_FOR_HANDOFF, restored = true).detail)
+        val waiting = MobileManagerAccessText.of(MobileManagerActivation.WAITING_FOR_ENCRYPTION, restored = true)
+        assertEquals("This phone was restored from your Recovery Kit. To pair an Atem, it needs your account's encryption " +
+            "setting from another manager. Open Astation on another manager, then check again here.", waiting.detail)
+        assertEquals("Check again", waiting.primary)
+        assertEquals("The account keys changed. Check again here.",
+            MobileManagerAccessText.of(MobileManagerActivation.STALE_HANDOFF, restored = true).detail)
+        assertEquals("Your manager approved this phone. Finishing manager setup...",
+            MobileManagerAccessText.of(MobileManagerAccessState.Approved) { "" }.detail)
+        assertTrue(MobileManagerAccessText.of(MobileManagerActivation.WAITING_FOR_ENCRYPTION).detail
+            .startsWith("This phone is a manager. To pair an Atem, turn on encryption"))
     }
 }

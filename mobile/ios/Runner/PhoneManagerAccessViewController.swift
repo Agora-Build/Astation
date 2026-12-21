@@ -107,6 +107,8 @@ final class PhoneManagerAccessViewController: UIViewController {
   @objc private func declineOffer() {
     if case .open(let id, _, _, _) = offer { answer(.decline(id: id)) }
   }
+  /// Restored from the Recovery Kit: no manager approved it, and its Kit opens the account keys.
+  private var restored: Bool { (try? applicant.isRestoredManager()) == true }
   private func render(_ value: RemoteManagerAccessState) {
     state = value; offer = nil
     primary.isHidden = false; cancel.isHidden = true; again.isHidden = true; accept.isHidden = true; decline.isHidden = true
@@ -128,7 +130,8 @@ final class PhoneManagerAccessViewController: UIViewController {
         Task { @MainActor in self?.runAfterExpiry() }
       }
     case .approved:
-      detail.text = "Your manager approved this phone. Finishing manager setup..."
+      detail.text = restored ? "This phone was restored from your Recovery Kit. Finishing manager setup..." :
+        "Your manager approved this phone. Finishing manager setup..."
       primary.isHidden = true
     case .denied: detail.text = "A manager denied this request."; primary.setTitle("Request again", for: .normal)
     case .cancelled: detail.text = "You cancelled this request."; primary.setTitle("Request again", for: .normal)
@@ -171,10 +174,16 @@ final class PhoneManagerAccessViewController: UIViewController {
     case .notManager:
       detail.text = "Your manager approved this phone. Waiting for it to publish manager access. Keep Astation open on that manager. If it can't finish, request a new code."
       again.isHidden = false
+    case .waitingForHandoff where restored:
+      detail.text = "This phone was restored from your Recovery Kit. Tap Check again to finish manager setup."
     case .waitingForHandoff:
       detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open Review Manager Requests."
+    case .waitingForEncryption where restored:
+      detail.text = "This phone was restored from your Recovery Kit. To pair an Atem, it needs your account's encryption setting from another manager. Open Astation on another manager, then check again here."
     case .waitingForEncryption:
       detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone. Then open Review Manager Requests there and check again here."
+    case .staleHandoff where restored:
+      detail.text = "The account keys changed. Check again here."
     case .staleHandoff:
       detail.text = "The account keys changed. On another manager, open Review Manager Requests, then check again here."
     case .ready:

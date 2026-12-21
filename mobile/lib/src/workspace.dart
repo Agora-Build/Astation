@@ -919,7 +919,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                 if (!state.hostPairingAvailable) ...[
                   const SizedBox(height: 8),
                   Text(switch (state) {
-                    WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone and open Review Manager Requests there. Then check again in Account.',
+                    WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, it needs your account\'s encryption setting. Open Account and tap Finish Manager Setup.',
                     WorkspaceSnapshot(
                       managerSetup: 'waitingForHandoff' || 'staleHandoff',
                     ) =>

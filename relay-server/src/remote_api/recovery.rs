@@ -43,6 +43,9 @@ pub(super) mod manager_handoffs;
 #[path = "manager_offers.rs"]
 pub(super) mod manager_offers;
 
+#[path = "manager_states.rs"]
+pub(super) mod manager_states;
+
 #[path = "manager_accounts.rs"]
 pub(crate) mod manager_accounts;
 
@@ -106,6 +109,8 @@ struct Root {
     manager_handoffs: BTreeMap<String, manager_handoffs::Handoff>,
     #[serde(skip)]
     manager_offers: BTreeMap<String, manager_offers::Record>,
+    #[serde(skip)]
+    manager_states: BTreeMap<String, manager_states::SignedState>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
@@ -1048,6 +1053,13 @@ impl RecoveryStore {
             log.advance(&clock);
             return manager_handoffs::database(connection, &log, command).await;
         }
+        if let Operation::ManagerState(command) = operation {
+            let Some(root) = root else { return Ok(error(StatusCode::NOT_FOUND, "recovery_record_not_found")) };
+            let clock = now();
+            let Ok(mut log) = Membership::from_stored(&root.account, &hash, &root.membership) else { return Ok(unavailable()) };
+            log.advance(&clock);
+            return manager_states::database(connection, &log, command).await;
+        }
         if let Operation::VerifierReport { origin, command } = &operation {
             if let Some(root) = root.as_ref() {
                 if !verifier_reports::external::readable(connection, self.verifier_portal.get(), &owner, hash, root, command).await? {
@@ -1092,7 +1104,9 @@ impl RecoveryStore {
                 Ok::<_, sqlx::Error>(log)
             };
             let log = list(&root.membership)?;
-            manager_handoffs::sync(connection, &list(&before)?, &log).await?;
+            let before = list(&before)?;
+            manager_handoffs::sync(connection, &before, &log).await?;
+            manager_states::sync(connection, &before, &log).await?;
             // Only the delegated store writes slots, and its reads filter by `keeps` too.
             if self.delegated_enabled() {
                 custody::sync(connection, genesis, &log).await?;
@@ -1176,6 +1190,7 @@ pub(super) enum Operation {
     DeviceEnrollment(device_enrollment::Command),
     ManagerRequest { origin: String, command: manager_requests::Command },
     ManagerHandoff(manager_handoffs::Command),
+    ManagerState(manager_states::Command),
     ManagerOffer { origin: String, command: manager_offers::Command },
     VerifierReport { origin: String, command: verifier_reports::Command },
     Push(super::push_ingress::Ingress),
@@ -1223,6 +1238,7 @@ fn apply(
                 manager_presence: Default::default(),
                 manager_handoffs: Default::default(),
                 manager_offers: Default::default(),
+                manager_states: Default::default(),
                 verifier_reports: Default::default(),
                 delegated: Default::default(),
                 custody: Default::default(),
@@ -1255,6 +1271,7 @@ fn apply(
             manager_offers::apply(&mut root.manager_offers, &requested, &log, &origin, command, clock.wall_ms)?
         }
         Operation::ManagerHandoff(command) => manager_handoffs::apply(&mut root.manager_handoffs, &log, command)?,
+        Operation::ManagerState(command) => manager_states::apply(&mut root.manager_states, &log, command)?,
         Operation::VerifierReport { origin, command } =>
             verifier_reports::apply(&mut root.verifier_reports, &log, &origin, command, clock.wall_ms)?,
         Operation::HostRoute { text, nonce, room, atem_id, connection, delegated_origin } => {
@@ -1438,6 +1455,7 @@ fn apply(
 fn finish_root(root: &mut Root, log: &Membership, wall_ms: u64) -> Result<(), Reply> {
     root.routes.retain(|_, binding| binding.valid(log));
     manager_handoffs::prune(&mut root.manager_handoffs, log);
+    manager_states::prune(&mut root.manager_states, log);
     retain(root, log, wall_ms);
     root.membership = log.to_stored();
     if serde_json::to_vec(&root).map_err(|_| unavailable())?.len() > MAX_STATE {

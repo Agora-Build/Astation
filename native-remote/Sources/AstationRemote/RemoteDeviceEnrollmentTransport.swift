@@ -2,6 +2,8 @@ import Foundation
 
 public enum RemoteDeviceEnrollmentTransportError: Error, Equatable {
     case notFound, closed, conflict, limit
+    /// Station keeps a later account state from the same manager.
+    case superseded
 }
 
 public struct RemoteDeviceEnrollmentMailbox: Sendable {

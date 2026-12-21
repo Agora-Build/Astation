@@ -71,14 +71,17 @@ final class HandoffFixture {
         return keys
     }
 
+    /// The sealed envelope, as Station serves it.
+    @discardableResult
     func backUp(_ keys: AccountKey..., version: UInt64 = 1, signer: String = "manager-a",
-        signerKeys: HandoffManagerKeys? = nil) throws {
+        signerKeys: HandoffManagerKeys? = nil) throws -> String {
         let envelope = try sealKBackup(accountId: kit.accountID, genesisHash: kit.genesisHash, blobVersion: version,
             recoveryKey: kit.handle.recoveryKey(), keys: keys)
         let backup = try parseKBackup(envelopeJson: envelope)
         try append(["action": "k_backup", "k_backup": ["blob_version": backup.blobVersion, "kids": keys.map(\.kid),
             "recovery_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(kit.handle.recoveryKey().raw)],
             "backup_hash": backup.backupHash]], signer: signer, keys: signerKeys)
+        return envelope
     }
 
     func state(mode: String, kid: String, account: String = "account-a", signer: P256.Signing.PrivateKey? = nil) throws -> AtemSignedWire {
@@ -342,6 +345,210 @@ final class RemoteManagerHandoffTests: XCTestCase {
             try await http.publishManagerHandoff(handoff, log: f.log)
             XCTFail("Superseded")
         } catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentTransportError, .conflict) }
+    }
+
+    // MARK: A phone restored from the Recovery Kit
+
+    /// Its Kit opened the current keys. The lost manager's signed state the Station kept counts while that manager
+    /// is still a current one, and this phone's own state comes first.
+    @MainActor
+    func testAKitRestoredPhoneIsReadyFromTheKitsKeysAndACurrentManagersStationCopy() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        for mode in [RemoteAccountEncryptionMode.enabling, .on] {
+            let copy = try f.state(mode: mode.rawValue, kid: f.accountKey.kid)
+            let chosen = try XCTUnwrap(RemoteKitManagerAuthority.choose(["manager-a": copy], in: f.log, identity: f.identity))
+            XCTAssertEqual(chosen.signer, "manager-a")
+            XCTAssertEqual(chosen.state, copy)
+            let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: chosen.signer, state: chosen.state)
+            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .ready(mode: mode, key: f.accountKey))
+            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey))
+            let relaunched = try PropertyListDecoder().decode(RemoteKitManagerAuthority.self,
+                from: PropertyListEncoder().encode(kit))
+            XCTAssertEqual(relaunched, kit)
+        }
+        // With no k_backup the mode is Off and no key is needed.
+        let fresh = try HandoffFixture()
+        XCTAssertEqual(RemoteKitManagerAuthority(keys: [], signer: nil, state: nil).readiness(in: fresh.log, identity: fresh.identity),
+            .ready(mode: .off, key: nil))
+    }
+
+    /// Nothing but a current manager's Enabling or On state for the newest kid, signed with its `auth_key`, counts.
+    /// Without one the phone waits, even after it removes the manager whose copy it read.
+    @MainActor
+    func testARemovedOrNonManagerSignerAnotherKidAccountOrOffStateNeverCounts() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let laptop = HandoffManagerKeys()
+        try f.append(["action": "add", "member": ["device_id": "laptop", "kind": "native", "roles": ["control", "view"],
+            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(laptop.raw)],
+            "enc_key": ["alg": "x25519",
+                        "pub": RemoteRecoveryKit.base64URL(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)]]])
+        let refused: [(String, AtemSignedWire)] = [
+            ("manager-a", try f.state(mode: "off", kid: f.accountKey.kid)),
+            ("manager-a", try f.state(mode: "disabling", kid: f.accountKey.kid)),
+            ("manager-a", try f.state(mode: "on", kid: "89abcdef")),
+            ("manager-a", try f.state(mode: "on", kid: f.accountKey.kid, account: "account-b")),
+            ("manager-a", try f.state(mode: "on", kid: f.accountKey.kid, signer: P256.Signing.PrivateKey())),
+            ("laptop", try f.state(mode: "on", kid: f.accountKey.kid, signer: laptop.key)),
+            ("phone-ios", try f.state(mode: "on", kid: f.accountKey.kid, signer: f.phoneAuth))
+        ]
+        for (signer, state) in refused {
+            XCTAssertNil(RemoteKitManagerAuthority.choose([signer: state], in: f.log, identity: f.identity), signer)
+            let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: signer, state: state)
+            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .waitingForEncryption, signer)
+        }
+        XCTAssertNil(RemoteKitManagerAuthority.choose([:], in: f.log, identity: f.identity))
+        XCTAssertEqual(RemoteKitManagerAuthority(keys: [f.accountKey], signer: nil, state: nil).readiness(in: f.log, identity: f.identity),
+            .waitingForEncryption, "no copy: it waits")
+
+        let kept = RemoteKitManagerAuthority(keys: [f.accountKey], signer: "manager-a",
+            state: try f.state(mode: "on", kid: f.accountKey.kid))
+        try f.append(["action": "remove", "device_id": "manager-a"], signer: "phone-ios", keys: f.phoneKeys)
+        XCTAssertEqual(kept.readiness(in: f.log, identity: f.identity), .waitingForEncryption, "a removed signer's copy ends")
+        XCTAssertEqual(kept.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey),
+            "its own signed state outlives the lost manager")
+    }
+
+    @MainActor
+    func testKitKeysWithoutEveryCurrentKidOrForAnotherIdentityAreStale() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let state = try f.state(mode: "on", kid: f.accountKey.kid)
+        let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: "manager-a", state: state)
+        let other = RemoteDevicePublicIdentity(deviceID: "phone-ios", authKey: f.identity.authKey,
+            encryptionKey: PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation))
+        XCTAssertEqual(kit.readiness(in: f.log, identity: other), .stale)
+        let mislabelled = RemoteKitManagerAuthority(keys: [AccountKey(kid: f.accountKey.kid, k: Data(repeating: 1, count: 32))],
+            signer: "manager-a", state: state)
+        XCTAssertEqual(mislabelled.readiness(in: f.log, identity: f.identity, own: .on), .stale)
+        try f.backUp(HandoffFixture.key(0x66), f.accountKey, version: 2)
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity, own: .on), .stale)
+    }
+
+    /// Two managers' copies: an On state before an Enabling one, whatever their order.
+    @MainActor
+    func testTheRestoredPhonePrefersAnOnCopyAndReadyFromAnySource() throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let mac = try f.addManager("mac-b")
+        let copies = ["manager-a": try f.state(mode: "enabling", kid: f.accountKey.kid),
+                      "mac-b": try f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key)]
+        XCTAssertEqual(RemoteKitManagerAuthority.choose(copies, in: f.log, identity: f.identity)?.signer, "mac-b")
+        XCTAssertEqual(RemoteKitManagerAuthority.choose(copies.filter { $0.key == "manager-a" }, in: f.log,
+            identity: f.identity)?.signer, "manager-a")
+
+        let ready = RemoteManagerReadiness.ready(mode: .on, key: f.accountKey)
+        XCTAssertNil(RemoteManagerReadiness.best([nil, nil]))
+        XCTAssertEqual(RemoteManagerReadiness.best([.stale, nil]), .stale)
+        XCTAssertEqual(RemoteManagerReadiness.best([.stale, .waitingForEncryption]), .waitingForEncryption)
+        XCTAssertEqual(RemoteManagerReadiness.best([.waitingForEncryption, ready]), ready)
+        XCTAssertEqual(RemoteManagerReadiness.best([nil, ready]), ready)
+    }
+
+    /// One manager's copy that can't be read doesn't keep another's from counting. With none verified, a failed read
+    /// is thrown so the phone can retry; with none failed, it waits for encryption.
+    @MainActor
+    func testAnUnreadableCopyDoesntHideAnotherAndIsThrownWhenNoneVerifies() async throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let mac = try f.addManager("mac-b")
+        let copy = try f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key)
+        let offline = URLError(.notConnectedToInternet)
+        var reads: [String] = []
+        let chosen = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+            reads.append(signer)
+            if signer == "manager-a" { throw offline }
+            return copy
+        }
+        XCTAssertEqual(chosen?.signer, "mac-b")
+        XCTAssertEqual(chosen?.state, copy)
+        XCTAssertEqual(Set(reads), ["manager-a", "mac-b"], "every other current manager, never this phone")
+
+        for other in [nil, try f.state(mode: "off", kid: f.accountKey.kid, signer: mac.key)] {
+            do {
+                _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+                    if signer == "manager-a" { throw offline }
+                    return other
+                }
+                XCTFail("nothing verified")
+            } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
+        }
+        let none = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { _ in nil }
+        XCTAssertNil(none)
+        do {
+            _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
+                if signer == "manager-a" { throw CancellationError() }
+                return copy
+            }
+            XCTFail("cancellation ends the read")
+        } catch is CancellationError {}
+
+        let fresh = try HandoffFixture()
+        let unkeyed = try await RemoteKitManagerAuthority.read(in: fresh.log, identity: fresh.identity) { _ in
+            XCTFail("no k_backup, nothing to read"); return nil
+        }
+        XCTAssertNil(unkeyed)
+    }
+
+    @MainActor
+    func testStationKeepsEachManagersOwnSignedState() async throws {
+        let f = try HandoffFixture()
+        try f.backUp(f.accountKey)
+        let state = try f.state(mode: "on", kid: f.accountKey.kid)
+        let station = "https://station-account-state.agora.build"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecoveryHTTPStub.self]
+        let http = try RemoteRecoveryHTTP(relayURL: station, configuration: config, accessToken: { "test-account-token" })
+        let host = try XCTUnwrap(URL(string: station)?.host)
+        defer { RecoveryHTTPStub.remove(host: host) }
+        var paths: [String] = []
+        var stored: Data?
+        RecoveryHTTPStub.install(host: host) { req in
+            paths.append("\(req.httpMethod ?? "") \(req.url?.path ?? "")")
+            if req.httpMethod == "PUT" {
+                let body = try RemoteRecoveryHTTPTests.requestBody(req)
+                XCTAssertEqual(Set(body.keys), ["statement", "signature"])
+                stored = try JSONSerialization.data(withJSONObject: body)
+                return (200, stored!)
+            }
+            guard let stored else {
+                return (404, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_not_found"]]))
+            }
+            return (200, stored)
+        }
+        let missing = try await http.managerAccountState(log: f.log, signer: "manager-a")
+        XCTAssertNil(missing)
+        let published = try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
+        XCTAssertTrue(published)
+        let fetched = try await http.managerAccountState(log: f.log, signer: "manager-a")
+        XCTAssertEqual(fetched, state)
+        let prefix = "/api/remote/v1/logs/\(f.log.genesisHash())/account-states/"
+        XCTAssertEqual(paths, ["GET \(prefix)manager-a", "PUT \(prefix)manager-a", "GET \(prefix)manager-a"])
+
+        RecoveryHTTPStub.install(host: host) { _ in
+            (409, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_superseded"]]))
+        }
+        let superseded = try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
+        XCTAssertFalse(superseded, "Station keeps a later one")
+        RecoveryHTTPStub.install(host: host) { _ in
+            (409, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_changed"]]))
+        }
+        do {
+            try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
+            XCTFail("not a current manager's state")
+        } catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentTransportError, .conflict) }
+        RecoveryHTTPStub.install(host: host) { _ in
+            (200, try JSONSerialization.data(withJSONObject: ["statement": "AA", "signature": "AA", "extra": 1]))
+        }
+        do {
+            _ = try await http.managerAccountState(log: f.log, signer: "manager-a")
+            XCTFail("a malformed copy")
+        } catch {}
+        do {
+            _ = try await http.managerAccountState(log: f.log, signer: "../manager-a")
+            XCTFail("an unsafe signer")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
     }
 
     /// An approval from a manager build that predates promotion never publishes the role. The phone keeps
