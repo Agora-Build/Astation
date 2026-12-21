@@ -34,11 +34,16 @@ export function settingsFromEnv(env = process.env) {
   if (expectedCommit && !/^[0-9a-f]{40}$/.test(expectedCommit)) {
     throw new Error('STATION_EXPECTED_COMMIT must be a full 40-character Git commit');
   }
+  const expectedWebappTree = env.STATION_EXPECTED_WEBAPP_TREE?.trim().toLowerCase() || null;
+  if (expectedWebappTree && !/^[0-9a-f]{40}$/.test(expectedWebappTree)) {
+    throw new Error('STATION_EXPECTED_WEBAPP_TREE must be a full 40-character Git tree');
+  }
   return {
     origin: env.STATION_URL?.trim() || 'https://station.agora.build',
     minReplicas,
     requireRedis: env.STATION_REQUIRE_REDIS === '1',
     expectedCommit,
+    expectedWebappTree,
   };
 }
 
@@ -189,7 +194,27 @@ export async function verifyStoa({ origin, fetchImpl = fetch, log = console.log 
   }));
 }
 
-export async function verifyStation({ origin, minReplicas, requireRedis, expectedCommit = null }) {
+/** The frontend's build marker, uncached; with an expected tree, it must match. */
+export async function verifyFrontendBuild({ origin, expectedWebappTree = null, fetchImpl = fetch, log = console.log }) {
+  const url = new URL('/.well-known/astation-webapp-build.json', origin);
+  url.searchParams.set('probe', randomUUID());
+  const response = await fetchImpl(url, {
+    headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    redirect: 'error', signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Frontend build marker returned HTTP ${response.status}`);
+  const marker = await response.json().catch(() => null);
+  if (marker?.version !== 1 || !/^[0-9a-f]{40}$/.test(marker?.source_tree ?? '')) {
+    throw new Error('Frontend build marker is missing or malformed');
+  }
+  if (expectedWebappTree && marker.source_tree !== expectedWebappTree) {
+    throw new Error(`Frontend serves webapp tree ${marker.source_tree}, expected ${expectedWebappTree}`);
+  }
+  log(`Frontend webapp tree: ${marker.source_tree}`);
+  return marker.source_tree;
+}
+
+export async function verifyStation({ origin, minReplicas, requireRedis, expectedCommit = null, expectedWebappTree = null }) {
   for (const path of ['/', '/health']) {
     const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
@@ -208,7 +233,7 @@ export async function verifyStation({ origin, minReplicas, requireRedis, expecte
     console.log(`${path}: HTTP ${response.status}`);
   }
 
-  await Promise.all([verifyAgentChat({ origin }), verifyStoa({ origin })]);
+  await Promise.all([verifyFrontendBuild({ origin, expectedWebappTree }), verifyAgentChat({ origin }), verifyStoa({ origin })]);
 
   for (const path of ['/ws', '//ws']) {
     const url = new URL(origin);

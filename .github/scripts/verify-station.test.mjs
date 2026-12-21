@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deploymentSettingsFromEnv, healthProblems, settingsFromEnv, waitForHealth, verifyAgentChat, verifyStoa } from './verify-station.mjs';
+import { deploymentSettingsFromEnv, healthProblems, settingsFromEnv, waitForHealth, verifyAgentChat, verifyFrontendBuild, verifyStoa } from './verify-station.mjs';
 
 const healthy = { status: 'ok', knowledge_store: 'postgres', redis: 'ok', replicas: 2 };
 
@@ -35,10 +35,11 @@ test('settings come from the environment', () => {
     minReplicas: 0,
     requireRedis: false,
     expectedCommit: null,
+    expectedWebappTree: null,
   });
   assert.deepEqual(
     settingsFromEnv({ STATION_URL: 'https://x.test', STATION_MIN_REPLICAS: '2', STATION_REQUIRE_REDIS: '1' }),
-    { origin: 'https://x.test', minReplicas: 2, requireRedis: true, expectedCommit: null },
+    { origin: 'https://x.test', minReplicas: 2, requireRedis: true, expectedCommit: null, expectedWebappTree: null },
   );
   assert.throws(() => settingsFromEnv({ STATION_MIN_REPLICAS: 'two' }), /STATION_MIN_REPLICAS/);
 });
@@ -51,7 +52,8 @@ test('deployment requires an explicit HTTPS origin and a valid hosted build gate
   }
   const env = { STATION_URL: 'https://station-dev.agora.build', STATION_MIN_REPLICAS: '2', STATION_REQUIRE_REDIS: '1' };
   assert.deepEqual(deploymentSettingsFromEnv(env), {
-    origin: env.STATION_URL, minReplicas: 2, requireRedis: true, expectedCommit: null, hostedAgentApi: 'false', devHostWork: 'false',
+    origin: env.STATION_URL, minReplicas: 2, requireRedis: true, expectedCommit: null, expectedWebappTree: null,
+    hostedAgentApi: 'false', devHostWork: 'false',
   });
   assert.equal(deploymentSettingsFromEnv({ ...env, STATION_HOSTED_AGENT_API: 'true' }).hostedAgentApi, 'true');
   assert.throws(() => deploymentSettingsFromEnv({ ...env, STATION_HOSTED_AGENT_API: '1' }), /STATION_HOSTED_AGENT_API/);
@@ -83,6 +85,34 @@ test('expected build settings require a full commit and accept uppercase input',
   for (const value of ['main', 'unknown', 'abcdef0', 'g'.repeat(40)]) {
     assert.throws(() => settingsFromEnv({ STATION_EXPECTED_COMMIT: value }), /STATION_EXPECTED_COMMIT/);
   }
+});
+
+test('the expected webapp tree must be a full Git object name', () => {
+  assert.equal(settingsFromEnv({ STATION_EXPECTED_WEBAPP_TREE: ` ${'E'.repeat(40)} ` }).expectedWebappTree, 'e'.repeat(40));
+  assert.equal(settingsFromEnv({ STATION_EXPECTED_WEBAPP_TREE: '' }).expectedWebappTree, null);
+  assert.throws(() => settingsFromEnv({ STATION_EXPECTED_WEBAPP_TREE: 'main' }), /STATION_EXPECTED_WEBAPP_TREE/);
+});
+
+test('the frontend build marker is read uncached and must match the expected tree', async () => {
+  const tree = 'e'.repeat(40);
+  const requests = [];
+  const marker = body => async (url, init) => {
+    requests.push({ url: new URL(url), init });
+    return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  };
+  const log = () => {};
+  assert.equal(await verifyFrontendBuild({ origin: 'https://station.test', fetchImpl: marker({ version: 1, source_tree: tree }), log }), tree);
+  assert.equal(await verifyFrontendBuild({ origin: 'https://station.test', expectedWebappTree: tree,
+    fetchImpl: marker({ version: 1, source_tree: tree }), log }), tree);
+  assert.equal(requests[0].url.pathname, '/.well-known/astation-webapp-build.json');
+  assert.notEqual(requests[0].url.searchParams.get('probe'), requests[1].url.searchParams.get('probe'));
+  assert.equal(requests[0].init.headers['Cache-Control'], 'no-cache');
+  assert.equal(requests[0].init.redirect, 'error');
+  await assert.rejects(verifyFrontendBuild({ origin: 'https://station.test', expectedWebappTree: tree,
+    fetchImpl: marker({ version: 1, source_tree: 'f'.repeat(40) }), log }), /serves webapp tree f+, expected e+/);
+  await assert.rejects(verifyFrontendBuild({ origin: 'https://station.test', fetchImpl: marker({ version: 1 }), log }), /malformed/);
+  await assert.rejects(verifyFrontendBuild({ origin: 'https://station.test', log,
+    fetchImpl: async () => new Response('bad gateway', { status: 502 }) }), /HTTP 502/);
 });
 
 test('health waits for the requested build after a rollout', async () => {
