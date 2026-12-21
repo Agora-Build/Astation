@@ -473,6 +473,73 @@ pub(in crate::remote_api::recovery) async fn route_service(
     })
 }
 
+/// A list's binding at this Station as its owner sees it. `NeverBound` and
+/// `Unbound` leave its hosts without a mailbox here, `Unavailable` for now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListBinding {
+    Bound(u64),
+    OtherAccount(u64),
+    Unbound(u64),
+    NeverBound,
+    NotRequired,
+    Unavailable,
+}
+
+impl ListBinding {
+    pub(crate) fn to_json(self) -> Value {
+        let (binding, version) = match self {
+            Self::Bound(v) => ("bound", Some(v)),
+            Self::OtherAccount(v) => ("other_account", Some(v)),
+            Self::Unbound(v) => ("unbound", Some(v)),
+            Self::NeverBound => ("never_bound", None),
+            Self::NotRequired => ("not_required", None),
+            Self::Unavailable => ("unavailable", None),
+        };
+        json!({"binding": binding, "version": version})
+    }
+}
+
+/// `route_service`'s binding evidence, but `Bound` only for the account that
+/// `principal` signs in as.
+async fn owner_binding(
+    db: &mut PgConnection,
+    policy: &PolicyCheckpoint,
+    principal: &str,
+    account: &str,
+    genesis: &str,
+) -> Result<ListBinding, sqlx::Error> {
+    let observed = policy.portal_snapshot.as_ref().is_some_and(|s| s.bindings.is_some());
+    if !observed || !policy.recent_d27_read(chrono::Utc::now().timestamp_millis()) {
+        return Ok(ListBinding::Unavailable);
+    }
+    let binding = policy.effective_binding(db, account, genesis).await?;
+    if policy
+        .has_competing_binding(db, account, genesis, binding.as_ref())
+        .await
+        .map_err(|_| invalid_root())?
+    {
+        return Ok(ListBinding::Unavailable);
+    }
+    let Some(row) = binding else {
+        return Ok(ListBinding::NeverBound);
+    };
+    if row.binding_state != "bound" {
+        return Ok(ListBinding::Unbound(row.version));
+    }
+    let caller: Option<String> = sqlx::query_scalar(
+        "SELECT subject FROM account_identities WHERE issuer=$1 AND principal=$2",
+    )
+    .bind(&policy.binding.issuer)
+    .bind(principal)
+    .fetch_optional(db)
+    .await?;
+    Ok(match caller {
+        Some(subject) if subject == row.account => ListBinding::Bound(row.version),
+        Some(_) => ListBinding::OtherAccount(row.version),
+        None => ListBinding::Unavailable,
+    })
+}
+
 async fn legacy_owner(
     db: &mut PgConnection,
     station: &FeedBinding,
@@ -622,6 +689,47 @@ pub(crate) async fn binding_rooms(
 }
 
 impl super::super::RecoveryStore {
+    /// None unless `principal` owns the list's root here. A display read: it
+    /// takes no lock, so it neither waits for nor delays the route policy.
+    pub(crate) async fn list_binding(
+        &self,
+        genesis: &str,
+        principal: &str,
+    ) -> Result<Option<ListBinding>, sqlx::Error> {
+        if let Some(memory) = &self.memory {
+            let roots = memory.lock().await;
+            let owned = roots.get(genesis).is_some_and(|(owner, _)| owner == principal);
+            return Ok(owned.then_some(ListBinding::NotRequired));
+        }
+        let pool = self.pool.as_ref().ok_or_else(invalid_root)?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL statement_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+        let root: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT account_subject, state->>'account' FROM remote_recovery_roots WHERE genesis_hash=$1",
+        )
+        .bind(genesis)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let account = match root {
+            Some((owner, account)) if owner == principal => account.ok_or_else(invalid_root)?,
+            _ => return Ok(None),
+        };
+        let Some(station) = self.route_policy_station()? else {
+            return Ok(Some(ListBinding::NotRequired));
+        };
+        let policy = PolicyStore::load_in(&mut tx, station)
+            .await
+            .map_err(|_| invalid_root())?;
+        let binding = owner_binding(&mut tx, &policy, principal, &account, genesis).await?;
+        tx.commit().await?;
+        Ok(Some(binding))
+    }
+
     pub(crate) async fn retired_binding_connections(
         &self,
         candidates: &[crate::cluster::ConnRef],
