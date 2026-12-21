@@ -450,7 +450,11 @@ class WorkspaceController extends ChangeNotifier {
     TrustedDeviceRole role,
     bool allow,
   ) async {
-    if (device.roles.contains(role.name) == allow) return;
+    // Manager access is offered instead (ManagerOfferScreen); the device accepts.
+    if (device.roles.contains(role.name) == allow ||
+        (role == TrustedDeviceRole.manage && allow)) {
+      return;
+    }
     await _changeTrustedDevice(
       reviewed,
       device,
@@ -505,6 +509,44 @@ class WorkspaceController extends ChangeNotifier {
     });
   }
 
+  /// Whether [device] can be offered manager access from [reviewed] now: the
+  /// row is current, the device doesn't manage, and no offer is open.
+  bool canOfferManagerAccess(WorkspaceSnapshot reviewed, TrustedDevice device) {
+    final state = snapshot;
+    return !busy &&
+        !device.roles.contains(TrustedDeviceRole.manage.name) &&
+        _trustedDeviceCurrent(state, reviewed, device);
+  }
+
+  bool _trustedDeviceCurrent(
+    WorkspaceSnapshot? state,
+    WorkspaceSnapshot reviewed,
+    TrustedDevice device,
+  ) {
+    final account = reviewed.account?.id;
+    return foreground &&
+        account != null &&
+        state != null &&
+        state.enrolled &&
+        state.managesDeviceList &&
+        // An open offer's role entry waits for that device's answer.
+        state.managerOffer == null &&
+        state.context == reviewed.context &&
+        state.account?.id == account &&
+        device.device != state.deviceId &&
+        state.deviceId == reviewed.deviceId &&
+        state.station == reviewed.station &&
+        state.deviceListGenesis == device.genesis &&
+        state.deviceListHead == device.head &&
+        state.trustedDevices.any(
+          (row) =>
+              row.device == device.device &&
+              row.genesis == device.genesis &&
+              row.head == device.head &&
+              listEquals(row.roles, device.roles),
+        );
+  }
+
   Future<void> _changeTrustedDevice(
     WorkspaceSnapshot reviewed,
     TrustedDevice device,
@@ -512,30 +554,13 @@ class WorkspaceController extends ChangeNotifier {
   ) async {
     final state = snapshot;
     final account = reviewed.account?.id;
-    if (!foreground ||
-        busy ||
+    if (busy ||
         account == null ||
-        state == null ||
-        !state.enrolled ||
-        !state.managesDeviceList ||
-        state.context != reviewed.context ||
-        state.account?.id != account ||
-        device.device == state.deviceId ||
-        state.deviceId != reviewed.deviceId ||
-        state.station != reviewed.station ||
-        state.deviceListGenesis != device.genesis ||
-        state.deviceListHead != device.head ||
-        !state.trustedDevices.any(
-          (row) =>
-              row.device == device.device &&
-              row.genesis == device.genesis &&
-              row.head == device.head &&
-              listEquals(row.roles, device.roles),
-        )) {
+        !_trustedDeviceCurrent(state, reviewed, device)) {
       return;
     }
     await _perform(() async {
-      await change(state.context, account);
+      await change(state!.context, account);
       _accept(await gateway.readState());
     });
   }

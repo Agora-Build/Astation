@@ -1,0 +1,348 @@
+import 'package:astation_mobile/src/gateway.dart' show GatewayFailure;
+import 'package:astation_mobile/src/models.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'open_target_test.dart' show ManagerGateway, controllerOf, launch;
+
+/// A manager phone that offers manager access, or (without [managesList]) a
+/// phone a manager offered it to.
+class OfferGateway extends ManagerGateway {
+  SentManagerOffer? offerSent;
+  bool received = false;
+  final steps = <ManagerOfferProgress>[];
+  final calls = <String>[];
+  GatewayFailure? refuse;
+
+  /// The offer's reply is lost after it was saved.
+  bool loseOfferReply = false;
+
+  static final expires = DateTime.utc(2026, 12, 21, 10, 5);
+
+  @override
+  WorkspaceSnapshot state() {
+    final base = super.state();
+    return WorkspaceSnapshot(
+      context: base.context,
+      revision: base.revision,
+      environment: base.environment,
+      station: base.station,
+      account: base.account,
+      access: base.access,
+      deviceId: base.deviceId,
+      deviceListGenesis: base.deviceListGenesis,
+      deviceListHead: base.deviceListHead,
+      loginAvailable: true,
+      enrollmentAvailable: true,
+      managerRequestAvailable: !managesList,
+      managerOffer: managesList ? offerSent : null,
+      managerOfferReceived: !managesList && received,
+      managesDeviceList: managesList,
+      trustedDevices: managesList ? base.trustedDevices : const [],
+      hosts: base.hosts,
+      agents: base.agents,
+    );
+  }
+
+  ManagerOfferProgress next(String call) {
+    calls.add(call);
+    if (refuse case final failure?) throw failure;
+    final step = steps.removeAt(0);
+    offerSent = step.state == ManagerOfferState.waiting
+        ? SentManagerOffer(step.device!, step.expires!, false)
+        : null;
+    emit();
+    return step;
+  }
+
+  @override
+  Future<ManagerOfferProgress> offerManagerAccess(
+    String context,
+    String account,
+    TrustedDevice device,
+  ) async {
+    if (loseOfferReply) {
+      calls.add('offer ${device.device}');
+      throw const GatewayFailure(
+        'manager_offer_failed',
+        "The offer wasn't sent. Check the connection and try again.",
+      );
+    }
+    return next('offer ${device.device}');
+  }
+
+  @override
+  Future<ManagerOfferProgress> checkManagerOffer(
+    String context,
+    String account,
+  ) async => next('check');
+  @override
+  Future<ManagerOfferProgress> withdrawManagerOffer(
+    String context,
+    String account,
+  ) async => next('withdraw');
+  @override
+  Future<void> changeDeviceRole(
+    String context,
+    String account,
+    TrustedDevice device,
+    TrustedDeviceRole role,
+    bool allow,
+  ) async => calls.add('role ${role.name} $allow');
+}
+
+const device = 'phone-device-1';
+final waiting = ManagerOfferProgress(
+  ManagerOfferState.waiting,
+  device: device,
+  expires: OfferGateway.expires,
+);
+
+Finder switchFor(String label) =>
+    find.widgetWithText(SwitchListTile, label).first;
+
+Future<void> openTrustedDevices(WidgetTester tester) async {
+  await tester.tap(find.text('Trusted devices'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  test('reads offer steps and refuses inconsistent ones', () {
+    final step = ManagerOfferProgress.fromJson({
+      'state': 'waiting',
+      'device': device,
+      'expires': 1_800_000_000_000,
+    });
+    expect(step.state, ManagerOfferState.waiting);
+    expect(
+      step.expires,
+      DateTime.fromMillisecondsSinceEpoch(1_800_000_000_000, isUtc: true),
+    );
+    expect(
+      ManagerOfferProgress.fromJson({
+        'state': 'added',
+        'device': device,
+        'notice': 'Keys not sent.',
+      }).notice,
+      'Keys not sent.',
+    );
+    expect(
+      ManagerOfferProgress.fromJson({'state': 'none'}).state,
+      ManagerOfferState.none,
+    );
+    for (final bad in <Map<String, Object?>>[
+      {'state': 'waiting', 'device': device},
+      {'state': 'added', 'device': device, 'expires': 1},
+      {'state': 'none', 'device': device},
+      {'state': 'declined'},
+      {'state': 'accepted', 'device': device},
+    ]) {
+      expect(() => ManagerOfferProgress.fromJson(bad), throwsFormatException);
+    }
+  });
+
+  test('only a manager has a sent offer and only a non-manager a notice', () {
+    Map<String, Object?> snapshot({
+      required bool manages,
+      Object? offer,
+      bool received = false,
+    }) => {
+      'bridgeVersion': 1,
+      'context': 'c',
+      'revision': 1,
+      'environment': 'development',
+      'access': 'enrolled',
+      'deviceName': 'Phone',
+      'deviceId': 'me',
+      'loginAvailable': true,
+      'account': {'id': 'owner'},
+      'hosts': const [],
+      'agents': const [],
+      'approvals': const [],
+      'profiles': const [],
+      'conversations': const [],
+      'rules': const [],
+      'managesDeviceList': manages,
+      'managerOffer': offer,
+      'managerOfferReceived': received,
+    };
+    final offer = {'device': device, 'expires': 5, 'accepted': true};
+    final manager = WorkspaceSnapshot.fromJson(
+      snapshot(manages: true, offer: offer),
+    );
+    expect(manager.managerOffer?.device, device);
+    expect(manager.managerOffer?.accepted, isTrue);
+    expect(
+      WorkspaceSnapshot.fromJson(snapshot(manages: false, received: true))
+          .managerOfferReceived,
+      isTrue,
+    );
+    expect(
+      () => WorkspaceSnapshot.fromJson(snapshot(manages: false, offer: offer)),
+      throwsFormatException,
+    );
+    expect(
+      () => WorkspaceSnapshot.fromJson(snapshot(manages: true, received: true)),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets('turning manage on offers it, then waits for the device', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..steps.addAll([
+        waiting,
+        waiting,
+        const ManagerOfferProgress(ManagerOfferState.added, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device']);
+    expect(find.text('Waiting for $device'), findsOneWidget);
+    expect(find.textContaining('Keep this screen open'), findsOneWidget);
+    // Checked again every few seconds while the offer waits.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'check']);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Manager added'), findsOneWidget);
+    expect(
+      find.text(
+        '$device can now manage this account. On that device, open Account to finish setup.',
+      ),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 10));
+    expect(gateway.calls, hasLength(3), reason: 'no checks once it ended');
+    await gateway.dispose();
+  });
+
+  testWidgets('withdrawing ends the offer', (tester) async {
+    final gateway = OfferGateway()
+      ..steps.addAll([
+        waiting,
+        const ManagerOfferProgress(ManagerOfferState.withdrawn, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('withdraw-manager-offer')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'withdraw']);
+    expect(find.text('Offer withdrawn'), findsOneWidget);
+    expect(find.text("The device can't accept it anymore."), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('a refused offer says why', (tester) async {
+    final gateway = OfferGateway()
+      ..refuse = const GatewayFailure(
+        'manager_offer_failed',
+        "The offer wasn't confirmed.",
+      );
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    expect(find.text('Offer not sent'), findsOneWidget);
+    expect(find.text("The offer wasn't confirmed."), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('an offer whose reply was lost is read back', (tester) async {
+    final gateway = OfferGateway()
+      ..loseOfferReply = true
+      ..steps.add(waiting);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'check']);
+    expect(find.text('Waiting for $device'), findsOneWidget);
+    expect(find.text('Offer not sent'), findsNothing);
+    await gateway.dispose();
+  });
+
+  testWidgets('an open offer holds other device changes and reopens', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..offerSent = SentManagerOffer(device, OfferGateway.expires, false)
+      ..steps.add(
+        const ManagerOfferProgress(ManagerOfferState.added, device: device),
+      );
+    await launch(tester, gateway, 'account');
+    expect(find.text('Manager offer to $device'), findsOneWidget);
+    expect(find.text('Waiting for the device to accept.'), findsOneWidget);
+    await openTrustedDevices(tester);
+    for (final label in [
+      'Control agents',
+      'Manage devices and account access',
+    ]) {
+      expect(tester.widget<SwitchListTile>(switchFor(label)).onChanged, isNull);
+    }
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Remove device'))
+          .onPressed,
+      isNull,
+    );
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('open-manager-offer')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-manager-offer')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['check']);
+    expect(find.text('Manager added'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('control still changes directly and manage never does', (
+    tester,
+  ) async {
+    final gateway = OfferGateway();
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Control agents'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['role control false']);
+    final controller = controllerOf(tester);
+    final state = controller.snapshot!;
+    await controller.changeDeviceRole(
+      state,
+      state.trustedDevices.single,
+      TrustedDeviceRole.manage,
+      true,
+    );
+    expect(gateway.calls, ['role control false']);
+    await gateway.dispose();
+  });
+
+  testWidgets('an offered phone sees a notice on Manager Access', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..managesList = false
+      ..received = true;
+    await launch(tester, gateway, 'account');
+    expect(
+      find.text('A manager offered this phone manager access.'),
+      findsOneWidget,
+    );
+    gateway
+      ..received = false
+      ..emit();
+    await tester.pumpAndSettle();
+    expect(
+      find.text('A manager offered this phone manager access.'),
+      findsNothing,
+    );
+    await gateway.dispose();
+  });
+}

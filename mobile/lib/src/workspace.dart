@@ -13,6 +13,7 @@ import 'device_verifier_check.dart';
 import 'station_servers.dart';
 import 'station_selection.dart';
 import 'integrations.dart';
+import 'manager_offer.dart';
 import 'models.dart';
 import 'note.dart';
 import 'theme.dart';
@@ -2074,6 +2075,32 @@ class _RecoveryRequests extends StatelessWidget {
   }
 }
 
+/// Opens the offer page: [offering] makes a new offer to that device; without
+/// it, the open offer to [device] is shown again.
+void _openManagerOffer(
+  BuildContext context,
+  WorkspaceController controller,
+  WorkspaceSnapshot state,
+  String device, {
+  TrustedDevice? offering,
+}) {
+  if (offering != null && !controller.canOfferManagerAccess(state, offering)) {
+    return;
+  }
+  unawaited(
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ManagerOfferScreen(
+          controller: controller,
+          reviewed: state,
+          device: device,
+          offering: offering,
+        ),
+      ),
+    ),
+  );
+}
+
 class AccountHome extends StatefulWidget {
   const AccountHome({super.key, required this.controller});
   final WorkspaceController controller;
@@ -2206,6 +2233,13 @@ class _AccountHomeState extends State<AccountHome> {
                         ? 'Manager Request Approved'
                         : 'Manager Access',
                   ),
+                  subtitle:
+                      state.managerOfferReceived && !state.managerSetupPending
+                      ? const Text(
+                          'A manager offered this phone manager access.',
+                          key: ValueKey('manager-offer-received'),
+                        )
+                      : null,
                   onTap: controller.busy || !controller.foreground
                       ? null
                       : () => controller.requestManagerAccess(state),
@@ -2236,6 +2270,27 @@ class _AccountHomeState extends State<AccountHome> {
                     ? null
                     : () => controller.inviteDevice(state),
               ),
+            if (state.enrolled && state.managesDeviceList)
+              if (state.managerOffer case final offer?)
+                ListTile(
+                  key: const ValueKey('open-manager-offer'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.admin_panel_settings_outlined),
+                  title: Text('Manager offer to ${offer.device}'),
+                  subtitle: Text(
+                    offer.accepted
+                        ? 'Accepted. Open to finish.'
+                        : 'Waiting for the device to accept.',
+                  ),
+                  onTap: !controller.foreground
+                      ? null
+                      : () => _openManagerOffer(
+                          context,
+                          controller,
+                          state,
+                          offer.device,
+                        ),
+                ),
             if (state.enrolled &&
                 state.managesDeviceList &&
                 state.trustedDevices.isNotEmpty)
@@ -2259,19 +2314,35 @@ class _AccountHomeState extends State<AccountHome> {
                               'Manage devices and account access',
                           }),
                           value: device.roles.contains(role.name),
-                          onChanged: controller.busy || !controller.foreground
+                          // Turning manage on makes an offer the device accepts.
+                          onChanged:
+                              controller.busy ||
+                                  !controller.foreground ||
+                                  state.managerOffer != null
                               ? null
-                              : (allow) => controller.changeDeviceRole(
-                                  state,
-                                  device,
-                                  role,
-                                  allow,
-                                ),
+                              : (allow) =>
+                                    role == TrustedDeviceRole.manage && allow
+                                    ? _openManagerOffer(
+                                        context,
+                                        controller,
+                                        state,
+                                        device.device,
+                                        offering: device,
+                                      )
+                                    : controller.changeDeviceRole(
+                                        state,
+                                        device,
+                                        role,
+                                        allow,
+                                      ),
                         ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton(
-                          onPressed: controller.busy || !controller.foreground
+                          onPressed:
+                              controller.busy ||
+                                  !controller.foreground ||
+                                  state.managerOffer != null
                               ? null
                               : () => controller.removeTrustedDevice(
                                   state,
