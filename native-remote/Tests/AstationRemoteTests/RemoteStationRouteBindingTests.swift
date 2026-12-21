@@ -24,14 +24,13 @@ final class RemoteStationRouteBindingTests: XCTestCase {
         controller.receive(request, context: current)
         XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(offers.first)) as? NSDictionary, vector["offer"] as? NSDictionary)
         controller.receive(ack, context: current)
-        XCTAssertEqual(controller.stagedSelection(current), .init(revision: 8, policyRevision: 3, directBlocked: true, relayOnly: false))
+        XCTAssertEqual(revisions, [8])
         controller.invalidate()
         controller.receive(request, context: current)
         let old = current
         current = try context()
         controller.receive(ack, context: old)
         controller.receive(ack, context: current)
-        XCTAssertNil(controller.stagedSelection(current))
         XCTAssertEqual(revisions, [8])
         let other = RemoteStationRoute.Anchor(account: "other-account", genesis: pin.genesis, host: peer.device, trust: 15)
         XCTAssertNil(RemotePhoneHomeLink.stationRouteContext(home: home, peer: peer, link: UUID(), anchor: other))
@@ -42,18 +41,20 @@ final class RemoteStationRouteBindingTests: XCTestCase {
         f.controller.receive(f.request, context: f.context)
         let offer = try XCTUnwrap(f.sent.last)
         XCTAssertEqual(try JSONSerialization.jsonObject(with: offer) as? NSDictionary, f.vector["offer"] as? NSDictionary)
-        XCTAssertNil(f.controller.stagedSelection(f.context))
+        XCTAssertTrue(f.results.isEmpty)
         f.controller.receive(f.accepted, context: f.context)
         f.controller.receive(f.accepted, context: f.context)
-        XCTAssertEqual(f.results, [.init(revision: 8, policyRevision: 3, directBlocked: true, relayOnly: true)])
-        XCTAssertEqual(f.controller.stagedSelection(f.context), f.results.first)
+        XCTAssertEqual(f.results, [.init(revision: 8)])
     }
 
     func testWrongSessionAndTamperedAckCannotFinishButTheValidAckCan() throws {
         let f = try BindingRouteFixture()
         f.controller.receive(f.request, context: f.context)
+        let body = try XCTUnwrap((f.vector["accepted"] as? [String: Any])?["data"] as? [String: Any])
+        let proof = try XCTUnwrap((body["accepted"] as? [String: Any])?["proof"] as? String)
         let altered = String(decoding: f.accepted, as: UTF8.self)
-            .replacingOccurrences(of: "\"direct_blocked\":true", with: "\"direct_blocked\":false")
+            .replacingOccurrences(of: proof, with: String(repeating: "A", count: 43))
+        XCTAssertNotEqual(Data(altered.utf8), f.accepted)
         f.controller.receive(Data(altered.utf8), context: f.context)
         XCTAssertTrue(f.results.isEmpty)
         f.token = "different-test-session"
@@ -65,15 +66,14 @@ final class RemoteStationRouteBindingTests: XCTestCase {
     }
 
     func testDifferentCurrentOriginCannotAcceptAnOldOriginAcknowledgment() throws {
-        let f = try BindingRouteFixture(station: "https://custom.example:8443")
+        let f = try BindingRouteFixture(station: "https://other.example:8443")
         f.controller.receive(f.request, context: f.context)
         let raw = try XCTUnwrap(f.sent.last)
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
         let payload = try XCTUnwrap(envelope["data"] as? [String: Any])
-        XCTAssertEqual((payload["offer"] as? [String: Any])?["relay_url"] as? String, "https://custom.example:8443")
+        XCTAssertEqual((payload["offer"] as? [String: Any])?["relay_url"] as? String, "https://other.example:8443")
         f.controller.receive(f.accepted, context: f.context)
         XCTAssertTrue(f.results.isEmpty)
-        XCTAssertNil(f.controller.stagedSelection(f.context))
     }
 
     func testFreshOfferAndDeadlineFenceTheRealSignedAcknowledgment() throws {
@@ -108,15 +108,19 @@ private final class BindingRouteFixture {
         send: { [unowned self] bytes, _ in sent.append(bytes) },
         accepted: { [unowned self] _, value in results.append(value) }, now: { [unowned self] in clock })
 
-    init(station: String = "https://station-dev.agora.build") throws {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "station-route-v1", withExtension: "json", subdirectory: "Fixtures"))
+    // until the #303 pin: the vendored station-route-v1 vector's offer still carries relay_only: true
+    init(vector name: String = "phone-station-route-v1", station: String? = nil) throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
         vector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         request = try JSONSerialization.data(withJSONObject: XCTUnwrap(vector["request"]), options: [.sortedKeys])
         accepted = try JSONSerialization.data(withJSONObject: XCTUnwrap(vector["accepted"]), options: [.sortedKeys])
         token = try XCTUnwrap(vector["test_session_token"] as? String)
+        let offer = try XCTUnwrap(((vector["offer"] as? [String: Any])?["data"] as? [String: Any])?["offer"] as? [String: Any])
+        let host = try XCTUnwrap(((offer["request"] as? [String: Any])?["context"]) as? [String: Any])
         context = RemoteStationRoute.Context(client: "test-client", connection: "test-connection", transport: "test-transport",
             accountGeneration: UUID(), account: "account-test", astation: "astation-test", atem: "atem-test", session: "session-test",
-            station: station, relayOnly: true, direct: false,
-            anchor: .init(account: "account-test", genesis: String(repeating: "12", count: 32), host: "host-test", trust: 15))
+            station: try station ?? XCTUnwrap(offer["relay_url"] as? String), direct: false,
+            anchor: .init(account: "account-test", genesis: String(repeating: "12", count: 32),
+                host: try XCTUnwrap(host["host_device_id"] as? String), trust: 15))
     }
 }

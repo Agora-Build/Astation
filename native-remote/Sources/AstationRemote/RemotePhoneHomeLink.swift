@@ -18,7 +18,6 @@ final class RemotePhoneHomeLink {
     private let context: NativePairingContext
     private let current: () -> Bool
     private let room: () -> URLSessionWebSocketTask?
-    private let policyChanged: (String) -> Void
     private let encryptionChanged: () -> Void
     private let authenticated: (String) -> Void
     private weak var custody: RemotePhoneCustody?
@@ -27,14 +26,13 @@ final class RemotePhoneHomeLink {
 
     init(authority: RemotePhoneHostAuthority, context: NativePairingContext, current: @escaping () -> Bool,
         room: @escaping () -> URLSessionWebSocketTask?,
-        policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
+        encryptionChanged: @escaping () -> Void = {},
         authenticated: @escaping (String) -> Void = { _ in }, custody: RemotePhoneCustody? = nil) {
         self.authority = authority
         self.custody = custody
         self.context = context
         self.current = current
         self.room = room
-        self.policyChanged = policyChanged
         self.encryptionChanged = encryptionChanged
         self.authenticated = authenticated
     }
@@ -212,27 +210,14 @@ final class RemotePhoneHomeLink {
         socket.send(.string(String(decoding: message, as: UTF8.self))) { error in
             if error != nil { socket.cancel(with: .goingAway, reason: nil) }
         }
-    }, accepted: { [weak self] route, receipt in
-        guard let self, currentRoute(route) else { return }
-        do { if try authority.acceptedRoute(route, receipt) { policyChanged(route.atem) } }
-        catch { room()?.cancel(with: .goingAway, reason: nil) }
-    })
-
-    func selectionChanged() {
-        for (host, link) in links {
-            guard let session = link.session, let selection = try? authority.stationRouteSelection(host: host),
-                  let route = Self.stationRouteContext(home: context, peer: Peer(device: host, session: session,
-                    connection: link.connection), link: link.id, anchor: selection.anchor, relayOnly: selection.relayOnly) else { continue }
-            routes.selectionChanged(route)
-        }
-    }
+    }, accepted: { _, _ in })
 
     static func stationRouteContext(home: NativePairingContext, peer: Peer, link: UUID,
-        anchor: RemoteStationRoute.Anchor, relayOnly: Bool = false) -> RemoteStationRoute.Context? {
+        anchor: RemoteStationRoute.Anchor) -> RemoteStationRoute.Context? {
         guard anchor.account == home.account, anchor.host == peer.device else { return nil }
         return .init(client: peer.device, connection: peer.connection, transport: link.uuidString,
             accountGeneration: home.accountGeneration, account: home.account, astation: home.astationID,
-            atem: peer.device, session: peer.session, station: home.station, relayOnly: relayOnly, direct: false, anchor: anchor)
+            atem: peer.device, session: peer.session, station: home.station, direct: false, anchor: anchor)
     }
 
     private func receiveAuthenticated(_ payload: Data, peer: NativePairingSession.Peer, link: UUID) async throws {
@@ -242,9 +227,8 @@ final class RemotePhoneHomeLink {
         switch type {
         case "stationRoute":
             guard payload.count <= RemoteStationRoute.maximumBytes,
-                  let selection = try? authority.stationRouteSelection(host: peer.device),
-                  let route = Self.stationRouteContext(home: context, peer: peer, link: link,
-                    anchor: selection.anchor, relayOnly: selection.relayOnly) else { return }
+                  let anchor = try? authority.stationRouteAnchor(host: peer.device),
+                  let route = Self.stationRouteContext(home: context, peer: peer, link: link, anchor: anchor) else { return }
             routes.receive(payload, context: route)
         case "keyRequest":
             guard let fields = try? RawFields.read(data), let text = fields.string("public_key"),

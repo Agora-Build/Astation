@@ -489,7 +489,7 @@ observing a different head withdraws that report.
 When approving service enrollment with launch, message or notify, the Mac
 checks the SDK requirement for the exact membership entry against every
 enrolled host. Hosts outside the service's scope also verify the device
-list. Every current session and policy channel for each host must report
+list. Every current session channel for each host must report
 the required action and version. The Mac compares the channel generations
 and reviewed Station roster before and after owner confirmation and at the
 signing key. Delivery of an already signed append uses its saved bytes.

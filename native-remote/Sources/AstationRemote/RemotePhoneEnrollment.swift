@@ -1725,155 +1725,6 @@ public final class RemotePhoneEnrollment {
         }
     }
 
-    public struct TransportPolicy: Codable, Equatable {
-        public let id: UUID
-        public let station: String
-        public let head: String
-        public let hosts: [String: UInt64]
-        public let relayOnly: Bool
-        var receipts: [String: RemoteHostPolicySession.Progress]?
-        var directFences: [String: UInt64]?
-
-        public var conflicts: [String] { (receipts ?? [:]).compactMap { $0.value == .conflict ? $0.key : nil }.sorted() }
-
-        public var acknowledged: [String] {
-            (receipts ?? [:]).compactMap { host, progress in
-                guard case .confirmed(_, let cleared) = progress else { return nil }
-                if !relayOnly, let fence = directFences?[host], cleared.map({ $0 >= fence }) != true { return nil }
-                return host
-            }.sorted()
-        }
-
-        public func applies(station: String, hosts: [RemoteWorkHost]) -> Bool {
-            self.station == station && self.hosts == Dictionary(uniqueKeysWithValues:
-                hosts.map { ($0.atem_device_id, $0.host_trust_gen) })
-        }
-
-        func reviewedAgain(at newHead: String, relayOnly value: Bool) -> Self {
-            if value == relayOnly && conflicts.isEmpty { return self }
-            // A new review can resolve a conflict on one host while another still owes a reply.
-            let unfinished = receipts?.filter { _, progress in
-                switch progress { case .aligned, .pending: return true; default: return false }
-            }
-            return Self(id: UUID(), station: station, head: newHead, hosts: hosts, relayOnly: value,
-                receipts: value == relayOnly ? unfinished : nil, directFences: directFences)
-        }
-    }
-
-    private func policyStore(_ log: MembershipLog) throws -> RemoteRecoveryStore {
-        // One decision per account and manager, including when the owner selects another Station.
-        let scope = hashFields(fields: ["astation-phone-transport-policy-v1", issuer, owner, log.accountId(),
-            log.genesisHash(), deviceID].map { Data($0.utf8) })
-        return try RemoteRecoveryStore(accountID: scope, operation: "phone-transport-policy")
-    }
-
-    private func savedPolicy(_ store: RemoteRecoveryStore) throws -> TransportPolicy? {
-        try store.read().map { try PropertyListDecoder().decode(TransportPolicy.self, from: $0) }
-    }
-
-    public func transportPolicy(in log: MembershipLog) throws -> TransportPolicy? {
-        try requireHomeManager(in: log)
-        return try savedPolicy(policyStore(log))
-    }
-
-    /// This journal is opened afresh for each event. Another host or a newer review can update the same account record.
-    public func hostPolicyJournal(host: RemoteWorkHost, head: LogHead) -> RemoteHostPolicySession.Journal {
-        func checked() throws -> (RemoteRecoveryStore, TransportPolicy?, Bool) {
-            let log = try localMembership()
-            try requireHomeManager(in: log)
-            guard log.accountId() == host.account_id, log.head() == head,
-                  log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else { throw RemoteChannelError.staleLink }
-            let store = try policyStore(log)
-            guard let policy = try savedPolicy(store), try policy.applies(station: station, hosts: Self.hosts(in: log)) else {
-                return (store, nil, false)
-            }
-            return (store, policy, try authority(for: log).hasVerifiedPolicyPin(host: host.atem_device_id, in: log))
-        }
-        let id = host.atem_device_id
-        return .init(load: {
-            let (_, policy, verified) = try checked()
-            return policy.map { .init(id: $0.id, value: $0.relayOnly, verifiedPin: verified, progress: $0.receipts?[id], fence: $0.directFences?[id]) }
-        }, save: { previous, next in
-            let (store, saved, verified) = try checked()
-            guard verified, var policy = saved, policy.id == previous.id, policy.receipts?[id] == previous.progress else {
-                throw RemoteRecoveryError.requiresReview
-            }
-            var receipts = policy.receipts ?? [:]
-            receipts[id] = next
-            policy.receipts = receipts
-            try store.write(PropertyListEncoder().encode(policy))
-        })
-    }
-
-    private func recordDirectFence(in log: MembershipLog, host: String, revision: UInt64) throws -> Bool {
-        let store = try policyStore(log)
-        guard var policy = try savedPolicy(store), !policy.relayOnly, try policy.applies(station: station, hosts: Self.hosts(in: log)),
-              policy.directFences?[host].map({ $0 >= revision }) != true else { return false }
-        var fences = policy.directFences ?? [:]
-        fences[host] = revision
-        policy.directFences = fences
-        try store.write(PropertyListEncoder().encode(policy))
-        return true
-    }
-
-    private static func policyHosts(_ log: MembershipLog) throws -> [String: UInt64] {
-        try Dictionary(uniqueKeysWithValues: hosts(in: log).map { ($0.atem_device_id, $0.host_trust_gen) })
-    }
-
-    public func requestTransportPolicy(station reviewedStation: String, genesis: String, head: String,
-        hosts: [String: UInt64], previous: String?, relayOnly: Bool, current: @escaping () -> Bool,
-        chatHost: @escaping () -> String?,
-        confirm: () async -> Bool) async throws {
-        guard !hosts.isEmpty, hosts.count <= 64, reviewedStation == station else { throw RemoteRecoveryError.requiresReview }
-        func checkedStore() async throws -> RemoteRecoveryStore {
-            let log = try await currentMembership(current: current)
-            try requireHomeManager(in: log)
-            guard current(), !Task.isCancelled, log.genesisHash() == genesis, log.head().hash == head,
-                  try Self.policyHosts(log) == hosts else { throw RemoteRecoveryError.requiresReview }
-            let store = try policyStore(log)
-            guard try savedPolicy(store)?.id.uuidString == previous else { throw RemoteRecoveryError.requiresReview }
-            return store
-        }
-        _ = try await checkedStore()
-        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
-        let confirmed = ProcessInfo.processInfo.systemUptime
-        let decision: TransportPolicy
-        do {
-            let store = try await checkedStore()
-            guard ProcessInfo.processInfo.systemUptime - confirmed < 30 else { throw RemoteRecoveryError.requiresReview }
-            let saved = try savedPolicy(store)
-            if let saved, saved.station == station, saved.hosts == hosts {
-                decision = saved.reviewedAgain(at: head, relayOnly: relayOnly)
-            } else {
-                decision = TransportPolicy(id: UUID(), station: station, head: head, hosts: hosts, relayOnly: relayOnly)
-            }
-            if decision != saved { try store.write(PropertyListEncoder().encode(decision)) }
-        }
-        homeLink?.selectionChanged()
-        let selected = chatHost()
-        let targets = Set(hosts.keys.filter { $0 != selected })
-        guard !targets.isEmpty else { return }
-        func deliveryCurrent() -> Bool {
-            current() && chatHost() == selected && ProcessInfo.processInfo.systemUptime - confirmed < 90
-        }
-        // The decision is durable. Hosts that cannot answer this pass retain their pending work.
-        try? await withHostVerifierLinks(current: deliveryCurrent, confirm: {
-            deliveryCurrent() && ProcessInfo.processInfo.systemUptime - confirmed < 30
-        }, targets: targets, reviewedHead: head) { log, links in
-            guard deliveryCurrent(), log.genesisHash() == genesis, try self.transportPolicy(in: log)?.id == decision.id else { return }
-            let roster = try Self.hosts(in: log)
-            await withTaskGroup(of: Void.self) { group in
-                for host in roster {
-                    guard let link = links[host.atem_device_id] else { continue }
-                    let journal = self.hostPolicyJournal(host: host, head: log.head())
-                    group.addTask { @MainActor in
-                        await link.applyHostPolicy(head: log.head(), decision: decision.id, journal: journal, current: deliveryCurrent)
-                    }
-                }
-            }
-        }
-    }
-
     public func savedHosts() throws -> [RemoteWorkHost] {
         try Self.hosts(in: localMembership())
     }
@@ -1903,14 +1754,6 @@ public final class RemotePhoneEnrollment {
                       try !self.decisionPublisher(genesis: log.genesisHash()).hasOutstanding(in: log) else {
                     throw RemoteRecoveryError.busy
                 }
-            }, routePolicy: { [weak self] log, host in
-                guard let self else { throw AccountLoginError.changed }
-                guard let policy = try self.transportPolicy(in: log),
-                      try policy.applies(station: self.station, hosts: Self.hosts(in: log)) else { return false }
-                return policy.relayOnly && policy.receipts?[host] != .conflict
-            }, recordDirectFence: { [weak self] log, host, revision in
-                guard let self else { throw AccountLoginError.changed }
-                return try self.recordDirectFence(in: log, host: host, revision: revision)
             }, localMembership: { [weak self] in
                 guard let self else { throw AccountLoginError.changed }
                 return try self.localMembership()
@@ -1958,7 +1801,7 @@ public final class RemotePhoneEnrollment {
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
     /// `hostAuthenticated` names each host this link has authenticated. A host
     /// ends its agent channels when it answers, so open those after.
-    public func serveHome(label: String, current: @escaping () -> Bool, policyChanged: @escaping (String) -> Void = { _ in }, encryptionChanged: @escaping () -> Void = {},
+    public func serveHome(label: String, current: @escaping () -> Bool, encryptionChanged: @escaping () -> Void = {},
         hostAuthenticated: @escaping (String) -> Void = { _ in }) async throws {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
@@ -1980,7 +1823,7 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            policyChanged: policyChanged, encryptionChanged: encryptionChanged,
+            encryptionChanged: encryptionChanged,
             authenticated: hostAuthenticated, custody: custody)
         homeLink = link
         homeEncryptionChanged = {

@@ -8,11 +8,9 @@ import uniffi.atem_client_ffi.stationRouteVerifyAccepted
 /** One authenticated home connection. Its replacement starts with no offers to acknowledge. */
 internal class MobileStationRoute(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     data class Scope(val station: String, val manager: String, val host: String, val session: String,
-        val account: String, val genesis: String, val trust: Long, val relayOnly: Boolean)
+        val account: String, val genesis: String, val trust: Long)
 
-    data class Receipt(val routeRevision: ULong, val policyRevision: Long, val directBlocked: Boolean)
-
-    private data class Pending(val scope: Scope, val offer: String, val policyRevision: Long, val deadline: Long)
+    private data class Pending(val scope: Scope, val offer: String, val deadline: Long)
     private var pending: Pending? = null
     private val seen = mutableMapOf<String, Long>()
 
@@ -28,22 +26,22 @@ internal class MobileStationRoute(private val clock: () -> Long = SystemClock::e
             host.opt("session_id") != scope.session || host.opt("account_id") != scope.account ||
             host.opt("genesis_hash") != scope.genesis || (host.opt("host_trust_gen") as? Number)?.toString() != scope.trust.toString()) return null
         // The SDK validates the original bytes, including field types and numeric spelling, before signing.
-        val signed = stationRouteOffer(raw, scope.station, scope.relayOnly, token)
+        val signed = stationRouteOffer(raw, scope.station, false, token) // until the #303 pin
         if (signed.toByteArray().size > MAX_BYTES) return null
         val deadline = now + 30_000
         seen[id] = deadline
-        pending = Pending(scope, signed, MobileDeviceEnrollment.number(request, "policy_revision"), deadline)
+        pending = Pending(scope, signed, deadline)
         return signed
     }
 
-    fun accept(raw: String, scope: Scope, token: String): Receipt? {
+    /** The accepted routing revision. */
+    fun accept(raw: String, scope: Scope, token: String): ULong? {
         val attempt = pending ?: return null
         if (clock() >= attempt.deadline || attempt.scope != scope) { pending = null; return null }
         if (raw.toByteArray().size > MAX_BYTES || token.isEmpty()) return null
         val revision = stationRouteVerifyAccepted(attempt.offer, raw, token)
         pending = null
-        val blocked = JSONObject(raw).getJSONObject("data").getJSONObject("accepted").get("direct_blocked") as Boolean
-        return Receipt(revision, attempt.policyRevision, blocked)
+        return revision
     }
 
     companion object { const val MAX_BYTES = 4096 }

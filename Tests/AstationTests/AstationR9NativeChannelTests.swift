@@ -198,19 +198,19 @@ final class AstationR9NativeChannelTests: XCTestCase {
     }
 
     @MainActor
-    func testRelayOnlyAndSessionsOpenOneHandshakeAfterOwnerConfirmation() async throws {
+    func testSessionsOpenOneHandshakeAfterOwnerConfirmation() async throws {
         let manager = AstationIdentity.shared.id
         let membership = try NativeChannelFixture(account: manager, manager: manager, device: "selected-host")
         var answer: CheckedContinuation<Bool, Never>?
         var confirmations = 0
         var active = false
-        let prompted = expectation(description: "One owner confirmation for session and policy")
+        let prompted = expectation(description: "One owner confirmation for the session")
         let signer = try AstationChannelSigner(identity: membership.identity, keyID: manager, active: { active }, confirm: {
             confirmations += 1
             return await withCheckedContinuation { answer = $0; prompted.fulfill() }
         })
         var preparations = 0
-        let f = try TerminalHubFixture(relayOnly: true, prepareR9Channel: { _ in
+        let f = try TerminalHubFixture(prepareR9Channel: { _ in
             preparations += 1
             return (membership.log, signer)
         })
@@ -224,7 +224,6 @@ final class AstationR9NativeChannelTests: XCTestCase {
         XCTAssertFalse(client.connectionStatus.canReconnect, "Background discovery waits rather than requiring Retry")
         XCTAssertEqual(confirmations, 0)
         XCTAssertFalse(f.socket.sent.contains { ($0["payload"] as? [String: Any])?["type"] as? String == "channel" })
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
         active = true
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         await fulfillment(of: [prompted], timeout: 1)
@@ -236,16 +235,14 @@ final class AstationR9NativeChannelTests: XCTestCase {
         let inits = envelopes.filter { ($0["frame"] as? [String: Any])?["op"] as? String == "init" }
         XCTAssertEqual(confirmations, 1)
         XCTAssertEqual(preparations, 1)
-        XCTAssertEqual(opens.count, 1, "Policy must not race a second init against the session on the same host link")
+        XCTAssertEqual(opens.count, 1, "Repeated list requests must not race a second init on the same host link")
         XCTAssertEqual(inits.count, 1)
         XCTAssertEqual(opens.first?["channel"] as? String, inits.first?["channel"] as? String)
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady, "A successful owner check alone is not a durable host ACK")
         f.hub.refreshNativeSessionMembership(try XCTUnwrap(client.context))
         await f.drain()
         let closes = f.socket.sent.compactMap { $0["payload"] as? [String: Any] }.filter { $0["event"] as? String == "close" }
         XCTAssertEqual(closes.count, 1, "Replacing a shared attachment must close its old host channel")
         XCTAssertEqual(closes.first?["channel"] as? String, opens.first?["channel"] as? String)
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady, "Replacement cannot retain the previous attachment's policy readiness")
         f.socket.fail(); await f.drain()
     }
 

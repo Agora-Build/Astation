@@ -78,7 +78,7 @@ final class TerminalHubFixture {
         }
     }
 
-    init(verified: Bool = true, relayOnly: Bool? = nil,
+    init(verified: Bool = true,
          prepareR9Channel: (@MainActor (AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner))? = nil,
          stationRouteCodec: RemoteStationRoute.Codec? = nil,
          loadStationRouteAnchor: @escaping @MainActor (String) throws -> RemoteStationRoute.Anchor? = { _ in nil }) throws {
@@ -102,13 +102,6 @@ final class TerminalHubFixture {
                 transcript: Data(repeating: 3, count: 32), expectedSigningKey: keys.signPub, key: nil)
         }
         let journal = AtemSessionJournal()
-        if let relayOnly {
-            let issuer = try AccountServiceSettings.load().issuer
-            let station = StationRelayURL.normalizedBase(SettingsWindowController.currentAstationRelayUrl)
-            let policy = AtemTransportPolicyRecord(account: AstationIdentity.shared.id,
-                issuer: issuer, station: station, relayOnly: relayOnly, hosts: [deviceId])
-            try journal.update { $0.transportPolicies = [policy] }
-        }
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
             sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso.enc")),
             relayIdentityKeyManager: manager, relayIdentityRepairDefaults: defaults,
@@ -302,75 +295,6 @@ final class RemoteTerminalHubTests: XCTestCase {
         let replacement = try XCTUnwrap(f.hub.hostWorkClient(for: f.clientId))
         XCTAssertFalse(first === replacement)
         XCTAssertTrue(current() === replacement)
-    }
-
-    func testRelayOnlyRequiresEncryptedPolicyConfirmationAndNeverSendsPlaintext() async throws {
-        let f = try TerminalHubFixture(relayOnly: true)
-        try await f.start()
-        try await f.authenticate()
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
-        XCTAssertFalse(f.socket.sent.contains { frame in
-            let type = (frame["payload"] as? [String: Any])?["type"] as? String
-            return type == "transportPolicy" || type == "transportPolicyAck"
-        })
-        try f.socket.emit(["atem_id": f.deviceId, "connection_id": f.generation,
-            "payload": ["type": "transportPolicyAck", "data": ["relay_only": true, "stored": true]]])
-        await f.drain()
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
-        XCTAssertFalse(f.hub.relayOnlyPolicyStatus.contains("reported relay-only"))
-        f.socket.fail(); await f.drain()
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady)
-    }
-
-    func testRelayOnlyMissingMembershipKeepsDirectPresenceStableAndAgentAccessBlocked() async throws {
-        let f = try TerminalHubFixture(relayOnly: true)
-        var sent: [AstationMessage] = [], closed: [String] = []
-        f.hub.sendHandler = { message, _ in sent.append(message) }
-        f.hub.disconnectDirectClient = { closed.append($0) }
-        let id = UUID().uuidString
-        f.hub.addClient(ConnectedClient(id: id, clientType: "Atem", connectedAt: Date(), hostname: "LAN",
-            atemId: f.deviceId, authenticationSessionId: f.session.id))
-        await f.drain()
-        XCTAssertNil(f.hub.terminalConnection(for: id))
-        XCTAssertNil(f.hub.sessionClient(for: id))
-        XCTAssertEqual(f.hub.remoteAccessBlockReason(for: id), .selectedRelayRequired)
-        let types = try sent.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any] }
-        XCTAssertFalse(types.contains { ["transportPolicy", "transportPolicyAck"].contains($0?["type"] as? String ?? "") })
-        XCTAssertNotNil(f.hub.deviceSessionStore.get(sessionId: f.session.id))
-        await f.drain()
-        XCTAssertTrue(closed.isEmpty, "Missing membership must not trigger a direct reconnect loop")
-        XCTAssertEqual(f.hub.connectedClients.map(\.id), [id])
-        XCTAssertTrue(f.hub.supportedAtemClients.isEmpty, "A blocked direct socket is not an available agent route")
-        XCTAssertNil(f.hub.routeToFocusedAtem())
-        XCTAssertEqual(AtemClientListModel.offlineSessions(
-            activeSessions: f.hub.deviceSessionStore.getAllActive(),
-            connectedClients: f.hub.supportedAtemClients
-        ).map(\.atemId), [f.deviceId], "A local socket cannot make a host online on the selected relay")
-        XCTAssertTrue(f.hub.sessionStatusByClientId.isEmpty)
-        XCTAssertFalse(f.hub.relayOnlyPolicyReady, "A direct link is never selected-relay readiness")
-        XCTAssertNotNil(f.hub.deviceSessionStore.get(sessionId: f.session.id))
-    }
-
-    func testRelayOnlyRoutesToTheRelayWhenTheSameHostAlsoHasADirectConnection() async throws {
-        let f = try TerminalHubFixture(relayOnly: true)
-        try await f.start()
-        try await f.authenticate()
-        var closed: [String] = []
-        f.hub.disconnectDirectClient = { closed.append($0) }
-        let directID = UUID().uuidString
-        f.hub.addClient(ConnectedClient(id: directID, clientType: "Atem", connectedAt: Date(),
-            hostname: "Host", atemId: f.deviceId, authenticationSessionId: f.session.id,
-            isFocused: true))
-        await f.drain()
-        f.hub.pinClient(id: directID)
-        await f.drain()
-
-        XCTAssertTrue(closed.isEmpty)
-        XCTAssertEqual(f.hub.supportedAtemClients.map(\.id), [f.clientId])
-        XCTAssertEqual(f.hub.messagingSessionContext(for: f.deviceId, account: AstationIdentity.shared.id)?.route.clientId, f.clientId)
-        XCTAssertEqual(f.hub.routeToFocusedAtem(), f.clientId, "A pinned direct socket cannot override relay-only")
-        XCTAssertNil(f.hub.terminalConnection(for: directID))
-        XCTAssertNotNil(f.hub.terminalConnection(for: f.clientId))
     }
 
     func testUnsupportedHostIsHiddenWithoutLosingItsPairingOrFallingBack() async throws {

@@ -275,8 +275,8 @@ Only the test listener omits the production release gate. No environment or
 API option enables execution on a running Station. The controlled host verifies
 real channel cryptography but supplies test session replies; its accepted
 receipt is not evidence that Claude or Codex performed an operation. Real Auth
-issuance, protected native approval, the fixing Atem host, relay-only policy,
-Mac-off routing and replica failover remain separate live release checks.
+issuance, protected native approval, the fixing Atem host, Mac-off routing
+and replica failover remain separate live release checks.
 
 ### Real-host service verification
 
@@ -370,8 +370,8 @@ and remove disposable bearer input. An interrupted run is recovered with
 
 This is real Auth/key/channel/agent/disconnect evidence, separate from the
 controlled-host HTTP adapter tests. It does not by itself verify public HTTP
-admission, actual approvals, durable relay-only policy, revocation, the Mac-off
-matrix or replica failover, and does not enable the hosted release gate.
+admission, actual approvals, revocation, the Mac-off matrix or replica
+failover, and does not enable the hosted release gate.
 
 On 2026-10-29, both the normal and native-identity-unavailable cases passed
 against the disposable Codex host built from the accepted Atem source
@@ -399,11 +399,10 @@ replica; a fresh service attachment recovered the same completed receipt and
 matching assistant response. Neither the host nor Codex process was restarted,
 and no prompt was replayed. Both Station replicas were restored healthy, the
 temporary bearer file was removed, and the same provisioned app was relaunched.
-The native durable relay-only policy acknowledgment also passed separately; see
-[host-policy verification](host-policy-r9-review.md). These results establish
-service independence from the native process and actual host replica failover,
-not physical Mac power-off. Genuine approval/rule cases and public HTTP admission
-remain release checks; public hosted execution is still disabled.
+These results establish service independence from the native process and
+actual host replica failover, not physical Mac power-off. Genuine approval/rule
+cases and public HTTP admission remain release checks; public hosted execution
+is still disabled.
 
 ### Genuine Codex approval procedure
 
@@ -512,10 +511,9 @@ it grants no additional scopes and leaves public hosted execution disabled.
 
 On 2026-11-01 at 20:50 UTC, the station-dev view-only baseline passed in
 10.89 seconds against the retained Genie Codex session on source `b61a6c3`.
-Native admission carried membership head 10, and the durable relay-only policy
-was already confirmed at host trust generation 2 and revision 1. Real Auth token
-verification, HTTP discovery/history, scoped WebSocket history completion,
-stale-target refusal and approval-scope refusal passed. The isolated schema was
+Native admission carried membership head 10. Real Auth token verification,
+HTTP discovery/history, scoped WebSocket history completion, stale-target
+refusal and approval-scope refusal passed. The isolated schema was
 removed and deployed policy remained unchanged. No agent mutations were sent.
 Public HTTP/WSS continued to refuse with `hosted_execution_not_verified`; this
 does not constitute a public rollout or approval to enable hosted execution.

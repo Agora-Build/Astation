@@ -148,9 +148,7 @@ private struct ClientListPanel: View {
     private var offlineAtems: [SessionInfo] {
         AtemClientListModel.offlineSessions(
             activeSessions: hubManager.deviceSessionStore.getAllActive(),
-            connectedClients: hubManager.connectedClients.filter {
-                !hubManager.relayOnlyPolicyRequired || $0.id.hasPrefix("relay-")
-            }
+            connectedClients: hubManager.connectedClients
         )
     }
 

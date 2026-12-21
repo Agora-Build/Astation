@@ -20,7 +20,6 @@ public enum RemoteStationRoute {
         public let id: String
         public let context: Host
         public let route_revision: UInt64
-        public let policy_revision: UInt64
     }
 
     public struct Anchor: Equatable, Sendable {
@@ -45,17 +44,16 @@ public enum RemoteStationRoute {
         public let atem: String
         public let session: String
         public let station: String
-        public let relayOnly: Bool
         public let direct: Bool
         public let anchor: Anchor?
 
         public init(client: String, connection: String, transport: String, accountGeneration: UUID,
                     account: String, astation: String, atem: String, session: String, station: String,
-                    relayOnly: Bool, direct: Bool, anchor: Anchor?) {
+                    direct: Bool, anchor: Anchor?) {
             self.client = client; self.connection = connection; self.transport = transport
             self.accountGeneration = accountGeneration; self.account = account; self.astation = astation
             self.atem = atem; self.session = session; self.station = station
-            self.relayOnly = relayOnly; self.direct = direct; self.anchor = anchor
+            self.direct = direct; self.anchor = anchor
         }
 
         func accepts(_ host: Host) -> Bool {
@@ -71,17 +69,18 @@ public enum RemoteStationRoute {
 
     /// The shared binding owns strict validation, normalization and all MAC bytes.
     public struct Codec {
-        public let offer: (String, String, Bool, String) throws -> String
+        public let offer: (String, String, String) throws -> String
         public let verify: (String, String, String) throws -> UInt64
 
-        public init(offer: @escaping (String, String, Bool, String) throws -> String,
+        public init(offer: @escaping (String, String, String) throws -> String,
                     verify: @escaping (String, String, String) throws -> UInt64) {
             self.offer = offer; self.verify = verify
         }
 
         public static var shared: Codec {
-            Codec(offer: { request, relay, relayOnly, token in
-                try stationRouteOffer(requestJson: request, relayUrl: relay, relayOnly: relayOnly, sessionToken: token)
+            Codec(offer: { request, relay, token in
+                // until the #303 pin
+                try stationRouteOffer(requestJson: request, relayUrl: relay, relayOnly: false, sessionToken: token)
             }, verify: { offer, accepted, token in
                 try stationRouteVerifyAccepted(offerJson: offer, acceptedJson: accepted, sessionToken: token)
             })
@@ -90,9 +89,6 @@ public enum RemoteStationRoute {
 
     public struct Acceptance: Equatable, Sendable {
         public let revision: UInt64
-        public let policyRevision: UInt64
-        public let directBlocked: Bool
-        public let relayOnly: Bool
     }
 
     public static func isEnvelope(_ data: Data) -> Bool {
@@ -118,14 +114,8 @@ public final class RemoteStationRouteController {
     public typealias Acceptance = RemoteStationRoute.Acceptance
     private struct Pending {
         let context: Context
-        let request: RemoteStationRoute.Request
         let offer: String
-        let relayOnly: Bool
         let deadline: TimeInterval
-    }
-    private struct Staged {
-        let context: Context
-        let acceptance: Acceptance
     }
     private let codec: RemoteStationRoute.Codec
     private let current: (Context) -> Bool
@@ -134,8 +124,6 @@ public final class RemoteStationRouteController {
     private let accepted: (Context, Acceptance) -> Void
     private let now: () -> TimeInterval
     private var pending: [String: Pending] = [:]
-    private var staged: [String: Staged] = [:]
-    private var fallback: [String: Context] = [:]
     private var seen: [String: TimeInterval] = [:]
 
     public init(codec: RemoteStationRoute.Codec, current: @escaping (Context) -> Bool,
@@ -157,26 +145,19 @@ public final class RemoteStationRouteController {
                   context.accepts(request.context), seen[request.id] == nil,
                   seen.count < 128, pending.count < 64,
                   let secret = token(context), !secret.isEmpty, current(context) else { return }
-            let relayOnly = context.relayOnly && (!context.direct || fallback[context.client] == context)
-            guard let offer = try? codec.offer(json, context.station, relayOnly, secret),
+            guard let offer = try? codec.offer(json, context.station, secret),
                   offer.utf8.count <= RemoteStationRoute.maximumBytes,
                   current(context), token(context) == secret else { return }
             seen[request.id] = now() + 30
-            pending[context.client] = Pending(context: context, request: request, offer: offer,
-                relayOnly: relayOnly, deadline: now() + 30)
+            pending[context.client] = Pending(context: context, offer: offer, deadline: now() + 30)
             send(Data(offer.utf8), context)
         case "accepted":
             guard let attempt = pending[context.client], attempt.context == context,
                   now() < attempt.deadline, let secret = token(context), current(context),
                   let revision = try? codec.verify(attempt.offer, json, secret),
-                  let raw = fields.values["accepted"], let values = try? RawFields.read(raw),
-                  let rawBlocked = values.values["direct_blocked"],
-                  let blocked = try? JSONDecoder().decode(Bool.self, from: rawBlocked),
                   current(context), token(context) == secret else { return }
-            let result = Acceptance(revision: revision, policyRevision: attempt.request.policy_revision,
-                directBlocked: blocked, relayOnly: attempt.relayOnly)
+            let result = Acceptance(revision: revision)
             pending.removeValue(forKey: context.client)
-            staged[context.client] = Staged(context: context, acceptance: result)
             accepted(context, result)
         default: break
         }
@@ -188,29 +169,16 @@ public final class RemoteStationRouteController {
         if current(context) { send(RemoteStationRoute.changed, context) }
     }
 
-    public func requireRelay(_ context: Context) {
-        guard current(context), context.direct, context.relayOnly else { return }
-        fallback[context.client] = context
-        selectionChanged(context)
-    }
-
-    public func stagedSelection(_ context: Context) -> Acceptance? {
-        guard current(context), let value = staged[context.client], value.context == context else { return nil }
-        return value.acceptance
-    }
-
     public func disconnected(client: String) {
-        pending.removeValue(forKey: client); staged.removeValue(forKey: client); fallback.removeValue(forKey: client)
+        pending.removeValue(forKey: client)
     }
 
     public func invalidate() {
-        pending.removeAll(); staged.removeAll(); fallback.removeAll(); seen.removeAll()
+        pending.removeAll(); seen.removeAll()
     }
 
     private func prune() {
         pending = pending.filter { now() < $0.value.deadline && current($0.value.context) }
-        staged = staged.filter { current($0.value.context) }
-        fallback = fallback.filter { current($0.value) }
         seen = seen.filter { now() < $0.value }
     }
 }

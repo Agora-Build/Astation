@@ -7,7 +7,6 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'agent_auth.dart';
 import 'chat.dart';
 import 'controller.dart';
-import 'host_connections.dart';
 import 'gateway.dart' show GatewayFailure;
 import 'device_access.dart';
 import 'device_verifier_check.dart';
@@ -2293,34 +2292,15 @@ class _AccountHomeState extends State<AccountHome> {
                   leading: const Icon(Icons.dns_outlined),
                   title: const Text('Paired hosts'),
                   children: [
-                    HostConnectionsTile(
-                      controller: controller,
-                      reviewed: state,
-                    ),
                     for (final host in state.hosts)
                       ListTile(
                         title: Text(host.displayName),
                         subtitle: Text(
-                          host.hostPolicyNotice ??
-                              switch ((host.online, host.relayOnlyPolicy)) {
-                                _
-                                    when state.transportPolicy?.matches ==
-                                            true &&
-                                        state.transportPolicy!.conflicts
-                                            .contains(host.id) =>
-                                  'Conflicting policy. Review Host connections.',
-                                (true, true) => 'Relay-only policy on',
-                                (true, false) => 'Relay-only policy off',
-                                (true, null) => 'Host policy unconfirmed',
-                                _ when host.connecting => 'Connecting…',
-                                _
-                                    when state.transportPolicy?.matches ==
-                                            true &&
-                                        state.transportPolicy!.acknowledged
-                                            .contains(host.id) =>
-                                  'Acknowledged the last request',
-                                _ => 'Connect to check policy',
-                              },
+                          host.online == true
+                              ? 'Connected'
+                              : host.connecting
+                              ? 'Connecting…'
+                              : 'Not connected',
                         ),
                         onTap:
                             host.online == true ||

@@ -3,30 +3,19 @@ import XCTest
 
 @MainActor
 final class RemoteStationRouteTests: XCTestCase {
-    func testDirectSelectionIsStagedBeforeRelayOnlyAndFallbackUsesTheSameSelectedStation() throws {
+    func testDirectSelectionOffersTheSelectedStationAndReportsTheAcceptedRevision() throws {
         let f = StationRouteFixture()
         f.controller.receive(try f.request(), context: f.context)
         XCTAssertEqual(f.offers.map(\.station), [f.context.station])
-        XCTAssertEqual(f.offers.map(\.relayOnly), [false])
-        XCTAssertNil(f.controller.stagedSelection(f.context))
+        XCTAssertTrue(f.accepted.isEmpty)
         f.controller.receive(f.ack(), context: f.context)
-        XCTAssertEqual(f.controller.stagedSelection(f.context)?.relayOnly, false)
-        XCTAssertEqual(f.accepted.count, 1)
-
-        f.controller.requireRelay(f.context)
-        XCTAssertEqual(f.sent.last, RemoteStationRoute.changed)
-        f.controller.receive(try f.request(), context: f.context)
-        XCTAssertEqual(f.offers.map(\.relayOnly), [false, true])
-        XCTAssertEqual(f.offers.map(\.station), [f.context.station, f.context.station])
-        f.controller.receive(f.ack(blocked: true), context: f.context)
-        XCTAssertEqual(f.controller.stagedSelection(f.context)?.directBlocked, true)
+        XCTAssertEqual(f.accepted, [.init(revision: 8)])
     }
 
     func testRelaySelectionUsesTheCurrentCustomOriginAndNeverTheRequestAsAnEndpoint() throws {
         let f = StationRouteFixture(direct: false)
         f.controller.receive(try f.request(), context: f.context)
         XCTAssertEqual(f.offers.first?.station, "https://custom.example:8443")
-        XCTAssertEqual(f.offers.first?.relayOnly, true)
         XCTAssertEqual(f.offers.first?.secret, "synthetic-session-token")
         XCTAssertFalse(f.sent.contains { String(decoding: $0, as: UTF8.self).contains("synthetic-session-token") })
     }
@@ -80,7 +69,6 @@ final class RemoteStationRouteTests: XCTestCase {
             f.replace(change)
             f.controller.receive(f.ack(), context: captured)
             XCTAssertTrue(f.accepted.isEmpty, change)
-            XCTAssertNil(f.controller.stagedSelection(f.context), change)
         }
     }
 
@@ -118,18 +106,17 @@ final class RemoteStationRouteTests: XCTestCase {
         XCTAssertEqual(f.accepted.count, 1)
     }
 
-    func testSelectionChangesFenceTheOldOfferAndDisconnectedStateCannotRestoreReadiness() throws {
+    func testSelectionChangesAndDisconnectsFenceTheOldOffer() throws {
         let f = StationRouteFixture()
         f.controller.receive(try f.request(), context: f.context)
         f.controller.selectionChanged(f.context)
+        XCTAssertEqual(f.sent.last, RemoteStationRoute.changed)
         f.controller.receive(f.ack(), context: f.context)
         XCTAssertTrue(f.accepted.isEmpty)
         f.controller.receive(try f.request(), context: f.context)
-        f.controller.receive(f.ack(), context: f.context)
-        XCTAssertNotNil(f.controller.stagedSelection(f.context))
         f.controller.disconnected(client: f.context.client)
         f.controller.receive(f.ack(), context: f.context)
-        XCTAssertNil(f.controller.stagedSelection(f.context))
+        XCTAssertTrue(f.accepted.isEmpty)
     }
 
     func testMalformedVersionDuplicatesAndOversizedEnvelopesNeverReachTheSigner() throws {
@@ -146,7 +133,7 @@ final class RemoteStationRouteTests: XCTestCase {
 
 @MainActor
 private final class StationRouteFixture {
-    struct Offer { let json: String; let station: String; let relayOnly: Bool; let secret: String }
+    struct Offer { let json: String; let station: String; let secret: String }
     var context: RemoteStationRoute.Context
     var clock: TimeInterval = 100
     var secret = "synthetic-session-token"
@@ -157,8 +144,8 @@ private final class StationRouteFixture {
     var duringVerify: (() -> Void)?
     var verificationFails = false
     lazy var controller = RemoteStationRouteController(codec: RemoteStationRoute.Codec(
-        offer: { [unowned self] json, station, relayOnly, secret in
-            offers.append(Offer(json: json, station: station, relayOnly: relayOnly, secret: secret))
+        offer: { [unowned self] json, station, secret in
+            offers.append(Offer(json: json, station: station, secret: secret))
             duringSign?()
             return #"{"type":"stationRoute","data":{"v":1,"op":"offer"}}"#
         }, verify: { [unowned self] offer, _, secret in
@@ -174,7 +161,7 @@ private final class StationRouteFixture {
     init(direct: Bool = true, anchored: Bool = false) {
         context = RemoteStationRoute.Context(client: "client-test", connection: "connection-test", transport: "transport-test",
             accountGeneration: UUID(), account: "account-test", astation: "native-test", atem: "host-test", session: "session-test",
-            station: "https://custom.example:8443", relayOnly: true, direct: direct,
+            station: "https://custom.example:8443", direct: direct,
             anchor: anchored ? RemoteStationRoute.Anchor(account: "account-test", genesis: String(repeating: "12", count: 32),
                 host: "host-test", trust: 15) : nil)
     }
@@ -186,7 +173,7 @@ private final class StationRouteFixture {
             account: context.account, astation: context.astation, atem: context.atem,
             session: field == "session" ? "new-session" : context.session,
             station: field == "station" ? "https://new.example" : context.station,
-            relayOnly: context.relayOnly, direct: context.direct, anchor: context.anchor)
+            direct: context.direct, anchor: context.anchor)
     }
 
     func request(hostChanges: [String: Any] = [:]) throws -> Data {
@@ -197,11 +184,11 @@ private final class StationRouteFixture {
             "host_device_id": context.anchor?.host as Any? ?? NSNull()]
         host.merge(hostChanges) { _, new in new }
         return try JSONSerialization.data(withJSONObject: ["type": "stationRoute", "data": ["v": 1, "op": "request",
-            "request": ["id": UUID().uuidString.lowercased(), "context": host, "route_revision": 7, "policy_revision": 3]]],
+            "request": ["id": UUID().uuidString.lowercased(), "context": host, "route_revision": 7]]],
             options: [.sortedKeys])
     }
 
-    func ack(blocked: Bool = false) -> Data {
-        Data("{\"type\":\"stationRoute\",\"data\":{\"v\":1,\"op\":\"accepted\",\"accepted\":{\"direct_blocked\":\(blocked)}}}".utf8)
+    func ack() -> Data {
+        Data(#"{"type":"stationRoute","data":{"v":1,"op":"accepted","accepted":{"route_revision":8}}}"#.utf8)
     }
 }

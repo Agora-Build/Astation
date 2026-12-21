@@ -13,7 +13,6 @@ import uniffi.atem_client_ffi.ClientIdentity
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PrincipalKind
 import uniffi.atem_client_ffi.SessionInfo
-import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.SignRequest
 import uniffi.atem_client_ffi.WelcomeInfo
 import uniffi.atem_client_ffi.hostWorkResultAnswers
@@ -74,10 +73,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     private var chat: MobileAgentChat? = null
     private var prompts: MobileAgentPrompts? = null
     private var reviews: MobileAgentApprovals? = null
-    private var policyRead: MobileHostPolicySession? = null
-    val confirmedPolicyID get() = policyRead?.confirmedDecision?.takeIf { online }
-    val hostPolicyNotice get() = policyRead?.notice?.takeIf { online }
-    val relayOnlyPolicy get() = policyRead?.policy?.relayOnly?.takeIf { online }
     private var launchProfiles: MobileLaunchProfiles? = null
     private var launches: MobileLaunchRecovery? = null
     var tasks: MobileHostTasks? = null
@@ -112,7 +107,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
     }
 
     suspend fun serve(relay: MobileMemberRelay, log: MembershipLog, device: String, journal: MobilePromptJournal,
-        policyJournal: MobileHostPolicySession.Journal, mayResolveOutcome: () -> Boolean, sign: suspend (SignRequest) -> ByteArray) {
+        mayResolveOutcome: () -> Boolean, sign: suspend (SignRequest) -> ByteArray) {
         require(current() && !finished && log.host(host)?.hostTrustGen == trust.toULong())
         head = log.head().hash
         socket = relay
@@ -126,11 +121,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 welcome = info
                 prompts = MobileAgentPrompts(journal, info, client, relay::frame, { online }, ::now, relay::close, changed)
                 reviews = MobileAgentApprovals(info, requireNotNull(prompts))
-                val member = log.member(device)
-                if ("host.policy" in info.features && log.frozen() == null && member?.kind == "native" &&
-                    member.status == MemberStatusKind.ACTIVE && "manage" in member.roles) {
-                    policyRead = MobileHostPolicySession.connected(info.head, policyJournal, client, relay, current).also { it.read() }
-                }
                 tasks = MobileHostTasks(info, journal, taskHints, { online }, { sessions.values }, mayResolveOutcome, ::exchange)
                 requestList()
                 launchProfiles = MobileLaunchProfiles(info).also { profiles ->
@@ -147,7 +137,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                             awaitManagerCredential()
                             check(current() && now() < authorizedUntil && (listRequest == null || now() < listDeadline))
                             prompts?.tick(sessions.keys)
-                            if (policyRead?.tick() == true) changed()
                             if (launchProfiles?.tick(now()) == true) changed()
                             if (launches?.tick(now()) == true) changed()
                             if (chat?.tick() == true) changed()
@@ -169,7 +158,6 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
                 prompts?.disconnect()
                 prompts = null
                 reviews = null
-                policyRead = null
                 launchProfiles = null
                 launches = null
                 tasks = null
@@ -184,14 +172,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
     }
 
-    fun refreshPolicy() {
-        if (online) { policyRead?.read(); changed() }
-    }
-
     fun refreshHostDetails() {
         if (!online) return
         try {
-            policyRead?.read()
             launchProfiles?.load(now()) { json ->
                 requireNotNull(socket).frame(requireNotNull(core).sendJson(json, now().toULong()))
             }
@@ -302,9 +285,7 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         }
         for (event in events) when (event) {
             is ClientEvent.Outgoing -> requireNotNull(socket).frame(event.frame)
-            is ClientEvent.HostPolicy, is ClientEvent.HostPolicyChanged -> if (policyRead?.receive(event) == true) update = true
             is ClientEvent.Error -> {
-                if (policyRead?.receive(event) == true) { update = true; continue }
                 hostExchanges[event.re]?.answer?.completeExceptionally(HostWorkRefused(event.code))
                 check(listRequest == null || event.re != listRequest)
                 if (prompts?.receive("error", event.re, event.json) == true) update = true

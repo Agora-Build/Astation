@@ -43,18 +43,6 @@ for (raw, expected) in negatives {
 }
 require(try verifyCommitHostTrustGen(messageJson: #"{"type":"verifyCommit","data":{"host_trust_gen":1}}"#) == 1, "minimum")
 require(try canonicalJson(json: #"{"z":3,"a":"test"}"#) == #"{"a":"test","z":3}"#, "canonical JSON through built core")
-let connection = try ClientConnection(hostId: "host-a", identity: ClientIdentity(kind: .native,
-    deviceId: "dev-phone", keyId: "phone-key", grantJson: nil), needBefore: nil)
-require(!connection.hostPolicyReady(), "policy cannot be ready before admission")
-require(connection.hostPolicyRevision() == nil, "policy revision absent before admission")
-do {
-    _ = try connection.hostPolicyGet(desired: true, nowMs: 100)
-    fatalError("policy read before admission")
-} catch { checked += 1 }
-do {
-    _ = try connection.hostPolicyRetry(relayOnly: true, requestId: UUID().uuidString.lowercased(), expectedRevision: 0, nowMs: 100)
-    fatalError("policy retry before admission")
-} catch { checked += 1 }
 let routeData = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
 let route = try JSONSerialization.jsonObject(with: routeData) as! [String: Any]
 func json(_ object: Any) throws -> String {
@@ -68,6 +56,7 @@ func refuses(_ label: String, _ operation: () throws -> Void) {
 }
 let routeToken = route["test_session_token"] as! String
 let routeRequest = try json(route["request"]!)
+// until the #303 pin: the packaged vector's offer carries relay_only: true
 let routeOffer = try stationRouteOffer(requestJson: routeRequest, relayUrl: "HTTPS://STATION-DEV.AGORA.BUILD/",
     relayOnly: true, sessionToken: routeToken)
 require(try JSONSerialization.jsonObject(with: Data(routeOffer.utf8)) as! NSDictionary == route["offer"] as! NSDictionary,
@@ -78,9 +67,11 @@ require(try stationRouteVerifyAccepted(offerJson: routeOffer, acceptedJson: rout
 refuses("wrong session") {
     _ = try stationRouteVerifyAccepted(offerJson: routeOffer, acceptedJson: routeAccepted, sessionToken: "different-test-session")
 }
+let acceptedProof = (((route["accepted"] as! [String: Any])["data"] as! [String: Any])["accepted"] as! [String: Any])["proof"] as! String
+require(routeAccepted.contains(acceptedProof), "acknowledgment proof present")
 refuses("tampered acknowledgment") {
     _ = try stationRouteVerifyAccepted(offerJson: routeOffer,
-        acceptedJson: routeAccepted.replacingOccurrences(of: "\"direct_blocked\":true", with: "\"direct_blocked\":false"),
+        acceptedJson: routeAccepted.replacingOccurrences(of: acceptedProof, with: String(repeating: "A", count: 43)),
         sessionToken: routeToken)
 }
 let newerOffer = try stationRouteOffer(requestJson: routeRequest.replacingOccurrences(

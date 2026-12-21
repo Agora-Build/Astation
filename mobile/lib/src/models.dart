@@ -181,9 +181,6 @@ class HostSummary {
     this.profileNotice,
     this.profileReconnectRequired = false,
     this.workspaceLaunchAvailable = false,
-    this.relayOnlyPolicy,
-    this.hostPolicyNotice,
-    this.confirmedPolicyID,
     this.lastLaunch,
     this.attachment,
     this.hostName,
@@ -199,9 +196,6 @@ class HostSummary {
   final String? profileNotice;
   final bool profileReconnectRequired;
   final bool workspaceLaunchAvailable;
-  final bool? relayOnlyPolicy;
-  final String? hostPolicyNotice;
-  final String? confirmedPolicyID;
   final LaunchReceipt? lastLaunch;
   final String? attachment;
 
@@ -248,9 +242,6 @@ class HostSummary {
     profileNotice: json['profileNotice'] as String?,
     profileReconnectRequired: json['profileReconnectRequired'] == true,
     workspaceLaunchAvailable: json['workspaceLaunchAvailable'] == true,
-    relayOnlyPolicy: json['relayOnlyPolicy'] as bool?,
-    hostPolicyNotice: json['hostPolicyNotice'] as String?,
-    confirmedPolicyID: json['confirmedPolicyID'] as String?,
     lastLaunch: json['lastLaunch'] == null
         ? null
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
@@ -1532,31 +1523,6 @@ class IntegrationAccessReview {
   final DateTime expires;
 }
 
-@immutable
-class TransportPolicyRequest {
-  const TransportPolicyRequest(
-    this.id,
-    this.relayOnly,
-    this.matches, [
-    this.conflicts = const [],
-    this.acknowledged = const [],
-  ]);
-  final String id;
-  final bool relayOnly;
-  final bool matches;
-  final List<String> conflicts;
-  final List<String> acknowledged;
-
-  factory TransportPolicyRequest.fromJson(Map<String, Object?> row) =>
-      TransportPolicyRequest(
-        _string(row, 'id'),
-        _bool(row, 'relayOnly'),
-        _bool(row, 'matches'),
-        List<String>.from(row['conflicts'] as List? ?? []),
-        List<String>.from(row['acknowledged'] as List? ?? []),
-      );
-}
-
 /// Where the owner is in one unlock: Approve (Face ID, Touch ID or the device
 /// credential) first, then Release Old Key when the copy is older than a week.
 enum UnlockStage { review, releaseOldKey }
@@ -1689,7 +1655,6 @@ class WorkspaceSnapshot {
     this.managesDeviceList = false,
     this.trustedDevices = const [],
     this.encryptionMode,
-    this.transportPolicy,
     this.hosts = const [],
     this.agents = const [],
     this.savedChats = const [],
@@ -1738,7 +1703,6 @@ class WorkspaceSnapshot {
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
   final AccountEncryptionMode? encryptionMode;
-  final TransportPolicyRequest? transportPolicy;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<RecentChat> savedChats;
@@ -1807,9 +1771,6 @@ class WorkspaceSnapshot {
         TrustedDevice.fromJson,
         maximum: 256,
       ),
-      transportPolicy: json['transportPolicy'] == null
-          ? null
-          : TransportPolicyRequest.fromJson(_object(json['transportPolicy'])),
       encryptionMode: json['encryptionMode'] == null
           ? null
           : _enum(json, 'encryptionMode', AccountEncryptionMode.values),

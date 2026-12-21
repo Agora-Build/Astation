@@ -17,7 +17,7 @@ class MobileStationRouteTest {
     private val request = vector.getJSONObject("request").toString()
     private val ack = vector.getJSONObject("accepted").toString()
     private val scope = MobileStationRoute.Scope("https://custom.example:8443", "astation-test", "atem-test", "session-test",
-        "account-test", "12".repeat(32), 15, relayOnly = false)
+        "account-test", "12".repeat(32), 15)
 
     @Test fun verifiedCustomStationOfferAndReceiptAreSingleUse() {
         val link = MobileStationRoute()
@@ -25,7 +25,7 @@ class MobileStationRouteTest {
         assertEquals(canonicalJson(vector.getJSONObject("offer").toString()), canonicalJson(offer))
         assertNull(link.offer(request, scope, token))
         assertThrows(AtemException::class.java) { link.accept(ack, scope, "different-session-token") }
-        assertEquals(MobileStationRoute.Receipt(8uL, 3, true), link.accept(ack, scope, token))
+        assertEquals(8uL, link.accept(ack, scope, token))
         assertNull(link.accept(ack, scope, token))
     }
 
@@ -46,7 +46,7 @@ class MobileStationRouteTest {
     }
 
     @Test fun originalNumericSpellingReachesTheSdk() {
-        val malformed = request.replace("\"policy_revision\":3", "\"policy_revision\":3.0")
+        val malformed = request.replace("\"route_revision\":7", "\"route_revision\":7.0")
         assertNotEquals(request, malformed)
         val frame = """{"atem_id":"atem-test","connection_id":"connection","payload":$malformed}"""
         assertThrows(AtemException::class.java) { canonicalJson(frame) }

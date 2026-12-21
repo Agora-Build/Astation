@@ -42,8 +42,8 @@ or a removed member requires review and cannot silently resume.
 A locally published membership change follows the same rule. After its
 protected checkpoint commits and the account operation releases its lock,
 the coordinator notifies the hub once with the latest committed head. Native
-and policy channels holding an older snapshot are replaced on their current
-authenticated transport. Their new handshake carries the committed signed
+channels holding an older snapshot are replaced on their current authenticated
+transport. Their new handshake carries the committed signed
 log to the host; ordinary terminal-window reopening is not a membership sync.
 Account, Station and transport-generation checks fence stale callbacks. The
 replacement clears attachment and lease state, then queries outstanding
@@ -210,9 +210,9 @@ protected R9 identity and expiry 2026-11-04 at 22:57:08.898 UTC. Read-only
 Station checks confirm membership head seq 6 and a healthy non-denied feed.
 Its `waiting_for_host` reason reflects the end-to-end verification gate;
 owner approval is complete. Protected service token/channel execution,
-approvals, durable policy acknowledgment, old-service removal, reconnect,
-Mac-off and replicas remain to be verified. Hosted execution stays hard
-disabled. See the [integration lifecycle](station-integration-lifecycle.md).
+approvals, old-service removal, reconnect, Mac-off and replicas remain to be
+verified. Hosted execution stays hard disabled. See the
+[integration lifecycle](station-integration-lifecycle.md).
 
 Live membership catch-up on October 28 at 23:47:42 UTC: provisioned native
 `98d66b8` opened a fresh encrypted channel carrying seq 6 after foreground
