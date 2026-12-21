@@ -661,12 +661,17 @@ class MobileManagerRequestsTest {
         var remaining = -1L
         var answer: MobileManagerReviewFlow.Answer = MobileManagerReviewFlow.Answer.Approve(code)
         var outcome: (MobileManagerReview) -> MobileManagerResolution = { MobileManagerResolution.APPROVED }
+        var handing: (String) -> MobileHandoffOutcome = { MobileHandoffOutcome.SENT }
+        val handedOff = mutableListOf<String>()
+        var fills = 0
 
         override suspend fun owed() = saved
         override suspend fun publish(promotion: MobileManagerPendingPromotion) { events += "publish ${promotion.device}"; saved = null }
         override suspend fun discard(promotion: MobileManagerPendingPromotion) { events += "discard ${promotion.device}"; saved = null }
         override suspend fun inbox() = MobileManagerInbox(now, requests, false, emptyMap())
         override suspend fun seen(review: MobileManagerReview) {}
+        override suspend fun handOff(target: String): MobileHandoffOutcome { handedOff += target; return handing(target) }
+        override suspend fun fillHandoffs() { fills++ }
         override suspend fun decide(review: MobileManagerReview, code: String?): MobileManagerResolution {
             decisions++
             return outcome(review).also { events += "decided ${review.target}"; requests = emptyList() }
@@ -705,9 +710,10 @@ class MobileManagerRequestsTest {
         val review = blocked(MobileManagerReviewFlow.Owed.PUBLISH)
         review.run()
         assertEquals(listOf("enter tablet", "owed Ana's Phone (phone-a)", "publish phone-a"), review.events.take(3))
-        assertTrue(review.events[3], review.events[3].startsWith("Manager added: Ana's Phone (phone-a) can now manage"))
+        assertEquals("Manager added: On Ana's Phone, open Account and tap Finish Manager Setup.", review.events[3])
         assertEquals(listOf("enter tablet / Enter the code again to approve Hai's Tablet.", "decided tablet"), review.events.subList(4, 6))
-        assertTrue(review.events[6], review.events[6].startsWith("Manager added: Hai's Tablet (tablet) can now manage"))
+        assertEquals("Manager added: On Hai's Tablet, open Account and tap Finish Manager Setup.", review.events[6])
+        assertEquals(listOf("phone-a", "tablet"), review.handedOff)
         assertEquals(2, review.decisions)
         assertFalse("the tablet is never reported approved before its own decision",
             review.events.take(5).any { "Hai's Tablet" in it && "Manager added" in it })
@@ -757,6 +763,39 @@ class MobileManagerRequestsTest {
         val moved = unfinished(denied = false).apply { run() }
         assertEquals(listOf("enter tablet", "Manager setup: The approval for Hai's Tablet (tablet) couldn't be finished, so it " +
             "can't manage this account yet. On that device, request manager access again.", "ask No pending requests"), moved.events)
+    }
+
+    @Test fun anApprovalHandsOffTheKeysAndSaysWhenItCouldNot() = runBlocking {
+        val sent = Review(MobileManagerReviewFlow.Owed.BACK).apply { handing = { MobileHandoffOutcome.PRESENT } }
+        sent.run()
+        assertEquals(1, sent.fills)
+        assertEquals(listOf("enter tablet", "decided tablet",
+            "Manager added: On Hai's Tablet, open Account and tap Finish Manager Setup.", "ask No pending requests"), sent.events)
+        val missing = Review(MobileManagerReviewFlow.Owed.BACK).apply { handing = { MobileHandoffOutcome.NO_KEYS } }
+        missing.run()
+        assertEquals("Manager added: Hai's Tablet is now a manager, but this phone doesn't hold the current account keys. " +
+            "Open Review Manager Requests on another manager to send them.", missing.events[2])
+        val failed = Review(MobileManagerReviewFlow.Owed.BACK).apply {
+            handing = { throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE) }
+        }
+        failed.run()
+        assertEquals("Manager added: Hai's Tablet is now a manager, but its account keys weren't sent. Open Review Manager " +
+            "Requests again to send them.", failed.events[2])
+        val denied = Review(MobileManagerReviewFlow.Owed.BACK).apply {
+            answer = MobileManagerReviewFlow.Answer.Deny
+            outcome = { MobileManagerResolution.DENIED }
+        }
+        denied.run()
+        assertEquals("a denial hands nothing off", emptyList<String>(), denied.handedOff)
+    }
+
+    @Test fun aFailedGapFillStillOpensTheRequests() = runBlocking {
+        val dialogs = Review(MobileManagerReviewFlow.Owed.BACK)
+        val failing = object : MobileManagerReviewFlow.Reviewer by dialogs {
+            override suspend fun fillHandoffs() { dialogs.events += "fill"; throw MobileManagerRequestFailure(MobileManagerRequestFailure.UNAVAILABLE) }
+        }
+        MobileManagerReviewFlow(failing, dialogs, { true }, { 0L }).run(null)
+        assertEquals(listOf("fill", "enter tablet", "decided tablet"), dialogs.events.take(3))
     }
 
     @Test fun theReviewerTimesCodesByStationsClock() = runBlocking {

@@ -717,6 +717,20 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         require(current() && subject == owner)
         response
     }
+
+    fun managerHandoffs(owner: String, current: () -> Boolean) = MobileManagerHandoffStation { method, path, body ->
+        val epoch = generation
+        require(current() && subject == owner)
+        require(Regex("/api/remote/v1/logs/[0-9a-f]{64}/manager-handoffs/[A-Za-z0-9._:-]{1,128}").matches(path))
+        val token = accessToken()
+        checked(epoch)
+        require(current() && subject == owner)
+        val response = http(config.station + path, token = token, jsonBody = body, method = method, maximumBytes = 262_144)
+        checked(epoch)
+        require(current() && subject == owner)
+        response
+    }
+
     suspend fun ownedIntegrations(owner: String, current: () -> Boolean, station: String = config.station) =
         MobilePortalIntegrations.owned(integrationList(owner, current), station)
 

@@ -502,6 +502,45 @@ internal class MobileDeviceIdentity private constructor(
         return sign(input)
     }
 
+    /** This device's own manager request, while [log] names it an active native member with these keys and no `manage`. */
+    @Synchronized
+    fun signManagerAccessRequest(body: MobileManagerRequestBody, log: MembershipLog): String {
+        checkStorage()
+        val member = log.member(deviceId)
+        if (body.target != deviceId || log.frozen() != null || !MobileMemberStatus.active(member, authPublic, encryptionPublic) ||
+            member == null || "manage" in member.roles || member.authKey.alg != KeyAlg.P256) throw MobileDeviceIdentityFailure("context_changed")
+        return MobileManagerCoding.text(sign(body.signingInput))
+    }
+
+    /** This device withdraws its own manager request. */
+    @Synchronized
+    fun cancelManagerAccess(request: MobileManagerEnvelope): MobileManagerSignedDecision {
+        checkStorage()
+        if (request.body.target != deviceId) throw MobileDeviceIdentityFailure("context_changed")
+        val unsigned = MobileManagerSignedDecision(request.digest, deviceId, "cancel", null, "")
+        val input = MobileManagerCoding.input(MobileManagerRequest.DECISION_LABEL, unsigned.body())
+        return unsigned.copy(sig = MobileManagerCoding.text(sign(input)))
+    }
+
+    /** A sealed manager handoff (`astation-manager-handoff-v2` inputs only), by this device as a current manager. */
+    @Synchronized
+    fun signManagerHandoff(input: ByteArray, log: MembershipLog): ByteArray {
+        if (!MobileManagerHandoff.isSigningInput(input)) throw MobileDeviceIdentityFailure("invalid_input")
+        checkStorage()
+        requireManager(log)
+        return sign(input)
+    }
+
+    /** This manager's own `enabling` or `on` state for a handoff, under an epoch the caller has already reserved. */
+    @Synchronized
+    fun signAccountState(log: MembershipLog, mode: String, kid: String, epoch: Long): MobileSignedState {
+        checkStorage()
+        requireManager(log)
+        require(mode in setOf("enabling", "on") && Regex("[0-9a-f]{8}").matches(kid) && epoch in 1..MobileManagerCoding.MAX_SAFE)
+        val statement = MobileManagerHandoff.stateStatement(log.accountId(), mode, kid, epoch)
+        return MobileSignedState(statement, sign(statement))
+    }
+
     private val custodyReadPrefix: ByteArray get() {
         val label = custodyReadLabel().toByteArray(Charsets.UTF_8)
         return java.nio.ByteBuffer.allocate(4).putInt(label.size).array() + label
