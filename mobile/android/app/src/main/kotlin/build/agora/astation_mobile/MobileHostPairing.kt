@@ -31,7 +31,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
             return withTimeout(600_000) {
                 val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
                 val checkpoint = requireNotNull(identity.homeCheckpoint(auth.config.station))
-                require(checkpoint.getBoolean("kit_saved") && checkpoint.getString("account") == account)
+                require((checkpoint.optBoolean("kit_saved") || checkpoint.optBoolean("joined")) && checkpoint.getString("account") == account)
                 MobileStationRoom(auth.config.station, code, introduction = true).use { shortRoom ->
                     val target = withTimeout(20_000) { introduction(shortRoom, room) }
                     val peer = exchange(room, target, code, account, allow, compare)

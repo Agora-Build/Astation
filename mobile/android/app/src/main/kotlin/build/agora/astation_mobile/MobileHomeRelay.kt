@@ -41,7 +41,7 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
 
     private suspend fun open(hosts: Set<String>): Connection = withManager { _, identity ->
         val state = requireNotNull(identity.homeCheckpoint(auth.config.station))
-        require(state.getBoolean("kit_saved"))
+        require(state.optBoolean("kit_saved") || state.optBoolean("joined"))
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = hosts)
         try {
             val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
@@ -109,7 +109,10 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
                         when (frame.opt("type")) {
                             "relayEncryptionChanged" -> checkReplica()
                             "relayEncryptionState" -> {
-                                val update = withManager { manager, _ -> manager.encryption(current) { it.replicaUpdate(frame) } }
+                                // A promoted manager whose handoff went stale keeps serving its hosts' unlocks meanwhile.
+                                val update = try { withManager { manager, _ -> manager.encryption(current) { it.replicaUpdate(frame) } } }
+                                    catch (error: CancellationException) { throw error }
+                                    catch (_: Exception) { null }
                                 if (update == null) { replicaRetry?.cancel(); replicaRetry = null }
                                 else {
                                     retryReplicaUntilConfirmed()
@@ -224,10 +227,13 @@ internal class MobileHomeRelay(private val context: Context, private val auth: M
 
         suspend fun sendEncryption() {
             if (session == null || !live()) return
-            val state = withManager { manager, identity ->
-                if (identity.homeCheckpoint(auth.config.station)?.has("account_encryption") != true) null
-                else manager.encryption(::live) { it.hostState(host) }
-            } ?: return
+            val state = try {
+                withManager { manager, identity ->
+                    if (identity.homeCheckpoint(auth.config.station)?.has("account_encryption") != true) null
+                    else manager.encryption(::live) { it.hostState(host) }
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { null } ?: return
             send(MobileHostVerification.frame("encryptionMode", JSONObject().put("account_state", state)))
         }
 

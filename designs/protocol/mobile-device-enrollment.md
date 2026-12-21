@@ -182,7 +182,10 @@ Only a verified, committed matching `add` permits the key handoff:
 `request` is the request hash used by the safety code. `seq/head` identify the
 accepted signed head, and `entry` is the exact manager-signed native `add` hash.
 The authenticated plaintext is `{keys: [{kid, k}, ...]}`, with 1-32 distinct
-32-byte account data keys. It is sealed only to the request's exact X25519 key,
+32-byte account data keys: the newest `k_backup`'s, in its order. A promoted
+Android phone takes them from its manager handoff before its enrolled keys,
+so its invitations follow rotations; a promoted iPhone still sends the keys it
+enrolled with. It is sealed only to the request's exact X25519 key,
 using the existing RFC 9180 suite DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 /
 ChaCha20-Poly1305. HPKE info is
 `encodeFields("astation-device-handoff-hpke-v1", invitation, request)`; AAD is the
@@ -541,7 +544,8 @@ with `check_bridge` against its own floor, raises any release alarm as a read
 would, and keeps the entry, with its key, as that host's floor until the host
 seals it a copy of its own.
 
-On the target, **Account → Finish Manager Setup** refreshes the list, reads
+On the target (a promoted phone, or one restored from the Recovery Kit),
+**Account → Finish Manager Setup** refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Before
 it first accepts manager authority, the device asks for Face ID. It saves the
 opened keys and state in device-only storage. It applies
@@ -588,8 +592,8 @@ change; a locked host is covered by the bridge until its next unlock.
   handoff.
 - Existing-host unlock custody for every manager, the manager-selected device
   flow, provider push for manager request notices, and revoking a lost manager.
-  A promoted Android phone can't pair hosts yet, and Android handoffs carry no
-  custody copies until Android supports custody bridges.
+  Android handoffs carry no custody copies until Android supports custody
+  bridges.
   [Atem #234](https://github.com/Agora-Build/Atem/issues/234)
   will make custody follow the device list. Atem defers a kit-restored manager
   until `recovery_add` is approved or 24 hours have passed.

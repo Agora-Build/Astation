@@ -236,6 +236,13 @@ internal class MobileManagerHandoff private constructor(val context: Context, va
             return input.size in prefix.size + 1..262_144 && input.copyOf(prefix.size).contentEquals(prefix)
         }
 
+        /**
+         * Copies of every key of the newest `k_backup` ([kids], its first kid first) found in [held], or null when one is
+         * missing. The caller clears both.
+         */
+        fun currentKeys(kids: List<String>, held: List<AccountKey>): List<AccountKey>? =
+            kids.map { kid -> AccountKey(kid, (held.firstOrNull { it.kid == kid } ?: return null).k.copyOf()) }
+
         /** At most 32 distinct keys of 32 bytes. An account without a `k_backup` has none to hand off. */
         fun checkKeys(keys: List<AccountKey>) {
             if (keys.size > 32 || keys.map { it.kid }.distinct().size != keys.size ||
@@ -299,8 +306,19 @@ internal class MobileManagerAuthority(val handoff: MobileManagerHandoff, val key
         return mode?.let { MobileManagerReadiness.Ready(it, AccountKey(kid, key.k.copyOf())) } ?: MobileManagerReadiness.WaitingForEncryption
     }
 
+    /** A copy of the handed key [kid]. The caller clears it. */
+    fun key(kid: String): ByteArray = requireNotNull(keys.firstOrNull { it.kid == kid }).k.copyOf()
+
+    fun clear() = keys.forEach { it.k.fill(0) }
+
     companion object {
         const val KEY = "manager_authority"
+
+        /**
+         * A device that joined by invitation, or was restored from the Recovery Kit, pairs hosts only with another
+         * manager's handoff (as native-remote's promoted checkpoint).
+         */
+        fun promoted(state: JSONObject) = state.optBoolean("joined") || state.has("restore_kit") && state.optBoolean("recovery_active")
 
         fun saved(state: JSONObject): MobileManagerAuthority? = state.optJSONObject(KEY)?.let(::parse)
 

@@ -328,18 +328,18 @@ internal class MobileDeviceIdentity private constructor(
     }
 
     @Synchronized
-    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, state: JSONObject, epoch: Long,
-        reviewed: MobileAccountEncryption.Policy): JSONObject {
+    fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, epoch: Long,
+        reviewed: MobileAccountEncryption.Policy, encryption: MobileAccountEncryption): JSONObject {
         checkStorage()
-        require(MobileAccountBackup.matchesKey(state, log))
         review.requireSigner(authPublic, encryptionPublic)
-        return review.certificate(log, deviceId, epoch, encryption(state, log), reviewed, ::sign).also { checkStorage() }
+        return review.certificate(log, deviceId, epoch, encryption, reviewed, ::sign).also { checkStorage() }
     }
 
-    fun encryption(state: JSONObject, log: MembershipLog) = MobileAccountEncryption(state, log, authPublicKey) { bytes ->
-        checkStorage()
-        sign(bytes)
-    }
+    fun encryption(state: JSONObject, log: MembershipLog, source: MobileAccountEncryption.Source) =
+        MobileAccountEncryption(state, log, authPublicKey, source) { bytes ->
+            checkStorage()
+            sign(bytes)
+        }
 
     private fun signDER(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
         val privateKey = keyStore.getKey(authAlias, null) as? PrivateKey ?: throw MobileDeviceIdentityFailure("missing_key")
