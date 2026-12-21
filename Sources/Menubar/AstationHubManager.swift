@@ -754,7 +754,10 @@ class AstationHubManager: ObservableObject {
             },
             revoke: { [weak self] host, generation in self?.removeHostAfterDenial(host, generation: generation) },
             notify: { [weak self] notice in self?.custodyNotice(notice) },
-            started: { [weak self] in self?.offerPendingHostRemoval() },
+            started: { [weak self] in
+                self?.offerPendingHostRemoval()
+                self?.publishManagerAccountState()
+            },
             taskHinted: { [weak self] hint in self?.taskHinted(hint) })
     }
 
@@ -877,6 +880,12 @@ class AstationHubManager: ObservableObject {
     }
 
     /// A removal a failure left saved, offered again when the custodian starts and from Settings.
+    /// The Station keeps each manager's latest signed account state for a phone restored from the Recovery Kit.
+    @MainActor func publishManagerAccountState() {
+        guard let context = managerRequestContext(), let coordinator = accountRecovery else { return }
+        Task { @MainActor in await coordinator.publishAccountState(current: context.current) }
+    }
+
     @MainActor func offerPendingHostRemoval() {
         guard let pending = try? recoveryCoordinator().pendingHostRemoval() else { return }
         offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
@@ -940,6 +949,8 @@ class AstationHubManager: ObservableObject {
             self.refreshChannelsAfterMembershipCommit(head)
             self.stationHostChannels.membershipCommitted(head)
             self.updateVerifierPolling()
+            // The first refresh after launch commits the list this Mac's state is checked against.
+            self.publishManagerAccountState()
             self.resendSkippedRelaySessions()
             NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
         }
@@ -3809,6 +3820,7 @@ class AstationHubManager: ObservableObject {
         relayEncryptionStatusMessage = "Updating encryption…"
         NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
         sendRelayIdentityControl(text, label: "relayEncryptionSet")
+        Task { @MainActor [weak self] in self?.publishManagerAccountState() }
     }
 
     private func scheduleEncryptionMigrationRetry() {
@@ -3993,6 +4005,7 @@ class AstationHubManager: ObservableObject {
         if let text = RelayIdentityProtocol.encryptionSetMessage(mode: committed.target, kid: committed.kid) {
             sendRelayIdentityControl(text, label: "relayEncryptionSet")
         }
+        Task { @MainActor [weak self] in self?.publishManagerAccountState() }
     }
 
     private func replicateLocalEncryptionState(account: String, state: AtemAccountState, reported: RelayEncryptionState) {

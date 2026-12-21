@@ -1304,6 +1304,28 @@ final class AstationRecoveryCoordinator {
                 sentManagerHandoffs[member.deviceId] = .init(marker: marker, custody: "", complete: true)
             }
         }
+        await publishAccountState(current: current)
+    }
+
+    /// Stores this Mac's signed Enabling or On state for the newest `k_backup`'s first kid at the Station unless it
+    /// already keeps that mode and kid from this Mac, so a phone restored from the Recovery Kit can read the account's
+    /// mode once this Mac is lost. Best effort and without `busy`, on the committed list: the next start, Manager
+    /// Access or encryption change tries again.
+    func publishAccountState(current: () -> Bool) async {
+        do {
+            guard current(), let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog(),
+                  let local = try identity.state(account: accountID), ["enabling", "on"].contains(local.mode),
+                  let kid = local.kid, log.kBackup()?.kids.first == kid,
+                  let key = try dataKeys.recoveryKeys(dataAccount: accountID).first(where: { $0.kid == kid }) else { return }
+            if let kept = try await station.managerAccountState(log: log, signer: managerID),
+               let vouched = RemoteManagerHandoff.vouchedState(kept, signer: managerID, in: log),
+               vouched.mode.rawValue == local.mode, vouched.kid == kid { return }
+            guard current(), !Task.isCancelled else { return }
+            try await station.publishManagerAccountState(identity.signedState(account: accountID, key: key),
+                signer: managerID, log: log)
+        } catch {
+            Log.warn("[Manager] Couldn't store this Mac's account state at the Station: \(error.localizedDescription)")
+        }
     }
 
     private func handoffMarker(_ log: MembershipLog) throws -> String {
