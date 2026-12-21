@@ -1018,6 +1018,8 @@ final class AstationRecoveryCoordinator {
         guard winner == .approved, approving, !Self.promoted(review.target, in: log) else {
             return try finishedApproval(winner, review: review, log: log)
         }
+        // An open offer's entry is sent only on that offer's own acceptance.
+        guard saved.managerPromotion?.offer == nil else { throw RemoteRecoveryError.busy }
         if saved.managerPromotion?.target != review.target {
             guard review.head == log.head().hash else {
                 throw RemoteManagerReviewError.notFinished(name: review.name,
