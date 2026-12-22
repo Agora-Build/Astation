@@ -311,6 +311,7 @@ class AstationHubManager: ObservableObject {
 
     /// Used by tests to inject a mock relay URL without touching UserDefaults.
     var _testRelayUrlOverride: String? = nil
+    @MainActor func _testInstallRecovery(_ coordinator: AstationRecoveryCoordinator) { accountRecovery = coordinator }
 
     /// Guards against concurrent identity relay reconnect attempts.
     private var identityRelayActive = false
@@ -384,8 +385,15 @@ class AstationHubManager: ObservableObject {
     private var directSessionContexts: [String: AtemSessionContext] = [:]
     let atemE2EIdentity: AtemE2EIdentity
     @MainActor private var accountRecovery: AstationRecoveryCoordinator? {
-        didSet { updateVerifierPolling() }
+        didSet {
+            updateVerifierPolling()
+            // Settings' key status reads through it; posted later, since a render may ask for the coordinator.
+            if accountRecovery !== oldValue {
+                DispatchQueue.main.async { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) }
+            }
+        }
     }
+
     private var verifierReportTimer: Timer?
     private var verifierReportTasks: [String: Task<Void, Never>] = [:]
     private var verifierWakeGeneration = UUID()
@@ -753,46 +761,55 @@ class AstationHubManager: ObservableObject {
             started: { [weak self] in
                 self?.offerPendingHostRemoval()
                 self?.atemKeys.resync()
+                self?.accountRecovery?.announceCommittedKey()
             },
             taskHinted: { [weak self] hint in self?.taskHinted(hint) },
             keyHints: { [weak self] hints in
                 self?.atemKeys.poll(hints: hints)
-                self?.retryKeyRotation()
+                self?.accountRecovery?.announceCommittedKey()
+                self?.rotateKeyIfDue()
             })
     }
 
     @MainActor private var keyRotation: Task<Void, Never>?
-    @MainActor private var keyRotationTriedAt: UInt64 = 0
+    @MainActor private var keyRotationPacing = AtemKeyRotationPacing()
+    @MainActor private var keyListCache = AtemKeyListCache()
 
-    /// The account key changes by rule, silently in the background, when a removal or demotion came after the newest
-    /// `k_backup` and this Mac is a key custodian.
+    /// The account key changes by rule, silently in the background, when this Mac is a key custodian and a removal
+    /// or demotion came after the newest `k_backup`, or the account is pre-v2 (`AtemKeyRotation.preV2Due`). Rotation
+    /// work a crash or a failed write left is finished first, due or not. From a commit or a poll alike, an attempt
+    /// that didn't rotate waits `retryDelay` before the next.
     @MainActor func rotateKeyIfDue() {
-        guard keyRotation == nil, let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+        let now = AtemCustodyController.wallMs()
+        guard keyRotation == nil, keyRotationPacing.mayTry(now: now),
+              let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, !coordinator.isBusy,
               let log = try? coordinator.custodyMembership(),
-              custodyStanding(log: log, deviceId: coordinator.managerID) == .custodian,
-              AtemKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()) else { return }
-        keyRotationTriedAt = AtemCustodyController.wallMs()
+              custodyStanding(log: log, deviceId: coordinator.managerID) == .custodian else { return }
+        let due = keyListCache.reading(log).due, unfinished = coordinator.unfinishedKey
+        guard due || unfinished || atemKeys.preV2Due(log: log, afterReading: false) else { return }
+        keyRotationPacing.tried(at: now)
         keyRotation = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.keyRotation = nil }
             let on = await self.atemKeys.onKids()
+            // The Station's states, read in full just now, confirm a pre-v2 account.
+            let preV2 = !due && !unfinished && self.atemKeys.preV2Due(log: log, afterReading: true)
+                ? keyCurrentKid(log: log) : nil
+            guard due || unfinished || preV2 != nil else { return }
             do {
-                if let kid = try await coordinator.rotateKey(on: on, manual: false) { Log.info("[Keys] Rotated to key \(kid)") }
+                if let kid = try await coordinator.rotateKey(on: on, manual: false, preV2Kid: preV2) {
+                    Log.info("[Keys] Rotated to key \(kid)")
+                    self.keyRotationPacing.clear()
+                }
             } catch RemoteRecoveryError.busy {
-                // Tried again at the next commit or poll.
+                self.keyRotationPacing.clear()
             } catch {
                 Log.warn("[Keys] Rotation stopped: \(error.localizedDescription)")
-                self.atemKeys.rotationFailed(error.localizedDescription)
+                self.atemKeys.rotationStopped(error)
             }
-            self.keyRotation = nil
         }
     }
 
-    @MainActor private func retryKeyRotation() {
-        guard AtemCustodyController.wallMs() >= keyRotationTriedAt + AtemKeyController.retryDelay else { return }
-        rotateKeyIfDue()
-    }
-
-    /// Settings' Rotate Key…: the same path, after the owner confirms the new backup.
     /// Settings' rotation. The new kid, or nil when another manager changed the key first. Its errors are
     /// Settings' to show, not the automatic rotation's.
     @MainActor func rotateAccountKey() async throws -> String? {
@@ -804,14 +821,8 @@ class AstationHubManager: ObservableObject {
     @MainActor func accountKeyStatus() -> AtemKeyStatus {
         guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
               let log = try? coordinator.custodyMembership() else { return .unavailable }
-        let hosts = log.entries().compactMap { entry -> String? in
-            guard let body = (try? signedObjectInfo(json: entry)).flatMap({
-                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
-            }), body["action"] as? String == "add_host" else { return nil }
-            return (body["host"] as? [String: Any])?["host_id"] as? String
-        }.filter { log.host(hostId: $0) != nil }
-        return atemKeys.status(log: log, hosts: Array(Set(hosts)).sorted(),
-            due: AtemKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()))
+        let reading = keyListCache.reading(log)
+        return atemKeys.status(log: log, hosts: reading.hosts, due: reading.due)
     }
 
     @MainActor private func keyEnvironment() -> AtemKeyController.Environment {
@@ -1037,8 +1048,8 @@ class AstationHubManager: ObservableObject {
             NotificationCenter.default.post(name: .accountKeyChanged, object: nil)
         }
         coordinator.onKeyCommitted = { [weak self, weak coordinator] kid in
-            guard let self, let coordinator, self.accountRecovery === coordinator else { return }
-            self.atemKeys.committed(kid: kid)
+            guard let self, let coordinator, self.accountRecovery === coordinator else { return false }
+            return self.atemKeys.committed(kid: kid)
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }

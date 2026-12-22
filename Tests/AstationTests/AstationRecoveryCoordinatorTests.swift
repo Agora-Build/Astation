@@ -5032,6 +5032,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         var announced: [(kid: String, listed: [String]?, held: [String])] = []
         coordinator.onKeyCommitted = { kid in
             announced.append((kid, try? coordinator.custodyMembership().kBackup()?.kids, h.keys.keys.map(\.kid)))
+            return true
         }
         _ = try await coordinator.setup()
         let kid = RecoveryMemoryKeys.generated.kid
@@ -5047,7 +5048,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let h = RecoveryCoordinatorHarness()
         let coordinator = try h.coordinator()
         var announced: [String] = []
-        coordinator.onKeyCommitted = { announced.append($0) }
+        coordinator.onKeyCommitted = { announced.append($0); return true }
         _ = try await coordinator.setup()
         let first = RecoveryMemoryKeys.generated
         let noRemoval = try await coordinator.rotateKey(on: [], manual: false)
@@ -5132,7 +5133,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         await h.relay.replaceLog(start)
         await h.relay.replaceAtNextAppend(raced)
         var announced: [String] = []
-        coordinator.onKeyCommitted = { announced.append($0) }
+        coordinator.onKeyCommitted = { announced.append($0); return true }
         h.keys.nextGenerated = [rotationKey(0x32)]
         let mine = try await coordinator.rotateKey(on: [], manual: false)
         XCTAssertNil(mine, "the newer k_backup stops this Mac's rotation")
@@ -5141,6 +5142,146 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertTrue(announced.isEmpty)
         let later = try await coordinator.rotateKey(on: [], manual: false)
         XCTAssertNil(later, "nothing is due after the other Mac's k_backup")
+    }
+
+    /// Review fix (#396): a k_backup that committed while its install failed is rotation work of its own, which the
+    /// background finishes although no rotation is due any more.
+    func testAKeyWhoseBackupCommittedButDidntInstallIsFinishedThoughNothingIsDue() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        var announced: [String] = []
+        coordinator.onKeyCommitted = { announced.append($0); return true }
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated
+        try await addAndRemoveHost(harness: h)
+        let second = rotationKey(0x41)
+        h.keys.nextGenerated = [second]
+        h.keys.failNextInstall = true
+        do {
+            _ = try await coordinator.rotateKey(on: [], manual: false)
+            XCTFail("the key store refused the install")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
+        try await assertKids(h, [second.kid, first.kid])
+        let committed = try coordinator.custodyMembership()
+        XCTAssertFalse(AtemKeyRotation.due(committed, now: AstationRecoveryCoordinator.clock()), "the k_backup answers the removal")
+        XCTAssertTrue(coordinator.unfinishedKey, "yet the key isn't installed")
+        XCTAssertEqual(h.keys.keys, [first])
+        XCTAssertEqual(announced, [first.kid])
+
+        let prompts = h.ownerRequests.count
+        let finished = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertEqual(finished, second.kid)
+        XCTAssertEqual(h.keys.keys, [second, first])
+        XCTAssertEqual(announced, [first.kid, second.kid])
+        XCTAssertEqual(h.ownerRequests.count, prompts, "nothing to sign: it committed already")
+        XCTAssertFalse(coordinator.unfinishedKey)
+        try await assertKids(h, [second.kid, first.kid])
+    }
+
+    /// Review fix (#396): the pending-key journal gives way to a marker in one write, and the kid is offered again,
+    /// across a relaunch too, until the key controller says it recorded it.
+    func testACommittedKeyIsOfferedAgainUntilTheKeyRecordKeepsIt() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        var offered: [String] = []
+        coordinator.onKeyCommitted = { offered.append($0); return false }
+        _ = try await coordinator.setup()
+        let kid = RecoveryMemoryKeys.generated.kid
+        XCTAssertEqual(offered, [kid])
+        coordinator.announceCommittedKey()
+        XCTAssertEqual(offered, [kid, kid], "not recorded yet: offered again")
+
+        let relaunched = try h.coordinator()
+        var after: [String] = []
+        relaunched.onKeyCommitted = { after.append($0); return true }
+        relaunched.announceCommittedKey()
+        XCTAssertEqual(after, [kid], "the marker outlives the process")
+        relaunched.announceCommittedKey()
+        XCTAssertEqual(after, [kid], "recorded: never offered again")
+    }
+
+    /// Review fix (#396): the background never prompts. A Settings rotation the owner didn't approve is left for the
+    /// owner, unless a rule asks for a rotation now: then it finishes silently, as the rule's rotation.
+    func testABackgroundRotationNeverPromptsForAKeyTheOwnerStarted() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        // The declined backup keeps this Mac's append in flight: another manager removes the host.
+        let other = try await addSecondManager(harness: h)
+        let first = RecoveryMemoryKeys.generated
+        let manual = rotationKey(0x42)
+        h.keys.nextGenerated = [manual]
+        h.approve = false
+        do {
+            _ = try await coordinator.rotateKey(on: [], manual: true)
+            XCTFail("the owner declined")
+        } catch {}
+        h.approve = true
+        XCTAssertFalse(coordinator.unfinishedKey, "the owner's key isn't the background's work")
+        let prompts = h.ownerRequests.count
+        let nothing = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(nothing)
+        XCTAssertEqual(h.ownerRequests.count, prompts, "no prompt from the background")
+        try await assertKids(h, [first.kid])
+
+        let hostKey = await h.relay.hostPublicKey()
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 3,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(hostKey)]]], harness: h, signer: "manager-b", identity: other)
+        try await append(["action": "remove_host", "host_id": "host-a"], harness: h, signer: "manager-b", identity: other)
+        let rotated = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertEqual(rotated, manual.kid, "the removal's rotation finishes it")
+        XCTAssertEqual(h.ownerRequests.count, prompts, "silently")
+        try await assertKids(h, [manual.kid, first.kid])
+    }
+
+    /// Review fix (#396): a pre-v2 account's current kid (`AtemKeyRotation.preV2Due`) rotates by rule, silently.
+    func testAPreV2AccountRotatesByRuleForItsCurrentKidOnly() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated
+        let second = rotationKey(0x43)
+        h.keys.nextGenerated = [second]
+        _ = try await coordinator.rotateKey(on: [], manual: true)
+        try await assertKids(h, [second.kid, first.kid])
+        let prompts = h.ownerRequests.count
+        let third = rotationKey(0x44)
+        h.keys.nextGenerated = [third]
+        let notDue = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(notDue)
+        let stale = try await coordinator.rotateKey(on: [], manual: false, preV2Kid: first.kid)
+        XCTAssertNil(stale, "the rule held for a kid that isn't current any more")
+        let rotated = try await coordinator.rotateKey(on: [], manual: false, preV2Kid: second.kid)
+        XCTAssertEqual(rotated, third.kid)
+        XCTAssertEqual(h.ownerRequests.count, prompts, "by rule, with no prompt")
+        try await assertKids(h, [third.kid, second.kid, first.kid])
+    }
+
+    /// Review fix (#396): Settings renders the key status again once the hub has its coordinator.
+    @MainActor
+    func testTheKeyStatusIsAnnouncedWhenTheHubGetsItsCoordinator() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let suite = "Astation.key-status.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = try AccountServiceSettings(portalURL: "https://portal.example", issuer: "https://auth.example",
+            clientID: "astation", resource: "https://portal.example")
+        let hub = AstationHubManager(skipProjectLoad: true,
+            deviceSessionStore: SessionStore(storageURL: directory.appendingPathComponent("devices")),
+            sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso")),
+            relayIdentityRepairDefaults: defaults, atemE2EIdentity: h.identity,
+            sessionJournal: AtemSessionJournal(), portalSettings: settings, accountDefaults: defaults)
+        hub._testRelayUrlOverride = "https://configured.example"
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let changed = expectation(forNotification: .accountKeyChanged, object: nil)
+        hub._testInstallRecovery(coordinator)
+        await fulfillment(of: [changed], timeout: 2)
     }
 
     func testKeyRotationBacksUpCurrentAndRetainedKeysBeforeInstallAndRetriesExactBytes() async throws {

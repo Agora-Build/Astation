@@ -96,18 +96,37 @@ is `on` and the backup lists one kid. The certificate stays
 ## Rotation
 
 A rotation is due after a `remove`, a `remove_host` or a demotion that follows
-the newest `k_backup`. It runs silently, retried every 60 seconds while due, and
-needs every listed key on this Mac. The new list is `[K′]` plus the listed kids
-up to the newest kid with a known `on`, at most eight. It commits through the
-backup flow; if another manager's `k_backup` lands first this Mac stops. After
-the commit it signs `enabling`, stores it at the Station, then sends `key_get`
-to every ready host. Settings > Security > **Rotate Key…** uses the same path
-and asks the owner to approve the backup.
+the newest `k_backup`. It runs silently and needs every listed key on this Mac;
+without one it waits for them. A commit or a poll starts it at once, and an
+attempt that didn't rotate waits 60 seconds before the next. The new list is
+`[K′]` plus the listed kids up to the newest kid with a known `on`, at most
+eight. It commits through the backup flow; if another manager's `k_backup` lands
+first this Mac stops. After the commit it signs `enabling`, stores it at the
+Station, then sends `key_get` to every ready host. Settings > Security >
+**Rotate Key…** uses the same path and asks the owner to approve the backup.
+
+A pre-v2 account (rotated under v1) lists more than one kid with no v2 state, so
+its hosts wait for a state no custodian can sign. Its rotation is due by the
+same rule (`AtemKeyRotation.preV2Due`) once the newest `k_backup` lists more than
+one kid, no current manager's v2 state for `kids[0]` is at the Station (read in
+full), this Mac's record doesn't say it committed that kid, and the `k_backup`
+was signed more than 15 minutes ago, which leaves a manager that just committed
+time to store its `enabling`.
+
+Work a crash or a failed write left is finished first, due or not: a key whose
+`k_backup` committed but which isn't installed, or a rotation by rule not yet
+committed. The committed kid stays in a marker, written with the journal's
+removal, until the key book records it. The background never prompts: a key the
+owner started (Settings, an import, the first key) waits for the owner unless a
+rule asks for a rotation, which then finishes it silently. Only owner-started
+steps (setup, pairing, Manager Access) make the first key.
 
 The first key comes with the account's first backup: the list is `[k1]` and
 the Mac signs `on` at once. Settings shows the key status: no key yet, On,
-rotating with the count of hosts on the new key, rotation due, or a failed
-rotation that is tried again.
+rotating with the count of hosts on the new key, rotation due, waiting for
+every account key, or a failed rotation that is tried again. A host counts as
+on while its latest `key_info` says `on` for the current kid at its trust
+generation.
 
 Manager handoffs carry the account keys and custody copies, not a state: the
 target reads states from the Station. The relay's encryption replica moves only
@@ -122,7 +141,10 @@ verification epochs. Their fields are ignored on read; nothing is migrated.
 `AtemKeyControllerTests` cover hint answering, per-host `on` after a verified
 report, resends, nothing signed before the backup commits, the first key, the
 Station before any host, rotation due and pruning, pairing grants, host claims
-that never retire a kid, and superseded and lost states.
-`AstationRecoveryCoordinatorTests` cover silent and Settings rotation, missing
-keys and two Macs racing. native-remote's `RemoteKeyStationTests` cover the
+that never retire a kid, superseded and lost states, the host count, waiting
+for keys, pacing, the per-head list cache and the pre-v2 rule with its
+15-minute boundary. `AstationRecoveryCoordinatorTests` cover silent and Settings
+rotation, missing keys, two Macs racing, a committed key that didn't install,
+the announcement marker across a relaunch, no background prompt, and a pre-v2
+rotation. native-remote's `RemoteKeyStationTests` cover the
 Station's account-state calls.

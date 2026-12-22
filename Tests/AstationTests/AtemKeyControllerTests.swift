@@ -14,9 +14,11 @@ final class AtemKeyControllerTests: XCTestCase {
         var others: [String: KeySignedState] = [:]
         var outcome: RemoteKeyStateStore = .stored
         var fails = false
+        var failsReads = false
         var reads: [String] = []
         func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
             reads.append(signer)
+            if failsReads { throw RemoteCustodyStationError.unavailable }
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
@@ -41,6 +43,7 @@ final class AtemKeyControllerTests: XCTestCase {
     private var sent: [(host: String, id: String, operation: RemoteAgentOperation)] = []
     private var ready = ["host-a"]
     private var held: [String: Data] = [:]
+    private var failWrites = false
     private let kid1 = "b982533d", kid2 = "7a3c9e10", kid3 = "5d1f0c24"
 
     override func setUp() async throws {
@@ -106,7 +109,10 @@ final class AtemKeyControllerTests: XCTestCase {
             log: { [unowned self] in try log() },
             keys: { [unowned self] _ in kids.map { names in held.filter { names.contains($0.key) } } ?? held },
             readBook: { [unowned self] _ in book },
-            writeBook: { [unowned self] _, value in book = value },
+            writeBook: { [unowned self] _, value in
+                if failWrites { throw RemoteRecoveryError.storageUncertain }
+                book = value
+            },
             signer: { [unowned self] scope in try identity.keySigner(deviceID: scope.device) },
             station: { [unowned self] _ in station },
             hintKeys: { [unowned self] scope in try AstationCustodyKeyProvider(identity: identity, keyID: scope.device) },
@@ -240,7 +246,7 @@ final class AtemKeyControllerTests: XCTestCase {
 
         keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: .applied, grants: [])))
         XCTAssertTrue(book?.retired.contains(kid1) == true, "on kid2 retires kid1 for good")
-        XCTAssertEqual(book?.hostsOn, ["host-a"])
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), ["host-a"])
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
     }
 
@@ -343,7 +349,7 @@ final class AtemKeyControllerTests: XCTestCase {
             state: KeyCountingState(kid: kid2, mode: .on))))
         XCTAssertEqual(book?.retired ?? [], [], "a host's claim alone never retires kid1")
         XCTAssertEqual(book?.on ?? [], [])
-        XCTAssertEqual(book?.hostsOn, ["host-a"], "it counts for the status")
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), ["host-a"], "it counts for the status")
 
         station.others = ["dev-desk": try state("S7"), "dev-phone": try state("S3")]
         let ignored = await keys.onKids()
@@ -487,7 +493,8 @@ final class AtemKeyControllerTests: XCTestCase {
         var book = AtemKeyBook(genesis: genesis)
         XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
             .rotating(kid: kid2, hostsOn: 0, hosts: 2))
-        book.hostOn("host-a", kid: kid2)
+        let generation = try XCTUnwrap(try log(11).host(hostId: "host-a")?.hostTrustGen)
+        book.hostOn("host-a", kid: kid2, generation: generation)
         XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
             .rotating(kid: kid2, hostsOn: 1, hosts: 2))
         XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a"], due: false),
@@ -506,5 +513,122 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertFalse(AtemKeyStatus.recoveryKeyStale(shown: kid2, current: kid2))
         XCTAssertFalse(AtemKeyStatus.recoveryKeyStale(shown: kid1, current: nil))
         XCTAssertTrue(AtemKeyStatus.recoveryKeyStale(shown: kid1, current: kid2), "a rotation, automatic or not")
+    }
+
+    // MARK: Review fixes (#396)
+
+    func testACommitTheKeyRecordCouldntKeepIsReportedSoItIsOfferedAgain() async throws {
+        head = 11
+        let keys = controller()
+        failWrites = true
+        XCTAssertFalse(keys.committed(kid: kid2), "the coordinator keeps its marker")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(station.stored.isEmpty)
+        failWrites = false
+        XCTAssertTrue(keys.committed(kid: kid2))
+        try await settle { station.stored.count == 1 }
+    }
+
+    func testAHostIsCountedOnlyWhileItsLatestKeyInfoSaysOnAtItsTrustGeneration() async throws {
+        head = 11
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .on))))
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), ["host-a"])
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling))))
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), [], "its latest key_info isn't on")
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 1))
+
+        let generation = try XCTUnwrap(try log().host(hostId: "host-a")?.hostTrustGen)
+        book?.hostOn("host-a", kid: kid2, generation: generation + 1)
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), [], "re-paired: it reports on again first")
+        book?.hostOn("host-a", kid: kid2, generation: generation)
+        XCTAssertEqual(book?.hostsOn(kid: kid2, log: try log()), ["host-a"])
+    }
+
+    func testMissingKeysShowTheRotationWaitingNotFailed() throws {
+        head = 12
+        let keys = controller()
+        keys.rotationStopped(AstationKeyRotationError.keysMissing)
+        let waiting = keys.status(log: try log(), hosts: ["host-a"], due: true)
+        XCTAssertEqual(waiting, .rotationWaitsForKeys)
+        XCTAssertEqual(waiting.text, "Rotation waits for this Mac to receive every account key.")
+        keys.rotationStopped(AstationKeyRotationError.superseded)
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: true),
+            .rotationFailed("Another manager changed the key first."))
+        keys.rotationStopped(AstationKeyRotationError.keysMissing)
+        XCTAssertTrue(keys.committed(kid: kid2))
+        XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: true), .rotationDue, "a commit clears it")
+    }
+
+    func testARotationIsTriedAtOnceThenNotAgainForAMinuteAfterOneThatDidntRotate() {
+        var pacing = AtemKeyRotationPacing()
+        XCTAssertTrue(pacing.mayTry(now: wall))
+        pacing.tried(at: wall)
+        XCTAssertFalse(pacing.mayTry(now: wall), "a commit right after a failed try waits")
+        XCTAssertFalse(pacing.mayTry(now: wall + AtemKeyController.retryDelay - 1))
+        XCTAssertTrue(pacing.mayTry(now: wall + AtemKeyController.retryDelay))
+        pacing.clear()
+        XCTAssertTrue(pacing.mayTry(now: wall), "after a rotation, the next removal rotates at once")
+    }
+
+    func testTheListIsReadForTheStatusOncePerHead() throws {
+        var computed = 0
+        var cache = AtemKeyListCache { log in
+            computed += 1
+            return (AtemKeyRotation.due(log, now: self.clock), AtemKeyListCache.hosts(log))
+        }
+        let fifteen = try log(15)
+        XCTAssertEqual(cache.reading(fifteen).hosts, ["host-a", "host-b"])
+        XCTAssertEqual(cache.reading(try log(15)).hosts, ["host-a", "host-b"])
+        XCTAssertEqual(computed, 1, "the same head isn't read again")
+        let removed = cache.reading(try log(16))
+        XCTAssertEqual(removed.hosts, ["host-a"], "host-b removed")
+        XCTAssertTrue(removed.due)
+        XCTAssertEqual(computed, 2)
+    }
+
+    /// K11 lists [kid2, kid1], signed at 1793264011000.
+    func testAPreV2AccountIsDueOnlyAfterFifteenMinutesWithNoV2StateAndNoCommitOnThisDevice() throws {
+        let signed: UInt64 = 1_793_264_011_000, grace = AtemKeyRotation.preV2Grace
+        XCTAssertEqual(grace, 15 * 60 * 1000)
+        let rotated = try log(11)
+        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace),
+            "exactly fifteen minutes: a manager may still be storing its enabling")
+        XCTAssertTrue(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: true, nowMs: signed + grace + 1),
+            "a manager's v2 state for kid2 is at the Station")
+        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: kid2, stateStored: false, nowMs: signed + grace + 1),
+            "this device committed kid2: it stores its own enabling")
+        XCTAssertTrue(AtemKeyRotation.preV2Due(rotated, committed: kid1, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed - 1))
+        XCTAssertFalse(AtemKeyRotation.preV2Due(try log(8), committed: nil, stateStored: false, nowMs: signed + grace + 1),
+            "one kid: hosts take on at once")
+        XCTAssertFalse(AtemKeyRotation.preV2Due(try log(7), committed: nil, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertTrue(AtemKeyRotation.preV2Due(try log(16), committed: nil, stateStored: false, nowMs: signed + grace + 1),
+            "the newest k_backup is still K11")
+    }
+
+    func testThePreV2RuleReadsTheOtherManagersStatesInFullFirst() async throws {
+        head = 11
+        wall = 1_793_264_011_000 + AtemKeyRotation.preV2Grace + 1
+        let keys = controller()
+        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: false), "no state in this Mac's record")
+        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "not read at this head yet")
+        station.failsReads = true
+        _ = await keys.onKids()
+        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "a read that failed proves nothing")
+        station.failsReads = false
+        _ = await keys.onKids()
+        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: true))
+
+        station.others["dev-laptop"] = try laptopOn()
+        _ = await keys.onKids()
+        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "dev-laptop's on for kid2 is at the Station")
+        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: false), "and kept in this Mac's record")
     }
 }

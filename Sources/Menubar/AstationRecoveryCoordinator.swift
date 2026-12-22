@@ -96,7 +96,21 @@ final class AstationRecoveryCoordinator {
         var kids: [String]?
         var replaces: [String]?
         /// A rotation by rule: its `k_backup` is signed with no prompt.
-        var silent: Bool?
+        var silent = false
+
+        init(kid: String, bytes: Data, kids: [String]? = nil, replaces: [String]? = nil, silent: Bool = false) {
+            self.kid = kid; self.bytes = bytes; self.kids = kids; self.replaces = replaces; self.silent = silent
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            kid = try values.decode(String.self, forKey: .kid)
+            bytes = try values.decode(Data.self, forKey: .bytes)
+            kids = try values.decodeIfPresent([String].self, forKey: .kids)
+            replaces = try values.decodeIfPresent([String].self, forKey: .replaces)
+            // A pending import an earlier build saved has no flag; reading it must not lose the record.
+            silent = try values.decodeIfPresent(Bool.self, forKey: .silent) ?? false
+        }
     }
     private struct PendingPairingKey: Codable {
         let station: String
@@ -142,6 +156,8 @@ final class AstationRecoveryCoordinator {
         var restoreKit: String?
         var restore: Data?
         var pendingDataKey: SavedKey?
+        /// A kid whose `k_backup` this Mac committed and installed, until the key controller records it.
+        var unannouncedKid: String?
         var controlJournalIDs: [String: Data]?
         var controlPublications: [String: Data]?
         var controlRecoveryPublications: [String: Data]?
@@ -241,8 +257,9 @@ final class AstationRecoveryCoordinator {
     var onControlDelivery: ((RemoteControlDelivery) -> Void)?
     /// Deliver only durable head changes, after the account operation releases its lock.
     var onMembershipCommit: ((LogHead) -> Void)?
-    /// A `k_backup` this Mac committed lists this kid first, and its key is installed.
-    var onKeyCommitted: ((String) -> Void)?
+    /// A `k_backup` this Mac committed lists this kid first, and its key is installed. True once the key
+    /// controller durably recorded it; until then `announceCommittedKey` offers it again.
+    var onKeyCommitted: ((String) -> Bool)?
     var onControlCommit: (() -> Void)?
     var onLocalVerifierSlotChange: (() -> Void)?
     /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
@@ -609,17 +626,30 @@ final class AstationRecoveryCoordinator {
     }
 
     /// Changes the account key: by rule when a removal, a host's removal or a demotion came after the newest
-    /// `k_backup`, with no prompt, or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps
-    /// the listed kids up to the newest one in `on` (kids with a verified `on`), at most 8. The new kid, or nil when
-    /// nothing was due or another manager changed the key first.
-    func rotateKey(on: Set<String>, manual: Bool) async throws -> String? {
+    /// `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`AtemKeyRotation.preV2Due`), with no
+    /// prompt; or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps the listed kids up to
+    /// the newest one in `on` (kids with a verified `on`), at most 8. Unfinished work comes first, due or not (see
+    /// `unfinishedKey`). The new kid, or nil when nothing was due or another manager changed the key first.
+    func rotateKey(on: Set<String>, manual: Bool, preV2Kid: String? = nil) async throws -> String? {
         try begin(); defer { busy = false }
+        func byRule(_ log: MembershipLog) -> Bool {
+            AtemKeyRotation.due(log, now: now()) || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
+        }
+        if !manual, let pending = saved.pendingDataKey, !pending.silent {
+            // A key the owner started (Settings, an import, the first key): finished in the background once its
+            // k_backup committed (nothing to sign), or as the rotation a rule asks for now; else left for the owner.
+            guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+            let log = try await refreshedLog(genesis: kit.genesisHash)
+            if log.kBackup()?.kids.contains(pending.kid) != true {
+                guard pending.replaces?.isEmpty == false, byRule(log) else { return nil }
+                try persist { $0.pendingDataKey?.silent = true }
+            }
+        }
         if saved.pendingDataKey == nil, saved.backup == nil {
             guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
             let log = try await refreshedLog(genesis: kit.genesisHash)
             guard log.member(deviceId: managerID)?.roles.contains("manage") == true,
-                  let listed = log.kBackup()?.kids, !listed.isEmpty,
-                  manual || AtemKeyRotation.due(log, now: now()) else { return nil }
+                  let listed = log.kBackup()?.kids, !listed.isEmpty, manual || byRule(log) else { return nil }
             try requireManager(log)
             let held = Set(try dataKeys.recoveryKeys(dataAccount: accountID).map(\.kid))
             guard listed.allSatisfy(held.contains) else { throw AstationKeyRotationError.keysMissing }
@@ -629,11 +659,30 @@ final class AstationRecoveryCoordinator {
                 kids: AtemKeyRotation.kids(new: new.kid, listed: listed, on: on), replaces: listed, silent: !manual) }
         }
         let kid = saved.pendingDataKey?.kid
-        do { try await finishBackup() } catch AstationKeyRotationError.superseded {
+        do { try await finishBackup(ownerPresent: manual) } catch AstationKeyRotationError.superseded {
             Log.info("[Keys] Another manager changed the key first; this Mac's rotation stopped")
             return nil
         }
         return kid
+    }
+
+    /// Rotation work a crash or a failed key-store write left: a key this Mac made whose `k_backup` committed but
+    /// which isn't installed, or a rotation by rule not committed yet. `rotateKey(manual: false)` finishes it with
+    /// no prompt, whether or not a rotation is still due.
+    var unfinishedKey: Bool {
+        guard let pending = saved.pendingDataKey else { return false }
+        return pending.silent || membershipLog?.kBackup()?.kids.contains(pending.kid) == true
+    }
+
+    /// Another account operation holds the lock: a background step waits for the next poll.
+    var isBusy: Bool { busy }
+
+    /// Offers the key controller a committed kid it hasn't recorded (a crash or a failed write after the install).
+    func announceCommittedKey() {
+        guard let kid = saved.unannouncedKid, onKeyCommitted?(kid) == true else { return }
+        do { try persist { $0.unannouncedKid = nil } } catch {
+            Log.warn("[Keys] Key \(kid)'s announcement couldn't be cleared; it is offered again")
+        }
     }
 
     func exportedKit() async throws -> RemoteRecoveryKit {
@@ -2603,7 +2652,9 @@ final class AstationRecoveryCoordinator {
               manager.encKey == PublicKeyData(alg: .x25519, raw: keys.encryption) else { throw RemoteRecoveryError.requiresReview }
     }
 
-    private func finishBackup(current: () -> Bool = { true }) async throws {
+    /// `ownerPresent`: an owner-started step (setup, pairing, Settings) that may prompt. Without it nothing prompts
+    /// and no first key is made: a step that needs the owner throws `confirmationRequired`.
+    private func finishBackup(current: () -> Bool = { true }, ownerPresent: Bool = true) async throws {
         func check() throws {
             try Task.checkCancellation()
             guard current() else { throw RemoteChannelError.staleLink }
@@ -2629,7 +2680,9 @@ final class AstationRecoveryCoordinator {
                 keys = [candidate] + keys.filter { $0.kid != candidate.kid }
             }
         } else if keys.isEmpty {
-            // The first key, for a list with no k_backup yet: an existing one needs the keys it lists.
+            // The first key, for a list with no k_backup yet: an existing one needs the keys it lists. Only owner-started
+            // steps get here (setup, pairing, Manager Access).
+            guard ownerPresent else { throw RemoteRecoveryError.confirmationRequired }
             guard allowNewDataKey(), log.kBackup() == nil else { throw AtemIdentityError.invalidState }
             let new = try dataKeys.generate()
             try persist { $0.pendingDataKey = SavedKey(kid: new.kid, bytes: new.key, kids: [new.kid], replaces: []) }
@@ -2675,7 +2728,9 @@ final class AstationRecoveryCoordinator {
                     if let replaces = self.saved.pendingDataKey?.replaces, log.kBackup()?.kids ?? [] != replaces {
                         throw AstationKeyRotationError.superseded
                     }
-                    return try await silent ? self.confirmed(request, at: Self.clock().monoMs) : self.confirmed(request)
+                    if silent { return try await self.confirmed(request, at: Self.clock().monoMs) }
+                    guard ownerPresent else { throw RemoteRecoveryError.confirmationRequired }
+                    return try await self.confirmed(request)
                 }
         } catch AstationKeyRotationError.superseded {
             try abandonPendingKey()
@@ -2692,8 +2747,9 @@ final class AstationRecoveryCoordinator {
         guard let pending = saved.pendingDataKey else { return }
         if pending.kids != nil { try dataKeys.replaceAll(keys, dataAccount: accountID) }
         else { try dataKeys.install(AccountDataKey(kid: pending.kid, key: pending.bytes), dataAccount: accountID) }
-        try persist { $0.pendingDataKey = nil }
-        if announce { onKeyCommitted?(pending.kid) }
+        // The journal gives way to the marker in one write, so a crash can't lose the announcement.
+        try persist { $0.pendingDataKey = nil; if announce { $0.unannouncedKid = pending.kid } }
+        if announce { announceCommittedKey() }
     }
 
     /// The key was never committed or used: it and its unsigned or refused backup are dropped.
