@@ -105,13 +105,16 @@ final class ConnectionsViewModelTests: XCTestCase {
         let statuses: [String: RemoteHostStatus] = ["socket-1": .available, "relay-atem-relay": .connected,
             "station-alpha-listed": .offline, "station-zeta-listed": .disconnected]
         let rows = AtemClientListModel.hostRows(online: connected, listed: ["zeta-listed", "atem-online", "alpha-listed"],
-            displayName: { $0 == "alpha-listed" ? "Studio" : nil }, status: { statuses[$0] ?? .offline })
+            displayName: { $0 == "alpha-listed" ? "Studio" : nil },
+            pairedOn: { $0 == "atem-online" ? "Paired on Truck" : "Paired on another device" },
+            status: { statuses[$0] ?? .offline })
 
         XCTAssertEqual(rows.map(\.atemId), ["atem-relay", "zeta-listed", "atem-online", "alpha-listed"])
         XCTAssertEqual(rows.map(\.id), ["relay-atem-relay", "station-zeta-listed", "socket-1", "station-alpha-listed"],
             "A listed host this Mac is linked to shows once, through its own link")
-        XCTAssertEqual(rows.map(\.detail), ["Connected · Relay", "Disconnected · Station", "Available · This Mac",
-            "Offline · Station"])
+        XCTAssertEqual(rows.map(\.detail), ["Connected", "Disconnected · Paired on another device",
+            "Available · Paired on Truck", "Offline · Paired on another device"], "a host off the list has no pairing label")
+        XCTAssertEqual(rows.map(\.route), [.relay, .station, .thisMac, .station])
         XCTAssertEqual(rows.last?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-listed"))
         XCTAssertEqual(AtemClientListModel.summary(rows), "1 connected · 1 disconnected · 1 available · 1 offline")
         XCTAssertEqual(AtemClientListModel.summary([]), "no hosts")
@@ -124,9 +127,11 @@ final class ConnectionsViewModelTests: XCTestCase {
 
     func testAStationHostShowsNoStatusUntilStationAnswersAndSortsWithTheOfflineOnes() {
         let statuses: [String: RemoteHostStatus] = ["station-a": .offline, "station-c": .available]
-        let rows = AtemClientListModel.hostRows(online: [], listed: ["c", "b", "a"], status: { statuses[$0] })
+        let rows = AtemClientListModel.hostRows(online: [], listed: ["c", "b", "a"],
+            pairedOn: { _ in "Paired on another device" }, status: { statuses[$0] })
         XCTAssertEqual(rows.map(\.atemId), ["c", "a", "b"])
-        XCTAssertEqual(rows.map(\.detail), ["Available · Station", "Offline · Station", "Station"])
+        XCTAssertEqual(rows.map(\.detail), ["Available · Paired on another device", "Offline · Paired on another device",
+            "Paired on another device"])
         XCTAssertEqual(AtemClientListModel.summary(rows), "1 available · 1 offline", "an unknown status isn't counted")
     }
 

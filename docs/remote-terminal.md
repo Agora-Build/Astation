@@ -128,7 +128,13 @@ account/device values, host-error text, prompt content or other session payloads
 
 Station's presence answer (`GET /api/remote/v1/hosts/presence?genesis=…`) tells
 Available from Offline. Apps ask every 15 seconds while a host list is on screen,
-and an answer counts for 60 seconds.
+and an answer counts for 60 seconds. Until Station first answers, a host that no
+session decides shows no status.
+
+On the Mac, each listed host also reads "Paired on" and the name Station's device
+list gives the Astation that last paired it (the signer of its newest `add_host`).
+This Mac falls back to its own computer name. A device Station doesn't list reads
+"another device".
 
 When Astation alone reconnects, it requests a fresh endpoint proof from the
 relay's restored connections. Atem must handle that challenge on its existing

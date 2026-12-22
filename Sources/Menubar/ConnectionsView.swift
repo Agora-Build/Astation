@@ -57,9 +57,11 @@ enum AtemClientListModel {
         let label: String
         /// nil until Station first answers for a host this Mac reaches only through Station.
         let status: RemoteHostStatus?
+        /// "Paired on …"; nil for a host linked to this Mac but not on the device list.
+        var pairing: String? = nil
         var id: String { clientID }
         var route: HostRoute { .of(clientID: clientID) }
-        var detail: String { (status.map { $0.label + " · " } ?? "") + route.label }
+        var detail: String { [status?.label, pairing].compactMap { $0 }.joined(separator: " · ") }
     }
 
     /// Hosts linked to this Mac and the device list's other hosts, best status first.
@@ -67,17 +69,21 @@ enum AtemClientListModel {
         online: [ConnectedClient],
         listed: [String],
         displayName: (String) -> String? = { _ in nil },
+        pairedOn: (String) -> String? = { _ in nil },
         status: (String) -> RemoteHostStatus?
     ) -> [HostRow] {
+        let onList = Set(listed)
+        func pairing(_ host: String) -> String? { onList.contains(host) ? pairedOn(host) : nil }
         var rows = online.map { client in
             HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
                 label: Self.displayName(displayName: client.displayName, atemId: client.atemId, fallbackId: client.id),
-                status: status(client.id))
+                status: status(client.id), pairing: pairing(client.atemId ?? client.id))
         }
-        rows += Set(listed).subtracting(onlineAtemIds(online)).map { host in
+        rows += onList.subtracting(onlineAtemIds(online)).map { host in
             let id = StationHostSessions.clientID(host)
             return HostRow(atemId: host, clientID: id,
-                label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id))
+                label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id),
+                pairing: pairing(host))
         }
         return rows.sorted {
             // A host whose status isn't known yet sorts with the offline ones.
@@ -175,6 +181,7 @@ private struct ClientListPanel: View {
             online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
             listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
             displayName: hubManager.stationHostName,
+            pairedOn: hubManager.pairedOnLabel(host:),
             status: hubManager.hostStatus(clientID:))
     }
 
