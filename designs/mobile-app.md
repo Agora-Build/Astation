@@ -120,6 +120,11 @@ Flutter expose; add a native metrics adapter if hardware testing identifies a ga
    confirm the takeover. Read the reply in the conversation. After a disconnect,
    reopen the chat to read history and check outstanding requests by ID.
 
+The list's first account data key is on from the start. After a manager removes
+a device or a host, or takes manager access away, the key changes silently, and
+a manager phone answers hosts that need the current key while Astation is in
+front. Account shows the key's status. [Key needs and rotation](protocol/mobile-device-enrollment.md#key-needs-and-rotation-on-phones)
+
 The physical acceptance run repeats these steps independently on iPhone and
 Android, each with its own fresh list and host profile. Keep the Mac manager
 offline throughout and verify a reply in each newly launched conversation.

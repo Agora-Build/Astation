@@ -119,14 +119,23 @@ showing the kit again. If another manager has added an account data key, the
 phone checks that the backup still contains each key it retained. A new trusted
 device receives the full current set.
 
-On the home phone that manages account data encryption, open **Account → Show
-encryption recovery key** while encryption is on or changing. Confirm with your
-device credential to see the current `AEK1` key or save it to a file. The Mac
-can import this key to recover encrypted Atem data. The separate **Show Recovery
-Kit** action recovers the signed device list.
+On a manager phone, **Account** shows where the account data key stands: on,
+rotating to a new key (with how many hosts are on it), rotation due, or why a
+rotation stopped. Open **Account → Show encryption recovery key** and confirm
+with your device credential to see the current `AEK1` key or save it to a file.
+The Mac can import this key to recover encrypted Atem data. After the key
+changes, Account says the saved key is out of date until you show it again. The
+separate **Show Recovery Kit** action recovers the signed device list.
+
+The key changes on its own, with no prompt, after a manager removes a device or
+a host, or takes manager access away. A manager phone does this right after the
+removal, and any manager that finds a change due finishes it. While Astation is
+open, a manager phone also answers a host that asks for the current key, with
+no notification.
 If setup is interrupted at the first device confirmation, **Continue setup**
 reopens the same proposed device list and asks for confirmation again. Once
-signed, a retry submits the saved entry. Account encryption starts off.
+signed, a retry submits the saved entry. The list's first account data key is
+on from the start.
 Creating a new list gives it its own hosts. To join an existing list on iOS
 or Android, sign in to its Agora.Build account, select the same Station, and
 open **Set up access**. Scan the QR on a trusted manager, request the displayed
@@ -253,8 +262,8 @@ one on the replacement and review the requested roles. Choose **Approve** or
 **Decline** and confirm with the device credential. If the connection drops,
 retry the same decision. On the replacement, use **Continue setup** to check
 for approval or the SDK's 24-hour recovery decision. After activation, open **Agents** to reach hosts on
-that list. Pairing additional hosts from a recovered phone still requires
-reconciliation with the account's signed encryption policy.
+that list. Once **Finish Manager Setup** opens the current keys with the kit, a
+recovered phone can pair hosts as any manager does.
 
 If a manager requests consent to bind or transfer a device list, its current
 room or account owner can sign in and open **Account → Station → Review

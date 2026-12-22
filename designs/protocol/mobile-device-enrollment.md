@@ -498,28 +498,25 @@ the target's enrolled `enc_key`, with:
 - info: `enc(["astation-manager-handoff-hpke-v2", account, genesis, signer, target])`
 - AAD: `JCS(context)`
 
-The plaintext is `{keys: [{kid, k}], state?: {statement, signature},
-custody: [{custody, storage_key}]}`. It holds up to 32 distinct keys, the
-current key first. `state` is the signer's signed `atem-account-state-v1`. A
-Mac includes it only when its mode is `enabling` or `on` for the newest
-`k_backup`'s first kid. On opening the manager window, the Mac reseals to every
-other P-256 manager whose list head, mode or kid changed.
+The plaintext is `{keys: [{kid, k}], custody: [{custody, storage_key}]}`. It
+holds up to 32 distinct keys, the current key first. No account state travels
+in a handoff: under K rotation v2 the target reads the managers' signed states
+from the Station. On opening the manager window, the Mac reseals to every other
+P-256 manager whose list head changed.
 
-A manager phone seals the same object with the keys it holds: a home phone's
-own key or its Recovery Kit's, or a promoted phone's handed-off and enrolled
-keys. It sends a handoff only when it holds every kid of the newest
-`k_backup`. Its `state` is its own signed Enabling or On state. A promoted
-phone signs the mode handed to it as its own once it activates (below). The
-phone hands off right after its
-approval's role entry, under that approval's confirmation, and again each
+A manager phone seals the same object with the keys it holds: its own first
+key or the keys of its own rotations, its Recovery Kit's, or a promoted phone's
+handed-off keys. It sends a handoff only when it holds every kid of the newest
+`k_backup`. The phone hands off right after its approval's role entry, under
+that approval's confirmation, after each rotation it commits, and again each
 time **Review Manager Requests** opens:
 
 - A manager without a handoff at the Station gets one.
 - Another manager's handoff is never replaced, since a Mac's may carry custody
   copies a phone can't.
-- The phone's own handoff is sealed again once its marker changes: the
-  `k_backup` hash and the mode it vouches for. A home phone that approved
-  while Off thus sends its state once its owner turns encryption on.
+- The phone's own handoff is sealed again once its marker, the newest
+  `k_backup` hash, changes. A rotation is a new `k_backup`, so every other
+  manager gets the new key.
 
 A phone includes its custody copies as the Mac does, read once per head for
 every target, and only when its custodian is running for that list. Its
@@ -532,14 +529,13 @@ still unlock it. Per current host, at most one entry: `custody` is the signer's
 own custody object, the exact text the Station served it, and `storage_key`
 the 32-byte key it opened, base64url. An entry is at most 2,048 bytes as the
 plaintext encodes it, escapes included (an honest one is about 1 KB). One
-handoff carries every host: 64 hosts at that limit, 32 keys and an 8 KiB state
-come to about 148 KB, and 20 typical hosts to about 20 KB.
+handoff carries every host: 64 hosts at that limit and 32 keys come to about
+140 KB, and 20 typical hosts to about 20 KB.
 
 Per handoff the Mac reads each current host's copy from the Station with a
 signed read and checks it with the core's `check_bridge` for the target. A
 copy that can't be fetched or read, is served for another host, fails that
-check or doesn't fit is left out and logged, never sent; the keys and state
-go ahead. After a failure that is the Station's (such as `503
+check or doesn't fit is left out and logged, never sent; the keys go ahead. After a failure that is the Station's (such as `503
 custody_unavailable`) the remaining hosts aren't fetched. Only a key store
 that fails twice makes the handoff wait for the next try. A handoff that left
 copies out is read again each time the manager window opens and resealed
@@ -555,16 +551,15 @@ On the target (a promoted phone, or one restored from the Recovery Kit),
 **Account → Finish Manager Setup** refreshes the list, reads
 the handoff and verifies it against the device's own copy of the list. Its
 signer must be a current manager. Before it first accepts manager authority,
-the device asks for Face ID. It saves the opened keys and state in device-only
-storage, with the mode the state verified for then. A newer handoff from a
-current manager replaces the saved one.
+the device asks for Face ID. It saves the opened keys in device-only storage. A
+newer handoff from a current manager replaces the saved one.
 
 A phone restored from the Recovery Kit may be the account's only manager, so
 nobody can hand it off. Its Kit already opens the current keys: **Finish
 Manager Setup** opens the `k_backup` with the Kit and saves the keys in
-device-only storage. It also reads the signed state Station keeps for every
-other current manager, below, and saves one that verifies on the phone, an On
-state before an Enabling one. A handoff still works as for a promoted phone.
+device-only storage. Its key custodian then reads the v2 states Station keeps
+for every other current manager, below, and keeps those that check at its own
+head. A handoff still works as for a promoted phone.
 
 ### Account states the Station keeps
 
@@ -629,62 +624,67 @@ replica, each verified Astation of the account gets `{"type":
 forwards it. Off is only the replica's state before any key. Accounts never
 leave On, and there is no Disabling.
 
-Every manager stores its own Enabling or On state whenever it signs one, and
-on start or opening its manager window when Station lacks it. The Mac sends
-it after turning encryption on, after a host's completion turns it On, when
-its custodian starts, after each list change it commits and when the manager
-window opens. A phone sends it
-after activating, changing encryption or finishing a host's completion, when
-its home link starts and when **Review Manager Requests** opens. Each first
-reads Station's copy and sends only when that copy doesn't verify for the
-same mode and kid. A failed send is tried again at the next of these.
+A manager signs a state only under K rotation v2's rules, and stores it at the
+Station before any host sees it. It signs `enabling` only for the first kid of
+a `k_backup` it committed itself. It signs `on` only after it verified a host's
+migration report for that kid, and a host gets that `on` only after the Station
+answered `200` to the `PUT`. A one-kid `k_backup` goes to `on` at once: a new
+list's first key, and the `on` a pairing hands the new host. A state the
+Station doesn't keep yet is sent again at the manager's next custody poll.
+Each manager reads the other current managers' states when its custodian
+starts, before a rotation and after it becomes ready. It checks each one at its
+own head as a host would. Only a checked `on`, its own or a current manager's,
+retires the kids listed after it; a host's `key_info` claim never does.
 
-The device applies
-[Atem's interim rule](https://github.com/Agora-Build/Atem/issues/120#issuecomment-7644188738)
-before pairing a host, granting K or changing encryption. The saved handoff
-was verified when it was opened, so its use no longer depends on the signer
-staying a manager. A phone a Mac promoted can remove that Mac once it is lost,
-and still pair hosts as the only manager.
+A device can pair a host, hand off and answer key needs once it is an active
+native manager under its own auth and encryption keys and holds a key for every
+kid of the newest `k_backup`. A kid is the first 4 bytes of its key's SHA-256,
+so the keys verify themselves. With no `k_backup` there is nothing to hold. The
+keys may come from its own commits, a handoff or its Kit. A saved handoff was
+verified when it was opened, so its use no longer depends on the signer
+staying a manager: a phone a Mac promoted can remove that Mac once it is lost
+and still pair hosts as the only manager. A kid it doesn't hold, or losing its
+own manager role, makes it wait until another manager hands off again.
 
-- With no `k_backup`, the mode is `off` and the device can pair.
-- Otherwise, the device must still be an active native manager under its own
-  auth and encryption keys. It must hold a key for every kid of the newest
-  `k_backup`. A kid is the first 4 bytes of its key's SHA-256, so the keys
-  verify themselves. A kid it doesn't hold, or losing its own manager role,
-  makes the copy stale. Another manager must then hand off again.
-- Once the device has signed its own account state for that `k_backup`'s
-  first kid, as pairing a host does, that state decides the mode.
-- Until then, the handed state decides it. When the device opened it, the
-  state had to be signed by the signer's `auth_key`, name this account, match
-  that kid, and be `enabling` or `on`. It is checked again while the signer
-  stays a manager. Once the signer is removed or demoted, the mode verified at
-  opening is used. A state that didn't verify at opening is never used.
-- A restored device with no handoff uses the Kit's keys under the same kid
-  checks. Its mode is its own signed state, else a Station copy whose signer
-  is a current manager, checked on the phone against that manager's
-  `auth_key`, this account, that kid and `enabling` or `on`. A copy counts
-  only while its signer stays a manager. A copy that can't be read doesn't
-  stop another from counting. If none verifies and a read failed, setup
-  reports the connection error so the owner can retry.
-- Without any of these, the device waits for a manager that holds a current
-  state. Station's unsigned encryption status is never used.
+Pairing sends the new host v2 grants of every listed key not yet retired,
+built on the committed list after its `add_host`, and `account_state` only as
+an `on` for a one-kid `k_backup`. The certificate stays
+`atem-device-verified-v1`.
 
-Once the device is ready from a handed state or a Station copy, it signs that
-mode for that kid as its own account state under its next epoch at once. No
-host is needed, so the device stops depending on the other manager staying
-one. It then stores the new state at the Station. A device keeps a state of
-its own only when it is for that kid. A state for an older kid, left from
-before a K rotation, no longer counts, so the new state replaces it. A restored
-phone can thus remove the lost manager it read the mode from and keep pairing
-hosts.
-
-A promoted manager starts its own policy from that inherited mode. Accounts
-never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),
-so Astation no longer offers **Turn Off**. `credentialSync` is retired; hosts
-use `atem login`. Under
+Accounts never leave `on` ([Atem #130](https://github.com/Agora-Build/Atem/issues/130)),
+so there is no **Turn Off** and no **Turn on encryption**. `credentialSync` is
+retired; hosts use `atem login`. Under
 [Atem #234](https://github.com/Agora-Build/Atem/issues/234) custody, an
 unlocked host seals a promoted manager its own copy when its custodians
 change; a locked host is covered by the bridge until its next unlock.
+
+### Key needs and rotation on phones
+
+A host that lacks a grant, a state or `on` posts a `key_needed` hint at the
+Station, sealed to each custodian's `enc_key`. A phone answers only while
+Astation is in front, with no notification. Its custody poll reads
+`key-hints/{device}` and opens the host's r9 channel only under a routine
+channel confirmation that is still live (R9.6); a key need never prompts the
+owner. On the channel it sends `key_get`, then `key_put` with what the host
+lacks, then `key_get` again. Signing states and grants is routine, with no
+Face ID.
+
+A removal, a host's removal or a demotion that a phone publishes rotates the
+account key right after it commits, under that action's approval. Any manager
+that finds a rotation due finishes it by rule, silently. A rotation is also due
+when the newest `k_backup` lists more than one kid, was signed more than 15
+minutes ago, the device didn't commit its first kid, and no current manager's
+state for that kid is at the Station. The next `k_backup` lists the new key,
+then the listed kids up to the newest one with a checked `on`, at most 8. The
+phone saves the new key before anything is signed and finishes that same key
+after an interruption. Its key book records the commit before the saved key is
+cleared, so the `enabling` is never lost. If another manager's newer `k_backup`
+lands first, the rotation stops and its key is dropped. A phone that lacks a
+listed key waits and tries again after a minute.
+
+After a rotation, the Account screen says the saved encryption recovery key is
+out of date until the owner opens **Show encryption recovery key** again. A key
+never shown is never out of date.
 
 ## Current acceptance and remaining work
 
