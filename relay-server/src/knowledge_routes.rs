@@ -102,7 +102,7 @@ struct Batch<T> {
 /// True when the body-read error is the byte cap (http-body-util's
 /// `LengthLimitError`, which axum wraps; matched by its message since that
 /// crate isn't a direct dependency).
-fn is_length_limit(e: &axum::Error) -> bool {
+pub(crate) fn is_length_limit(e: &axum::Error) -> bool {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
     while let Some(x) = cur {
         if x.to_string() == "length limit exceeded" {
@@ -1476,6 +1476,7 @@ mod tests {
         for (uri, limit) in [
             ("/api/memory/batch?id=a", MEMORY_BATCH_BODY_LIMIT),
             ("/api/skills/batch?id=a", SKILLS_BATCH_BODY_LIMIT),
+            ("/api/vault/v-missing/encryption?id=a", crate::vault_routes::VAULT_REWRITE_BODY_LIMIT),
         ] {
             let (state, sess) = test_state("ws-1").await;
             let app = crate::router(state);
@@ -1646,6 +1647,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_vault_rewrite_may_be_split_and_carry_more_than_the_default_body_limit() {
+        let knowledge = Arc::new(InMemoryKnowledgeStore::new());
+        let vault = Arc::new(InMemoryVaultStore::new());
+        let accounts = Arc::new(InMemoryAccountStore::new(knowledge.clone(), vault.clone()));
+        let state = AppState {
+            recovery: crate::remote_api::recovery::RecoveryStore::disabled(),
+            sessions: SessionStore::new(),
+            relay: RelayHub::new(),
+            rtc_sessions: RtcSessionStore::new(),
+            voice_sessions: VoiceSessionStore::new(),
+            vault: vault.clone(),
+            knowledge,
+            identity: Arc::new(crate::identity_store::InMemoryIdentityStore::new()),
+            accounts: accounts.clone(),
+        };
+        let session = bind_session(&state, "ws-1").await;
+        let app = crate::router(state);
+        let post = |path: String, body: Value| {
+            let app = app.clone();
+            let session = session.clone();
+            async move { prod_post_json(&app, &path, &session, body).await }
+        };
+        let old = "0123abcd";
+        let kid = "4567cdef";
+        // A sealed value is at least a 24-byte nonce and a 16-byte tag.
+        let envelope = |kid: &str, text: &str| format!("e1.{kid}.{}", b64(&format!("{text:>40}")));
+        accounts.set_key_state("ws-1", KeyMode::Enabling, old, 2, 1).await.unwrap().unwrap();
+        accounts.set_key_state("ws-1", KeyMode::On, old, 2, 2).await.unwrap().unwrap();
+        let (_, created) = post("/api/vault?id=atem-a".into(), json!({"summary": envelope(old, "summary")})).await;
+        let vault_id = created["vault_id"].as_str().unwrap().to_string();
+        // About 800 KiB sealed each: written one per call under nginx's default 1 MiB.
+        let big = |n: char| n.to_string().repeat(600 * 1024);
+        for (body, entry) in [(big('1'), None), (big('2'), Some(1)), (big('3'), Some(1)), (big('4'), Some(1))] {
+            let mut request = json!({"text": envelope(old, &body)});
+            if let Some(entry) = entry { request["entry_id"] = json!(entry); }
+            let (status, response) = post(format!("/api/vault/{vault_id}?id=atem-a"), request).await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+        }
+        accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 3).await.unwrap().unwrap();
+        let rewrite = |version: i32, n: char| json!({"entry_no": 1, "version": version, "content": envelope(kid, &big(n))});
+        let path = format!("/api/vault/{vault_id}/encryption?id=atem-a");
+
+        // Three versions in one call, past axum's 2 MiB default; the summary rides along.
+        let first = json!({"summary": envelope(kid, "summary"),
+            "entries": [rewrite(1, '1'), rewrite(2, '2'), rewrite(3, '3')]});
+        assert!(first.to_string().len() > 2 * 1024 * 1024);
+        let (status, response) = post(path.clone(), first).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        // An unknown row refuses the whole call: version 4 stays under the old kid.
+        let (status, _) = post(path.clone(), json!({"entries": [rewrite(4, '4'), rewrite(9, '9')]})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(vault.read(&vault_id, None, true).await.unwrap().iter().any(|e| e.content.starts_with("e1.0123abcd.")));
+        // The rest without a summary keeps the one already sealed.
+        let (status, response) = post(path.clone(), json!({"entries": [rewrite(4, '4')]})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(vault.list_readable("ws-1").await.unwrap()[0].summary, envelope(kid, "summary"));
+        let history = vault.read(&vault_id, None, true).await.unwrap();
+        assert_eq!(history.len(), 4);
+        assert!(history.iter().all(|entry| entry.content.starts_with("e1.4567cdef.")));
+        accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 4).await.unwrap().unwrap();
     }
 
     #[tokio::test]

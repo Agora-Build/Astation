@@ -157,11 +157,13 @@ pub trait VaultStore: Send + Sync {
         kid: Option<&str>,
     ) -> Result<EncryptionCounts, VaultError>;
 
+    /// Re-seals exactly the listed entry versions in one transaction, and the summary when given (`None` keeps
+    /// it), so a migration may send a vault's history in several calls.
     async fn rewrite_encrypted_fields(
         &self,
         account: &str,
         vault_id: &str,
-        summary: &str,
+        summary: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError>;
 }
@@ -437,7 +439,7 @@ impl VaultStore for InMemoryVaultStore {
         &self,
         account: &str,
         vault_id: &str,
-        summary: &str,
+        summary: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError> {
         let mut vaults = self.vaults.write().await;
@@ -445,13 +447,21 @@ impl VaultStore for InMemoryVaultStore {
         if vault.work_session_id != account {
             return Err(VaultError::NotFound);
         }
-        vault.summary = summary.to_string();
+        // All or nothing, as the Postgres transaction.
+        let mut found = Vec::with_capacity(entries.len());
         for rewrite in entries {
-            let entry = vault
+            let index = vault
                 .entries
-                .iter_mut()
-                .find(|entry| entry.entry_no == rewrite.entry_no && entry.version == rewrite.version)
+                .iter()
+                .position(|entry| entry.entry_no == rewrite.entry_no && entry.version == rewrite.version)
                 .ok_or(VaultError::NotFound)?;
+            found.push(index);
+        }
+        if let Some(summary) = summary {
+            vault.summary = summary.to_string();
+        }
+        for (index, rewrite) in found.into_iter().zip(entries) {
+            let entry = &mut vault.entries[index];
             entry.content = rewrite.content.clone();
             entry.seq = self.next_seq();
         }
@@ -808,19 +818,19 @@ impl VaultStore for PgVaultStore {
         &self,
         account: &str,
         vault_id: &str,
-        summary: &str,
+        summary: Option<&str>,
         entries: &[VaultRewriteEntry],
     ) -> Result<(), VaultError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         validate_encryption_content(
             &mut tx,
             account,
-            std::iter::once(summary).chain(entries.iter().map(|entry| entry.content.as_str())),
+            summary.into_iter().chain(entries.iter().map(|entry| entry.content.as_str())),
             true,
         )
         .await?;
         let updated = sqlx::query(
-            "UPDATE vaults SET summary = $3 \
+            "UPDATE vaults SET summary = COALESCE($3, summary) \
              WHERE vault_id = $1 AND work_session_id = $2",
         )
         .bind(vault_id)

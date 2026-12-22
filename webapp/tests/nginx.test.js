@@ -57,6 +57,12 @@ const wsLocation = config.match(/location\s*=\s*\/ws\s*\{([\s\S]*?)\}/);
 assert.match(wsLocation[1], /proxy_pass\s+http:\/\/\$station_relay\/ws\$is_args\$args;/,
   "normalized WebSocket paths must retain their query parameters");
 
+const vaultRewrite = config.match(/location\s+~\s+\^\/api\/vault\/\[\^\/\]\+\/encryption\$\s*\{([^}]+)\}/);
+assert.ok(vaultRewrite, "a migration's vault rewrite needs its own body limit");
+assert.match(vaultRewrite[1], /client_max_body_size\s+16m;/, "the relay's VAULT_REWRITE_BODY_LIMIT");
+assert.match(vaultRewrite[1], /proxy_request_buffering\s+off;/, "the relay authenticates before it reads the body");
+assert.match(vaultRewrite[1], /proxy_pass\s+http:\/\/\$station_relay;/);
+
 console.log("nginx proxy tests passed");
 
 // /metrics is scraped from each relay container directly; it must never be
