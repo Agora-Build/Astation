@@ -55,6 +55,9 @@ pub(crate) mod delegated;
 #[path = "custody.rs"]
 pub(crate) mod custody;
 
+#[path = "host_presence.rs"]
+pub(crate) mod host_presence;
+
 #[cfg(feature = "host-senders")]
 #[path = "host_mailbox.rs"]
 pub(crate) mod host_mailbox;
@@ -1305,25 +1308,8 @@ fn apply(
             (StatusCode::OK, Json(disposition))
         }
         Operation::ProbeRoute { host } => {
-            let current = log
-                .host(&host)
-                .ok_or_else(|| error(StatusCode::NOT_FOUND, "recovery_record_not_found"))?;
-            let signer = log
-                .entries()
-                .iter()
-                .rev()
-                .find_map(|e| match &e.action {
-                    Action::AddHost { host: record }
-                        if record.host_id == host
-                            && record.host_trust_gen == current.host_trust_gen =>
-                    {
-                        Some(e.signer.clone())
-                    }
-                    _ => None,
-                })
-                .ok_or_else(unavailable)?;
-            let binding = root.routes.get(&host).filter(|binding| binding.valid(&log));
-            (StatusCode::OK, Json(json!({"room":signer,"binding":binding,"host_trust_gen":current.host_trust_gen})))
+            let (room, binding, host_trust_gen) = route_of(&root.routes, &log, &host)?;
+            (StatusCode::OK, Json(json!({"room":room,"binding":binding,"host_trust_gen":host_trust_gen})))
         }
         Operation::Append { entry, expected } => {
             if let Some(existing) = log.entry(entry.seq).filter(|e| e.hash() == entry.hash()) {
@@ -1450,6 +1436,34 @@ fn apply(
     };
     finish_root(&mut root, &log, clock.wall_ms)?;
     Ok((root, reply))
+}
+
+/// A current host's route as `host_target` takes it: the room of the manager
+/// that added its current key, its still-valid proved binding, its trust generation.
+fn route_of<'a>(
+    routes: &'a BTreeMap<String, HostBinding>,
+    log: &Membership,
+    host: &str,
+) -> Result<(String, Option<&'a HostBinding>, u64), Reply> {
+    let current = log
+        .host(host)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "recovery_record_not_found"))?;
+    let signer = log
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|e| match &e.action {
+            Action::AddHost { host: record }
+                if record.host_id == host
+                    && record.host_trust_gen == current.host_trust_gen =>
+            {
+                Some(e.signer.clone())
+            }
+            _ => None,
+        })
+        .ok_or_else(unavailable)?;
+    let binding = routes.get(host).filter(|binding| binding.valid(log));
+    Ok((signer, binding, current.host_trust_gen))
 }
 
 fn finish_root(root: &mut Root, log: &Membership, wall_ms: u64) -> Result<(), Reply> {
