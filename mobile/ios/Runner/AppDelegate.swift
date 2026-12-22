@@ -344,6 +344,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func suspendHome() {
+    // Ends the confirmation the agent and unlock channels share, before `disconnectAgents` drops the agent applicant.
+    for applicant in [homeApplicant, agentApplicant, enrollment?.applicant] { applicant?.endChannelConfirmation() }
     recentChatStore = nil
     integrationReview = nil
     hostSendingAction?.task.cancel()
@@ -569,7 +571,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return applicant
   }
 
-  /// One routine owner confirmation covers this phone's unlock channels for five minutes.
+  /// One routine owner confirmation covers this phone's unlock and agent channels for five minutes.
   private func custodySigner(_ applicant: RemotePhoneEnrollment) -> RemoteRoutineChannelSigner {
     if let custodySigner, custodySigner.applicant == ObjectIdentifier(applicant) { return custodySigner.signer }
     let signer = applicant.custodySigner(active: {

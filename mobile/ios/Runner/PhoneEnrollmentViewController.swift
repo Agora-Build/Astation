@@ -263,27 +263,33 @@ final class PhoneEnrollmentViewController: UIViewController {
             localizedReason: "Show the \(self.recoveryTitle) for this device list.")) == true
         }
         let text: String
+        var shown: (() -> Void)?
         if let kid = encryptionKeyID {
           text = try await applicant.encryptionRecoveryKey(genesis: genesis, kid: kid, current: { self.valid(id) }, confirm: confirm)
-          // Settings' out-of-date note clears once the owner has seen the current kid's key.
-          EncryptionRecoveryShown.record(kid: kid, account: try applicant.localMembership().accountId())
-          recoveryKeyShown?()
+          let account = try applicant.localMembership().accountId()
+          // Settings' out-of-date note clears once the owner has finished reviewing the current kid's key.
+          shown = { [weak self] in
+            EncryptionRecoveryShown.record(kid: kid, account: account)
+            self?.recoveryKeyShown?()
+          }
         } else {
           let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: confirm)
           text = kit.text()
         }
         guard valid(id) else { return }
-        presentRecovery(text, id: id)
+        presentRecovery(text, id: id, shown: shown)
       } catch { if valid(id) { showHomeError(error) } }
     }
   }
 
-  private func presentRecovery(_ text: String, setupKit: RemoteRecoveryKit? = nil, id: UUID) {
+  /// `shown` runs once the owner chose Done.
+  private func presentRecovery(_ text: String, setupKit: RemoteRecoveryKit? = nil, id: UUID, shown: (() -> Void)? = nil) {
     let review = PhoneRecoveryKitReview(text: text, title: recoveryTitle, alreadySaved: setupKit == nil, current: { [weak self] in
       guard let self else { return false }
       return valid(id) && presentedViewController is UIHostingController<PhoneRecoveryKitReview>
     }, finish: { [weak self] saved in
       guard let self, valid(id) else { return }
+      if saved { shown?() }
       let finished = UUID()
       generation = finished
       dismiss(animated: true) { [weak self] in

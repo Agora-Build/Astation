@@ -37,7 +37,78 @@ private final class RoutineSignerHarness {
     }
 }
 
+/// The error a quiet preparation gives, or nil when it may sign.
+@MainActor
+private func quietly(_ signer: RemoteRoutineChannelSigner) async -> RemoteOwnerAuthenticationError? {
+    do { try await signer.prepare(isCurrent: { true }, quietly: true); return nil }
+    catch { return error as? RemoteOwnerAuthenticationError ?? .invalidated }
+}
+
 final class RemoteRoutineChannelSignerTests: XCTestCase {
+    /// An agent channel's signer and the custodian's share one confirmation: either one's covers the other's quiet
+    /// opens for under five minutes, and invalidating or ending it asks again. A signer that doesn't share it never
+    /// benefits.
+    @MainActor
+    func testSignersSharingAConfirmationAreCoveredByEithersForUnderFiveMinutes() async throws {
+        var now: UInt64 = 100, prompts = 0
+        let shared = RemoteRoutineConfirmation()
+        func signer(_ confirmation: RemoteRoutineConfirmation) -> RemoteRoutineChannelSigner {
+            RemoteRoutineChannelSigner(keyID: "device-key", now: { now }, active: { true }, confirmation: confirmation,
+                confirm: { prompts += 1; return true }, sign: { _ in Data("signature".utf8) })
+        }
+        let agent = signer(shared), custody = signer(shared), other = signer(RemoteRoutineConfirmation())
+        let unconfirmed = await quietly(custody)
+        XCTAssertEqual(unconfirmed, .expired)
+        try await agent.prepare(isCurrent: { true })
+        now += 299_999
+        let covered = await quietly(custody)
+        XCTAssertNil(covered)
+        _ = try await custody.sign(RoutineSignerHarness().request(), isCurrent: { true }, quietly: true)
+        let unshared = await quietly(other)
+        XCTAssertEqual(unshared, .expired)
+        now += 1
+        let expired = await quietly(custody)
+        XCTAssertEqual(expired, .expired)
+        try await custody.prepare(isCurrent: { true })
+        let agentCovered = await quietly(agent)
+        XCTAssertNil(agentCovered)
+        custody.invalidate()
+        let locked = await quietly(agent)
+        XCTAssertEqual(locked, .expired)
+        try await agent.prepare(isCurrent: { true })
+        shared.end()
+        let ended = await quietly(custody)
+        XCTAssertEqual(ended, .expired)
+        XCTAssertEqual(prompts, 3)
+    }
+
+    /// The Wraith case: the owner's confirmation for a host's agents lets the custodian answer a key need on a quiet
+    /// unlock channel, until lock or background ends it. Another enrollment's confirmation doesn't count.
+    @MainActor
+    func testAPhonesAgentChannelConfirmationLetsItsQuietUnlockChannelOpen() async throws {
+        let device = DeviceIdentityFixture(), station = "https://station.agora.build"
+        let http = try RemoteRecoveryHTTP(relayURL: station, configuration: .ephemeral, accessToken: { "token" })
+        func enrollment() throws -> RemotePhoneEnrollment {
+            RemotePhoneEnrollment(issuer: "https://auth.dev.agora.build", owner: "account-a", station: station, transport: http,
+                identity: try device.load(account: "account-a"), read: { nil }, write: { _ in },
+                now: { HostClock(wallMs: 1_793_100_000_000, monoMs: 10, bootId: "routine-test") })
+        }
+        let phone = try enrollment(), other = try enrollment()
+        var custodyPrompts = 0
+        let custody = phone.custodySigner(active: { true }, confirm: { custodyPrompts += 1; return true })
+        let unconfirmed = await quietly(custody)
+        XCTAssertEqual(unconfirmed, .expired)
+        try await phone.agentSigner(current: { true }, confirm: { true }).prepare(isCurrent: { true })
+        let covered = await quietly(custody)
+        XCTAssertNil(covered)
+        let elsewhere = await quietly(other.custodySigner(active: { true }, confirm: { true }))
+        XCTAssertEqual(elsewhere, .expired)
+        phone.endChannelConfirmation()
+        let ended = await quietly(custody)
+        XCTAssertEqual(ended, .expired)
+        XCTAssertEqual(custodyPrompts, 0)
+    }
+
     @MainActor
     func testActivationMayFinishBeforePromptAndAfterSuccessfulSystemAuthentication() async throws {
         let h = RoutineSignerHarness()

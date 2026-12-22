@@ -1085,12 +1085,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                         .also { identity.homeCheckpoint(station, state) }
                 } finally { key.fill(0) }
             }
-            fun abandon() {
-                state.remove(MobileKeyRing.PENDING)
+            fun settle() {
+                val listed = log.kBackup()?.kids.orEmpty()
+                val held = heldKeys(state, log)
+                val current = try { MobileKeyRing.settle(state, genesis, listed, held) } finally { held.forEach { it.k.fill(0) } }
+                if (current) markCommitted(genesis, listed.first())
                 identity.homeCheckpoint(station, state)
             }
-            if (!saved.started && log.kBackup()?.kids.orEmpty() != saved.replaces) {
-                abandon()
+            if (!saved.goesOn(log.kBackup()?.kids.orEmpty())) {
+                settle()
                 throw MobileKeyRotationError.Superseded()
             }
             val keys = mutableListOf<AccountKey>()
@@ -1116,7 +1119,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
                         }) { identity.homeCheckpoint(station, state.put(MobileKeyRing.PENDING, saved.value)) }
                 } catch (failure: Exception) {
                     if (failure is MobileKeyRotationError.Superseded ||
-                        (failure as? MobileDeviceIdentityFailure)?.reason == MobileAccountBackup.BACKUP_FAILED) abandon()
+                        (failure as? MobileDeviceIdentityFailure)?.reason == MobileAccountBackup.BACKUP_FAILED) settle()
                     throw failure
                 }
                 require(log.kBackup()?.kids == kids)

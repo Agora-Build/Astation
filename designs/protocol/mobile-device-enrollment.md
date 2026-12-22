@@ -665,9 +665,10 @@ Station, sealed to each custodian's `enc_key`. A phone answers only while
 Astation is in front, with no notification. Its custody poll reads
 `key-hints/{device}` and opens the host's r9 channel only under a routine
 channel confirmation that is still live (R9.6); a key need never prompts the
-owner. On the channel it sends `key_get`, then `key_put` with what the host
-lacks, then `key_get` again. Signing states and grants is routine, with no
-Face ID.
+owner. One confirmation covers the phone's agent and unlock channels for five
+minutes, so opening a host's agents is enough; lock and background end it. On
+the channel it sends `key_get`, then `key_put` with what the host lacks, then
+`key_get` again. Signing states and grants is routine, with no Face ID.
 
 A removal, a host's removal or a demotion that a phone publishes rotates the
 account key right after it commits, under that action's approval. Any manager
@@ -680,14 +681,19 @@ new key, then the listed kids up to the newest one with a checked `on`, at most
 8. The phone saves the new key before anything is signed and finishes that
 same key after an interruption, due or not. Its key book records the commit
 before the saved key is cleared, so the `enabling` is never lost. If another
-manager's newer `k_backup` lands first, the rotation stops and its key is
-dropped. A phone that lacks a listed key waits for it: the Account screen says
-so, and every path tries again after a minute. A custody poll tries at once,
-then not again for a minute after an attempt that didn't rotate.
+manager's newer `k_backup` lands first, the rotation stops. A key that list
+still names committed here first, so the phone keeps it with its other listed
+keys; any other is dropped, as is the key of a rotation whose backup writer
+failed, so the next try starts over. A phone that lacks a listed key waits for
+it: the Account screen says so, and every path tries again after a minute. A
+custody poll tries at once, then not again for a minute after an attempt that
+didn't rotate.
 
 After a rotation, the Account screen says the saved encryption recovery key is
-out of date until the owner opens **Show encryption recovery key** again. A key
-never shown is never out of date.
+out of date until the owner opens **Show encryption recovery key** again and
+closes it with Done. A key never shown is never out of date. A Kit opening the
+newest `k_backup` must find its current key under its own kid, even when a
+rotation left none of the phone's own keys listed.
 
 ## Current acceptance and remaining work
 

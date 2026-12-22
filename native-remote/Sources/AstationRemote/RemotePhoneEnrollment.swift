@@ -67,6 +67,9 @@ public final class RemotePhoneEnrollment {
     /// The custodian a home link hands its `unlockRequest`s to.
     public weak var custody: RemotePhoneCustody?
     private var lastCustodyScope: RemotePhoneCustody.Scope?
+    /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
+    /// be answered quietly.
+    private let channelConfirmation = RemoteRoutineConfirmation()
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
         stationTransport: ((String) throws -> RemoteRecoveryHTTP)? = nil, custodyPortal: PortalIntegrationHTTP? = nil) throws {
@@ -556,21 +559,31 @@ public final class RemotePhoneEnrollment {
         }
         guard let pending = ring.pending else { return nil }
         let kid = RemoteManagerAuthority.kid(of: pending.key)
+        // The rotation can't commit any more (a newer k_backup, or its writer failed). A key the newest k_backup lists
+        // committed here first and joins the ring with this phone's other listed keys; any other was never used.
+        func settle() throws {
+            let listed = log.kBackup()?.kids ?? []
+            var saved = try keyRing(genesis: genesis)
+            saved.pending = nil
+            if listed.contains(kid) {
+                if listed.first == kid { try markCommitted(kid, genesis: genesis) }
+                saved.keys = ([AccountKey(kid: kid, k: pending.key)] + heldKeys(in: log).filter { $0.kid != kid })
+                    .map { KeyRing.Key(kid: $0.kid, k: $0.k) }
+            }
+            try saveKeyRing(saved, genesis: genesis)
+            if listed.first == kid { custody?.keys.committed(kid: kid) }
+        }
+        let newest = log.kBackup()?.kids ?? []
+        if newest != pending.replaces, newest != pending.kids {
+            try settle()
+            throw RemoteKeyRotationError.superseded
+        }
         let held = heldKeys(in: log)
         let keys = try [AccountKey(kid: kid, k: pending.key)] + pending.kids.dropFirst().map { listed in
             guard let key = held.first(where: { $0.kid == listed }) else { throw RemoteKeyRotationError.keysMissing }
             return key
         }
         let kids = keys.map(\.kid)
-        func abandon() throws {
-            var saved = try keyRing(genesis: genesis)
-            saved.pending = nil
-            try saveKeyRing(saved, genesis: genesis)
-        }
-        if pending.publication == nil, log.kBackup()?.kids ?? [] != pending.replaces {
-            try abandon()
-            throw RemoteKeyRotationError.superseded
-        }
         let persist: (Data) throws -> Void = { [unowned self] bytes in
             var saved = try self.keyRing(genesis: genesis)
             guard saved.pending?.key == pending.key else { throw RemoteRecoveryError.invalidCheckpoint }
@@ -581,7 +594,7 @@ public final class RemotePhoneEnrollment {
             try RemoteRecoveryBackup(checkpoint: $0, accountID: log.accountId(), genesisHash: genesis, now: now(), persist: persist)
         } ?? RemoteRecoveryBackup(log: log, kids: kids, signer: deviceID, persist: persist)
         if case .failed = writer.step {
-            try abandon()
+            try settle()
             throw RemoteRecoveryError.requiresReview
         }
         let committed: MembershipLog
@@ -594,8 +607,8 @@ public final class RemotePhoneEnrollment {
                     return try self.identity.signRotationBackup(request, log: signing, kids: kids, check: check)
                 }
         } catch {
-            if error as? RemoteKeyRotationError == .superseded { try abandon() }
-            else if case .failed = writer.step { try abandon() }
+            if error as? RemoteKeyRotationError == .superseded { try settle() }
+            else if case .failed = writer.step { try settle() }
             throw error
         }
         guard committed.kBackup()?.kids == kids else { throw RemoteRecoveryError.requiresReview }
@@ -2373,8 +2386,7 @@ public final class RemotePhoneEnrollment {
               pinned.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
-        let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
-            active: current, confirm: confirm)
+        let signer = agentSigner(current: current, confirm: confirm)
         try await signer.prepare(isCurrent: current)
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
@@ -2389,6 +2401,14 @@ public final class RemotePhoneEnrollment {
         }
         return relay
     }
+
+    func agentSigner(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
+        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: current,
+            confirmation: channelConfirmation, confirm: confirm)
+    }
+
+    /// Lock or background: the next agent or unlock channel asks the owner again.
+    public func endChannelConfirmation() { channelConfirmation.end() }
 
     public var deviceID: String { identity.publicIdentity.deviceID }
 
@@ -2419,9 +2439,11 @@ public final class RemotePhoneEnrollment {
         homeLink?.sendCustody(link: link, unlockID: unlockID, body: body) ?? false
     }
 
-    /// A routine channel signer for the custodian's own channels: one owner confirmation covers five minutes.
+    /// A routine channel signer for the custodian's own channels. One owner confirmation covers them and the
+    /// agent channels for five minutes.
     public func custodySigner(active: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
-        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active, confirm: confirm)
+        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active,
+            confirmation: channelConfirmation, confirm: confirm)
     }
 
     /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.

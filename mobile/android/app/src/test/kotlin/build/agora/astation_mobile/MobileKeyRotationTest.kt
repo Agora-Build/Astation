@@ -89,6 +89,23 @@ class MobileKeyRotationTest {
         assertTrue("a rotation, automatic or not", MobileKeyRotation.recoveryKeyStale(kid1, kid2))
     }
 
+    /** Review fix (#397, Claude #1): a review the owner dismissed, or one whose context changed, records nothing. */
+    @Test fun onlyAFinishedReviewRecordsTheShownRecoveryKey() = kotlinx.coroutines.runBlocking {
+        val saved = mutableMapOf<String, String>()
+        val shown = MobileRecoveryKeyShown(saved::get) { name, kid -> saved[name] = kid }
+        shown.show("owner", kid1, current = { true }) { true }
+        assertFalse(shown.stale("owner", kid1))
+        assertTrue(shown.stale("owner", kid2))
+
+        shown.show("owner", kid2, current = { true }) { false }
+        assertTrue("dismissed: the older key is still the one saved", shown.stale("owner", kid2))
+        shown.show("owner", kid2, current = { false }) { true }
+        assertTrue("the account changed meanwhile", shown.stale("owner", kid2))
+        assertFalse("per owner", shown.stale("other", kid2))
+        shown.show("owner", kid2, current = { true }) { true }
+        assertFalse(shown.stale("owner", kid2))
+    }
+
     @Test fun statusReadsNoKeyRotatingDueAndFailed() {
         assertEquals(MobileKeyStatus.NoKey, status(7, null, listOf("host-a"), false))
         assertEquals(MobileKeyStatus.On(kid1), status(8, null, listOf("host-a"), false))

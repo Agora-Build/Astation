@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import com.google.crypto.tink.subtle.X25519
+import kotlinx.coroutines.async
 import java.math.BigInteger
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -8,6 +9,42 @@ import org.junit.Test
 
 class MobileDeviceCryptoTest {
     private fun hex(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    /** The Wraith case: the owner's confirmation for a host's agents lets a key need's quiet custody channel open. */
+    @Test fun anAgentConfirmationLetsAQuietCustodyChannelOpenForUnderFiveMinutes() = kotlinx.coroutines.runBlocking {
+        var now = 100L
+        var prompts = 0
+        val approval = MobileChannelApproval { now }
+        assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        assertTrue(approval.confirm { prompts++; true })
+        now += 299_999
+        approval.quietly()
+        assertTrue("Custody's own open doesn't ask again", approval.confirm { prompts++; true })
+        now += 1
+        assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        assertFalse(approval.confirm { prompts++; false })
+        assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        assertTrue(approval.confirm { prompts++; true })
+        approval.clear()
+        assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        assertEquals(3, prompts)
+    }
+
+    @Test fun aClearWhileTheOwnerIsAskedVoidsTheirAnswer() {
+        kotlinx.coroutines.runBlocking {
+            val approval = MobileChannelApproval { 100L }
+            val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val asking = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val confirmed = async(kotlinx.coroutines.Dispatchers.Default) {
+                approval.confirm { asking.complete(Unit); answer.await() }
+            }
+            asking.await()
+            approval.clear()
+            answer.complete(true)
+            assertFalse(confirmed.await())
+            assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        }
+    }
 
     @Test fun hpkeUsesThePublishedRFC9180BaseVector() {
         val vector = JSONObject(javaClass.getResource("/hpke-base-x25519.json")!!.readText())

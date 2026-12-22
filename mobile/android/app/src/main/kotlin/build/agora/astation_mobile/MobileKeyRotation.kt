@@ -124,6 +124,21 @@ internal object MobileKeyRotation {
 }
 
 /**
+ * The kid of the encryption recovery key each owner last reviewed to the end, in the activity's preferences ([read],
+ * [write]). A rotation leaves it out of date until the key is shown again.
+ */
+internal class MobileRecoveryKeyShown(private val read: (String) -> String?, private val write: (String, String) -> Unit) {
+    /** Shows [kid]'s key through [review]: only a review the owner finished, still in its context, records it. */
+    suspend fun show(owner: String, kid: String, current: () -> Boolean, review: suspend () -> Boolean) {
+        if (review() && current()) write(name(owner), kid)
+    }
+
+    fun stale(owner: String, current: String?): Boolean = MobileKeyRotation.recoveryKeyStale(read(name(owner)), current)
+
+    private fun name(owner: String) = "encryptionRecoveryShownKid.$owner"
+}
+
+/**
  * What a manager keeps of K rotation v2 for one account and genesis, in protected storage (no plain keys), as
  * native-remote's RemoteKeyBook. States are saved with their parsed fields, so reading the book needs no core.
  */

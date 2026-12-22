@@ -19,7 +19,7 @@ import uniffi.atem_client_ffi.parseKBackup
 import uniffi.atem_client_ffi.sealKBackup
 
 internal object MobileAccountBackup {
-    /** The writer gave up: its checkpoint can't finish, so a rotation drops its pending key. */
+    /** The writer gave up: its checkpoint can't finish, so a rotation settles its saved key ([MobileKeyRing.settle]). */
     const val BACKUP_FAILED = "backup_failed"
 
     private fun keyId(key: ByteArray) = MessageDigest.getInstance("SHA-256").digest(key)
@@ -56,28 +56,40 @@ internal object MobileAccountBackup {
         require(sameCommit(info, backup) && backup.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
         val opened = openKBackup(envelope, kit)
         try {
-            require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == backup.kids.sorted())
-            val byId = opened.associateBy { it.kid }
-            // A key this phone kept must match the opened one while still listed; a rotation drops old ones.
-            if (state.has("restore_kit")) {
-                val retained = state.getJSONArray("restore_keys")
-                val seen = mutableSetOf<String>()
-                for (i in 0 until retained.length()) {
-                    val row = retained.getJSONObject(i)
-                    val kid = row.getString("kid")
-                    require(seen.add(kid))
-                    val bytes = MobileDeviceEnrollment.bytes(row.getString("key"), 32)
-                    try { byId[kid]?.let { require(bytes.contentEquals(it.k)) } } finally { bytes.fill(0) }
+            val kept = mutableListOf<AccountKey>()
+            try {
+                if (state.has("restore_kit")) {
+                    val rows = state.getJSONArray("restore_keys")
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        kept += AccountKey(row.getString("kid"), MobileDeviceEnrollment.bytes(row.getString("key"), 32))
+                    }
+                } else {
+                    val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+                    kept += AccountKey(keyId(bytes), bytes)
                 }
-            } else {
-                val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
-                try { byId[keyId(bytes)]?.let { require(bytes.contentEquals(it.k)) } }
-                finally { bytes.fill(0) }
-            }
+                checkOpened(backup.kids, opened, kept)
+            } finally { kept.forEach { it.k.fill(0) } }
             return opened
         } catch (failure: Throwable) {
             opened.forEach { it.k.fill(0) }
             throw failure
+        }
+    }
+
+    /**
+     * What a `k_backup` listing [kids] opened to: its current key must be the one its kid names, whatever this phone
+     * kept. [kept] (the restore's keys, or the setup's first key) must be well formed and match the opened keys while
+     * still listed; a rotation drops old ones.
+     */
+    fun checkOpened(kids: List<String>, opened: List<AccountKey>, kept: List<AccountKey>) {
+        require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == kids.sorted())
+        val byId = opened.associateBy { it.kid }
+        require(keyId(requireNotNull(byId[kids.first()]).k) == kids.first())
+        require(kept.isNotEmpty() && kept.map { it.kid }.toSet().size == kept.size)
+        for (key in kept) {
+            require(keyId(key.k) == key.kid)
+            byId[key.kid]?.let { require(key.k.contentEquals(it.k)) }
         }
     }
 
@@ -233,14 +245,33 @@ internal object MobileKeyRing {
         val key: ByteArray get() = requireNotNull(MobileManagerCoding.bytes(value.getString("key"), 32))
         val kids: List<String> get() = strings("kids")
         val replaces: List<String> get() = strings("replaces")
-        /** The writer saved a checkpoint, so the rotation resumes it whatever the list shows now. */
-        val started: Boolean get() = value.has("writer")
+
+        /** The rotation goes on while the newest `k_backup` lists [listed]: the one it replaces, or its own. */
+        fun goesOn(listed: List<String>): Boolean = listed == replaces || listed == kids
 
         private fun strings(name: String) = value.getJSONArray(name).let { array -> (0 until array.length()).map(array::getString) }
     }
 
     fun pending(state: JSONObject, genesis: String): Pending? =
         state.optJSONObject(PENDING)?.takeIf { it.opt("genesis") == genesis }?.let(::Pending)
+
+    /**
+     * Ends the saved rotation, with its writer's checkpoint, when it can't commit any more (a newer `k_backup`, or the
+     * writer failed). A new key the newest `k_backup` ([listed]) names committed here first and joins the ring with
+     * [held], this phone's listed keys; any other was never used and is dropped. True when the kept key is current, so
+     * the caller marks it committed.
+     */
+    fun settle(state: JSONObject, genesis: String, listed: List<String>, held: List<AccountKey>): Boolean {
+        val saved = pending(state, genesis) ?: return false
+        state.remove(PENDING)
+        val key = saved.key
+        try {
+            val kid = MobileKeyRotation.kid(key)
+            if (kid !in listed) return false
+            install(state, genesis, listOf(AccountKey(kid, key)) + held.filter { it.kid != kid && it.kid in listed })
+            return listed.first() == kid
+        } finally { key.fill(0) }
+    }
 
     fun begin(state: JSONObject, genesis: String, key: ByteArray, kids: List<String>, replaces: List<String>): Pending {
         val value = JSONObject().put("genesis", genesis).put("key", MobileManagerCoding.text(key))

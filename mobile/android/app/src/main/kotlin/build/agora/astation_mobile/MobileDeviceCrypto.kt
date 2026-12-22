@@ -87,6 +87,35 @@ internal object MobileP256Signature {
     }
 }
 
+/**
+ * One owner confirmation covers this phone's agent and custody channels for five minutes (R9.6), so a key need's
+ * quiet custody channel opens under the confirmation the owner gave for a host's agents. Lock and background clear it.
+ */
+internal class MobileChannelApproval(private val now: () -> Long) {
+    private val lock = Any()
+    private var at: Long? = null
+    private var generation = 0L
+
+    val live: Boolean get() = synchronized(lock) { at }?.let { now() - it in 0 until 300_000 } == true
+
+    /** A key need's channel: only under a live confirmation, never asking. */
+    fun quietly() { if (!live) throw MobileCustody.NeedsOwner() }
+
+    /** Asks the owner only when no confirmation is live. A clear while they're asked voids their answer. */
+    suspend fun confirm(ask: suspend () -> Boolean): Boolean {
+        if (live) return true
+        val asked = synchronized(lock) { generation }
+        if (!ask()) return false
+        return synchronized(lock) {
+            if (generation != asked) return@synchronized false
+            at = now()
+            true
+        }
+    }
+
+    fun clear() = synchronized(lock) { generation++; at = null }
+}
+
 /** Matches the shared R9 channel-only owner gate. Lock/background invalidates its generation. */
 internal class MobileDeviceChannelSigner(
     private val deviceId: String, private val now: () -> Long, private val foreground: () -> Boolean,

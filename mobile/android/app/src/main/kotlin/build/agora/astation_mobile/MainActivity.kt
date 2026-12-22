@@ -51,6 +51,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerDialog: AlertDialog? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
+    private val shownRecoveryKey by lazy {
+        MobileRecoveryKeyShown({ getPreferences(MODE_PRIVATE).getString(it, null) },
+            { name, kid -> getPreferences(MODE_PRIVATE).edit().putString(name, kid).apply() })
+    }
     private var credential: CancellableContinuation<Boolean>? = null
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
@@ -108,7 +112,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var homeRelay: MobileHomeRelay? = null
     private val custody by lazy { MobileCustody(custodyEnvironment(), accountScope) }
     private val taskHints = MobileTaskHintBoard()
-    private var custodyApprovedAt: Long? = null
+    private val channelApproval = MobileChannelApproval(android.os.SystemClock::elapsedRealtime)
     private var custodyLog: Pair<String, uniffi.atem_client_ffi.MembershipLog>? = null
     /** The last directory's custody scope; a failed refresh keeps it, so open prompts and removals stay. */
     private var custodyKnown: MobileCustody.Scope? = null
@@ -247,7 +251,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             homeHosts = emptySet()
             custodyKnown = null
             custody.reset()
-            custodyApprovedAt = null
+            channelApproval.clear()
             custodyLog = null
             managerRequestJob?.cancel()
             managerRequestJob = null
@@ -880,13 +884,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             val (scope, active) = scoped()
             val trust = hostDirectory[host] ?: throw MobileDeviceIdentityFailure("context_changed")
             fun current() = current(scope, active) && (foreground || credential != null)
-            fun approved() = custodyApprovedAt?.let { android.os.SystemClock.elapsedRealtime() - it in 0 until 300_000 } == true
-            if (!approved()) {
-                if (quiet) throw MobileCustody.NeedsOwner()
+            if (quiet) channelApproval.quietly()
+            else if (!channelApproval.live) {
                 // Another prompt is up: try again later rather than reading it as the owner's no.
                 if (credential != null || !foreground) throw java.io.IOException("The phone is busy.")
-                if (!confirmOwner("Check unlock requests", "Allow this phone to read your hosts' unlock requests.")) throw MobileCustody.Declined()
-                custodyApprovedAt = android.os.SystemClock.elapsedRealtime()
+                if (!channelApproval.confirm { confirmOwner("Check unlock requests", "Allow this phone to read your hosts' unlock requests.") })
+                    throw MobileCustody.Declined()
             }
             check(current())
             val log = withManager(scope, active) { manager, _ -> manager.agentMembership(host, trust, ::current) }
@@ -896,7 +899,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 val (info, receivedAt) = relay.authenticate(client, log, scope.device, host, trust.toULong(), ::current) { request ->
                     withManager(scope, active) { _, identity ->
-                        val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { approved() }
+                        val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) { channelApproval.live }
                         try { signer.sign(request, ::current) } finally { signer.invalidate() }
                     }
                 }
@@ -1128,10 +1131,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             try {
                 previous?.join()
                 agentConfirming = true
-                val approved = try { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") }
+                val approved = try { channelApproval.confirm { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") } }
                     finally { if (agentWorkspace === workspace) agentConfirming = false }
                 if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
-                val approvedAt = android.os.SystemClock.elapsedRealtime()
                 val (device, log, journal) = identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val membership = MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
@@ -1153,7 +1155,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                                 MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                                     require(identity.deviceId == device)
                                     val signer = identity.channelSigner(android.os.SystemClock::elapsedRealtime, ::current) {
-                                        android.os.SystemClock.elapsedRealtime() - approvedAt in 0 until 300_000
+                                        channelApproval.live
                                     }
                                     try { signer.sign(request, ::current) } finally { signer.invalidate() }
                                 }
@@ -1310,8 +1312,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else manager.exportedRecoveryKit(genesis, ::current, confirm)
                     }
                 }
-                recoveryKitExport.review(text, ::current, alreadySaved = true, title = title)
-                if (encryptionKey) recoveryKeyShown(owner, requireNotNull(kid))
+                val review: suspend () -> Boolean = { recoveryKitExport.review(text, ::current, alreadySaved = true, title = title) }
+                if (encryptionKey) shownRecoveryKey.show(owner, requireNotNull(kid), ::current, review) else review()
                 result.success(null)
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (error: Exception) {
@@ -1324,17 +1326,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun recoveryKeyShownKey(owner: String) = "encryptionRecoveryShownKid.$owner"
-
-    /** The owner saw the encryption recovery key for [kid]; a later rotation makes it out of date. */
-    private fun recoveryKeyShown(owner: String, kid: String) {
-        getPreferences(MODE_PRIVATE).edit().putString(recoveryKeyShownKey(owner), kid).apply()
-    }
-
     private fun recoveryKeyStale(): Boolean {
         val owner = account?.subject ?: return false
         if (!managesList) return false
-        return MobileKeyRotation.recoveryKeyStale(getPreferences(MODE_PRIVATE).getString(recoveryKeyShownKey(owner), null), keyCurrent)
+        return shownRecoveryKey.stale(owner, keyCurrent)
     }
 
     /** The Account screen's key status, for a phone that manages the list. */
@@ -2378,8 +2373,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         if (credential == null) {
             homeJob?.cancel()
             custody.stopPolling()
-            // "Check unlock requests" is asked again after the app was in the background or locked.
-            custodyApprovedAt = null
+            // The agent and unlock channels ask again after the app was in the background or locked.
+            channelApproval.clear()
             if (!managerActivity.waiting) managerJob?.cancel()
         }
         super.onStop()
