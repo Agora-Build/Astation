@@ -782,7 +782,7 @@ impl KnowledgeStore for InMemoryKnowledgeStore {
                         .and_then(|bytes| String::from_utf8(bytes).ok());
                     match value {
                         Some(value) => counts.add(classify_envelope(&value, kid)),
-                        None => counts.obsolete += 1,
+                        None => counts.plaintext += 1,
                     }
                 }
             }
@@ -945,14 +945,12 @@ fn encryption_field_allowed(
     if migration {
         match mode {
             "enabling" => valid,
-            "disabling" => !value.starts_with(prefix),
             _ => false,
         }
     } else {
         match mode {
             "off" => !value.starts_with(prefix),
             "enabling" | "on" => valid,
-            "disabling" => valid || !value.starts_with(prefix),
             _ => false,
         }
     }
@@ -980,7 +978,7 @@ fn skill_files_allowed(
         }
         match std::str::from_utf8(&bytes) {
             Ok(content) => encryption_field_allowed(content, mode, kid, false, migration),
-            Err(_) => matches!(mode, "off" | "disabling"),
+            Err(_) => mode == "off",
         }
     })
 }
@@ -1063,7 +1061,7 @@ pub(crate) async fn postgres_encryption_counts(
                     .and_then(|bytes| String::from_utf8(bytes).ok());
                 match value {
                     Some(value) => counts.add(classify_envelope(&value, kid)),
-                    None => counts.obsolete += 1,
+                    None => counts.plaintext += 1,
                 }
             }
         }

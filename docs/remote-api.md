@@ -167,6 +167,22 @@ account visibility and resolves the signed host record for routing.
 Without a durable backend, recovery storage returns 503; memory storage exists
 only in tests. No new relay deployment is claimed.
 
+## Account states
+
+Each native manager stores its signed `atem-account-state-v2` (K rotation v2)
+here, and storing one is what moves the account's encryption replica:
+
+| Method | Path under `/api/remote/v1` | Result |
+| --- | --- | --- |
+| GET | `/logs/{genesis_hash}/account-states/{signer}` | The signer's kept `enabling` and `on` states |
+| PUT | `/logs/{genesis_hash}/account-states/{signer}` | The manager's own state, checked at the Station's head; moves the replica in the same transaction |
+
+Rules, codes and the replica's transitions are in "Account states the Station
+keeps" in [mobile device enrollment](../designs/protocol/mobile-device-enrollment.md).
+The relay no longer accepts `relayEncryptionSet`: it is dropped without an
+answer. Migration `0064_account_states_v2.sql` replaces the v1 table and
+removes `disabling` replicas.
+
 ## Unlock custody
 
 Hosts put each custodian's custody copy with `custody_put` on their relay

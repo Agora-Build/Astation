@@ -1715,6 +1715,8 @@ fn relay_control_type(message: &serde_json::Value) -> Option<&str> {
             | "relayLeaveGroup"
             | "relayRemoveAstation"
             | "relayEncryptionGet"
+            // Removed with K rotation v2: a verified account state moves the
+            // replica. Still relay-only, so it is dropped, never forwarded.
             | "relayEncryptionSet"
             | "relayAuthChallenge"
             | "relayAuthResult"
@@ -1950,49 +1952,6 @@ async fn apply_account_message(
         }
         "relayEncryptionGet" => {
             send_encryption_state(hub, accounts, connection_id, code).await;
-        }
-        "relayEncryptionSet" => {
-            let Some(mode) = message
-                .get("mode")
-                .and_then(serde_json::Value::as_str)
-                .filter(|mode| matches!(*mode, "off" | "enabling" | "on" | "disabling"))
-            else {
-                hub.local().send(connection_id, relay_ack_err(kind, "invalid encryption mode"));
-                return;
-            };
-            let kid = message.get("kid").and_then(serde_json::Value::as_str);
-            let data_account = match accounts.resolve_data_account(code).await {
-                Ok(data_account) => data_account,
-                Err(error) => {
-                    hub.local().send(connection_id, account_error_frame(kind, error));
-                    return;
-                }
-            };
-            match accounts
-                .set_encryption_state(&data_account, mode, kid, now)
-                .await
-            {
-                Ok(state) => {
-                    hub.local().send(connection_id, relay_ack_ok(kind));
-                    send_encryption_state(hub, accounts, connection_id, code).await;
-                    notify_account_devices(
-                        hub,
-                        accounts,
-                        code,
-                        serde_json::json!({
-                            "type": "relayEncryptionChanged",
-                            "data_account": state.data_account,
-                            "mode": state.mode,
-                            "kid": state.kid,
-                        })
-                        .to_string(),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    hub.local().send(connection_id, account_error_frame(kind, error));
-                }
-            }
         }
         "relayMergeRequest" => {
             let Some(target) = message
@@ -2593,8 +2552,7 @@ async fn handle_astation_control(
         | "relayMergeCancel"
         | "relayLeaveGroup"
         | "relayRemoveAstation"
-        | "relayEncryptionGet"
-        | "relayEncryptionSet" => {
+        | "relayEncryptionGet" => {
             if !is_current_verified_owner(hub, code, connection_id, auth).await {
                 hub.local().send(connection_id, relay_ack_err(kind, "not verified"));
                 return true;
@@ -5688,6 +5646,30 @@ pub(crate) mod tests {
         // The first thing the Atem receives is the ordinary broadcast.
         send_json(&mut astation, serde_json::json!({"probe":"after-control"})).await;
         assert_eq!(next_client_json(&mut atem).await["probe"], "after-control");
+        assert_silent(&mut astation, 100).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_removed_encryption_set_is_dropped_unanswered_and_never_forwarded() {
+        let state = memory_identity_state();
+        let (base_url, server) = spawn_relay(state.clone()).await;
+        let code = "astation-encryption-set";
+        let key = TestKey::generate();
+        let mut astation = verified_astation(&base_url, code, &key, "registered").await;
+        let mut atem = connect_atem(&base_url, code, "atem-a").await;
+        assert_eq!(next_client_json(&mut astation).await["relay_event"], "connected");
+
+        // Only a verified account state moves the replica now.
+        for mode in ["enabling", "on", "disabling", "off"] {
+            send_json(&mut astation, serde_json::json!({"type":"relayEncryptionSet","mode":mode,"kid":"0123abcd"})).await;
+        }
+        send_json(&mut astation, serde_json::json!({"type":"relayEncryptionGet"})).await;
+        let reply = next_client_json_raw(&mut astation).await;
+        assert_eq!((reply["type"].as_str(), reply["mode"].as_str()), (Some("relayEncryptionState"), Some("off")), "{reply}");
+        assert_eq!(state.accounts.encryption_state(code).await.unwrap().mode, "off");
+        send_json(&mut astation, serde_json::json!({"probe":"after-set"})).await;
+        assert_eq!(next_client_json(&mut atem).await["probe"], "after-set");
         assert_silent(&mut astation, 100).await;
         server.abort();
     }

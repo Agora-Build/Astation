@@ -568,25 +568,66 @@ state before an Enabling one. A handoff still works as for a promoted phone.
 
 ### Account states the Station keeps
 
-Station keeps each native manager's latest signed `atem-account-state-v1`, so
-a manager restored from the Recovery Kit can learn the account's mode once
-the others are lost. Station is never trusted with it.
+Station keeps each native manager's signed `atem-account-state-v2` (K rotation
+v2, [Atem's design](https://github.com/Agora-Build/Atem/blob/main/designs/e2e-encryption.md),
+"K rotation v2 (#234)"), so a manager restored from the Recovery Kit can learn
+the account's mode once the others are lost. Storing a state is also the only
+way the account's encryption replica moves. Station checks each state with the
+core's `check_state` at its own head, but a reader is never asked to trust it
+and verifies again.
 
-- `GET /api/remote/v1/logs/{genesis}/account-states/{signer}` returns
-  `{statement, signature}`, both unpadded base64url, or `404
-  account_state_not_found`. Only the list's owner reads or writes.
-- `PUT` on the same path stores the manager's own state. Station accepts it
-  only when the signer is a current native manager, the signature verifies
-  against its `auth_key` (P-256, low-S), the statement names this account,
-  its kid is the newest `k_backup`'s first kid and its mode is `enabling` or
-  `on`. Otherwise it answers `409 account_state_changed`, or `400
-  invalid_account_state` for a malformed body. The statement is at most 4,096
-  bytes and the body 8 KiB (`413 account_state_too_large`).
-- Station keeps one state per signer. An exact retry is idempotent and a higher
-  epoch replaces a lower one. A lower or equal epoch with other bytes returns
-  `409 account_state_superseded`.
-- Station drops a copy once its signer stops being a current manager or a
-  newer `k_backup` rotates the key.
+- `PUT /api/remote/v1/logs/{genesis}/account-states/{signer}` stores the
+  manager's own state. The body is exactly `{statement, signature}`, both
+  standard base64 with padding and each at most 1 KiB decoded. The body is at
+  most 4 KiB (`413 account_state_too_large`). Unpadded base64url, the v1 shape,
+  is refused.
+- Station stores it only when the statement parses, names the path's signer,
+  and that signer is a current native P-256 manager whose `auth_key` verifies
+  the low-S signature. It must also name this list's account and the newest
+  `k_backup`'s first kid, with mode `enabling` or `on`. A refusal is `400
+  invalid_account_state` or `409 account_state_changed`, with the core's code
+  as `detail`. A malformed body, a bad signature or another account or signer
+  is a `400`. `signer_unknown`, `signer_not_p256`, `signer_not_manager`,
+  `kid_not_listed` and `not_current_kid` are a `409`: the list moved, so read it
+  again.
+- Per signer, Station keeps at most one Enabling and one On. The Enabling is
+  kept while its kid is the current kid. The On is the signer's newest, kept
+  while its kid is still listed, so it stays readable while a rotation is under
+  way. Storing an On drops that signer's Enabling. An exact retry answers `200`
+  again. An Enabling for a kid the signer, or the account, is already On for
+  answers `409 account_state_superseded`.
+- `GET` on the same path returns `{"enabling": {statement, signature}, "on":
+  {statement, signature}}` with whichever of the two it keeps, or `404
+  account_state_not_found`. `PUT` answers the same object. Only the list's
+  owner reads or writes.
+- Station drops a signer's copies in the same transaction as the list change
+  that ends its manager role or makes them stale: a new `k_backup` drops an
+  Enabling for an old kid and an On whose kid it no longer lists.
+
+The replica is the encryption state of the list's account (`account_id`), the
+one the relay's uploads are checked against. Station moves it in the same
+transaction that stores the state, and refuses a state that can't move it:
+
+| Replica | State | Result |
+| --- | --- | --- |
+| Enabling(k) or On(k) | The same mode and kid | Unchanged |
+| Off | Enabling(k) | Enabling(k) |
+| Off | On(k) | On(k), only when the newest `k_backup` lists one kid; otherwise `409 migration_not_started` |
+| Enabling(k) | Enabling(k′) | Enabling(k′) |
+| On(k) | Enabling(k′) | Enabling(k′) |
+| Enabling(k) | On(k) | On(k), only when no field is sealed under another kid; otherwise `409 migration_incomplete` with `obsolete_fields` |
+| On(k) | Enabling(k) | `409 account_state_superseded` |
+| Any other | On(k) | `409 migration_not_started` |
+
+A refused state is not stored. Plain fields never block `On`, and binary skill
+files count as plain. Content writes take the same per-account lock, so a
+write in flight can't slip past a finishing `On`. After a `PUT` moves the
+replica, each verified Astation of the account gets `{"type":
+"relayEncryptionChanged", "data_account", "mode", "kid"}`.
+`relayEncryptionGet` and its `relayEncryptionState` answer are unchanged.
+`relayEncryptionSet` is gone: the relay drops it without an answer and never
+forwards it. Off is only the replica's state before any key. Accounts never
+leave On, and there is no Disabling.
 
 Every manager stores its own Enabling or On state whenever it signs one, and
 on start or opening its manager window when Station lacks it. The Mac sends

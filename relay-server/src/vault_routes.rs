@@ -140,7 +140,6 @@ fn allowed_content(value: &str, encryption: &EncryptionState) -> bool {
     match encryption.mode.as_str() {
         "off" => !value.starts_with("e1."),
         "enabling" | "on" => valid,
-        "disabling" => valid || !value.starts_with("e1."),
         _ => false,
     }
 }
@@ -151,7 +150,6 @@ fn migration_content(value: &str, encryption: &EncryptionState) -> bool {
             .kid
             .as_deref()
             .is_some_and(|kid| value.is_empty() || valid_envelope(value, kid)),
-        "disabling" => !value.starts_with("e1."),
         _ => false,
     }
 }

@@ -778,6 +778,14 @@ then a count. A list is flagged `no k_backup`, `replica kid is not kids[0]` or
 manager signs a state for `kids[0]`. Exit codes: `0` done, `1` a database
 error, `2` bad arguments.
 
+Migration `0064_account_states_v2.sql` (K rotation v2) drops every stored v1
+account state and recreates the table for v2 states. It deletes `disabling`
+replicas, so those accounts read as off until a manager stores a v2 state, and
+allows only `enabling` and `on` from then on. Managers store fresh states once
+they run the matching apps. An image built before `0064` doesn't start on the
+migrated database, and a replica still running it fails account-state reads
+and writes until it is replaced. Roll back by restoring a database backup.
+
 Delegated host-work recovery is separate from relay-key reset. Every relay
 image includes the delegated store; it runs only with
 `STATION_DELEGATED_HOST_WORK=true`, normalized `PUBLIC_BASE_URL` and
