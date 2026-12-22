@@ -10,9 +10,16 @@ import XCTest
 final class AtemKeyControllerTests: XCTestCase {
     final class FakeStation: RemoteKeyStation, @unchecked Sendable {
         var stored: [KeySignedState] = []
+        /// Other managers' states by signer.
+        var others: [String: KeySignedState] = [:]
         var outcome: RemoteKeyStateStore = .stored
         var fails = false
-        func keyState(genesis: String, signer: String) async throws -> KeySignedState? { stored.last }
+        var reads: [String] = []
+        func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
+            reads.append(signer)
+            if signer == "dev-mac" { return stored.suffix(1) }
+            return others[signer].map { [$0] } ?? []
+        }
         func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
             if fails { throw RemoteCustodyStationError.unavailable }
             if outcome == .stored { stored.append(state) }
@@ -209,7 +216,7 @@ final class AtemKeyControllerTests: XCTestCase {
 
         keys.channelReady(host: "host-a")
         get = try XCTUnwrap(lastGet)
-        station.outcome = .migrationIncomplete
+        station.outcome = .notYet("migration_incomplete")
         keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid1, kid2],
             state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
         try await settle { book?.states.count == 2 }
@@ -310,6 +317,75 @@ final class AtemKeyControllerTests: XCTestCase {
     }
 
     // MARK: Rotation
+
+    private func state(_ name: String) throws -> KeySignedState {
+        let row = try XCTUnwrap((root["statements"] as? [[String: Any]])?.first { $0["name"] as? String == name })
+        return KeySignedState(statement: Self.hex(try XCTUnwrap(row["statement_hex"] as? String)),
+            signature: Self.hex(try XCTUnwrap(row["signature_hex"] as? String)))
+    }
+
+    /// dev-laptop, a P-256 manager at head 11: its `on` for kid2.
+    private func laptopOn() throws -> KeySignedState {
+        let secret = try XCTUnwrap(((root["inputs"] as? [String: Any])?["keys"] as? [String: Any])?["dev-laptop"] as? [String: Any])
+        let key = try P256.Signing.PrivateKey(rawRepresentation: Self.hex(try XCTUnwrap(secret["auth_secret"] as? String)))
+        let request = try keyStateRequest(log: log(11), signer: "dev-laptop", mode: .on, kid: kid2)
+        let input = request.signingRequest(keyId: "dev-laptop").input
+        let signature = try AtemE2ECrypto.normalizedP256Signature(key.signature(for: input).rawRepresentation)
+        guard case .state(let signed) = try request.finish(signature: signature) else { throw CancellationError() }
+        return signed
+    }
+
+    func testAHostsOnClaimRetiresNothingDurablyAndAManagersCheckedOnDoes() async throws {
+        head = 11
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .on))))
+        XCTAssertEqual(book?.retired ?? [], [], "a host's claim alone never retires kid1")
+        XCTAssertEqual(book?.on ?? [], [])
+        XCTAssertEqual(book?.hostsOn, ["host-a"], "it counts for the status")
+
+        station.others = ["dev-desk": try state("S7"), "dev-phone": try state("S3")]
+        let ignored = await keys.onKids()
+        XCTAssertEqual(ignored, [], "an Ed25519 manager's on and a demoted phone's state don't check")
+        XCTAssertEqual(book?.retired ?? [], [])
+
+        station.others["dev-laptop"] = try laptopOn()
+        let on = await keys.onKids()
+        XCTAssertEqual(on, [kid2])
+        XCTAssertEqual(book?.retired, [kid1], "a current manager's checked on retires kid1")
+        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: [kid2, kid1], on: on), ["n", kid2])
+    }
+
+    func testASupersededEnablingReadsTheOnThatBeatItAndIsNotSignedAgain() async throws {
+        head = 11
+        station.outcome = .superseded
+        station.others["dev-laptop"] = try laptopOn()
+        let keys = controller()
+        keys.committed(kid: kid2)
+        try await settle { book?.on.contains(kid2) == true && lastGet != nil }
+        XCTAssertEqual(book?.retired, [kid1], "the checked on retires kid1")
+        let signs = crypto.signingCalls
+        station.outcome = .stored
+        keys.poll(hints: [])
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(crypto.signingCalls, signs, "an on for the current kid exists: no enabling is signed again")
+        XCTAssertTrue(station.stored.isEmpty)
+    }
+
+    func testASessionSendsThisMacsStateAgainWhenTheStationNoLongerKeepsIt() async throws {
+        try await committedEnabling()
+        let kept = station.stored
+        station.stored = []
+        let keys = controller()
+        keys.poll(hints: [])
+        try await settle { station.stored.count == 1 }
+        XCTAssertEqual(station.stored, kept, "the same signed state, not a new one")
+        XCTAssertTrue(station.reads.contains("dev-mac"))
+        keys.poll(hints: [])
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(station.stored.count, 1, "read once a session")
+    }
 
     // MARK: Pairing
 
@@ -414,6 +490,9 @@ final class AtemKeyControllerTests: XCTestCase {
         book.hostOn("host-a", kid: kid2)
         XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
             .rotating(kid: kid2, hostsOn: 1, hosts: 2))
+        XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a"], due: false),
+            .rotating(kid: kid2, hostsOn: 1, hosts: 1), "a host's claim alone isn't a verified on")
+        book.verifiedOn(kid2, listed: [kid2, kid1])
         XCTAssertEqual(AtemKeyStatus.read(log: try log(11), book: book, hosts: ["host-a"], due: false), .on(kid: kid2))
         XCTAssertEqual(AtemKeyStatus.read(log: try log(12), book: book, hosts: ["host-a"], due: true), .rotationDue)
         book.failure = "The Station is unavailable."

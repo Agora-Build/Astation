@@ -1,40 +1,70 @@
 import AtemClient
 import Foundation
 
-/// What the Station did with a manager's v2 account state.
+/// What the Station did with a manager's v2 account state. Only `stored` moved its encryption replica.
 public enum RemoteKeyStateStore: Equatable, Sendable {
     case stored
-    /// It keeps a stronger state from this signer (409 `account_state_superseded`).
+    /// An `enabling` for a kid this signer or the account is already `on` for (409 `account_state_superseded`).
     case superseded
-    /// An `on` while it still keeps sealed fields under an older kid (409 `migration_incomplete`): no host gets the
-    /// `on` yet; try again later.
-    case migrationIncomplete
+    /// The replica can't move to it yet (409 `migration_incomplete`: fields still sealed under an older kid, or
+    /// `migration_not_started`): no host gets an `on` meanwhile; try again later.
+    case notYet(String)
+    /// The Station's list moved under the state (409 `account_state_changed`): read the list again, then try again.
+    case listChanged
 }
 
-/// The Station's copy of each manager's latest `atem-account-state-v2` (K rotation v2), at
-/// `/logs/{genesis}/account-states/{signer}` as `{"statement","signature"}` in standard base64. A stored state moves
-/// the Station's own encryption replica. Every Station call of K rotation v2's states goes through here.
+/// The Station's copies of each manager's `atem-account-state-v2` (K rotation v2), at
+/// `/logs/{genesis}/account-states/{signer}`: at most one `enabling` (while its kid is current) and the newest `on`
+/// (while its kid is listed), each `{"statement","signature"}` in standard base64. Storing one moves the Station's
+/// encryption replica in the same transaction. Every Station call of K rotation v2's states goes through here.
 public protocol RemoteKeyStation: Sendable {
-    /// Nil when the Station keeps none for `signer`. The caller verifies it against its own list.
-    func keyState(genesis: String, signer: String) async throws -> KeySignedState?
+    /// The signer's kept states, `enabling` first; empty when it keeps none. The caller verifies each against its
+    /// own list.
+    func keyStates(genesis: String, signer: String) async throws -> [KeySignedState]
+    /// Stores the signer's own state. Throws for a state the Station finds malformed (400 `invalid_account_state`).
     func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore
 }
 
 public enum RemoteKeyStateWire {
     static let maximumField = 1024
+    static let maximumBody = 4096
 
     /// The spec's wire: exactly `statement` and `signature`, standard base64 with canonical padding.
     public static func parse(_ data: Data) throws -> KeySignedState {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { throw RemoteCustodyStationError.invalidResponse }
+        return try parse(object: object)
+    }
+
+    /// The Station's `{"enabling"?, "on"?}` answer, `enabling` first.
+    public static func parseKept(_ data: Data) throws -> [KeySignedState] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == ["statement", "signature"],
+              !object.isEmpty, Set(object.keys).isSubset(of: ["enabling", "on"]) else {
+            throw RemoteCustodyStationError.invalidResponse
+        }
+        return try ["enabling", "on"].compactMap { mode in
+            guard let value = object[mode] else { return nil }
+            let state = try parse(object: value)
+            guard (try? keyStateParse(statement: state.statement).mode) == (mode == "on" ? .on : .enabling) else {
+                throw RemoteCustodyStationError.invalidResponse
+            }
+            return state
+        }
+    }
+
+    public static func json(_ state: KeySignedState) throws -> Data {
+        let body = Data(try keyStateToJson(state: state).utf8)
+        guard body.count <= maximumBody else { throw RemoteCustodyStationError.invalidResponse }
+        return body
+    }
+
+    private static func parse(object: Any) throws -> KeySignedState {
+        guard let object = object as? [String: Any], Set(object.keys) == ["statement", "signature"],
               let statement = (object["statement"] as? String).flatMap(decode),
               let signature = (object["signature"] as? String).flatMap(decode) else {
             throw RemoteCustodyStationError.invalidResponse
         }
         return KeySignedState(statement: statement, signature: signature)
     }
-
-    public static func json(_ state: KeySignedState) throws -> Data { Data(try keyStateToJson(state: state).utf8) }
 
     private static func decode(_ text: String) -> Data? {
         guard let bytes = Data(base64Encoded: text), (1...maximumField).contains(bytes.count),
@@ -44,11 +74,11 @@ public enum RemoteKeyStateWire {
 }
 
 extension RemoteCustodyHTTP: RemoteKeyStation {
-    public func keyState(genesis: String, signer: String) async throws -> KeySignedState? {
+    public func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
         var request = URLRequest(url: try url(genesis, ["account-states", signer]))
         request.httpMethod = "GET"
-        do { return try RemoteKeyStateWire.parse(try await call(request, limit: 8192)) }
-        catch RemoteCustodyStationError.refused(404, "account_state_not_found") { return nil }
+        do { return try RemoteKeyStateWire.parseKept(try await call(request, limit: 8192)) }
+        catch RemoteCustodyStationError.refused(404, "account_state_not_found") { return [] }
     }
 
     public func storeKeyState(_ state: KeySignedState, genesis: String, signer: String) async throws -> RemoteKeyStateStore {
@@ -57,14 +87,17 @@ extension RemoteCustodyHTTP: RemoteKeyStation {
         request.httpBody = try RemoteKeyStateWire.json(state)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
-            guard try RemoteKeyStateWire.parse(try await call(request, limit: 8192)) == state else {
+            guard try RemoteKeyStateWire.parseKept(try await call(request, limit: 8192)).contains(state) else {
                 throw RemoteCustodyStationError.invalidResponse
             }
             return .stored
-        } catch RemoteCustodyStationError.refused(409, "account_state_superseded") {
-            return .superseded
-        } catch RemoteCustodyStationError.refused(409, "migration_incomplete") {
-            return .migrationIncomplete
+        } catch RemoteCustodyStationError.refused(409, let code) {
+            switch code {
+            case "account_state_superseded": return .superseded
+            case "migration_incomplete", "migration_not_started": return .notYet(code)
+            case "account_state_changed": return .listChanged
+            default: throw RemoteCustodyStationError.refused(409, code)
+            }
         }
     }
 }
