@@ -231,9 +231,10 @@ public final class RemoteAppleDeviceIdentity {
     /// Every network signature still binds the SDK's exact channel transcript.
     public func channelSigner(now: @escaping () -> UInt64, active: @escaping () -> Bool,
         waitForForeground: @escaping (RemoteOwnerAuthenticationStage) async throws -> Void = { _ in },
+        confirmation: RemoteRoutineConfirmation = RemoteRoutineConfirmation(),
         confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
         RemoteRoutineChannelSigner(keyID: publicIdentity.deviceID, now: now, active: active,
-            waitForForeground: waitForForeground, confirm: confirm, sign: { [self] request in
+            waitForForeground: waitForForeground, confirmation: confirmation, confirm: confirm, sign: { [self] request in
                 try checkStorage()
                 return try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
             })

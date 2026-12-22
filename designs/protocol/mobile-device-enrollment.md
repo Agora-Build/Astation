@@ -665,9 +665,10 @@ Station, sealed to each custodian's `enc_key`. A phone answers only while
 Astation is in front, with no notification. Its custody poll reads
 `key-hints/{device}` and opens the host's r9 channel only under a routine
 channel confirmation that is still live (R9.6); a key need never prompts the
-owner. On the channel it sends `key_get`, then `key_put` with what the host
-lacks, then `key_get` again. Signing states and grants is routine, with no
-Face ID.
+owner. One confirmation covers the phone's agent and unlock channels for five
+minutes, so opening a host's agents is enough; lock and background end it. On
+the channel it sends `key_get`, then `key_put` with what the host lacks, then
+`key_get` again. Signing states and grants is routine, with no Face ID.
 
 A removal, a host's removal or a demotion that a phone publishes rotates the
 account key right after it commits, under that action's approval. Any manager

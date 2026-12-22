@@ -15,6 +15,21 @@ public enum RemoteOwnerAuthenticationStage: Equatable {
     case afterConfirmation
 }
 
+/// One owner confirmation shared by routine channel signers: it covers each of them for five minutes.
+/// Ending it (lock, background) also fences any of their prompts still in flight.
+@MainActor
+public final class RemoteRoutineConfirmation {
+    fileprivate var confirmedAt: UInt64?
+    fileprivate var generation = UUID()
+
+    public nonisolated init() {}
+
+    public func end() {
+        generation = UUID()
+        confirmedAt = nil
+    }
+}
+
 /// R9.6 owner-confirmation reuse applies only to channel transcript signatures.
 @MainActor
 public final class RemoteRoutineChannelSigner {
@@ -24,17 +39,23 @@ public final class RemoteRoutineChannelSigner {
     private let waitForForeground: (RemoteOwnerAuthenticationStage) async throws -> Void
     private let confirm: () async -> Bool
     private let primitive: (SignRequest) throws -> Data
-    private var confirmedAt: UInt64?
+    private let shared: RemoteRoutineConfirmation
     private var pending: (id: UUID, task: Task<UInt64?, Never>)?
-    private var generation = UUID()
+    private var confirmedAt: UInt64? {
+        get { shared.confirmedAt }
+        set { shared.confirmedAt = newValue }
+    }
+    private var generation: UUID { shared.generation }
 
     public init(keyID: String, now: @escaping () -> UInt64, active: @escaping () -> Bool,
         waitForForeground: @escaping (RemoteOwnerAuthenticationStage) async throws -> Void = { _ in },
+        confirmation: RemoteRoutineConfirmation = RemoteRoutineConfirmation(),
         confirm: @escaping () async -> Bool, sign: @escaping (SignRequest) throws -> Data) {
         self.keyID = keyID
         self.now = now
         self.active = active
         self.waitForForeground = waitForForeground
+        shared = confirmation
         self.confirm = confirm
         primitive = sign
     }
@@ -113,9 +134,9 @@ public final class RemoteRoutineChannelSigner {
         confirmedAt = nil
     }
 
+    /// Ends the shared confirmation, for every signer holding it.
     public func invalidate() {
-        generation = UUID()
-        confirmedAt = nil
+        shared.end()
         pending?.task.cancel()
         pending = nil
     }

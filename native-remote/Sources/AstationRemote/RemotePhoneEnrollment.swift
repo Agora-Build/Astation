@@ -67,6 +67,9 @@ public final class RemotePhoneEnrollment {
     /// The custodian a home link hands its `unlockRequest`s to.
     public weak var custody: RemotePhoneCustody?
     private var lastCustodyScope: RemotePhoneCustody.Scope?
+    /// Shared by the agent and unlock channels' signers, so the owner's confirmation for either lets a key need
+    /// be answered quietly.
+    private let channelConfirmation = RemoteRoutineConfirmation()
 
     public convenience init(issuer: String, owner: String, station: String, transport: RemoteRecoveryHTTP, existingOnly: Bool = false,
         stationTransport: ((String) throws -> RemoteRecoveryHTTP)? = nil, custodyPortal: PortalIntegrationHTTP? = nil) throws {
@@ -2383,8 +2386,7 @@ public final class RemotePhoneEnrollment {
               pinned.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
             throw RemoteDeviceEnrollmentError.wrongContext
         }
-        let signer = identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds,
-            active: current, confirm: confirm)
+        let signer = agentSigner(current: current, confirm: confirm)
         try await signer.prepare(isCurrent: current)
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard log.accountId() == host.account_id, log.host(hostId: host.atem_device_id)?.hostTrustGen == host.host_trust_gen else {
@@ -2399,6 +2401,14 @@ public final class RemotePhoneEnrollment {
         }
         return relay
     }
+
+    func agentSigner(current: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
+        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: current,
+            confirmation: channelConfirmation, confirm: confirm)
+    }
+
+    /// Lock or background: the next agent or unlock channel asks the owner again.
+    public func endChannelConfirmation() { channelConfirmation.end() }
 
     public var deviceID: String { identity.publicIdentity.deviceID }
 
@@ -2429,9 +2439,11 @@ public final class RemotePhoneEnrollment {
         homeLink?.sendCustody(link: link, unlockID: unlockID, body: body) ?? false
     }
 
-    /// A routine channel signer for the custodian's own channels: one owner confirmation covers five minutes.
+    /// A routine channel signer for the custodian's own channels. One owner confirmation covers them and the
+    /// agent channels for five minutes.
     public func custodySigner(active: @escaping () -> Bool, confirm: @escaping () async -> Bool) -> RemoteRoutineChannelSigner {
-        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active, confirm: confirm)
+        identity.channelSigner(now: RemoteVerifierSigningGate.evidenceTimeMilliseconds, active: active,
+            confirmation: channelConfirmation, confirm: confirm)
     }
 
     /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.
