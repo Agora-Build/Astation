@@ -51,6 +51,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var managerDialog: AlertDialog? = null
     private val managerActivity = MobileActivityResult(this)
     private val recoveryKitExport = MobileRecoveryKitExport(this, managerActivity)
+    private val shownRecoveryKey by lazy {
+        MobileRecoveryKeyShown({ getPreferences(MODE_PRIVATE).getString(it, null) },
+            { name, kid -> getPreferences(MODE_PRIVATE).edit().putString(name, kid).apply() })
+    }
     private var credential: CancellableContinuation<Boolean>? = null
     private var credentialRequest: Int? = null
     private var nextCredentialRequest = 4382
@@ -1310,8 +1314,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         else manager.exportedRecoveryKit(genesis, ::current, confirm)
                     }
                 }
-                recoveryKitExport.review(text, ::current, alreadySaved = true, title = title)
-                if (encryptionKey) recoveryKeyShown(owner, requireNotNull(kid))
+                val review: suspend () -> Boolean = { recoveryKitExport.review(text, ::current, alreadySaved = true, title = title) }
+                if (encryptionKey) shownRecoveryKey.show(owner, requireNotNull(kid), ::current, review) else review()
                 result.success(null)
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (error: Exception) {
@@ -1324,17 +1328,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun recoveryKeyShownKey(owner: String) = "encryptionRecoveryShownKid.$owner"
-
-    /** The owner saw the encryption recovery key for [kid]; a later rotation makes it out of date. */
-    private fun recoveryKeyShown(owner: String, kid: String) {
-        getPreferences(MODE_PRIVATE).edit().putString(recoveryKeyShownKey(owner), kid).apply()
-    }
-
     private fun recoveryKeyStale(): Boolean {
         val owner = account?.subject ?: return false
         if (!managesList) return false
-        return MobileKeyRotation.recoveryKeyStale(getPreferences(MODE_PRIVATE).getString(recoveryKeyShownKey(owner), null), keyCurrent)
+        return shownRecoveryKey.stale(owner, keyCurrent)
     }
 
     /** The Account screen's key status, for a phone that manages the list. */

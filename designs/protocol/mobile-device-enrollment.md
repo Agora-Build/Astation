@@ -689,8 +689,8 @@ custody poll tries at once, then not again for a minute after an attempt that
 didn't rotate.
 
 After a rotation, the Account screen says the saved encryption recovery key is
-out of date until the owner opens **Show encryption recovery key** again. A key
-never shown is never out of date.
+out of date until the owner opens **Show encryption recovery key** again and
+closes it with Done. A key never shown is never out of date.
 
 ## Current acceptance and remaining work
 
