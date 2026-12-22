@@ -67,7 +67,7 @@ class MobileKeyCustodianLogicTest {
             KeyCountingState(it.getString("kid"), KeyModeKind.valueOf(it.getString("mode").uppercase()))
         }
         val migration = if (data.isNull("migration")) null else data.getJSONObject("migration").let {
-            KeyMigrationReport(it.getString("kid"), it.getString("state_hash"), it.getString("key_proof"))
+            KeyMigrationReport(it.getString("kid"), it.getString("state_hash"), it.getLong("remaining").toULong(), it.getString("key_proof"))
         }
         val head = data.getJSONObject("head")
         return KeyInfoMessage(data.getString("id"), data.getString("re"), data.getString("device_id"),
@@ -130,6 +130,7 @@ class MobileKeyCustodianLogicTest {
         val two = head(11)
         val three = head(17)
         val tampered = report.copy(keyProof = report.keyProof.reversed())
+        val leftOnOne = KeyMigrationReport(k1, known("S1").stateHash, 5uL, "0".repeat(64))
         val on = KeyModeKind.ON
         val enabling = KeyModeKind.ENABLING
         val rows: List<Triple<String, () -> MobileKeyCustodian.Answer, MobileKeyCustodian.Answer>> = listOf(
@@ -178,6 +179,15 @@ class MobileKeyCustodianLogicTest {
                 nothing(Reason.KeyNotHeld(k2))),
             Triple("on, proof refused", { custodian(states = listOf("S4")).answer(info(two, held = listOf(k2), state = k2 to enabling, need = KeyNeedKind.ON, migration = tampered), "host-a", two) },
                 nothing(Reason.ReportRefused)),
+            // A report that left rows gets no `on`, even one this device already signed.
+            Triple("rows left", { custodian(states = listOf("S4")).answer(info("migrating_with_rows_left"), "host-a", two) },
+                nothing(Reason.RowsLeft(37uL))),
+            Triple("rows left, own on kept", { custodian(states = listOf("S4", "S5")).answer(info("migrating_with_rows_left"), "host-a", two) },
+                nothing(Reason.RowsLeft(37uL))),
+            Triple("the most rows left", { custodian(states = listOf("S4")).answer(info("migrating_with_the_most_rows_left"), "host-a", two) },
+                nothing(Reason.RowsLeft(9_007_199_254_740_991uL))),
+            Triple("one kid, rows left", { custodian().answer(info(one, held = listOf(k1), state = k1 to enabling, migration = leftOnOne), "host-a", one) },
+                nothing(Reason.RowsLeft(5uL))),
             Triple("on counts", { custodian(states = listOf("S4", "S5")).answer(info(two, held = listOf(k2), state = k2 to on), "host-a", two) }, nothing(Reason.Satisfied)),
             Triple("key not held, no enabling", { custodian(keys = listOf(k1)).answer(info(two, held = listOf(k1), need = KeyNeedKind.GRANT), "host-a", two) },
                 nothing(Reason.KeyNotHeld(k2))),

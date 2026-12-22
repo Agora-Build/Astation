@@ -627,7 +627,8 @@ leave On, and there is no Disabling.
 A manager signs a state only under K rotation v2's rules, and stores it at the
 Station before any host sees it. It signs `enabling` only for the first kid of
 a `k_backup` it committed itself. It signs `on` only after it verified a host's
-migration report for that kid, and a host gets that `on` only after the Station
+migration report for that kid that left no rows (`remaining` 0), and never for a
+host whose report left rows; a host gets that `on` only after the Station
 answered `200` to the `PUT`. A one-kid `k_backup` goes to `on` at once: a new
 list's first key, and the `on` a pairing hands the new host. A state the
 Station doesn't keep yet is sent again at the manager's next custody poll.

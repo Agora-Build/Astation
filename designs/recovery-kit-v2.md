@@ -163,7 +163,7 @@ Rotation and AEK1 import checkpoint the proposed K before any use, publish its
 backup together with retained keys, then install it. An interrupted upload
 resends the same sealed bytes and signature. The previous K remains current
 until backup commitment. A one-kid first backup is On at once; after a rotation
-each host's `on` waits for its verified migration report
+each host's `on` waits for its verified migration report with no rows left
 ([account encryption](e2e-encryption.md)). Repeated kit
 export checks the committed backup against the actual key set and avoids
 another signature/upload when nothing changed.
