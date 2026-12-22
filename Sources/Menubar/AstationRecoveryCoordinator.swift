@@ -2664,6 +2664,11 @@ final class AstationRecoveryCoordinator {
         try check()
         try requireManager(log)
         var keys = try dataKeys.recoveryKeys(dataAccount: accountID)
+        var opened = false
+        if saved.backup == nil, saved.pendingDataKey?.kids == nil, log.kBackup() != nil {
+            // Every key the newest k_backup lists, never only this Mac's: those would drop another manager's newer key.
+            (keys, opened) = try await listedKeys(log, held: keys, kit: kit, check: check)
+        }
         if let pending = saved.pendingDataKey {
             let candidate = AccountDataKey(kid: pending.kid, key: pending.bytes)
             guard !keys.contains(where: { $0.kid == candidate.kid && $0 != candidate }) else {
@@ -2695,12 +2700,20 @@ final class AstationRecoveryCoordinator {
         if saved.backup == nil, let committed = log.kBackup(), committed.kids == keys.map(\.kid),
            committed.recoveryKey == kit.recoveryKey {
             do {
-                let envelope = try await http.backup(log: log)
-                try check()
-                guard try kit.openBackup(envelope) == keys.map({ AccountKey(kid: $0.kid, k: $0.key) }) else {
-                    throw AtemIdentityError.identityChanged
+                if !opened {
+                    let envelope = try await http.backup(log: log)
+                    try check()
+                    guard try kit.openBackup(envelope) == keys.map({ AccountKey(kid: $0.kid, k: $0.key) }) else {
+                        throw AtemIdentityError.identityChanged
+                    }
                 }
-                try installPendingKey(keys, announce: saved.pendingDataKey?.kids != nil)
+                if saved.pendingDataKey == nil {
+                    if try dataKeys.recoveryKeys(dataAccount: accountID) != keys {
+                        try dataKeys.replaceAll(keys, dataAccount: accountID)
+                    }
+                } else {
+                    try installPendingKey(keys, announce: saved.pendingDataKey?.kids != nil)
+                }
                 return
             } catch RemoteRecoveryTransportError.recordNotFound {
                 // A new Station has the signed log but not the old encrypted blob.
@@ -2726,6 +2739,10 @@ final class AstationRecoveryCoordinator {
                     if let replaces = self.saved.pendingDataKey?.replaces, log.kBackup()?.kids ?? [] != replaces {
                         throw AstationKeyRotationError.superseded
                     }
+                    // Without a new key, a k_backup only re-lists the newest one's kids.
+                    if self.saved.pendingDataKey == nil, let newest = log.kBackup(), newest.kids != keys.map(\.kid) {
+                        throw AstationKeyRotationError.superseded
+                    }
                     if silent { return try await self.confirmed(request, at: Self.clock().monoMs) }
                     guard ownerPresent else { throw RemoteRecoveryError.confirmationRequired }
                     return try await self.confirmed(request)
@@ -2734,14 +2751,38 @@ final class AstationRecoveryCoordinator {
             // A writer that failed never resumes: its key is settled like a superseded one, so a rotation can start over.
             var failed = false
             if case .failed = backup?.step { failed = true }
-            if error as? AstationKeyRotationError == .superseded || failed, saved.pendingDataKey?.replaces != nil {
-                try settlePendingKey(log, keys: keys)
+            if error as? AstationKeyRotationError == .superseded || failed {
+                if saved.pendingDataKey?.replaces != nil { try settlePendingKey(log, keys: keys) }
+                else if saved.pendingDataKey == nil { try abandonPendingKey() }
             }
             throw error
         }
         try commitLog(committed) { $0.backup = nil }
         backup = nil
         try installPendingKey(keys, announce: true)
+    }
+
+    /// Exactly the keys `log`'s newest `k_backup` lists, current first (`kids` order). One this Mac lacks (another
+    /// manager's) is opened from that backup with the Kit (`opened`); when it can't be, nothing is backed up.
+    /// `http.backup(log:)` returns only the envelope whose header matches the newest entry.
+    private func listedKeys(_ log: MembershipLog, held: [AccountDataKey], kit: RemoteRecoveryKit,
+        check: () throws -> Void) async throws -> (keys: [AccountDataKey], opened: Bool) {
+        guard let committed = log.kBackup() else { return (held, false) }
+        let found = committed.kids.compactMap { kid in held.first { $0.kid == kid } }
+        if found.count == committed.kids.count { return (found, false) }
+        guard committed.recoveryKey == kit.recoveryKey else { throw AstationKeyRotationError.keysMissing }
+        let envelope: String
+        do { envelope = try await http.backup(log: log) }
+        catch RemoteRecoveryTransportError.recordNotFound { throw AstationKeyRotationError.keysMissing }
+        try check()
+        guard let opened = try? kit.openBackup(envelope).map({ AccountDataKey(kid: $0.kid, key: $0.k) }) else {
+            throw AstationKeyRotationError.keysMissing
+        }
+        guard opened.map(\.kid) == committed.kids,
+              !opened.contains(where: { key in held.contains { $0.kid == key.kid && $0 != key } }) else {
+            throw AtemIdentityError.identityChanged
+        }
+        return (opened, true)
     }
 
     /// A rotation's key whose `k_backup` can no longer commit (a newer one landed, or its writer failed). One the

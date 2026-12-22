@@ -194,6 +194,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var appends: [AppendRequest] = []
     var uploads: [String] = []
     var envelopes: [UInt64: String] = [:]
+    var backupReads = 0
     var loseAppendReply = false
     var refuseNextAppend = false
     var followNextAppend: String?
@@ -393,6 +394,8 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     func setHostOnline(_ value: Bool) { hostOnline = value }
     func hostPublicKey() -> Data { hostKey.publicKey.rawRepresentation }
     func injectNextEntries(_ entries: [String]) { nextEntries = entries }
+    func forgetEnvelopes() { envelopes = [:] }
+    func corruptEnvelopes() { envelopes = envelopes.mapValues { _ in "{}" } }
     func setEntriesUnavailable(_ value: Bool) { entriesUnavailable = value }
     func whenEntriesReply(_ action: @escaping @Sendable () async -> Void) { beforeEntriesReply = action }
     func setIgnoreAppends(_ value: Bool) { ignoreAppends = value }
@@ -452,6 +455,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
         return nil
     }
     func backup(log: MembershipLog) async throws -> String {
+        backupReads += 1
         guard let value = envelopes[try XCTUnwrap(log.kBackup()).blobVersion] else {
             throw RemoteRecoveryTransportError.recordNotFound
         }
@@ -5256,6 +5260,104 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.unfinishedKey)
     }
 
+    /// Another manager rotated; this Mac holds only the old key.
+    private func rotateOnAnotherManager(_ h: RecoveryCoordinatorHarness, first: AccountDataKey,
+        theirs: AccountDataKey) async throws {
+        let otherStore = RecoveryMemoryCheckpoint()
+        otherStore.bytes = h.store.bytes
+        let other = try otherMac(h, store: otherStore, keys: [first], next: [theirs])
+        try await addAndRemoveHost(harness: h)
+        let rotated = try await other.rotateKey(on: [], manual: false)
+        XCTAssertEqual(rotated, theirs.kid)
+        try await assertKids(h, [theirs.kid, first.kid])
+    }
+
+    /// Truck, 2026-12-22: after Wraith's rotation the Mac approved a pairing and backed up only the key it held,
+    /// dropping Wraith's. An owner step now takes the listed keys with the Kit and writes no k_backup.
+    func testAnOwnerStepAfterAnotherManagersRotationTakesItsKeyWithTheKitAndWritesNothing() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated, theirs = rotationKey(0x56)
+        try await rotateOnAnotherManager(h, first: first, theirs: theirs)
+        let appends = await h.relay.appends.count, uploads = await h.relay.uploads.count
+        let asked = h.ownerRequests.count, reads = await h.relay.backupReads
+
+        _ = try await coordinator.setup()
+        try await assertKids(h, [theirs.kid, first.kid], "the other manager's key stays listed")
+        XCTAssertEqual(h.keys.keys, [theirs, first])
+        let appendsAfter = await h.relay.appends.count, uploadsAfter = await h.relay.uploads.count
+        XCTAssertEqual(appendsAfter, appends)
+        XCTAssertEqual(uploadsAfter, uploads)
+        XCTAssertEqual(h.ownerRequests.count, asked, "nothing to sign")
+        let readsAfter = await h.relay.backupReads
+        XCTAssertEqual(readsAfter, reads + 1, "the backup is read and opened once")
+    }
+
+    func testAnOwnerStepThatCantOpenAnotherManagersKeyBacksUpNothing() async throws {
+        for unreadable in [false, true] {
+            let h = RecoveryCoordinatorHarness()
+            let coordinator = try h.coordinator()
+            _ = try await coordinator.setup()
+            let first = RecoveryMemoryKeys.generated, theirs = rotationKey(0x57)
+            try await rotateOnAnotherManager(h, first: first, theirs: theirs)
+            if unreadable { await h.relay.corruptEnvelopes() } else { await h.relay.forgetEnvelopes() }
+            let appends = await h.relay.appends.count
+
+            do {
+                _ = try await coordinator.setup()
+                XCTFail("the other manager's key isn't held")
+            } catch { XCTAssertEqual(error as? AstationKeyRotationError, .keysMissing, "unreadable: \(unreadable)") }
+            try await assertKids(h, [theirs.kid, first.kid])
+            XCTAssertEqual(h.keys.keys, [first])
+            let appendsAfter = await h.relay.appends.count
+            XCTAssertEqual(appendsAfter, appends)
+        }
+    }
+
+    /// A writer without a new key (here a Station switch's) whose upload reply was lost resumes after another manager
+    /// rotated: it stops, drops its checkpoint, and the next try takes the newer keys with the Kit.
+    func testAWriterWithoutANewKeyStopsWhenANewerKBackupLandedFirst() async throws {
+        let h = RecoveryCoordinatorHarness()
+        var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
+        _ = try await coordinator!.setup()
+        let first = RecoveryMemoryKeys.generated, theirs = rotationKey(0x5a)
+        coordinator = nil
+        let target = RecoveryMemoryRelay()
+        await target.dropNextUploadReply()
+        coordinator = try h.coordinator(relayURL: "https://new-station.example", transport: target)
+        do {
+            try await coordinator!.connectAccountSecurity(current: { true }, confirm: { true })
+            XCTFail("lost the upload reply")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, .unavailable) }
+        XCTAssertNotNil(try checkpoint(h.store)["backup"])
+        coordinator = nil
+
+        let stored = await target.log
+        let rotation = try RemoteRecoveryBackup(log: try XCTUnwrap(stored), kids: [theirs.kid, first.kid],
+            signer: "manager-a", persist: { _ in })
+        _ = try await rotation.publish(keys: [theirs, first].map { AccountKey(kid: $0.kid, k: $0.key) },
+            managerID: "manager-a", transport: target, now: { AstationRecoveryCoordinator.clock() }, check: {}) { _, request in
+                try RemoteConfirmedSigner(provider: AstationMembershipKeyProvider(identity: h.identity, keyID: "manager-a",
+                    publicKey: try h.identity.remotePublicKeys().signing), request: request,
+                    confirmedAt: AstationRecoveryCoordinator.clock().monoMs, now: { AstationRecoveryCoordinator.clock().monoMs })
+            }
+
+        coordinator = try h.coordinator(relayURL: "https://new-station.example", transport: target)
+        do {
+            try await coordinator!.connectAccountSecurity(current: { true }, confirm: { true })
+            XCTFail("the newer k_backup landed first")
+        } catch { XCTAssertEqual(error as? AstationKeyRotationError, .superseded) }
+        XCTAssertNil(try checkpoint(h.store)["backup"])
+        let after = await target.log
+        XCTAssertEqual(try XCTUnwrap(after).kBackup()?.kids, [theirs.kid, first.kid])
+
+        try await coordinator!.connectAccountSecurity(current: { true }, confirm: { true })
+        XCTAssertEqual(h.keys.keys, [theirs, first])
+        let final = await target.log
+        XCTAssertEqual(try XCTUnwrap(final).kBackup()?.kids, [theirs.kid, first.kid])
+    }
+
     /// Review fix (#397, Claude #4, the Mac's twin): a rotation whose backup writer failed drops its key and checkpoint,
     /// so the next try starts a new rotation instead of resuming the failed one forever.
     func testARotationWhoseWriterFailedStartsOverWithANewKey() async throws {
@@ -5468,15 +5570,16 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             XCTFail("An operation requiring a backup must still refuse")
         } catch AtemIdentityError.invalidState {}
 
-        // Simulate losing access to the keys after a backup has been committed.
+        // Keys lost after a backup committed: the Kit opens it again, and nothing new is made or signed.
         h.allowNewDataKey = true
         _ = try await coordinator.setup()
+        let committed = h.keys.keys
         h.keys.keys = []
         h.allowNewDataKey = false
-        do {
-            _ = try await h.coordinator().pairingKeys(nonce: nonce)
-            XCTFail("An existing backup requires its retained keys")
-        } catch AtemIdentityError.invalidState {}
+        let asked = h.ownerRequests.count
+        _ = try await h.coordinator().pairingKeys(nonce: nonce)
+        XCTAssertEqual(h.keys.keys, committed)
+        XCTAssertEqual(h.ownerRequests.count, asked)
     }
 
     func testLostGenesisReplyRestartsWithTheExactSignedEntryAndNoSecondGenesisConfirmation() async throws {
