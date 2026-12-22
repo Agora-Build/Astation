@@ -233,6 +233,17 @@ final class AtemKeyController {
         }
     }
 
+    /// The custodian started or the list changed: this Mac's state goes to the Station again unless the Station
+    /// still keeps it, and the other managers' states are read again.
+    func resync() {
+        guard let session = current() else { return }
+        session.synced = true
+        Task { [weak self] in
+            await self?.learn(session, own: true)
+            self?.announce(session)
+        }
+    }
+
     /// An r9 channel to `host` that lists `host.keys` became ready: a new exchange starts with `key_get`.
     func channelReady(host: String) {
         guard let session = current() else { return }

@@ -220,12 +220,10 @@ final class AtemE2EIdentityTests: XCTestCase {
         _ = try id.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
         let current = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertEqual(current["version"] as? Int, 3)
+        XCTAssertEqual(current["version"] as? Int, AtemE2EIdentity.storedVersion)
         XCTAssertNil(current["storageKeys"])
         var stepOne = current
         stepOne["version"] = 1
-        stepOne.removeValue(forKey: "deviceVerificationEpochs")
-        stepOne.removeValue(forKey: "migrations")
         var escrowed = current
         escrowed["storageKeys"] = ["retired": ["acked": [], "unreadable": true]]
 
@@ -246,7 +244,7 @@ final class AtemE2EIdentityTests: XCTestCase {
         _ = try reloaded.completeVerification(account: account, deviceId: deviceId, reveal: reveal,
             transcript: Data(repeating: 9, count: 32), expectedSigningKey: keys.signPub, keys: nil)
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(storage.data)) as? [String: Any])
-        XCTAssertEqual(saved["version"] as? Int, 3)
+        XCTAssertEqual(saved["version"] as? Int, AtemE2EIdentity.storedVersion)
         XCTAssertEqual(crypto.creates, 1)
     }
 
@@ -351,22 +349,6 @@ final class AtemE2EIdentityTests: XCTestCase {
         XCTAssertThrowsError(try id.verificationKeys(nonce: key.key))
         XCTAssertEqual(storage.data, Data("corrupt".utf8))
         XCTAssertEqual(crypto.creates, 1)
-    }
-
-    func testModeChangeRequiresSuccessfulSigningAndKeepsTheOldStateOnFailure() throws {
-        let storage = TestAtemStorage(), crypto = TestAtemCryptography()
-        let id = identity(storage, crypto)
-        try id.setState(account: account, mode: "enabling", kid: key.kid)
-        let before = storage.data
-        crypto.failSign = true
-        XCTAssertThrowsError(try id.setState(account: account, mode: "disabling", kid: key.kid))
-        XCTAssertEqual(storage.data, before)
-        XCTAssertEqual(try id.state(account: account)?.mode, "enabling")
-        let untrusted = RelayEncryptionState(dataAccount: account, mode: "off", kid: nil,
-            enabledAt: nil, updatedAt: 0, plaintextFields: 0, ciphertextFields: 0, obsoleteFields: 0)
-        let local = try XCTUnwrap(id.state(account: account))
-        XCTAssertEqual(untrusted.withEncryptionState(local).mode, "enabling")
-        XCTAssertEqual(untrusted.withEncryptionState(local).kid, key.kid)
     }
 
     func testEpochOverflowAndIdentityChangeFailClosed() throws {

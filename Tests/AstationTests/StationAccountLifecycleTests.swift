@@ -130,7 +130,7 @@ private final class StationTestSocket: IdentityRelaySocket, @unchecked Sendable 
             sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso")),
             relayIdentityKeyManager: keyManager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: AtemE2EIdentity(storage: TestAtemStorage(), crypto: TestAtemCryptography()),
-            dispatchMigration: { _ in }, makeIdentityRelayTask: { [weak self] url in
+            makeIdentityRelayTask: { [weak self] url in
                 let socket = StationTestSocket(); self?.urls.append(url); self?.sockets.append(socket); return socket
             }, makePairingRelayTask: { [unowned self] url in
                 self.pairingURLs.append(url); return self.pairingSocket

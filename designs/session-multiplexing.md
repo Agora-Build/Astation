@@ -63,8 +63,8 @@ verification. Unlock on an unverified profile stops with an instruction to run
 Local `atem agent launch` remains usable without Astation pairing/verification.
 Remote viewing/control requires verified, fresh authorization and its applicable
 permissions/lease. Memory/vault access additionally requires its grants and,
-for encrypted content, available unlocked keys. Verification does not itself
-turn account encryption on; the signed migration lifecycle remains separate.
+for encrypted content, available unlocked keys. Account states follow K
+rotation v2 ([account encryption](e2e-encryption.md)).
 
 The design supports:
 
@@ -680,5 +680,5 @@ Do not renew the 24-hour freshness window from any of those signals.
 ## References
 
 - [Atem device verification](https://github.com/Agora-Build/Astation/blob/main/docs/atem-device-verification.md)
-- [Encryption migration lifecycle](https://github.com/Agora-Build/Astation/blob/main/designs/e2e-encryption.md)
+- [Account encryption on the Mac](https://github.com/Agora-Build/Astation/blob/main/designs/e2e-encryption.md)
 - [Unified agora.build identity](https://github.com/Agora-Build/Astation/blob/main/docs/specs/2026-10-10-unified-agora-build-identity.md)

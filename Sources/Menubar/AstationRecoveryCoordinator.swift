@@ -1332,13 +1332,12 @@ final class AstationRecoveryCoordinator {
         publication = nil
     }
 
-    /// Hands the current keys and state again to every other native manager whose copy may be
-    /// out of date, such as after turning on encryption or rotating the account key, and tries again
-    /// a handoff that left custody copies out.
+    /// Hands the current keys again to every other native manager whose copy may be out of date, such as
+    /// after rotating the account key, and tries again a handoff that left custody copies out.
     func refreshManagerHandoffs(current: () -> Bool) async throws {
         try begin(); defer { busy = false }
         let (_, log) = try await managerAccessContext(current: current)
-        let marker = try handoffMarker(log)
+        let marker = handoffMarker(log)
         var handover: RemoteCustodyHanding?
         var handoverRead = false
         for member in log.members() where member.deviceId != managerID && member.kind == "native" &&
@@ -1358,50 +1357,21 @@ final class AstationRecoveryCoordinator {
                 sentManagerHandoffs[member.deviceId] = .init(marker: marker, custody: "", complete: true)
             }
         }
-        await publishAccountState(current: current)
     }
 
-    /// Stores this Mac's signed Enabling or On state for the newest `k_backup`'s first kid at the Station unless it
-    /// already keeps that mode and kid from this Mac, so a phone restored from the Recovery Kit can read the account's
-    /// mode once this Mac is lost. Best effort and without `busy`, on the committed list: the next start, Manager
-    /// Access or encryption change tries again.
-    func publishAccountState(current: () -> Bool) async {
-        do {
-            guard current(), let station = http as? RemoteRecoveryHTTP, let log = try committedManagerLog(),
-                  let local = try identity.state(account: accountID), ["enabling", "on"].contains(local.mode),
-                  let kid = local.kid, log.kBackup()?.kids.first == kid,
-                  let key = try dataKeys.recoveryKeys(dataAccount: accountID).first(where: { $0.kid == kid }) else { return }
-            if let kept = try await station.managerAccountState(log: log, signer: managerID),
-               let vouched = RemoteManagerHandoff.vouchedState(kept, signer: managerID, in: log),
-               vouched.mode.rawValue == local.mode, vouched.kid == kid { return }
-            guard current(), !Task.isCancelled else { return }
-            try await station.publishManagerAccountState(identity.signedState(account: accountID, key: key),
-                signer: managerID, log: log)
-        } catch {
-            Log.warn("[Manager] Couldn't store this Mac's account state at the Station: \(error.localizedDescription)")
-        }
-    }
+    /// A new key is a new k_backup, so the head alone says when a handoff is out of date.
+    private func handoffMarker(_ log: MembershipLog) -> String { log.head().hash }
 
-    private func handoffMarker(_ log: MembershipLog) throws -> String {
-        let local = try identity.state(account: accountID)
-        return "\(log.head().hash):\(local?.mode ?? "none"):\(local?.kid ?? "")"
-    }
-
-    /// Seals every account key, this Mac's current Enabling or On state and the custody copies it holds to
-    /// another manager, unless the last handoff this process sent it at `marker` carried the same copies.
-    /// A copy left out is logged.
+    /// Seals every account key and the custody copies it holds to another manager, unless the last handoff this
+    /// process sent it at `marker` carried the same copies. A copy left out is logged. Account states aren't handed:
+    /// the target reads them from the Station.
     private func handOff(to target: String, log: MembershipLog, marker: String, handover: RemoteCustodyHanding?) async throws {
         guard let station = http as? RemoteRecoveryHTTP else { throw RemoteRecoveryTransportError.unavailable }
         try requireManager(log)
         let recovery = try dataKeys.recoveryKeys(dataAccount: accountID)
         let keys = recovery.map { AccountKey(kid: $0.kid, k: $0.key) }
-        var state: AtemSignedWire?
-        if let local = try identity.state(account: accountID), ["enabling", "on"].contains(local.mode),
-           let kid = local.kid, log.kBackup()?.kids.first == kid, let key = recovery.first(where: { $0.kid == kid }) {
-            state = try identity.signedState(account: accountID, key: key)
-        }
         let checked = try handover?.bridges(to: target, log: log) ?? .none
-        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, state: state)
+        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, state: nil)
         let custody = RemoteCustodyBridging(bridges: fitted.bridges, leftOut: checked.leftOut + fitted.leftOut)
         let sent = SentHandoff(marker: marker, custody: custody.digest,
             complete: custodyHandover == nil || (handover != nil && custody.leftOut.isEmpty))
@@ -1413,7 +1383,7 @@ final class AstationRecoveryCoordinator {
             Log.warn("[Custody] \(refusal.host)'s copy isn't handed to \(target): \(refusal.code)")
         }
         let handoff = try RemoteManagerHandoff.seal(log: log, signer: managerID, target: target,
-            keys: keys, state: state, custody: custody.bridges) { input in
+            keys: keys, state: nil, custody: custody.bridges) { input in
                 try self.identity.signManagerHandoff(input, log: log, managerID: self.managerID)
             }
         try await station.publishManagerHandoff(handoff, log: log)
@@ -2679,7 +2649,7 @@ final class AstationRecoveryCoordinator {
                 guard try kit.openBackup(envelope) == keys.map({ AccountKey(kid: $0.kid, k: $0.key) }) else {
                     throw AtemIdentityError.identityChanged
                 }
-                try installPendingKey(keys)
+                try installPendingKey(keys, announce: saved.pendingDataKey?.kids != nil)
                 return
             } catch RemoteRecoveryTransportError.recordNotFound {
                 // A new Station has the signed log but not the old encrypted blob.
@@ -2713,16 +2683,17 @@ final class AstationRecoveryCoordinator {
         }
         try commitLog(committed) { $0.backup = nil }
         backup = nil
-        try installPendingKey(keys)
+        try installPendingKey(keys, announce: true)
     }
 
-    /// `keys` are what the committed `k_backup` lists.
-    private func installPendingKey(_ keys: [AccountDataKey]) throws {
+    /// `keys` are what the committed `k_backup` lists. `announce` when this Mac committed it: only then may it sign
+    /// `enabling` for the new kid.
+    private func installPendingKey(_ keys: [AccountDataKey], announce: Bool) throws {
         guard let pending = saved.pendingDataKey else { return }
         if pending.kids != nil { try dataKeys.replaceAll(keys, dataAccount: accountID) }
         else { try dataKeys.install(AccountDataKey(kid: pending.kid, key: pending.bytes), dataAccount: accountID) }
         try persist { $0.pendingDataKey = nil }
-        onKeyCommitted?(pending.kid)
+        if announce { onKeyCommitted?(pending.kid) }
     }
 
     /// The key was never committed or used: it and its unsigned or refused backup are dropped.

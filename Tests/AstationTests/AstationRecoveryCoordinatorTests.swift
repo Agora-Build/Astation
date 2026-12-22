@@ -8538,8 +8538,7 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         var closeOffers: (status: Int, code: String)?
         var loseOfferPutReply = false
         private var handoffs: [String: Data] = [:]
-        private var accountStates: [String: Data] = [:]
-        private(set) var accountStatePuts = 0
+        private var backups: [String: Data] = [:]
         private var reports: [(path: String, body: Data)] = []
         private(set) var appends = 0
         var loseAppendReplies = 0
@@ -8550,9 +8549,6 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
         init(log: MembershipLog) { self.log = log }
         func snapshot() throws -> MembershipLog { try lock.withLock { try log.snapshot() } }
         func handoff(_ target: String) -> Data? { lock.withLock { handoffs[target] } }
-        func accountState(_ signer: String) -> Data? { lock.withLock { accountStates[signer] } }
-        func accountStatePutCount() -> Int { lock.withLock { accountStatePuts } }
-        func dropAccountStates() { lock.withLock { accountStates = [:] } }
         func appendCount() -> Int { lock.withLock { appends } }
         func loseNextAppendReply() { lock.withLock { loseAppendReplies = 1 } }
         func loseNextDecisionAndReadBack() { lock.withLock { loseDecision = true } }
@@ -8669,17 +8665,14 @@ private final class ManagerPromotionHTTPStub: URLProtocol {
                 case ("manager-handoffs", 8, "PUT"):
                     handoffs[parts[7]] = body
                     return (200, body)
+                case ("backups", 8, "PUT"):
+                    backups[parts[7]] = body
+                    return (200, Data("{}".utf8))
+                case ("backups", 8, "GET"):
+                    guard let stored = backups[parts[7]] else { return try notFound("backup_not_found") }
+                    return (200, stored)
                 case ("manager-handoffs", 8, "GET"):
                     guard let stored = handoffs[parts[7]] else { return try notFound("manager_handoff_not_found") }
-                    return (200, stored)
-                case ("account-states", 8, "PUT"):
-                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-                    XCTAssertEqual(Set(fields.keys), ["statement", "signature"])
-                    accountStates[parts[7]] = body
-                    accountStatePuts += 1
-                    return (200, body)
-                case ("account-states", 8, "GET"):
-                    guard let stored = accountStates[parts[7]] else { return try notFound("account_state_not_found") }
                     return (200, stored)
                 default:
                     XCTFail("unexpected Station call \(method) \(url.path)"); throw URLError(.badURL)
@@ -8844,66 +8837,34 @@ extension AstationRecoveryCoordinatorTests {
             return try other.open(ciphertext, authenticating: aad)
         })
 
-        // Turning on encryption reseals with the Mac's signed state, which the phone accepts.
-        try h.identity.setState(account: "account-a", mode: "enabling", kid: held[0].kid)
+        // The handoff carries no account state (K rotation v2's states are at the Station): the same head reseals nothing.
+        let first = station.handoff(phone.id)
         try await coordinator.refreshManagerHandoffs(current: { true })
-        let resealed = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
-        XCTAssertNotEqual(resealed, handoff)
-        let enabled = try resealed.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
-            var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
-                info: info, encapsulatedKey: enc)
-            return try recipient.open(ciphertext, authenticating: aad)
-        }
-        XCTAssertEqual(enabled.readiness(in: log, identity: phone.identity),
-            .ready(mode: .enabling, key: AccountKey(kid: held[0].kid, k: held[0].key)))
-        XCTAssertEqual(enabled.custody, [], "this Mac read no custody copies")
+        XCTAssertEqual(station.handoff(phone.id), first)
         XCTAssertEqual(station.appendCount(), 1)
 
-        // While this Mac's key store is locked nothing is decided and the reseal waits; a later refresh sends it.
-        try h.identity.setState(account: "account-a", mode: "disabling", kid: held[0].kid)
+        // A rotated key reseals. While this Mac's key store is locked the reseal waits; a later refresh sends it.
+        let next = rotationKey(0x31)
+        h.keys.nextGenerated = [next]
+        let rotated = try await coordinator.rotateKey(on: [], manual: true)
+        XCTAssertEqual(rotated, next.kid)
         coordinator.custodyHandover = { _ in throw RemoteCustodianError.keyStoreUnavailable }
         do {
             try await coordinator.refreshManagerHandoffs(current: { true })
             XCTFail("the bridge wasn't read")
         } catch { XCTAssertEqual(error as? RemoteCustodianError, .keyStoreUnavailable) }
-        XCTAssertEqual(try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self)), resealed)
+        XCTAssertEqual(station.handoff(phone.id), first)
         coordinator.custodyHandover = { _ in nil }
         try await coordinator.refreshManagerHandoffs(current: { true })
-        XCTAssertNotEqual(try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self)), resealed)
-    }
-
-    /// Manager Access stores this Mac's signed Enabling or On state at the Station, once per state, for a phone
-    /// restored from the Recovery Kit to read after this Mac is lost. An Off account stores nothing.
-    func testManagerAccessStoresThisMacsSignedStateAtTheStationOnce() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let (station, _) = try await promotionStation(h)
-        defer { ManagerPromotionHTTPStub.install(nil) }
-        let coordinator = try h.coordinator(transport: promotionHTTP())
-        try await coordinator.refreshManagerHandoffs(current: { true })
-        XCTAssertNil(station.accountState("manager-a"), "Off isn't stored")
-
-        let held = try h.keys.recoveryKeys(dataAccount: "account-a")
-        try h.identity.setState(account: "account-a", mode: "enabling", kid: held[0].kid)
-        try await coordinator.refreshManagerHandoffs(current: { true })
-        let log = try station.snapshot()
-        func kept() throws -> (mode: RemoteAccountEncryptionMode, kid: String)? {
-            let text = String(decoding: try XCTUnwrap(station.accountState("manager-a")), as: UTF8.self)
-            return RemoteManagerHandoff.vouchedState(try RemoteManagerHandoff.State.parse(text), signer: "manager-a", in: log)
+        let resealed = try RemoteManagerHandoff(json: String(decoding: XCTUnwrap(station.handoff(phone.id)), as: UTF8.self))
+        let rotatedLog = try station.snapshot()
+        let opened = try resealed.open(log: rotatedLog, identity: phone.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: phone.encryption, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            return try recipient.open(ciphertext, authenticating: aad)
         }
-        XCTAssertEqual(try kept()?.mode, .enabling)
-        XCTAssertEqual(try kept()?.kid, held[0].kid)
-        XCTAssertEqual(station.accountStatePutCount(), 1)
-
-        await coordinator.publishAccountState(current: { true })
-        try await coordinator.refreshManagerHandoffs(current: { true })
-        XCTAssertEqual(station.accountStatePutCount(), 1, "a copy the Station keeps isn't sent again")
-        await coordinator.publishAccountState(current: { false })
-        station.dropAccountStates()
-        await coordinator.publishAccountState(current: { false })
-        XCTAssertNil(station.accountState("manager-a"), "nothing is sent once the account changed")
-        await coordinator.publishAccountState(current: { true })
-        XCTAssertEqual(try kept()?.mode, .enabling)
-        XCTAssertEqual(station.accountStatePutCount(), 2)
+        XCTAssertEqual(opened.keys.map(\.kid), [next.kid] + held.map(\.kid))
+        XCTAssertEqual(rotatedLog.kBackup()?.kids, [next.kid] + held.map(\.kid))
     }
 
     /// A handoff that left custody copies out is read again at each refresh and resealed once more copies read;
@@ -8964,10 +8925,10 @@ extension AstationRecoveryCoordinatorTests {
         let (station, phone) = try await promotionStation(h)
         defer { ManagerPromotionHTTPStub.install(nil) }
         let coordinator = try h.coordinator(transport: promotionHTTP())
+        // A copy left out makes the next refresh read custody again.
+        coordinator.custodyHandover = { _ in FixedHanding(bridging: .init(bridges: [], leftOut: [.init(host: "host-b", code: "list_behind")])) }
         let request = try await review(coordinator, id: try managerRequest(station, phone: phone, code: "012345"))
         _ = try await coordinator.decideManagerAccess(request, code: "012345", current: { true }) {}
-        let held = try h.keys.recoveryKeys(dataAccount: "account-a")
-        try h.identity.setState(account: "account-a", mode: "enabling", kid: held[0].kid)
         var reading = false, released = false
         coordinator.custodyHandover = { _ in
             reading = true

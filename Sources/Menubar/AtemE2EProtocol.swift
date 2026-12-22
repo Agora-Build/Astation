@@ -4,7 +4,6 @@ import AtemClient
 
 typealias AtemSignedWire = AstationRemote.AtemSignedWire
 
-typealias AtemGrantWire = AstationRemote.AtemGrantWire
 
 struct AtemVerifyCommit: Codable, Equatable {
     let deviceId: String

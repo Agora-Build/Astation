@@ -9,11 +9,10 @@ Atem also implements step 2b, keeping account keys in its key agent.
 
 Publication verification on 2026-10-10 compares all 48 named fixtures against
 Atem `main` at `b73add8a11eb1bac3946787646f5337ef87055be` (PR #41),
-byte for byte. The migration-key proof also matches that client's Rust
-known-answer test. Use this client version or newer for live tests, including
-its running key agent; an old executable or agent cannot complete migration.
+byte for byte. Live tests need an Atem with K rotation v2, including its
+running key agent.
 
-For the current pairing, project-picker and migration steps, use the
+For the current pairing and project-picker steps, use the
 [credentials guide](credentials.md). Its Atem commands also work from another
 machine; Touch ID or Mac-password approval remains on the home Astation Mac.
 
@@ -78,54 +77,17 @@ input must not be interpreted as a code mismatch. SSO pairing and an
 authenticated connection can remain available after E2E verification
 fails. Check `atem status` for device trust.
 
-Certificates include the ceremony transcript. The certificate is signed
-at epoch E and the accompanying account state at E+1. Device pins and the
-epoch counter are saved together only after every signature/grant succeeds.
-Signatures use the 65-byte P-256 X9.63 public key and low-S 64-byte r||s.
-Grants use CryptoKit's RFC 9180 X25519/SHA-256/ChaCha20-Poly1305 base mode,
-the specified length-prefixed `atem-grant-info-v1` context, and empty AAD.
+Certificates include the ceremony transcript and are signed at epoch E.
+Device pins and the epoch counter are saved together only after every
+signature succeeds. Signatures use the 65-byte P-256 X9.63 public key and
+low-S 64-byte r||s.
 
-`encryptionMode` carries a signed state from this Mac's local approved
-state. Relay reports supply migration statistics; they cannot authorize a
-downgrade, overwrite a local mode/key ID, or delete local account keys.
-Without locally approved state, this Mac displays Unavailable and disables
-encryption changes. Owner-approved verification establishes and persists the
-initial signed Off state when no account key exists, or pending Enabling for
-a legacy key. Unavailable is a UI value, never a signed protocol mode.
-`keyRequest` needs the authenticated device's exact pinned public key.
-Legacy fingerprints and unsigned wrapped grants do not authorize access.
-
-## Encryption Migration Completion
-
-The lifecycle and security invariants are specified in
-[designs/e2e-encryption.md](../designs/e2e-encryption.md). Astation captures
-the authenticated device, connection generation and account, verifies the
-device-signed `atem-migration-complete-v1` and its account-key proof, and
-persists the accepted report before asynchronous dispatch. Completion uses
-that durable journal, so Atem can disconnect immediately after delivery.
-Direct socket handlers capture immutable authenticated route/account snapshots
-under a short lock and journal on the calling thread, avoiding a synchronous
-main-queue hop while main may be waiting for the socket event loop. Their
-connection generation is the socket's unique client UUID. Relay handlers run
-on main and additionally validate the authenticated relay connection generation.
-Final state, epoch and signature commit together before publication;
-duplicates reuse the committed result. Startup/reconnect resume accepted
-work and retry key-access, signing and persistence failures.
-
-The reporting pin and verification epoch must remain current at commit.
-Revocation or re-verification invalidates pending authorization, including
-when the same keys are reused; a fresh verified report can finish the still
-pending migration. Relay modes and counters cannot authorize final state.
-A local key with no approved signed state starts in `enabling`, and final
-modes cannot be set through the generic owner-change method.
-
-Updated Atem clients read migrated memory, skill history, vault summaries
-and vault entry history back, check field formats and ciphertext
-authentication, and sign the completion inside the unlocked key agent.
-They use a five-second bounded socket flush before exiting. This is delivery
-assurance; it does not require Astation to commit before the client exits.
-Unsigned legacy completions fail closed. Update both the client and its
-running key agent before live migration verification.
+After `add_host` commits, `deviceVerified` carries K rotation v2 grants
+(`atem-grant-v2`, HPKE built by the shared core) for the kids the newest
+`k_backup` lists, and an `atem-account-state-v2` `on` only when that backup
+lists one kid. Later keys and states reach the host in the background over its
+r9 channel (`key_get`, `key_put`). See
+[account encryption on the Mac](../designs/e2e-encryption.md).
 
 ## Unlock Custody
 
@@ -204,10 +166,10 @@ copy, the whole handoff waits and is tried again. The new manager answers
 from a bridged copy until the host seals it its own.
 
 The v1 storage-key escrow (`storageKey*` messages, `unlockRequest` without an
-`unlock_id`) is retired: hosts paired before custody pair again. Device pins,
-epochs and migration journals stay in the protected Keychain record
-(format 3). It no longer has a `storageKeys` field: one a build before custody
-wrote is ignored on load and left out at the next save. A rollback to such a
+`unlock_id`) is retired: hosts paired before custody pair again. Device pins
+and epochs stay in the protected Keychain record (format 4). It no longer has
+`storageKeys`, v1 account states or the migration journal: fields an older
+build wrote are ignored on load and left out at the next save. A rollback to such a
 build is not supported.
 
 ## Keys And Recovery
@@ -358,13 +320,8 @@ and rejection of replies addressed to replaced sockets. Custody tests run the
 shared core's vectors through the Mac's keys: copy reads, the floor, the
 clock, the stale-key prompt, grants, concurrent unlocks, Deny and Deny and
 Revoke, and the Station client against a fake server.
-Migration tests cover immediate local/relay disconnect, delayed work,
-duplicates, restart, persistence/signing/key failures, reconnect, old-report
-replay after identical-key re-verification, and revocation around commit.
-They also cover direct completion while main waits for the handler, same-time
-connection replacement, unavailable state for every relay mode, and durable
-signed Off state after fresh owner-approved verification.
-Swift and Rust share an independently calculated migration-proof vector.
+Key tests cover hint answering, pairing grants, rotation and the Station's
+account states ([account encryption](../designs/e2e-encryption.md#validation)).
 
 Before release, complete a real `atem pair` against an isolated account,
 confirm both codes, test Touch ID cancellation and success, relaunch the
@@ -373,35 +330,22 @@ Mac app to check pins/epochs, and confirm a changed key cannot obtain K.
 For live custody verification, pair a fresh host, run `atem cred lock` and
 `atem cred unlock`, and approve Touch ID on the Mac. Test Deny and a
 disconnected unlock before approving a fresh request. Relaunch Astation and
-repeat the unlock to check the floor and release log. Finally
-enable account encryption in Astation and run `atem cred unlock` to complete
-migration, then `atem sync` to verify that K stays in Atem's key agent.
-`atem sync` connects only to the relay; `atem cred unlock` or `atem pair`
-connects to Astation and finishes a pending migration, including when the
-agent is already unlocked. Automated crypto/controller tests do not exercise
-the user's physical Touch ID interaction or production relay pairing.
+repeat the unlock to check the floor and release log. Automated
+crypto/controller tests do not exercise the user's physical Touch ID
+interaction or production relay pairing.
 
 ### Remaining Live Verification
 
-Live approval, denial, revocation, rotation, re-pairing and migration to ON
-have already passed with Genie. The user has authorized squash merge after
-final review and passing checks. The following live OFF and OFF-then-ON checks
-remain unrecorded; run them with the updated app and client:
+Run these with the updated app and client on a disposable account:
 
-1. Confirm Astation's relay/account status is connected and `atem status`
-   on the other machine reports a verified device and an unlocked key agent.
-2. In Astation, turn encryption off. Run `atem cred unlock` on the other
-   machine. Astation should reach Off after verified migration, and existing
-   memory, skills and vault data should remain readable.
-3. Turn encryption on again, save the encryption recovery key, and run
-   `atem cred unlock`. Astation should reach On; read existing data and sync
-   a disposable record. The plaintext and obsolete-field counts should reach
-   zero for the migrated records.
-4. During a pending migration on an isolated test account, interrupt Atem,
-   retry the command, and relaunch Astation. Work accepted before interruption
-   must resume without requiring a persistent client; otherwise sender retry
-   must safely finish it. Repeated commands must preserve the committed mode.
+1. Pair a fresh host. Settings > Security should show **On** with the
+   account's key, and `atem status` should report the host verified.
+2. Remove a host or a device. Settings should show the rotation, then the
+   count of hosts on the new key, then **On** once each host has migrated.
+   Existing memory, skills and vault data should remain readable.
+3. Use **Rotate Key…**, approve the backup, and repeat the checks.
+4. Interrupt a host during a rotation and relaunch Astation. The rotation
+   must finish without a prompt once the host is back.
 
-Use a disposable account for interruption/revocation tests. This feature
-does not establish plaintext backup erasure, implement E2E identity restore,
+This feature does not establish plaintext backup erasure, implement E2E identity restore,
 or provide production distribution signing and notarization.

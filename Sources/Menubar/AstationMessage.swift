@@ -71,9 +71,6 @@ enum AstationMessage: Codable {
     case session(AtemSessionMessage)
     case agentChat(AgentChatWire)
 
-    case encryptionMode(accountState: AtemSignedWire)
-    case keyRequest(publicKey: String)
-    case keyGrant(grant: AtemGrantWire)
     case verifyCommit(AtemVerifyCommit)
     // Local decode outcome only; never an additional wire message type.
     case invalidVerifyCommit
@@ -85,7 +82,6 @@ enum AstationMessage: Codable {
     case custodyUnlockRequest(AtemCustodyUnlockRequest)
     case custodyUnlockGrant(AtemCustodyLink.Grant)
     case custodyUnlockDenied(AtemCustodyLink.Denied)
-    case encryptionMigrationComplete(mode: String, kid: String, completion: AtemSignedWire? = nil)
 
     var isPrivateAgentTraffic: Bool {
         switch self {
@@ -152,12 +148,8 @@ enum AstationMessage: Codable {
         case terminal
         case session
         case agentChat
-        case encryptionMode
-        case keyRequest
-        case keyGrant
         case verifyCommit, verifyKeys, verifyReveal, deviceVerified, verifyAbort
         case unlockRequest, unlockGrant, unlockDenied
-        case encryptionMigrationComplete
     }
     
     func encode(to encoder: Encoder) throws {
@@ -347,21 +339,6 @@ enum AstationMessage: Codable {
             try container.encode(MessageType.agentChat, forKey: .type)
             try container.encode(message, forKey: .data)
 
-        case .encryptionMode(let accountState):
-            try container.encode(MessageType.encryptionMode, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            try dc.encode(accountState, forKey: .accountState)
-
-        case .keyRequest(let publicKey):
-            try container.encode(MessageType.keyRequest, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            try dc.encode(publicKey, forKey: .publicKey)
-
-        case .keyGrant(let grant):
-            try container.encode(MessageType.keyGrant, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            try dc.encode(grant, forKey: .grant)
-
         case .verifyCommit(let value):
             try container.encode(MessageType.verifyCommit, forKey: .type)
             try container.encode(value, forKey: .data)
@@ -397,13 +374,6 @@ enum AstationMessage: Codable {
         case .custodyUnlockDenied(let value):
             try container.encode(MessageType.unlockDenied, forKey: .type)
             try container.encode(value, forKey: .data)
-
-        case .encryptionMigrationComplete(let mode, let kid, let completion):
-            try container.encode(MessageType.encryptionMigrationComplete, forKey: .type)
-            var dc = container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            try dc.encode(mode, forKey: .mode)
-            try dc.encode(kid, forKey: .kid)
-            try dc.encodeIfPresent(completion, forKey: .completion)
         }
     }
 
@@ -415,10 +385,7 @@ enum AstationMessage: Codable {
     }
 
     private enum EncryptionKeys: String, CodingKey {
-        case mode, kid, completion
-        case accountState = "account_state"
-        case grant, reason
-        case publicKey = "public_key"
+        case reason
     }
     
     init(from decoder: Decoder) throws {
@@ -623,22 +590,6 @@ enum AstationMessage: Codable {
             }
             self = .agentChat(message)
 
-        case .encryptionMode:
-            let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            self = .encryptionMode(
-                accountState: try dc.decode(AtemSignedWire.self, forKey: .accountState)
-            )
-
-        case .keyRequest:
-            let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            self = .keyRequest(publicKey: try dc.decode(String.self, forKey: .publicKey))
-
-        case .keyGrant:
-            let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            self = .keyGrant(
-                grant: try dc.decode(AtemGrantWire.self, forKey: .grant)
-            )
-
         case .verifyCommit:
             self = .verifyCommit(try container.decode(AtemVerifyCommit.self, forKey: .data))
         case .verifyKeys:
@@ -657,14 +608,6 @@ enum AstationMessage: Codable {
             self = .custodyUnlockGrant(try container.decode(AtemCustodyLink.Grant.self, forKey: .data))
         case .unlockDenied:
             self = .custodyUnlockDenied(try container.decode(AtemCustodyLink.Denied.self, forKey: .data))
-
-        case .encryptionMigrationComplete:
-            let dc = try container.nestedContainer(keyedBy: EncryptionKeys.self, forKey: .data)
-            self = .encryptionMigrationComplete(
-                mode: try dc.decode(String.self, forKey: .mode),
-                kid: try dc.decode(String.self, forKey: .kid),
-                completion: try dc.decodeIfPresent(AtemSignedWire.self, forKey: .completion)
-            )
         }
     }
 }
