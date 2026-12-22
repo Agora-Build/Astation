@@ -2438,6 +2438,16 @@ final class AtemR9PresentationTests: XCTestCase {
         XCTAssertEqual(f.chats.filter { $0.op == "open" }.count, 1, "Polling cannot create an endless reconnect loop")
     }
 
+    func testAWelcomeMayListAsManyFeaturesAsTheCoreAllows() throws {
+        let known = AtemSessionWire.features.sorted()
+        let extra = (0..<64).map { "host.extra\($0)" }
+        let f = SessionFixture()
+        try f.handshake(features: known + extra.prefix(64 - known.count)); try f.snapshot()
+        XCTAssertEqual(f.client.phase, .ready)
+        XCTAssertEqual(f.client.features, AtemSessionWire.features)
+        XCTAssertThrowsError(try SessionFixture().handshake(features: known + extra.prefix(65 - known.count)))
+    }
+
     func testUnadvertisedFeaturesDoNotSendMutationsOrLookups() throws {
         let f = SessionFixture()
         try f.handshake(features: ["chat.history_end", "chat.history", "chat.future"]); try f.snapshot()

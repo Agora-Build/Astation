@@ -4,6 +4,8 @@ import Foundation
 
 enum AtemSessionWire {
     static let revision: UInt64 = 9
+    /// The core's bound on `welcome.features` (session wire `MAX_FEATURES`): a fully enabled host lists more than 32.
+    static let maximumFeatures = 64
     static let features: Set<String> = ["chat.history_end", "chat.history", "chat.lookup", "chat.coverage",
         "receipt.result", "approval.session_rules", "approval.card_reason", "chat.send_acquire", "approval.lease_free",
         "membership.carry", "push.sealed", "approval.seen", "grant.revoke", "recovery.wait",
@@ -254,7 +256,7 @@ struct AtemSessionMessage: Codable, Equatable {
                 && permissions!.allSatisfy { ["view", "control"].contains($0) }
                 && authorization_ms_left != nil && server_time != nil
                 && (display_name == nil || HostDisplayName.read(display_name) != nil)
-                && features.map { $0.count <= 32 && $0.allSatisfy { !$0.isEmpty && $0.utf8.count <= 128 }
+                && features.map { $0.count <= AtemSessionWire.maximumFeatures && $0.allSatisfy { !$0.isEmpty && $0.utf8.count <= 128 }
                     && Set($0).count == $0.count } != false && (host_error?.utf8.count ?? 0) <= 512)
         case "sessions", "session_changed":
             try AtemSessionWire.check(runtime_gen.map(AtemSessionWire.uuid) == true && runtime_epoch != nil && seq != nil)
