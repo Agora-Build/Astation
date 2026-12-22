@@ -73,6 +73,7 @@ void main() {
     KeyStatus(KeyStatusState.rotating, kid: _rotated, hostsOn: 1, hosts: 3),
     KeyStatus(KeyStatusState.rotationDue),
     KeyStatus(KeyStatusState.rotationDue, kid: _kid),
+    KeyStatus(KeyStatusState.waitingForKeys, kid: _kid),
     KeyStatus(KeyStatusState.failed, reason: 'Station refused the change.'),
     KeyStatus(
       KeyStatusState.failed,

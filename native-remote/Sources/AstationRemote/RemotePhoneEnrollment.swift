@@ -418,9 +418,10 @@ public final class RemotePhoneEnrollment {
     /// one-kid list). The book keeps that until the state is announced, which each custody poll retries.
     private func markCommitted(_ kid: String, genesis: String) throws {
         var book = try keyBook(genesis: genesis) ?? RemoteKeyBook(genesis: genesis)
-        guard book.committed != kid || book.failure != nil else { return }
+        guard book.committed != kid || book.failure != nil || book.waitingForKeys else { return }
         book.committed = kid
         book.failure = nil
+        book.waitingForKeys = false
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try Self.keyStore(keyFields(genesis), "account-key-book-v2").write(encoder.encode(book))
@@ -442,28 +443,27 @@ public final class RemotePhoneEnrollment {
     /// A rotation that found keys missing waits this long on every path; it isn't a failure.
     private var keysMissingUntil: UInt64 = 0
 
-    private func rotationWanted(_ log: MembershipLog) -> Bool {
-        if RemoteKeyRotation.due(log, now: now()) { return true }
-        let genesis = log.genesisHash()
-        if (try? keyRing(genesis: genesis))?.pending != nil { return true }
-        let book = try? keyBook(genesis: genesis)
-        let announced = book?.announced(in: log, device: deviceID).contains(keyCurrentKid(log: log) ?? "") == true
-        return RemoteKeyRotation.unannounced(log, now: now(), committed: book?.committed, announced: announced)
+    /// A rotation runs by rule when it is due, when a saved one is unfinished (due or not), or when `preV2Kid` is
+    /// the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`).
+    private func rotationWanted(_ log: MembershipLog, preV2Kid: String?) -> Bool {
+        RemoteKeyRotation.due(log, now: now()) || (try? keyRing(genesis: log.genesisHash()))?.pending != nil
+            || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
     }
 
-    /// Each foreground custody poll, at most once a minute: a phone with its own Recovery Kit that lacks a listed key,
-    /// as after another manager's rotation, opens the newest `k_backup` with it; then a rotation that is due,
-    /// unfinished or unannounced runs by rule and silently.
+    /// Each foreground custody poll: a phone with its own Recovery Kit that lacks a listed key, as after another
+    /// manager's rotation, opens the newest `k_backup` with it; then a rotation that is due, unfinished or pre-v2
+    /// runs by rule and silently. An attempt that didn't rotate waits `retryDelay` before the next.
     public func rotateKeyIfDue(current: @escaping () -> Bool) {
         let time = now().wallMs
         guard keyRotation == nil, time >= keyRotationTriedAt + RemoteKeyController.retryDelay,
               let log = try? localMembership(), custodyStanding(log: log, deviceId: deviceID) == .custodian else { return }
         let lacking = log.kBackup().map { RemoteManagerAuthority.currentKeys(kids: $0.kids, in: heldKeys(in: log)) == nil } ?? false
-        guard lacking || rotationWanted(log) else { return }
+        guard lacking || rotationWanted(log, preV2Kid: nil) || custody?.keys.preV2Due(log: log, afterReading: false) == true
+        else { return }
         keyRotationTriedAt = time
         keyRotation = Task { @MainActor [weak self] in
             if lacking { _ = try? await self?.openKeysWithKit(current: current) }
-            await self?.rotateKey(current: current)
+            if await self?.rotateKey(current: current) == true { self?.keyRotationTriedAt = 0 }
             self?.keyRotation = nil
         }
     }
@@ -495,29 +495,39 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Rotates when wanted, then hands the new keys to the other managers. A stop shows on the Account screen while the
-    /// rotation stays due; it is tried again at a later poll.
-    private func rotateKey(current: () -> Bool) async {
-        guard now().wallMs >= keysMissingUntil else { return }
+    /// rotation stays due; it is tried again at a later poll. True when the next ask may try at once: the rotation
+    /// committed, or another account operation held the lock.
+    @discardableResult
+    private func rotateKey(current: () -> Bool) async -> Bool {
+        guard now().wallMs >= keysMissingUntil else { return false }
         let on = await custody?.keys.onKids() ?? []
         do {
-            guard try await rotateKey(on: on, current: current) != nil else { return }
+            // The Station's states, read in full just now, confirm a pre-v2 account.
+            let log = try localMembership()
+            let preV2 = !rotationWanted(log, preV2Kid: nil) && custody?.keys.preV2Due(log: log, afterReading: true) == true
+                ? keyCurrentKid(log: log) : nil
+            guard try await rotateKey(on: on, current: current, preV2Kid: preV2) != nil else { return false }
             _ = try? await handOffMissing(to: nil, current: current)
-        } catch RemoteKeyRotationError.keysMissing {
-            keysMissingUntil = now().wallMs + RemoteKeyController.retryDelay
+            return true
         } catch RemoteRecoveryError.busy {
+            return true
         } catch RemoteKeyRotationError.superseded {
         } catch is CancellationError {
         } catch AccountLoginError.changed {
         } catch {
-            custody?.keys.rotationFailed(error.localizedDescription)
+            if error as? RemoteKeyRotationError == .keysMissing {
+                keysMissingUntil = now().wallMs + RemoteKeyController.retryDelay
+            }
+            custody?.keys.rotationStopped(error)
         }
+        return false
     }
 
     /// Changes the account key by rule, with no prompt, when a removal, a host's removal or a demotion follows the
-    /// newest `k_backup`, or when no manager announced its first kid (`RemoteKeyRotation.unannounced`). The next
+    /// newest `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`). The next
     /// `k_backup` lists the new key, then the listed kids up to the newest one in `on` (kids with a verified `on`), at
     /// most 8. A saved rotation is finished whatever the rule says. The new kid, or nil when nothing was wanted.
-    func rotateKey(on: Set<String>, current: () -> Bool) async throws -> String? {
+    func rotateKey(on: Set<String>, current: () -> Bool, preV2Kid: String? = nil) async throws -> String? {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -531,7 +541,7 @@ public final class RemotePhoneEnrollment {
         let genesis = log.genesisHash()
         var ring = try keyRing(genesis: genesis)
         if ring.pending == nil {
-            guard rotationWanted(log), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
+            guard rotationWanted(log, preV2Kid: preV2Kid), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
             guard backup.recoveryKey == log.recoveryKey(),
                   case .ready = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) else {
                 throw RemoteKeyRotationError.keysMissing

@@ -357,6 +357,14 @@ void main() {
           null,
         ),
         (
+          {'state': 'waitingForKeys', 'kid': '0a1b2c3d'},
+          KeyStatusState.waitingForKeys,
+          '0a1b2c3d',
+          null,
+          null,
+          null,
+        ),
+        (
           {'state': 'failed', 'reason': 'Station refused the change.'},
           KeyStatusState.failed,
           null,
@@ -444,6 +452,8 @@ void main() {
         {'state': 'failed', 'reason': 'x' * 1001},
         {'state': 'on', 'kid': '0a1b2c3d', 'reason': 'Fine.'},
         {'state': 'rotationDue', 'reason': 'A host was removed.'},
+        {'state': 'waitingForKeys', 'reason': 'Keys missing.'},
+        {'state': 'waitingForKeys', 'hostsOn': 0, 'hosts': 1},
       ]) {
         expect(() => status(json), throwsFormatException, reason: '$json');
       }
@@ -511,6 +521,10 @@ void main() {
         (
           const KeyStatus(KeyStatusState.rotationDue, kid: '0a1b2c3d'),
           'Rotation due. A device or host was removed, so the key needs to change.',
+        ),
+        (
+          const KeyStatus(KeyStatusState.waitingForKeys, kid: '0a1b2c3d'),
+          'Rotation waits for this phone to receive every account key.',
         ),
         (
           const KeyStatus(

@@ -671,16 +671,19 @@ Face ID.
 
 A removal, a host's removal or a demotion that a phone publishes rotates the
 account key right after it commits, under that action's approval. Any manager
-that finds a rotation due finishes it by rule, silently. A rotation is also due
-when the newest `k_backup` lists more than one kid, was signed more than 15
-minutes ago, the device didn't commit its first kid, and no current manager's
-state for that kid is at the Station. The next `k_backup` lists the new key,
-then the listed kids up to the newest one with a checked `on`, at most 8. The
-phone saves the new key before anything is signed and finishes that same key
-after an interruption. Its key book records the commit before the saved key is
-cleared, so the `enabling` is never lost. If another manager's newer `k_backup`
-lands first, the rotation stops and its key is dropped. A phone that lacks a
-listed key waits and tries again after a minute.
+that finds a rotation due finishes it by rule, silently. A pre-v2 account is
+due by the same rule (`RemoteKeyRotation.preV2Due`, the Mac's): the newest
+`k_backup` lists more than one kid, was signed more than 15 minutes ago, the
+device didn't commit its first kid, and no current manager's state for that
+kid is at the Station, read in full at this head. The next `k_backup` lists the
+new key, then the listed kids up to the newest one with a checked `on`, at most
+8. The phone saves the new key before anything is signed and finishes that
+same key after an interruption, due or not. Its key book records the commit
+before the saved key is cleared, so the `enabling` is never lost. If another
+manager's newer `k_backup` lands first, the rotation stops and its key is
+dropped. A phone that lacks a listed key waits for it: the Account screen says
+so, and every path tries again after a minute. A custody poll tries at once,
+then not again for a minute after an attempt that didn't rotate.
 
 After a rotation, the Account screen says the saved encryption recovery key is
 out of date until the owner opens **Show encryption recovery key** again. A key

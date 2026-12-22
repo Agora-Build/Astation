@@ -70,6 +70,8 @@ public final class RemoteKeyController {
         var announcing = false
         /// The Station's copies were read once this session.
         var synced = false
+        /// The head at which every other current manager's states were last read from the Station in full.
+        var statesReadAt: String?
 
         init(scope: Scope, hints: RemoteKeyHints) { self.scope = scope; self.hints = hints }
     }
@@ -188,18 +190,31 @@ public final class RemoteKeyController {
             var book = try self.book(session)
             book.committed = kid
             book.failure = nil
+            book.waitingForKeys = false
             try env.writeBook(session.scope, book)
         } catch { return }
         env.changed()
         announce(session)
     }
 
-    /// A rotation stopped; the Account screen shows why while it stays due.
-    public func rotationFailed(_ reason: String) {
+    /// A rotation stopped; the Account screen shows why while it stays due. Missing keys aren't a failure: the
+    /// rotation waits for them.
+    public func rotationStopped(_ error: Error) {
         guard let session = current(), var book = try? self.book(session) else { return }
-        book.failure = reason
+        book.waitingForKeys = error as? RemoteKeyRotationError == .keysMissing
+        book.failure = book.waitingForKeys ? nil : error.localizedDescription
         try? env.writeBook(session.scope, book)
         env.changed()
+    }
+
+    /// Whether the pre-v2 rule (`RemoteKeyRotation.preV2Due`) holds at `log`, from this phone's record and the states
+    /// it read. With `afterReading`, only once every other current manager's states were read in full at this head
+    /// (`onKids`); without it, as a cheap check whether that read is worth making.
+    public func preV2Due(log: MembershipLog, afterReading: Bool) -> Bool {
+        guard let session = current(), let current = keyCurrentKid(log: log), let book = try? book(session),
+              !afterReading || session.statesReadAt == log.head().hash else { return false }
+        return RemoteKeyRotation.preV2Due(log, committed: book.committed,
+            stateStored: book.stateStored(kid: current, in: log, device: session.scope.device), nowMs: env.wall())
     }
 
     /// The kids with a verified `on`, after reading the other current managers' states from the Station: what a
@@ -294,8 +309,8 @@ public final class RemoteKeyController {
     private func storeThenPut(_ put: RemoteKeyCustodian.Put, known: RemoteKeyCustodian.KnownState, host: String,
                               session: Session) async {
         let outcome = await store(known, session: session)
-        guard self.session === session else { return }
         session.hosts[host]?.storing = false
+        guard self.session === session else { return }
         if outcome == .stored {
             send(put, host: host, session: session)
             return
@@ -368,8 +383,8 @@ public final class RemoteKeyController {
         Task { [weak self] in
             guard let self else { return }
             let outcome = await self.store(state, session: session)
-            guard self.session === session else { return }
             session.announcing = false
+            guard self.session === session else { return }
             guard outcome == .stored || outcome == .superseded else { return }
             for host in self.env.ready() { self.start(host, session: session) }
         }
@@ -413,8 +428,12 @@ public final class RemoteKeyController {
             $0 != device && custodyStanding(log: log, deviceId: $0) == .custodian
         }
         var found: [RemoteKeyCustodian.KnownState] = []
+        var complete = true
         for manager in managers {
-            guard let kept = try? await station.keyStates(genesis: session.scope.genesis, signer: manager) else { continue }
+            guard let kept = try? await station.keyStates(genesis: session.scope.genesis, signer: manager) else {
+                complete = false
+                continue
+            }
             found += kept.compactMap { wire in
                 guard let known = try? RemoteKeyCustodian.KnownState.verified(statement: wire.statement,
                           signature: wire.signature, log: log),
@@ -425,6 +444,7 @@ public final class RemoteKeyController {
         var mine: [KeySignedState]?
         if own { mine = try? await station.keyStates(genesis: session.scope.genesis, signer: device) }
         guard self.session === session, var book = try? self.book(session) else { return }
+        if complete { session.statesReadAt = log.head().hash }
         let before = book
         for known in found {
             book.keep(known, listed: listed)

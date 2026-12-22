@@ -107,11 +107,11 @@ Station, then sends `key_get` to every ready host. Settings > Security >
 
 A pre-v2 account (rotated under v1) lists more than one kid with no v2 state, so
 its hosts wait for a state no custodian can sign. Its rotation is due by the
-same rule (`AtemKeyRotation.preV2Due`) once the newest `k_backup` lists more than
-one kid, no current manager's v2 state for `kids[0]` is at the Station (read in
-full), this Mac's record doesn't say it committed that kid, and the `k_backup`
-was signed more than 15 minutes ago, which leaves a manager that just committed
-time to store its `enabling`.
+same rule (`RemoteKeyRotation.preV2Due`, shared with the phones) once the newest
+`k_backup` lists more than one kid, no current manager's v2 state for `kids[0]`
+is at the Station (read in full), this Mac's record doesn't say it committed
+that kid, and the `k_backup` was signed more than 15 minutes ago, which leaves a
+manager that just committed time to store its `enabling`.
 
 Work a crash or a failed write left is finished first, due or not: a key whose
 `k_backup` committed but which isn't installed, or a rotation by rule not yet

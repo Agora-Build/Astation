@@ -10,11 +10,7 @@ public enum RemoteKeyRotation {
     /// `k_backup`. False before the first `k_backup`: there is no key to change.
     public static func due(_ log: MembershipLog, now: HostClock) -> Bool {
         let entries = log.entries()
-        let bodies = entries.map { entry in
-            (try? signedObjectInfo(json: entry)).flatMap {
-                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
-            } ?? [:]
-        }
+        let bodies = entries.map(body)
         guard let backup = bodies.lastIndex(where: { $0["action"] as? String == "k_backup" }) else { return false }
         for index in bodies.indices where index > backup {
             switch bodies[index]["action"] as? String {
@@ -33,22 +29,27 @@ public enum RemoteKeyRotation {
         return false
     }
 
-    /// A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than 15 minutes ago, this device
-    /// didn't commit its first kid, and no current manager's v2 state for that kid is kept at the Station (`announced`).
-    /// No manager will announce it, so the key changes again.
-    public static func unannounced(_ log: MembershipLog, now: HostClock, committed: String?, announced: Bool) -> Bool {
-        guard !announced, let backup = log.kBackup(), backup.kids.count > 1, committed != backup.kids[0] else { return false }
-        let bodies = log.entries().compactMap { entry in
-            (try? signedObjectInfo(json: entry)).flatMap {
-                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
-            }
-        }
-        guard let entry = bodies.last(where: { $0["action"] as? String == "k_backup" }),
-              let signedAt = (entry["signed_at"] as? NSNumber)?.uint64Value else { return false }
-        return now.wallMs > signedAt && now.wallMs - signedAt > unannouncedAfter
+    /// A manager that just committed a `k_backup` stores its `enabling` well within this.
+    public static let preV2Grace: UInt64 = 15 * 60_000
+
+    /// An account rotated before K rotation v2: its newest `k_backup` lists more than one kid and no v2 state names
+    /// the current kid, so its hosts wait for a state no custodian can sign. A rotation is due by rule (silently, as
+    /// after a removal) when the newest `k_backup` lists more than one kid, no current manager's v2 state for
+    /// `kids[0]` is at the Station (`stateStored`), this device's own record doesn't say it committed that kid
+    /// (`committed`, the kid it last committed), and the `k_backup` was signed more than `preV2Grace` before
+    /// `nowMs`, so a manager that just committed it has time to store its `enabling`.
+    public static func preV2Due(_ log: MembershipLog, committed: String?, stateStored: Bool, nowMs: UInt64) -> Bool {
+        guard let kids = log.kBackup()?.kids, kids.count > 1, !stateStored, committed != kids[0],
+              let newest = log.entries().lazy.map(body).last(where: { $0["action"] as? String == "k_backup" }),
+              let signedAt = (newest["signed_at"] as? NSNumber)?.uint64Value, nowMs > signedAt else { return false }
+        return nowMs - signedAt > preV2Grace
     }
 
-    public static let unannouncedAfter: UInt64 = 15 * 60_000
+    private static func body(_ entry: String) -> [String: Any] {
+        (try? signedObjectInfo(json: entry)).flatMap {
+            try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
+        } ?? [:]
+    }
 
     /// The next `k_backup`'s kids: `new`, then the listed kids up to and including the newest one with a known `on`
     /// (the kids after it are retired), at most 8.
@@ -89,6 +90,8 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
     public var hostsOnKid: String?
     /// Why the last rotation stopped; cleared by the next commit.
     public var failure: String?
+    /// The last rotation waits for this device to hold every listed key; cleared by the next commit.
+    public var waitingForKeys = false
 
     public init(genesis: String) { self.genesis = genesis }
 
@@ -123,13 +126,13 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
         return Set(hosts.filter { host in hostsOn[host].map { $0 == log.host(hostId: host)?.hostTrustGen } == true })
     }
 
-    /// Kids with a current manager's v2 state the Station keeps, as last read: `device`'s stored ones and the other
-    /// managers' checked ones.
-    public func announced(in log: MembershipLog, device: String) -> Set<String> {
-        Set(known.filter { state in
-            custodyStanding(log: log, deviceId: state.signer) == .custodian
-                && (state.signer != device || stored.contains(state.stateHash))
-        }.map(\.kid))
+    /// A current manager's v2 state for `kid` is at the Station, as last read: this device's that it kept, or
+    /// another current custodian's read from it and checked.
+    public func stateStored(kid: String, in log: MembershipLog, device: String) -> Bool {
+        known.contains { state in
+            state.kid == kid && (state.signer == device ? stored.contains(state.stateHash)
+                : custodyStanding(log: log, deviceId: state.signer) == .custodian)
+        }
     }
 
     public mutating func verifiedOn(_ kid: String, listed: [String]) {
@@ -145,11 +148,13 @@ public enum RemoteKeyStatus: Equatable, Sendable {
     case on(kid: String)
     case rotating(kid: String, hostsOn: Int, hosts: Int)
     case rotationDue(kid: String)
+    case rotationWaitsForKeys(kid: String)
     case rotationFailed(kid: String, reason: String)
 
     /// `hosts` are the hosts current in `log`; `due` is `RemoteKeyRotation.due`.
     public static func read(log: MembershipLog, book: RemoteKeyBook?, hosts: [String], due: Bool) -> RemoteKeyStatus {
         guard let current = keyCurrentKid(log: log) else { return .noKey }
+        if due, book?.waitingForKeys == true { return .rotationWaitsForKeys(kid: current) }
         if let failure = book?.failure, due { return .rotationFailed(kid: current, reason: failure) }
         if due { return .rotationDue(kid: current) }
         if keyListedKids(log: log).count == 1 { return .on(kid: current) }
@@ -166,6 +171,7 @@ public enum RemoteKeyStatus: Equatable, Sendable {
         case .on(let kid): return ["state": "on", "kid": kid]
         case let .rotating(kid, on, hosts): return ["state": "rotating", "kid": kid, "hostsOn": on, "hosts": hosts]
         case .rotationDue(let kid): return ["state": "rotationDue", "kid": kid]
+        case .rotationWaitsForKeys(let kid): return ["state": "waitingForKeys", "kid": kid]
         case let .rotationFailed(kid, reason): return ["state": "failed", "kid": kid, "reason": reason]
         }
     }

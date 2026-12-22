@@ -120,8 +120,8 @@ phone checks that the backup still contains each key it retained. A new trusted
 device receives the full current set.
 
 On a manager phone, **Account** shows where the account data key stands: on,
-rotating to a new key (with how many hosts are on it), rotation due, or why a
-rotation stopped. Open **Account → Show encryption recovery key** and confirm
+rotating to a new key (with how many hosts are on it), rotation due, waiting
+for every account key, or why a rotation stopped. Open **Account → Show encryption recovery key** and confirm
 with your device credential to see the current `AEK1` key or save it to a file.
 The Mac can import this key to recover encrypted Atem data. After the key
 changes, Account says the saved key is out of date until you show it again. The

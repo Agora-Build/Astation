@@ -1694,7 +1694,15 @@ class CustodyNotice {
   );
 }
 
-enum KeyStatusState { none, on, rotating, rotationDue, failed, unavailable }
+enum KeyStatusState {
+  none,
+  on,
+  rotating,
+  rotationDue,
+  waitingForKeys,
+  failed,
+  unavailable,
+}
 
 /// The account key. Nothing turns it on: it's made with the first account-key
 /// backup and rotates by itself after a device or host is removed or demoted.
@@ -1727,6 +1735,8 @@ class KeyStatus {
           '${hosts == 1 ? 'host is' : 'hosts are'} on it.',
     KeyStatusState.rotationDue =>
       'Rotation due. A device or host was removed, so the key needs to change.',
+    KeyStatusState.waitingForKeys =>
+      'Rotation waits for this phone to receive every account key.',
     KeyStatusState.failed => 'Rotation failed. $reason Astation tries again.',
     KeyStatusState.unavailable => 'The key status is unavailable.',
   };
@@ -1739,11 +1749,13 @@ class KeyStatus {
     final hostsOn = rotating ? _integer(json, 'hostsOn') : null;
     final hosts = rotating ? _integer(json, 'hosts') : null;
     final reason = failed ? _string(json, 'reason', maximum: 1000) : null;
-    // Null where a key is optional (a due or failed rotation).
+    // Null where a key is optional (a due, waiting or failed rotation).
     final keyed = switch (state) {
       KeyStatusState.on || KeyStatusState.rotating => true,
       KeyStatusState.none || KeyStatusState.unavailable => false,
-      KeyStatusState.rotationDue || KeyStatusState.failed => null,
+      KeyStatusState.rotationDue ||
+      KeyStatusState.waitingForKeys ||
+      KeyStatusState.failed => null,
     };
     if ((kid != null && !RegExp(r'^[0-9a-f]{8}$').hasMatch(kid)) ||
         (keyed != null && keyed != (kid != null)) ||
