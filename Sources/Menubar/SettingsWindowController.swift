@@ -66,13 +66,12 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
     private var relayAccountStatusLabel: NSTextField?
     private var leaveGroupButton: NSButton?
     private var encryptionStatusLabel: NSTextField?
-    private var encryptionOnButton: NSButton?
     private var encryptionRotateButton: NSButton?
     private var encryptionShowButton: NSButton?
-    private weak var pendingEncryptionAlert: NSAlert?
     private var pendingEncryptionRecoveryKey: String?
-    private var pendingEncryptionKid: String?
-    private var pendingEncryptionKey: AccountDataKey?
+    /// The last key action's progress or error, under the key status.
+    private var encryptionMessage: String?
+    private var rotatingKey = false
 
     init(hubManager: AstationHubManager, hotkeyManager: HotkeyManager,
          recordingManager: AudioRecordingManager = AudioRecordingManager(), dictationManager: VoiceDictationManager? = nil) {
@@ -92,6 +91,9 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         NotificationCenter.default.addObserver(
             self, selector: #selector(relayEncryptionChanged),
             name: .relayEncryptionChanged, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(relayEncryptionChanged),
+            name: .accountKeyChanged, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(relayIdentityKeyChanged),
             name: .relayIdentityKeyChanged, object: nil)
@@ -574,7 +576,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         content.addArrangedSubview(wrappingInfo(
             "Encrypt memory, skill files, and vault content before it reaches the relay. Only this Mac, paired Atems, and your separate encryption recovery key can unlock it."
         ))
-        let encryptionStatus = NSTextField(wrappingLabelWithString: "Loading encryption state…")
+        let encryptionStatus = NSTextField(wrappingLabelWithString: AtemKeyStatus.unavailable.text)
         encryptionStatus.font = .systemFont(ofSize: 12, weight: .medium)
         encryptionStatus.translatesAutoresizingMaskIntoConstraints = false
         encryptionStatus.widthAnchor.constraint(equalToConstant: 410).isActive = true
@@ -584,15 +586,13 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         let encryptionActions = NSStackView()
         encryptionActions.orientation = .horizontal
         encryptionActions.spacing = 8
-        let turnOn = NSButton(title: "Turn On…", target: self, action: #selector(turnOnEncryption))
         let rotate = NSButton(title: "Rotate Key…", target: self, action: #selector(rotateEncryptionKey))
         let show = NSButton(title: "Show Recovery Key…", target: self, action: #selector(showEncryptionRecoveryKey))
-        // An account never leaves On (Atem #130), so there is no Turn Off.
-        for button in [turnOn, rotate, show] {
+        // The first key comes with the account's backup, and an account never leaves On.
+        for button in [rotate, show] {
             button.bezelStyle = .rounded
             encryptionActions.addArrangedSubview(button)
         }
-        encryptionOnButton = turnOn
         encryptionRotateButton = rotate
         encryptionShowButton = show
         content.addArrangedSubview(encryptionActions)
@@ -851,134 +851,39 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
 
     private func renderEncryptionState() {
         guard let label = encryptionStatusLabel else { return }
-        guard let state = hubManager.relayEncryptionState else {
-            label.stringValue = hubManager.relayEncryptionStatusMessage ?? "Encryption state unavailable."
-            encryptionOnButton?.isEnabled = false
-            encryptionRotateButton?.isEnabled = false
-            encryptionShowButton?.isEnabled = false
-            return
+        let status = MainActor.assumeIsolated { hubManager.accountKeyStatus() }
+        label.stringValue = status.text
+        let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
+        if let message = encryptionMessage ?? (stale ? AtemKeyStatus.staleRecoveryKeyText : nil)
+            ?? hubManager.relayEncryptionStatusMessage {
+            label.stringValue += "\n\(message)"
         }
-        let remaining = "\(state.plaintextFields) plaintext, \(state.ciphertextFields) encrypted, \(state.obsoleteFields) obsolete fields"
-        switch state.mode {
-        case "off": label.stringValue = "Off — stored data is readable by the relay."
-        case "enabling": label.stringValue = "Turning on — \(remaining). Run an updated, unlocked Atem command to migrate data."
-        case "on":
-            let date = state.enabledAt.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? "unknown date"
-            label.stringValue = "On since \(date) — key \(state.kid ?? "unknown")."
-        case "disabling": label.stringValue = "Turning off — \(remaining). Run an updated, unlocked Atem command to migrate data."
-        case "unavailable": label.stringValue = "Encryption state unavailable. This Mac has no approved state for this account. Verify an Atem device before changing encryption."
-        default: label.stringValue = "Unknown encryption state."
+        let hasKey: Bool
+        switch status {
+        case .unavailable, .noKey: hasKey = false
+        default: hasKey = true
         }
-        if let message = hubManager.relayEncryptionStatusMessage { label.stringValue += "\n\(message)" }
-        encryptionOnButton?.isEnabled = state.mode == "off"
-        encryptionRotateButton?.isEnabled = state.mode == "on"
-        encryptionShowButton?.isEnabled = ["enabling", "on", "disabling"].contains(state.mode)
+        encryptionRotateButton?.isEnabled = hasKey && !rotatingKey
+        encryptionShowButton?.isEnabled = hasKey
     }
 
-    @objc private func turnOnEncryption() {
-        beginEncryptionKeyChange(
-            reason: "turn on end-to-end encryption",
-            actionTitle: "Turn On",
-            reuseExisting: true
-        )
-    }
-
+    /// The same rotation a removal starts, after the owner confirms the new backup.
     @objc private func rotateEncryptionKey() {
-        beginEncryptionKeyChange(
-            reason: "rotate your encryption key",
-            actionTitle: "Rotate Key",
-            reuseExisting: false
-        )
-    }
-
-    private func beginEncryptionKeyChange(
-        reason: String,
-        actionTitle: String,
-        reuseExisting: Bool
-    ) {
-        DeviceOwnerAuth.authenticate(reason: reason) { [weak self] ok in
-            guard let self, ok else { return }
-            do {
-                let (key, recovery) = try self.hubManager.prepareEncryptionKeyForCurrentAccount(
-                    reuseExisting: reuseExisting
-                )
-                self.pendingEncryptionKey = key
-                self.pendingEncryptionKid = key.kid
-                self.pendingEncryptionRecoveryKey = recovery
-                self.showEncryptionRecoveryConfirmation(actionTitle: actionTitle)
-            } catch {
-                self.hubManager.relayEncryptionStatusMessage = error.localizedDescription
-                self.renderEncryptionState()
-            }
-        }
-    }
-
-    private func showEncryptionRecoveryConfirmation(actionTitle: String) {
-        guard let recovery = pendingEncryptionRecoveryKey,
-              let key = pendingEncryptionKey else { return }
-        let alert = Self.encryptionRecoveryConfirmationAlert(recovery: recovery, actionTitle: actionTitle, target: self)
-        pendingEncryptionAlert = alert
-
-        let response = alert.runModal()
-        pendingEncryptionAlert = nil
-        if response == .alertFirstButtonReturn {
-            hubManager.relayEncryptionStatusMessage = "Saving the encrypted recovery backup..."
-            Task { @MainActor in
-                do {
-                    try await hubManager.installEncryptionKey(key)
-                    hubManager.setRelayEncryption(mode: "enabling", kid: key.kid)
-                } catch {
-                    hubManager.relayEncryptionStatusMessage = error.localizedDescription
-                }
-                renderEncryptionState()
-            }
-        }
-        pendingEncryptionRecoveryKey = nil
-        pendingEncryptionKid = nil
-        pendingEncryptionKey = nil
+        rotatingKey = true
+        encryptionMessage = "Saving the encrypted recovery backup..."
         renderEncryptionState()
-    }
-
-    static func encryptionRecoveryConfirmationAlert(recovery: String, actionTitle: String, target: AnyObject?) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = "Save Your Encryption Recovery Key"
-        alert.informativeText = "If you lose this Mac and every paired Atem, nobody — including the server operator — can recover your encrypted data without this separate key."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: actionTitle)
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons[0].isEnabled = false
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        let keyLabel = NSTextField(wrappingLabelWithString: recovery)
-        keyLabel.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
-        keyLabel.isSelectable = true
-        keyLabel.preferredMaxLayoutWidth = 430
-        keyLabel.translatesAutoresizingMaskIntoConstraints = false
-        keyLabel.widthAnchor.constraint(equalToConstant: 430).isActive = true
-        stack.addArrangedSubview(keyLabel)
-        let actions = NSStackView()
-        actions.orientation = .horizontal
-        actions.spacing = 8
-        actions.addArrangedSubview(NSButton(title: "Copy", target: target, action: #selector(copyPendingEncryptionRecoveryKey)))
-        actions.addArrangedSubview(NSButton(title: "Save to File…", target: target, action: #selector(savePendingEncryptionRecoveryKey)))
-        stack.addArrangedSubview(actions)
-        let saved = NSButton(
-            checkboxWithTitle: "I've saved my encryption recovery key somewhere safe",
-            target: target,
-            action: #selector(encryptionRecoveryConfirmationChanged(_:))
-        )
-        stack.addArrangedSubview(saved)
-        // NSAlert sizes its accessory from the frame, not its Auto Layout constraints.
-        stack.setFrameSize(stack.fittingSize)
-        alert.accessoryView = stack
-        return alert
-    }
-
-    @objc private func encryptionRecoveryConfirmationChanged(_ sender: NSButton) {
-        pendingEncryptionAlert?.buttons.first?.isEnabled = sender.state == .on
+        Task { @MainActor in
+            do {
+                // The separately saved recovery key doesn't open data under the new key.
+                encryptionMessage = try await hubManager.rotateAccountKey() == nil
+                    ? AstationKeyRotationError.superseded.localizedDescription
+                    : "Key rotated. Show the recovery key to save the new one."
+            } catch {
+                encryptionMessage = error.localizedDescription
+            }
+            rotatingKey = false
+            renderEncryptionState()
+        }
     }
 
     @objc private func copyPendingEncryptionRecoveryKey() {
@@ -987,24 +892,14 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         NSPasteboard.general.setString(value, forType: .string)
     }
 
-    @objc private func savePendingEncryptionRecoveryKey() {
-        guard let value = pendingEncryptionRecoveryKey else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Astation Encryption Recovery Key.txt"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try RecoveryKit.save(value, to: url)
-        } catch {
-            hubManager.relayEncryptionStatusMessage = "Couldn't save the encryption key: \(error.localizedDescription)"
-        }
-    }
-
     @objc private func showEncryptionRecoveryKey() {
         DeviceOwnerAuth.authenticate(reason: "show your encryption recovery key") { [weak self] ok in
             guard let self, ok else { return }
             do {
-                let recovery = try self.hubManager.encryptionRecoveryKey()
+                let recovery = try MainActor.assumeIsolated { try self.hubManager.encryptionRecoveryKey() }
                 self.pendingEncryptionRecoveryKey = recovery
+                self.encryptionMessage = nil
+                self.renderEncryptionState()
                 let alert = NSAlert()
                 alert.messageText = "Encryption Recovery Key"
                 alert.informativeText = recovery
@@ -1015,7 +910,7 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
                 }
                 self.pendingEncryptionRecoveryKey = nil
             } catch {
-                self.hubManager.relayEncryptionStatusMessage = error.localizedDescription
+                self.encryptionMessage = error.localizedDescription
                 self.renderEncryptionState()
             }
         }
@@ -1034,16 +929,13 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             let text = field.stringValue
-            self.hubManager.relayEncryptionStatusMessage = "Saving the encrypted recovery backup..."
+            self.encryptionMessage = "Saving the encrypted recovery backup..."
             Task { @MainActor in
                 do {
                     try await self.hubManager.restoreEncryptionKey(text)
-                    self.hubManager.relayEncryptionStatusMessage =
-                        self.hubManager.relayEncryptionState?.mode == "off"
-                        ? "Encryption key restored; turning encryption on."
-                        : "Encryption key restored."
+                    self.encryptionMessage = "Encryption key restored."
                 } catch {
-                    self.hubManager.relayEncryptionStatusMessage = error.localizedDescription
+                    self.encryptionMessage = error.localizedDescription
                 }
                 self.renderEncryptionState()
             }
@@ -1650,5 +1542,6 @@ extension Notification.Name {
     static let credentialsChanged = Notification.Name("AstationCredentialsChanged")
     static let relayAccountChanged = Notification.Name("AstationRelayAccountChanged")
     static let relayEncryptionChanged = Notification.Name("AstationRelayEncryptionChanged")
+    static let accountKeyChanged = Notification.Name("AstationAccountKeyChanged")
     static let relayIdentityKeyChanged = Notification.Name("AstationRelayIdentityKeyChanged")
 }

@@ -260,8 +260,9 @@ public struct RemoteKeyCustodian: Sendable {
         return Set(listed[(index + 1)...])
     }
 
-    /// The kids a host's `key_info` retires, not yet in this device's record: it counts `on` for a listed kid.
-    /// Keep them durably before answering.
+    /// The kids a host's `key_info` claims retired, not yet in this device's record: it counts `on` for a listed
+    /// kid. An unverified claim: `answer` reads it for that host's answer only. Never keep it durably; durable
+    /// retired kids come only from an `on` this device signed or checked (`Outcome.retire`, `KnownState.verified`).
     public func retiring(_ info: KeyInfoMessage, head: Head) -> Set<String> {
         guard !head.frozen, head.hosts.contains(info.deviceId), info.head.seq <= head.seq,
               let state = info.state, state.mode == .on else { return [] }
@@ -282,6 +283,11 @@ public struct RemoteKeyCustodian: Sendable {
 
         public var items: [Outcome.Item] {
             (known.map { [Outcome.Item.state($0.mode, kid: $0.kid)] } ?? []) + grantKids.map { .grant(kid: $0) }
+        }
+
+        /// The grants alone, for a state that may not go yet (the Station refused to keep it); nil without grants.
+        public var grantsOnly: Put? {
+            grants.isEmpty ? nil : Put(state: nil, grants: grants, known: nil, signed: false, grantKids: grantKids)
         }
     }
 

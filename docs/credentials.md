@@ -125,21 +125,15 @@ is off. They are suggestions, not device permissions. See the
 [discovery protocol](../designs/credential-project-discovery.md) for trust and
 revocation rules.
 
-## Complete an encryption migration
+## Account key
 
-Settings > Security > End-to-End Encryption controls the signed account state.
-While **Turning on** or **Turning off** is displayed, use a current, verified
-Atem and run `atem cred unlock` on its machine. This reconnects an already
-unlocked device to finish a pending migration; `atem sync` alone only talks to
-the relay. If interrupted, run the unlock command again.
-
-Zero plaintext or obsolete fields are progress counts, not confirmation that
-encryption is On. Atem verifies migrated content before sending a signed
-completion. Astation captures the authenticated context, journals accepted
-completion and durably commits the final state after checking current device
-trust and cryptographic prerequisites. Atem can then disconnect; retries and
-duplicate reports are safe. Confirm the final **On** or **Off** state on the Mac.
-See the [migration lifecycle](../designs/e2e-encryption.md).
+Settings > Security > End-to-End Encryption shows the account key's status.
+The first key comes with the account's first backup and is On at once. After
+a device or host is removed, Astation rotates the key without asking; each
+host moves to the new key in the background while it is connected, and
+Settings counts the hosts on it. **Rotate Key…** starts the same rotation and
+asks you to approve the backup. See
+[account encryption on the Mac](../designs/e2e-encryption.md).
 
 The relay is transport/storage, not the authority for device identity or
 encryption state. With encryption on, shared memory, skills and vault content

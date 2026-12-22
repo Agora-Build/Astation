@@ -100,7 +100,7 @@ private final class ScopedInputFixture {
                     deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
                     unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
                     nonce: Data(repeating: 2, count: 32)), transcript: Data(repeating: 3, count: 32),
-                expectedSigningKey: keys.signPub, key: nil)
+                expectedSigningKey: keys.signPub, keys: nil)
         }
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,
             sessionStore: SsoSessionStore(storageURL: directory.appendingPathComponent("sso.enc")),

@@ -38,8 +38,7 @@ private final class VerificationHarness {
     var approvals: [(Bool) -> Void] = []
     var approvalCancellations = 0
     var synchronousApproval: Bool?
-    var key: AccountDataKey?
-    var keyLookups = 0
+    var pairingLogs: [MembershipLog] = []
     var deferKeys = false
     var deferPreparation = false
     var deferPublication = false
@@ -83,10 +82,9 @@ private final class VerificationHarness {
     }
 
     lazy var controller = AtemVerificationController(identity: identity, account: { [unowned self] in account },
-        key: { [unowned self] _, kid in
-            keyLookups += 1
-            guard kid == nil || kid == key?.kid else { throw AtemIdentityError.invalidState }
-            return key
+        pairingKeys: { [unowned self] _, log in
+            pairingLogs.append(log)
+            return nil
         },
         isCurrent: { [unowned self] in $0.clientId == route.clientId && $0.connectionId == currentConnection },
         send: { [unowned self] message, _ in messages.append(message) },
@@ -146,7 +144,6 @@ private final class VerificationHarness {
 final class AtemVerificationControllerTests: XCTestCase {
     func testSuccessfulV2CeremonyPublishesSignedMembershipBeforePinningAndGranting() throws {
         let h = VerificationHarness()
-        h.key = AccountDataKey(kid: "0123abcd", key: Data(repeating: 0x99, count: 32))
         try h.begin()
         XCTAssertTrue(h.certificates.isEmpty)
         XCTAssertFalse(try h.identity.isVerified(account: h.account, deviceId: h.route.deviceId))
@@ -155,7 +152,9 @@ final class AtemVerificationControllerTests: XCTestCase {
         XCTAssertEqual(h.publicationCount, 1)
         XCTAssertEqual(certificate.membership?.entries.count, 2)
         XCTAssertTrue(try h.identity.isVerified(account: h.account, deviceId: h.route.deviceId))
-        XCTAssertEqual(certificate.grants.count, 1)
+        let granted = try XCTUnwrap(h.pairingLogs.first)
+        XCTAssertEqual(h.pairingLogs.count, 1)
+        XCTAssertNotNil(granted.host(hostId: h.route.deviceId), "key items are built on the list after the host's add_host")
         let sentKeys = try XCTUnwrap(h.messages.compactMap { message -> AtemVerifyKeys? in
             if case .verifyKeys(let keys) = message { return keys }; return nil
         }.first)
@@ -189,16 +188,14 @@ final class AtemVerificationControllerTests: XCTestCase {
         XCTAssertTrue(denied.verifiedHosts.isEmpty)
     }
 
-    func testPlainAccountCompletesCeremonyWithoutReadingItsBackedUpKey() throws {
+    func testAnAccountWithoutAKBackupCompletesCeremonyWithNoKeyItems() throws {
         let h = VerificationHarness()
-        h.key = AccountDataKey(kid: "0123abcd", key: Data(repeating: 0x99, count: 32))
         try h.begin()
-        try h.identity.initializeEncryptionOff(account: h.account)
         try XCTUnwrap(h.approvals.last)(true)
 
         let certificate = try XCTUnwrap(h.certificates.first)
-        XCTAssertEqual(h.keyLookups, 0)
         XCTAssertTrue(certificate.grants.isEmpty)
+        XCTAssertNil(certificate.accountState)
         XCTAssertEqual(certificate.membership?.entries.count, 2)
         XCTAssertTrue(try h.identity.isVerified(account: h.account, deviceId: h.route.deviceId))
     }
@@ -298,16 +295,5 @@ final class AtemVerificationControllerTests: XCTestCase {
         let nonces = h.messages.compactMap { if case .verifyKeys(let k) = $0 { return k.nonce }; return nil }
         XCTAssertEqual(nonces.count, 2)
         XCTAssertNotEqual(nonces[0], nonces[1])
-    }
-
-    func testKeyGrantStillRequiresAPinnedDeviceAndItsExactEncryptionKey() throws {
-        let h = VerificationHarness()
-        h.key = AccountDataKey(kid: "0123abcd", key: Data(repeating: 0x99, count: 32))
-        h.controller.requestKey(publicKey: h.reveal.devicePub.base64EncodedString(), route: h.route)
-        try h.begin()
-        try XCTUnwrap(h.approvals.last)(true)
-        h.controller.requestKey(publicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.base64EncodedString(), route: h.route)
-        h.controller.requestKey(publicKey: h.reveal.devicePub.base64EncodedString(), route: h.route)
-        XCTAssertEqual(h.messages.filter { if case .keyGrant = $0 { return true }; return false }.count, 1)
     }
 }

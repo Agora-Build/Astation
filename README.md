@@ -454,13 +454,11 @@ provisioned Astation build for protected storage; the ad hoc development app
 does not provide the required Keychain access. See
 [personal-team local signing](docs/atem-device-verification.md#personal-team-local-signing).
 
-Account-data encryption is controlled in Settings > Security > End-to-End
-Encryption. A **Turning on** or **Turning off** banner is still pending, even
-when its field counts show no remaining migration work. Run an updated,
-verified `atem cred unlock` to finish it, then confirm **On** or **Off** in
-Astation. The accepted completion is durable and does not require Atem to
-remain online. This setting does not change Atem credentials.
-See [migration completion](docs/credentials.md#complete-an-encryption-migration).
+Settings > Security > End-to-End Encryption shows the account key's status.
+The first key is On from the account's first backup. After a device or host is
+removed, Astation rotates the key in the background and each connected host
+moves to it. This setting does not change Atem credentials.
+See [account key](docs/credentials.md#account-key).
 
 Sign in through Astation's menu or Settings. The app opens a browser for OAuth
 2.0 + PKCE login and receives the callback on a local loopback listener. Its SSO

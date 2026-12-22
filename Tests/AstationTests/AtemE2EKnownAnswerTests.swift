@@ -1,3 +1,4 @@
+import AtemClient
 import CryptoKit
 import XCTest
 @testable import Menubar
@@ -86,11 +87,6 @@ final class AtemE2EKnownAnswerTests: XCTestCase {
         XCTAssertEqual(data["commitment"] as? String, bytes(AtemKnownAnswers.commitment).base64EncodedString())
         XCTAssertEqual(data["host_trust_gen"] as? Int, 3)
         let certificate = AtemSignedWire(statement: bytes(AtemKnownAnswers.deviceVerified), signature: bytes(AtemKnownAnswers.deviceVerifiedSignature))
-        let state = AtemSignedWire(statement: bytes(AtemKnownAnswers.accountState), signature: Data(repeating: 1, count: 64))
-        let grant = AtemGrantWire(
-            signed: AtemSignedWire(statement: bytes(AtemKnownAnswers.grantStatement), signature: bytes(AtemKnownAnswers.grantSignature)),
-            encappedKey: bytes(AtemKnownAnswers.encappedKey), ciphertext: bytes(AtemKnownAnswers.ciphertext)
-        )
         var wireKeys = keys
         wireKeys.genesisHash = String(repeating: "bb", count: 32)
         var wireReveal = reveal
@@ -101,8 +97,12 @@ final class AtemE2EKnownAnswerTests: XCTestCase {
             genesis: XCTUnwrap(wireKeys.genesisHash), host: "dev-1", generation: 3)
         for message in [
             commit, .verifyKeys(wireKeys), .verifyReveal(wireReveal),
-            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate, accountState: state, grants: [grant])),
-            .encryptionMode(accountState: state), .keyGrant(grant: grant), .verifyAbort(reason: "denied"),
+            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate,
+                accountState: AtemKeyStateWire(KeySignedState(statement: Data([1, 2]), signature: Data(repeating: 3, count: 64))),
+                grants: [AtemKeyGrantJSON(KeyGrantWire(statement: Data([4]), signature: Data(repeating: 5, count: 64),
+                    encappedKey: Data(repeating: 6, count: 32), ciphertext: Data(repeating: 7, count: 48)))])),
+            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate, accountState: nil, grants: [])),
+            .verifyAbort(reason: "denied"),
         ] {
             let encoded = try JSONEncoder().encode(message)
             XCTAssertEqual(try JSONSerialization.jsonObject(with: JSONEncoder().encode(AstationMessage.decodePacket(encoded))) as? NSDictionary,

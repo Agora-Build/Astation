@@ -99,7 +99,7 @@ final class TerminalHubFixture {
                     deviceSignPub: deviceSigning.publicKey.rawRepresentation,
                     unlockAuthPub: unlockSigning.publicKey.rawRepresentation,
                     nonce: Data(repeating: 2, count: 32)),
-                transcript: Data(repeating: 3, count: 32), expectedSigningKey: keys.signPub, key: nil)
+                transcript: Data(repeating: 3, count: 32), expectedSigningKey: keys.signPub, keys: nil)
         }
         let journal = AtemSessionJournal()
         hub = AstationHubManager(skipProjectLoad: true, deviceSessionStore: sessions,

@@ -82,6 +82,8 @@ final class AtemCustodyController {
         var started: @MainActor () -> Void = {}
         /// A verified, opened hint about one of this Mac's own tasks.
         var taskHinted: @MainActor (RemoteTaskHint) -> Void = { _ in }
+        /// This custodian's `key_needed` hints from each poll (empty when the read failed), for K rotation v2.
+        var keyHints: @MainActor ([String]) -> Void = { _ in }
         var after: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(work) }
         }
@@ -234,6 +236,8 @@ final class AtemCustodyController {
         guard self.session === session, custodyStanding(log: log, deviceId: session.scope.device) == .custodian else {
             return Self.pollInterval
         }
+        await readKeyHints(session)
+        guard self.session === session else { return Self.pollInterval }
         do {
             let hints = try await session.station.unlockHints(genesis: session.scope.genesis, device: session.scope.device)
             if pollFailures > 0 { Log.info("[Custody] Unlock hints are available again") }
@@ -255,6 +259,14 @@ final class AtemCustodyController {
               let hints = try? await session.station.taskHints(genesis: session.scope.genesis, device: session.scope.device),
               self.session === session else { return }
         for json in hints { receiveTaskHint(json) }
+    }
+
+    /// Key hints ride the same poll and are answered at once, with no notification; a failure here leaves the
+    /// unlock poll as it is.
+    private func readKeyHints(_ session: Session) async {
+        let hints = (try? await session.station.keyHints(genesis: session.scope.genesis, device: session.scope.device)) ?? []
+        guard self.session === session else { return }
+        env.keyHints(hints)
     }
 
     /// A task hint from the Station's list or a provider's `r9_hint`; false when it isn't one this Mac takes.

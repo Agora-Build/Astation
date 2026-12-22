@@ -311,6 +311,7 @@ class AstationHubManager: ObservableObject {
 
     /// Used by tests to inject a mock relay URL without touching UserDefaults.
     var _testRelayUrlOverride: String? = nil
+    @MainActor func _testInstallRecovery(_ coordinator: AstationRecoveryCoordinator) { accountRecovery = coordinator }
 
     /// Guards against concurrent identity relay reconnect attempts.
     private var identityRelayActive = false
@@ -375,10 +376,6 @@ class AstationHubManager: ObservableObject {
         }
     }
     @Published var relayEncryptionStatusMessage: String?
-    private var encryptionMigrationRetryDelay: TimeInterval = 1
-    private var encryptionMigrationRetryScheduled = false
-    private let loadMigrationKey: (String, String?) throws -> AccountDataKey?
-    private let dispatchMigration: (@escaping () -> Void) -> Void
     private struct MigrationContext {
         let account: String
         let route: AtemVerificationRoute
@@ -388,8 +385,15 @@ class AstationHubManager: ObservableObject {
     private var directSessionContexts: [String: AtemSessionContext] = [:]
     let atemE2EIdentity: AtemE2EIdentity
     @MainActor private var accountRecovery: AstationRecoveryCoordinator? {
-        didSet { updateVerifierPolling() }
+        didSet {
+            updateVerifierPolling()
+            // Settings' key status reads through it; posted later, since a render may ask for the coordinator.
+            if accountRecovery !== oldValue {
+                DispatchQueue.main.async { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) }
+            }
+        }
     }
+
     private var verifierReportTimer: Timer?
     private var verifierReportTasks: [String: Task<Void, Never>] = [:]
     private var verifierWakeGeneration = UUID()
@@ -756,9 +760,102 @@ class AstationHubManager: ObservableObject {
             notify: { [weak self] notice in self?.custodyNotice(notice) },
             started: { [weak self] in
                 self?.offerPendingHostRemoval()
-                self?.publishManagerAccountState()
+                self?.atemKeys.resync()
+                self?.accountRecovery?.announceCommittedKey()
             },
-            taskHinted: { [weak self] hint in self?.taskHinted(hint) })
+            taskHinted: { [weak self] hint in self?.taskHinted(hint) },
+            keyHints: { [weak self] hints in
+                self?.atemKeys.poll(hints: hints)
+                self?.accountRecovery?.announceCommittedKey()
+                self?.rotateKeyIfDue()
+            })
+    }
+
+    @MainActor private var keyRotation: Task<Void, Never>?
+    @MainActor private var keyRotationPacing = AtemKeyRotationPacing()
+    @MainActor private var keyListCache = AtemKeyListCache()
+
+    /// The account key changes by rule, silently in the background, when this Mac is a key custodian and a removal
+    /// or demotion came after the newest `k_backup`, or the account is pre-v2 (`AtemKeyRotation.preV2Due`). Rotation
+    /// work a crash or a failed write left is finished first, due or not. From a commit or a poll alike, an attempt
+    /// that didn't rotate waits `retryDelay` before the next.
+    @MainActor func rotateKeyIfDue() {
+        let now = AtemCustodyController.wallMs()
+        guard keyRotation == nil, keyRotationPacing.mayTry(now: now),
+              let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, !coordinator.isBusy,
+              let log = try? coordinator.custodyMembership(),
+              custodyStanding(log: log, deviceId: coordinator.managerID) == .custodian else { return }
+        let due = keyListCache.reading(log).due, unfinished = coordinator.unfinishedKey
+        guard due || unfinished || atemKeys.preV2Due(log: log, afterReading: false) else { return }
+        keyRotationPacing.tried(at: now)
+        keyRotation = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.keyRotation = nil }
+            let on = await self.atemKeys.onKids()
+            // The Station's states, read in full just now, confirm a pre-v2 account.
+            let preV2 = !due && !unfinished && self.atemKeys.preV2Due(log: log, afterReading: true)
+                ? keyCurrentKid(log: log) : nil
+            guard due || unfinished || preV2 != nil else { return }
+            do {
+                if let kid = try await coordinator.rotateKey(on: on, manual: false, preV2Kid: preV2) {
+                    Log.info("[Keys] Rotated to key \(kid)")
+                    self.keyRotationPacing.clear()
+                }
+            } catch RemoteRecoveryError.busy {
+                self.keyRotationPacing.clear()
+            } catch {
+                Log.warn("[Keys] Rotation stopped: \(error.localizedDescription)")
+                self.atemKeys.rotationStopped(error)
+            }
+        }
+    }
+
+    /// Settings' rotation. The new kid, or nil when another manager changed the key first. Its errors are
+    /// Settings' to show, not the automatic rotation's.
+    @MainActor func rotateAccountKey() async throws -> String? {
+        let coordinator = try recoveryCoordinator()
+        let on = await atemKeys.onKids()
+        return try await coordinator.rotateKey(on: on, manual: true)
+    }
+
+    @MainActor func accountKeyStatus() -> AtemKeyStatus {
+        guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+              let log = try? coordinator.custodyMembership() else { return .unavailable }
+        let reading = keyListCache.reading(log)
+        return atemKeys.status(log: log, hosts: reading.hosts, due: reading.due)
+    }
+
+    @MainActor private func keyEnvironment() -> AtemKeyController.Environment {
+        AtemKeyController.Environment(
+            scope: { [weak self] in self?.custodyScope() },
+            log: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.recoveryCoordinator().custodyMembership()
+            },
+            keys: { scope in
+                Dictionary(try DataEncryptionKeyManager.shared.recoveryKeys(dataAccount: scope.account).map { ($0.kid, $0.key) },
+                    uniquingKeysWith: { first, _ in first })
+            },
+            readBook: { [atemE2EIdentity] scope in try atemE2EIdentity.keyBook(account: scope.account) },
+            writeBook: { [atemE2EIdentity] scope, book in try atemE2EIdentity.writeKeyBook(book, account: scope.account) },
+            signer: { [atemE2EIdentity] scope in try atemE2EIdentity.keySigner(deviceID: scope.device) },
+            station: { [accountAuth] scope in
+                try RemoteCustodyHTTP(relayURL: scope.station, accessToken: { try await accountAuth.accessToken(relayURL: scope.station) })
+            },
+            hintKeys: { [atemE2EIdentity] scope in try AstationCustodyKeyProvider(identity: atemE2EIdentity, keyID: scope.device) },
+            send: { [weak self] host, operation in
+                guard let self else { return nil }
+                for link in self.r9Connections.values where link.context.device == host && link.context.account == self.e2eDataAccount {
+                    if let id = link.sendKeys(operation) { return id }
+                }
+                return nil
+            },
+            ready: { [weak self] in
+                guard let self else { return [] }
+                return self.r9Connections.values.filter { $0.context.account == self.e2eDataAccount && $0.advertisesKeys }
+                    .map(\.context.device)
+            },
+            changed: { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) })
     }
 
     /// A hint about one of this Mac's tasks goes to the work tracker of its host's current link, if any.
@@ -880,12 +977,6 @@ class AstationHubManager: ObservableObject {
     }
 
     /// A removal a failure left saved, offered again when the custodian starts and from Settings.
-    /// The Station keeps each manager's latest signed account state for a phone restored from the Recovery Kit.
-    @MainActor func publishManagerAccountState() {
-        guard let context = managerRequestContext(), let coordinator = accountRecovery else { return }
-        Task { @MainActor in await coordinator.publishAccountState(current: context.current) }
-    }
-
     @MainActor func offerPendingHostRemoval() {
         guard let pending = try? recoveryCoordinator().pendingHostRemoval() else { return }
         offerHostRemoval(pending.hostID, generation: pending.generation, reason: "Removing it didn't finish.")
@@ -931,7 +1022,7 @@ class AstationHubManager: ObservableObject {
         let coordinator = try AstationRecoveryCoordinator(accountID: account, managerID: AstationIdentity.shared.id,
             identity: atemE2EIdentity, relayURL: targetRelay,
             accessToken: { [accountAuth] in try await accountAuth.accessToken(relayURL: targetRelay) },
-            allowNewDataKey: { [weak self] in self?.e2eDataAccount == account && self?.relayEncryptionState?.mode == "off" },
+            allowNewDataKey: { [weak self] in self?.e2eDataAccount == account },
             retainedControlTransport: { [weak self] origin in
                 guard let self, self.e2eDataAccount == account, let owner = self.signedInAccount,
                       !self.accountSignInRequired else { throw AccountLoginError.changed }
@@ -950,9 +1041,15 @@ class AstationHubManager: ObservableObject {
             self.stationHostChannels.membershipCommitted(head)
             self.updateVerifierPolling()
             // The first refresh after launch commits the list this Mac's state is checked against.
-            self.publishManagerAccountState()
+            self.atemKeys.resync()
             self.resendSkippedRelaySessions()
+            self.rotateKeyIfDue()
             NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
+            NotificationCenter.default.post(name: .accountKeyChanged, object: nil)
+        }
+        coordinator.onKeyCommitted = { [weak self, weak coordinator] kid in
+            guard let self, let coordinator, self.accountRecovery === coordinator else { return false }
+            return self.atemKeys.committed(kid: kid)
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }
@@ -1034,7 +1131,9 @@ class AstationHubManager: ObservableObject {
     private lazy var atemVerification = AtemVerificationController(
         identity: atemE2EIdentity,
         account: { [weak self] in self?.e2eDataAccount ?? "" },
-        key: { account, kid in try DataEncryptionKeyManager.shared.load(dataAccount: account, kid: kid) },
+        pairingKeys: { [weak self] account, log in
+            try MainActor.assumeIsolated { try self?.atemKeys.pairingKeys(account: account, log: log) }
+        },
         isCurrent: { [weak self] route in self?.verificationRoute(clientId: route.clientId, relayConnectionId: self?.identityRelayAuthentication.connectionId(for: route.clientId)) == route },
         send: { [weak self] message, route in
             self?.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
@@ -1111,6 +1210,7 @@ class AstationHubManager: ObservableObject {
             }.map(\.deviceId)
         })
     @MainActor private(set) lazy var atemCustody = AtemCustodyController(environment: custodyEnvironment())
+    @MainActor private(set) lazy var atemKeys = AtemKeyController(environment: keyEnvironment())
 
     /// Station relay URL. Priority: test override > ASTATION_RELAY_URL env var > UserDefaults > default.
     var stationRelayUrl: String {
@@ -1175,10 +1275,6 @@ class AstationHubManager: ObservableObject {
         relayIdentityRepairDefaults: UserDefaults = .standard,
         atemE2EIdentity: AtemE2EIdentity? = nil,
         sessionJournal: AtemSessionJournal = .persistent(),
-        loadMigrationKey: @escaping (String, String?) throws -> AccountDataKey? = {
-            try DataEncryptionKeyManager.shared.load(dataAccount: $0, kid: $1)
-        },
-        dispatchMigration: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
         makeIdentityRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
         makePairingRelayTask: @escaping (URL) -> IdentityRelaySocket = { URLSession.shared.webSocketTask(with: $0) },
         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -1224,8 +1320,6 @@ class AstationHubManager: ObservableObject {
         self.relayIdentityRepairDefaults = relayIdentityRepairDefaults
         self.atemE2EIdentity = atemE2EIdentity ?? AtemE2EIdentity(storage: AtemIdentityKeychainStorage(astationId: AstationIdentity.shared.id))
         self.sessionJournal = sessionJournal
-        self.loadMigrationKey = loadMigrationKey
-        self.dispatchMigration = dispatchMigration
         self.tokenProvider = SsoTokenProvider(
             store: sessionStore,
             refresher: SsoNetworkRefresher(),
@@ -1274,7 +1368,6 @@ class AstationHubManager: ObservableObject {
         if relayIdentityKeyRepairPending {
             relayIdentityStatusMessage = "Device key recovery is paused. Complete the relay reset in Settings > Security, then reconnect."
         }
-        dispatchMigration { [weak self] in self?.resumeAcceptedEncryptionMigrations() }
     }
 
     @objc private func handleCredentialsChanged() {
@@ -1881,8 +1974,6 @@ class AstationHubManager: ObservableObject {
             self.connectedClients.append(client)
             Log.info(" Client connected: \(client.id) (\(client.clientType))")
 
-            self.sendEncryptionMode(to: client.id, relayConnectionId: relayConnectionId)
-
             MainActor.assumeIsolated {
                 if let route = self.stationRouteContext(clientID: client.id, connectionID: relayConnectionId ?? client.id) {
                     self.stationRoutes?.selectionChanged(route)
@@ -2033,13 +2124,6 @@ class AstationHubManager: ObservableObject {
             }
             return nil
 
-        case .keyRequest(let publicKey):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemVerification.requestKey(publicKey: publicKey, route: route)
-            }
-            return nil
-
         case .verifyCommit(let commit):
             guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
             DispatchQueue.main.async { [weak self] in
@@ -2080,27 +2164,6 @@ class AstationHubManager: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
                 MainActor.assumeIsolated { self.atemCustody.linkRequest(request, route: route) }
-            }
-            return nil
-
-        case .encryptionMigrationComplete(let mode, let kid, let completion):
-            // Freeze and persist authorization before a disconnect/reconnect can remove the route.
-            guard let context = captureMigrationContext(clientId: clientId, relayConnectionId: relayConnectionId) else { return nil }
-            do {
-                let committed = try atemE2EIdentity.acceptMigrationCompletion(completion,
-                    mode: mode, kid: kid, account: context.account, route: context.route,
-                    key: loadMigrationKey(context.account, kid))
-                dispatchMigration { [weak self] in
-                    if let committed { self?.publishMigrationCommit(committed) }
-                    self?.resumeAcceptedEncryptionMigrations()
-                }
-            } catch {
-                let showError = { [weak self] in
-                    self?.relayEncryptionStatusMessage = error.localizedDescription
-                    Log.warn("[AstationHub] Rejected encryption migration completion: \(error.localizedDescription)")
-                    NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-                }
-                if Thread.isMainThread { showError() } else { DispatchQueue.main.async(execute: showError) }
             }
             return nil
 
@@ -2784,6 +2847,13 @@ class AstationHubManager: ObservableObject {
                     case .ready: self.atemCustody.channelReady(host: context.device); return true
                     case .message(let op, let json): return self.atemCustody.channelEvent(host: context.device, op: op, json: json)
                     }
+                }, keyEvent: { [weak self] event in
+                    guard let self, context.account == self.e2eDataAccount else { return }
+                    switch event {
+                    case .ready: self.atemKeys.channelReady(host: context.device)
+                    case .reply(let reply): self.atemKeys.channelReply(host: context.device, reply)
+                    case let .refused(re, code): self.atemKeys.channelRefused(host: context.device, re: re, code: code)
+                    }
                 }, signedHostControls: { [weak self] log in
                     guard let self, self.sessionContext(for: context.route.clientId) == context,
                           let coordinator = self.accountRecovery, coordinator.accountID == context.account,
@@ -3440,10 +3510,6 @@ class AstationHubManager: ObservableObject {
                     forType == "relayRegisterAccount" {
                     relayAccountStatusMessage = "Account change accepted by the relay."
                     NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
-                } else if forType == "relayEncryptionSet" {
-                    encryptionMigrationRetryDelay = 1
-                    relayEncryptionStatusMessage = "Encryption change accepted; waiting for migration status."
-                    NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
                 }
             } else {
                 Log.warn("[RelayIdentity] Relay refused \(forType): \(message ?? "no message")")
@@ -3454,13 +3520,9 @@ class AstationHubManager: ObservableObject {
                     forType == "relayAccountList" {
                     relayAccountStatusMessage = message ?? "The relay refused the account change."
                     NotificationCenter.default.post(name: .relayAccountChanged, object: nil)
-                } else if forType == "relayEncryptionSet" || forType == "relayEncryptionGet" {
-                    relayEncryptionStatusMessage = message ?? "The relay refused the encryption change."
+                } else if forType == "relayEncryptionGet" {
+                    relayEncryptionStatusMessage = message ?? "The relay didn't send the encryption state."
                     NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-                    if forType == "relayEncryptionSet",
-                       message?.contains("migration is incomplete") == true {
-                        scheduleEncryptionMigrationRetry()
-                    }
                 }
             }
         case .accountState(let devices, let requests):
@@ -3477,27 +3539,11 @@ class AstationHubManager: ObservableObject {
             requestRelayAccountState()
             requestRelayEncryptionState()
         case .encryptionState(let state):
-            let previous = relayEncryptionState
+            // The Station's replica moves only with a stored v2 state; it is a report, never this Mac's authority.
             relayEncryptionState = state
             relayEncryptionStatusMessage = nil
-            do {
-                if let local = try atemE2EIdentity.state(account: state.dataAccount) {
-                    relayEncryptionState = state.withEncryptionState(local)
-                    if local.mode != state.mode || local.kid != state.kid {
-                        relayEncryptionStatusMessage = "The relay's encryption mode differs from this Mac's approved state. The local state is retained."
-                        replicateLocalEncryptionState(account: state.dataAccount, state: local, reported: state)
-                        scheduleEncryptionMigrationRetry()
-                    }
-                } else {
-                    relayEncryptionState = state.withUnavailableEncryptionState()
-                }
-            } catch {
-                relayEncryptionState = previous?.dataAccount == state.dataAccount ? previous : state.withUnavailableEncryptionState()
-                relayEncryptionStatusMessage = error.localizedDescription
-            }
-            broadcastEncryptionMode(state)
-            resumeAcceptedEncryptionMigrations()
             NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
+            NotificationCenter.default.post(name: .accountKeyChanged, object: nil)
         case .encryptionChanged:
             requestRelayEncryptionState()
         }
@@ -3712,7 +3758,6 @@ class AstationHubManager: ObservableObject {
             NotificationCenter.default.post(name: .relayIdentityKeyChanged, object: nil)
             Log.info("[RelayIdentity] Relay \(status) this Astation's key")
             sendRelaySessionsResync()
-            resumeAcceptedEncryptionMigrations()
             requestRelayAccountState()
             requestRelayEncryptionState()
             registerRelayAccountIfPossible()
@@ -3792,76 +3837,25 @@ class AstationHubManager: ObservableObject {
         sendRelayIdentityControl(text, label: "relayEncryptionGet")
     }
 
-    func setRelayEncryption(mode: String, kid: String?) {
-        // Final modes are committed only by a validated, journaled device report.
-        // Off can only move toward On; an account never leaves On (Atem #130).
-        guard mode == "enabling" else {
-            relayEncryptionStatusMessage = AtemMigrationError.invalidCompletion.localizedDescription
-            return
-        }
-        guard let text = RelayIdentityProtocol.encryptionSetMessage(mode: mode, kid: kid) else { return }
-        do {
-            let account = e2eDataAccount
-            if try DataEncryptionKeyManager.shared.load(dataAccount: account, kid: kid) == nil {
-                throw AtemIdentityError.invalidState
-            }
-            let signed = try atemE2EIdentity.setState(account: account, mode: mode, kid: kid)
-            if let reported = relayEncryptionState, let saved = try atemE2EIdentity.state(account: account) {
-                relayEncryptionState = reported.withEncryptionState(saved)
-            }
-            let message = AstationMessage.encryptionMode(accountState: signed)
-            broadcastHandler?(message)
-            broadcastToAuthenticatedIdentityRelayClients(message)
-        } catch {
-            relayEncryptionStatusMessage = error.localizedDescription
-            NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-            return
-        }
-        relayEncryptionStatusMessage = "Updating encryption…"
-        NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-        sendRelayIdentityControl(text, label: "relayEncryptionSet")
-        Task { @MainActor [weak self] in self?.publishManagerAccountState() }
-    }
-
-    private func scheduleEncryptionMigrationRetry() {
-        guard !encryptionMigrationRetryScheduled else { return }
-        encryptionMigrationRetryScheduled = true
-        let delay = encryptionMigrationRetryDelay
-        encryptionMigrationRetryDelay = min(delay * 2, 30)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
-            self.encryptionMigrationRetryScheduled = false
-            self.resumeAcceptedEncryptionMigrations()
-            if self.identityRelayVerified { self.requestRelayEncryptionState() }
-        }
-    }
-
-    func prepareEncryptionKeyForCurrentAccount(reuseExisting: Bool) throws -> (AccountDataKey, String) {
-        let account = relayEncryptionState?.dataAccount ?? currentDataAccount
-        let value = if reuseExisting,
-                       let existing = try DataEncryptionKeyManager.shared.load(dataAccount: account) {
-            existing
-        } else {
-            try DataEncryptionKeyManager.shared.generate()
-        }
-        return (value, try DataEncryptionKeyManager.shared.recoveryKey(for: value))
-    }
-
-    @MainActor func installEncryptionKey(_ value: AccountDataKey) async throws {
+    @MainActor func encryptionRecoveryKey() throws -> String {
         let account = e2eDataAccount
-        try await recoveryCoordinator(account: account).installBackedUpKey(value)
-        guard e2eDataAccount == account else { throw AtemIdentityError.identityChanged }
-    }
-
-    func encryptionRecoveryKey() throws -> String {
-        let account = relayEncryptionState?.dataAccount ?? currentDataAccount
-        guard let value = try DataEncryptionKeyManager.shared.load(
-            dataAccount: account,
-            kid: relayEncryptionState?.kid
-        ) else {
+        let current = (try? recoveryCoordinator(account: account).custodyMembership()).flatMap { keyCurrentKid(log: $0) }
+        guard let value = try DataEncryptionKeyManager.shared.load(dataAccount: account, kid: current) else {
             throw DataEncryptionKeyError.invalidKey
         }
-        return try DataEncryptionKeyManager.shared.recoveryKey(for: value)
+        let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: value)
+        accountDefaults.set(value.kid, forKey: Self.shownRecoveryKidKey + account)
+        return recovery
+    }
+
+    private static let shownRecoveryKidKey = "encryptionRecoveryShownKid."
+
+    /// A rotation, automatic ones included, leaves the AEK1 key the owner last saved unable to open new data.
+    @MainActor var encryptionRecoveryKeyStale: Bool {
+        let account = e2eDataAccount
+        let current = (try? recoveryCoordinator(account: account).custodyMembership()).flatMap { keyCurrentKid(log: $0) }
+        return AtemKeyStatus.recoveryKeyStale(shown: accountDefaults.string(forKey: Self.shownRecoveryKidKey + account),
+            current: current)
     }
 
     @MainActor func restoreEncryptionKey(_ text: String) async throws {
@@ -3872,11 +3866,6 @@ class AstationHubManager: ObservableObject {
         }
         try await recoveryCoordinator(account: account).installBackedUpKey(value)
         guard e2eDataAccount == account else { throw AtemIdentityError.identityChanged }
-        if let state = relayEncryptionState, state.mode == "off" {
-            setRelayEncryption(mode: "enabling", kid: value.kid)
-        } else if let state = relayEncryptionState {
-            broadcastEncryptionMode(state)
-        }
     }
 
     func discardEncryptionKeyForCurrentAccount() throws {
@@ -3935,92 +3924,6 @@ class AstationHubManager: ObservableObject {
             clientId: clientId, connectionId: relayConnectionId,
             deviceId: deviceId, deviceName: DeviceAuthentication.deviceLabel(client.hostname)
         )
-    }
-
-    private func broadcastEncryptionMode(_ state: RelayEncryptionState) {
-        do {
-            guard let local = try atemE2EIdentity.state(account: state.dataAccount) else { return }
-            let signed = try atemE2EIdentity.signedState(
-                account: state.dataAccount,
-                key: DataEncryptionKeyManager.shared.load(dataAccount: state.dataAccount, kid: local.kid)
-            )
-            let message = AstationMessage.encryptionMode(accountState: signed)
-            broadcastHandler?(message)
-            broadcastToAuthenticatedIdentityRelayClients(message)
-        } catch {
-            relayEncryptionStatusMessage = error.localizedDescription
-        }
-    }
-
-    private func sendEncryptionMode(to clientId: String, relayConnectionId: String?) {
-        do {
-            guard let local = try atemE2EIdentity.state(account: e2eDataAccount) else { return }
-            let signed = try atemE2EIdentity.signedState(
-                account: e2eDataAccount,
-                key: DataEncryptionKeyManager.shared.load(dataAccount: e2eDataAccount, kid: local.kid)
-            )
-            sendMessage(.encryptionMode(accountState: signed), to: clientId, expectedRelayConnectionId: relayConnectionId)
-        } catch {
-            relayEncryptionStatusMessage = error.localizedDescription
-        }
-    }
-
-    private func resumeAcceptedEncryptionMigrations() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        do {
-            var needsRetry = false
-            for account in try atemE2EIdentity.pendingMigrationAccounts() {
-                do {
-                    let state = try atemE2EIdentity.state(account: account)
-                    if let committed = try atemE2EIdentity.finishAcceptedMigration(account: account,
-                        key: loadMigrationKey(account, state?.kid)) {
-                        publishMigrationCommit(committed)
-                    }
-                } catch {
-                    needsRetry = true
-                    relayEncryptionStatusMessage = error.localizedDescription
-                    NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-                }
-            }
-            if needsRetry { scheduleEncryptionMigrationRetry() }
-        } catch {
-            relayEncryptionStatusMessage = error.localizedDescription
-            scheduleEncryptionMigrationRetry()
-        }
-    }
-
-    private func publishMigrationCommit(_ committed: AtemMigrationCommit) {
-        guard let current = try? atemE2EIdentity.currentMigrationCommit(account: committed.account),
-              current.signedState == committed.signedState,
-              committed.account == e2eDataAccount else { return }
-        let message = AstationMessage.encryptionMode(accountState: committed.signedState)
-        broadcastHandler?(message)
-        broadcastToAuthenticatedIdentityRelayClients(message)
-        if let reported = relayEncryptionState, reported.dataAccount == committed.account,
-           let local = try? atemE2EIdentity.state(account: committed.account) {
-            relayEncryptionState = reported.withEncryptionState(local)
-        }
-        relayEncryptionStatusMessage = nil
-        NotificationCenter.default.post(name: .relayEncryptionChanged, object: nil)
-        if let text = RelayIdentityProtocol.encryptionSetMessage(mode: committed.target, kid: committed.kid) {
-            sendRelayIdentityControl(text, label: "relayEncryptionSet")
-        }
-        Task { @MainActor [weak self] in self?.publishManagerAccountState() }
-    }
-
-    private func replicateLocalEncryptionState(account: String, state: AtemAccountState, reported: RelayEncryptionState) {
-        guard account == e2eDataAccount else { return }
-        var mode = state.mode
-        var kid = state.kid
-        // Recover a missed replica transition without regressing the authoritative local state.
-        if state.mode == "on", reported.mode == "off" || (reported.mode == "on" && reported.kid != state.kid) {
-            mode = "enabling"
-        } else if state.mode == "off", reported.mode == "on" {
-            mode = "disabling"
-            kid = (try? atemE2EIdentity.currentMigrationCommit(account: account))?.kid
-        }
-        guard let text = RelayIdentityProtocol.encryptionSetMessage(mode: mode, kid: kid) else { return }
-        sendRelayIdentityControl(text, label: "relayEncryptionSet")
     }
 
     func requestRelayMerge(targetAstationId: String, freshAccessToken: String? = nil) {

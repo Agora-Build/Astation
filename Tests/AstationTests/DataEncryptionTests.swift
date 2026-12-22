@@ -1,48 +1,8 @@
-import AppKit
 import CryptoKit
 import XCTest
 @testable import Menubar
 
 final class DataEncryptionTests: XCTestCase {
-    func testEncryptionRecoveryKeyAndSaveControlsFitInAlertBeforeConfirmation() throws {
-        _ = NSApplication.shared
-        let key = try DataEncryptionKeyManager.shared.generate()
-        let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: key)
-        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            for action in ["Turn On", "Rotate Key"] {
-                let alert = SettingsWindowController.encryptionRecoveryConfirmationAlert(
-                    recovery: recovery, actionTitle: action, target: nil
-                )
-                alert.window.appearance = NSAppearance(named: appearance)
-                alert.layout()
-                alert.window.makeKeyAndOrderFront(nil)
-                defer { alert.window.close() }
-                let stack = try XCTUnwrap(alert.accessoryView as? NSStackView)
-                XCTAssertGreaterThanOrEqual(stack.frame.width, 430)
-                XCTAssertGreaterThan(stack.frame.height, 80)
-                let key = try XCTUnwrap(stack.arrangedSubviews.first as? NSTextField)
-                XCTAssertEqual(key.stringValue, recovery)
-                XCTAssertTrue(key.isSelectable)
-                let textSize = try XCTUnwrap(key.cell).cellSize(forBounds: key.bounds)
-                XCTAssertLessThanOrEqual(textSize.height, key.bounds.height)
-                let actions = try XCTUnwrap(stack.arrangedSubviews[1] as? NSStackView)
-                XCTAssertEqual(actions.arrangedSubviews.compactMap { ($0 as? NSButton)?.title }, ["Copy", "Save to File\u{2026}"])
-                let saved = try XCTUnwrap(stack.arrangedSubviews[2] as? NSButton)
-                XCTAssertEqual(saved.state, .off)
-                XCTAssertNotNil(saved.action)
-                XCTAssertEqual(alert.buttons[0].title, action)
-                XCTAssertFalse(alert.buttons[0].isEnabled)
-                let content = try XCTUnwrap(alert.window.contentView)
-                for view in stack.arrangedSubviews + actions.arrangedSubviews {
-                    let frame = content.convert(view.bounds, from: view)
-                    XCTAssertGreaterThan(frame.width, 0)
-                    XCTAssertGreaterThan(frame.height, 0)
-                    XCTAssertTrue(content.bounds.contains(frame), "Encryption recovery control is clipped: \(type(of: view))")
-                }
-            }
-        }
-    }
-
     func testRecoveryKeyRoundTripAndChecksumFailure() throws {
         let value = AccountDataKey(kid: "630dcd29", key: Data(0..<32))
         let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: value)
@@ -99,38 +59,7 @@ final class DataEncryptionTests: XCTestCase {
         XCTAssertEqual(grouped.count, 19)
     }
 
-    func testEncryptionMessagesRoundTrip() throws {
-        let messages: [AstationMessage] = [
-            .encryptionMode(accountState: AtemSignedWire(statement: Data([1]), signature: Data([2]))),
-            .keyRequest(publicKey: Data(repeating: 1, count: 32).base64EncodedString()),
-            .keyGrant(grant: AtemGrantWire(
-                signed: AtemSignedWire(statement: Data([1]), signature: Data([2])),
-                encappedKey: Data(repeating: 3, count: 32), ciphertext: Data(repeating: 4, count: 48)
-            )),
-            .encryptionMigrationComplete(mode: "on", kid: "0123abcd"),
-        ]
-
-        for message in messages {
-            let encoded = try JSONEncoder().encode(message)
-            let object = try XCTUnwrap(
-                try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
-            )
-            let decoded = try JSONDecoder().decode(AstationMessage.self, from: encoded)
-            XCTAssertEqual(object["type"] as? String, messageType(decoded))
-        }
-    }
-
-    func testRelayEncryptionControlsEncodeAndParse() throws {
-        let set = try XCTUnwrap(
-            RelayIdentityProtocol.encryptionSetMessage(mode: "enabling", kid: "0123abcd")
-        )
-        let object = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(set.utf8)) as? [String: Any]
-        )
-        XCTAssertEqual(object["type"] as? String, "relayEncryptionSet")
-        XCTAssertEqual(object["mode"] as? String, "enabling")
-        XCTAssertEqual(object["kid"] as? String, "0123abcd")
-
+    func testRelayEncryptionStateParses() throws {
         let state = """
         {"type":"relayEncryptionState","data_account":"group-1","mode":"on",\
         "kid":"0123abcd","enabled_at":10,"updated_at":11,"plaintext_fields":0,\
@@ -142,15 +71,5 @@ final class DataEncryptionTests: XCTestCase {
         XCTAssertEqual(parsed.dataAccount, "group-1")
         XCTAssertEqual(parsed.mode, "on")
         XCTAssertEqual(parsed.ciphertextFields, 4)
-    }
-
-    private func messageType(_ message: AstationMessage) -> String {
-        switch message {
-        case .encryptionMode: return "encryptionMode"
-        case .keyRequest: return "keyRequest"
-        case .keyGrant: return "keyGrant"
-        case .encryptionMigrationComplete: return "encryptionMigrationComplete"
-        default: return "unexpected"
-        }
     }
 }

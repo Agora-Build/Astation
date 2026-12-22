@@ -34,6 +34,8 @@ final class AstationR9Connection {
         })
     }
 
+    var advertisesKeys: Bool { isCurrent && channel?.advertises("host.keys") == true }
+
     var canEnrollMessaging: Bool {
         guard advertisesHostMessaging == true, reportsMessagingStatus else { return false }
         return messagingObservation?.state == .enabled
@@ -58,6 +60,8 @@ final class AstationR9Connection {
     private let hostWorkEvent: (String) -> Bool
     private let unlockEvent: (UnlockEvent) -> Bool
     private var unlockOperations = UnlockOperations()
+    private let keyEvent: (KeyEvent) -> Void
+    private var keyOperations = UnlockOperations()
     private let verifierGate: RemoteVerifierSigningGate?
     private let signedHostControls: ((MembershipLog) throws -> [String])?
 
@@ -73,6 +77,7 @@ final class AstationR9Connection {
          handshakeStarted: @escaping () -> Void = {},
          hostWorkEvent: @escaping (String) -> Bool = { _ in false },
          unlockEvent: @escaping (UnlockEvent) -> Bool = { _ in false },
+         keyEvent: @escaping (KeyEvent) -> Void = { _ in },
          verifierGate: RemoteVerifierSigningGate? = nil,
          signedHostControls: ((MembershipLog) throws -> [String])? = nil,
          transport: RemoteChannelTransport? = nil,
@@ -88,6 +93,7 @@ final class AstationR9Connection {
         self.handshakeStarted = handshakeStarted
         self.hostWorkEvent = hostWorkEvent
         self.unlockEvent = unlockEvent
+        self.keyEvent = keyEvent
         self.verifierGate = verifierGate
         self.signedHostControls = signedHostControls
         queue = RemoteSocketQueue(write: write, failed: { [weak self] _ in
@@ -166,6 +172,18 @@ final class AstationR9Connection {
         }
     }
 
+    /// K rotation v2's `key_get` and `key_put`, to a host whose welcome lists `host.keys`: the operation's id.
+    func sendKeys(_ operation: RemoteAgentOperation) -> String? {
+        guard !closed, current(), let channel, channel.phase == .ready, channel.advertises("host.keys") == true else { return nil }
+        switch operation {
+        case .keyGet, .keyPut:
+            guard let id = try? channel.perform(operation) else { return nil }
+            keyOperations.insert(id, now: ProcessInfo.processInfo.systemUptime)
+            return id
+        default: return nil
+        }
+    }
+
     func sendHostWork(_ json: String) -> Bool {
         guard !closed, current(), let channel, channel.phase == .ready else { return false }
         do { try channel.perform(.message(json)); return true }
@@ -225,6 +243,12 @@ final class AstationR9Connection {
         case message(op: String, json: String)
     }
 
+    enum KeyEvent {
+        case ready
+        case reply(RemoteKeyCustodian.Reply)
+        case refused(re: String, code: String)
+    }
+
     private func observe(_ event: RemoteAgentChannel.Event) {
         guard !closed, current() else { return }
         switch event {
@@ -251,6 +275,7 @@ final class AstationR9Connection {
                 carriage.welcomed(info)
             }
             if !closed, current(), unlockAllowed(features: info.features) { _ = unlockEvent(.ready) }
+            if !closed, current(), keysAllowed(features: info.features) { keyEvent(.ready) }
         case .update(let update):
             if controlCarriage?.receiveVerified(update) == true { return }
             switch update {
@@ -260,6 +285,18 @@ final class AstationR9Connection {
                 if let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                    let re = (root["data"] as? [String: Any])?["re"] as? String { _ = unlockOperations.remove(re) }
                 _ = unlockEvent(.message(op: op, json: json))
+            case .family("session", let op?, _) where op == "key_info" || op == "key_put_result":
+                guard let reply = try? RemoteKeyCustodian.Reply.read(update) else {
+                    Log.warn("[Keys] \(context.device) sent an unreadable \(op)"); return
+                }
+                switch reply {
+                case .info(let info): _ = keyOperations.remove(info.re)
+                case .result(let result): _ = keyOperations.remove(result.re)
+                }
+                keyEvent(.reply(reply))
+            case .error(let code, let re?, _, _) where keyOperations.contains(re):
+                _ = keyOperations.remove(re)
+                keyEvent(.refused(re: re, code: code))
             case .error(let code, let re?, _, _) where unlockOperations.contains(re):
                 _ = unlockOperations.remove(re)
                 Log.warn("[Custody] \(context.device) refused an unlock operation (\(code))")

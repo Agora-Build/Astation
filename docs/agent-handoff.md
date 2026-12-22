@@ -138,12 +138,10 @@ Retain the app worktree while the running Local.app resides there.
 See [device verification](atem-device-verification.md) for the protocol,
 personal-team signing and the live test checklist.
 
-The local migration implementation captures authenticated device and connection
-context before dispatch, journals accepted reports, and commits completion
-durably and idempotently after migration and cryptographic validation. Its
-lifecycle and security invariants are documented in [designs/e2e-encryption.md](../designs/e2e-encryption.md).
-The relay must never establish device identity or authorize
-encryption state. Retain the design and regressions with the implementation.
+The Mac's side of K rotation v2 (hint answering, pairing grants, rotation and
+the Station's account states) is documented in
+[designs/e2e-encryption.md](../designs/e2e-encryption.md). The relay must never
+establish device identity or authorize encryption state.
 
 Final local verification passes the provisioned 638-test Swift run with six
 expected skips, including 28 migration regressions and real Keychain/Secure

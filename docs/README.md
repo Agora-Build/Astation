@@ -8,9 +8,9 @@ work. Completed implementation checklists are available in Git history.
 | [Agent handoff](agent-handoff.md) | Remaining work, encryption publication, SSO direction, and validation/operations follow-ups |
 | [macOS releases](releases.md) | Paid personal signing prerequisites, Keychain authorization, notarization, rehearsal, publication and current release blocker |
 | [Atem device verification](atem-device-verification.md) | Safety codes, unlock custody, Touch ID unlock, personal-team signing, and cross-machine tests |
-| [Credentials on this Mac](credentials.md) | Keychain editor, remote Atem pairing/unlock, project suggestions and capitalization, migration status, and local signing |
+| [Credentials on this Mac](credentials.md) | Keychain editor, remote Atem pairing/unlock, project suggestions and capitalization, account key status, and local signing |
 | [Credential project discovery](../designs/credential-project-discovery.md) | Editable picker, encrypted Atem project reports, account isolation, and metadata lifecycle |
-| [Encryption migration lifecycle](../designs/e2e-encryption.md) | Durable completion, retries, revocation ordering, and the local encryption authority boundary |
+| [Account encryption on the Mac](../designs/e2e-encryption.md) | K rotation v2: hint answering, pairing grants, rotation and the Station's account states |
 | [Relay identity](astation-relay-identity-handoff.md) | Signing-key contract, durable pairing protocol, reconnect behavior, and recovery runbooks |
 | [Android device sharing](android-device-sharing.md) | Connection model, setup, lifecycle, and pending phone/IDE validation |
 | [Local audio recording](audio-recording.md) | Capture sources, original tracks, permissions, and practical Mac validation |

@@ -348,20 +348,6 @@ struct RelayEncryptionState: Codable, Equatable {
     let ciphertextFields: Int64
     let obsoleteFields: Int64
 
-    func withEncryptionState(_ local: AtemAccountState) -> RelayEncryptionState {
-        RelayEncryptionState(
-            dataAccount: dataAccount, mode: local.mode, kid: local.kid,
-            enabledAt: enabledAt, updatedAt: updatedAt, plaintextFields: plaintextFields,
-            ciphertextFields: ciphertextFields, obsoleteFields: obsoleteFields
-        )
-    }
-
-    func withUnavailableEncryptionState() -> RelayEncryptionState {
-        RelayEncryptionState(dataAccount: dataAccount, mode: "unavailable", kid: nil,
-            enabledAt: nil, updatedAt: updatedAt, plaintextFields: plaintextFields,
-            ciphertextFields: ciphertextFields, obsoleteFields: obsoleteFields)
-    }
-
     enum CodingKeys: String, CodingKey {
         case dataAccount = "data_account"
         case mode, kid
@@ -556,12 +542,6 @@ enum RelayIdentityProtocol {
 
     static func encryptionStateMessage() -> String? {
         encode(["type": "relayEncryptionGet"])
-    }
-
-    static func encryptionSetMessage(mode: String, kid: String?) -> String? {
-        var object = ["type": "relayEncryptionSet", "mode": mode]
-        if let kid { object["kid"] = kid }
-        return encode(object)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from object: Any?) -> T? {

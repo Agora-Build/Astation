@@ -71,6 +71,13 @@ final class DataEncryptionKeyManager {
         try write(current, previous: values.dropFirst().map { StoredKey(kid: $0.kid, key: $0.key.base64EncodedString()) }, dataAccount: dataAccount)
     }
 
+    func replaceAll(_ values: [AccountDataKey], dataAccount: String) throws {
+        guard let current = values.first, values.count <= 32,
+              Set(values.map(\.kid)).count == values.count,
+              values.allSatisfy({ Self.validKid($0.kid) && $0.key.count == 32 }) else { throw DataEncryptionKeyError.invalidKey }
+        try write(current, previous: values.dropFirst().map { StoredKey(kid: $0.kid, key: $0.key.base64EncodedString()) }, dataAccount: dataAccount)
+    }
+
     /// Account grouping can change the server-side data-account id while the
     /// same key remains authoritative. Re-home that key before granting it to
     /// Atems connected through the newly grouped account.

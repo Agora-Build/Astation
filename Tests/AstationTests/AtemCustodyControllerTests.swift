@@ -48,6 +48,8 @@ final class AtemCustodyControllerTests: XCTestCase {
         }
         var taskHintTexts: [String] = []
         func taskHints(genesis: String, device: String) async throws -> [String] { taskHintTexts }
+        var keyHintTexts: [String] = []
+        func keyHints(genesis: String, device: String) async throws -> [String] { keyHintTexts }
         func unlockHints(genesis: String, device: String) async throws -> [String] {
             if let hintsError { throw hintsError }
             return hints
