@@ -20,7 +20,7 @@ final class AtemCredentialProjectsTests: XCTestCase {
             devicePub: try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32)).publicKey.rawRepresentation,
             deviceSignPub: try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 2, count: 32)).publicKey.rawRepresentation,
             unlockAuthPub: try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 3, count: 32)).publicKey.rawRepresentation,
-            nonce: Data(repeating: 4, count: 32)), transcript: Data(repeating: 5, count: 32), expectedSigningKey: keys.signPub, key: nil)
+            nonce: Data(repeating: 4, count: 32)), transcript: Data(repeating: 5, count: 32), expectedSigningKey: keys.signPub, keys: nil)
         let fields = try AtemE2ECrypto.decode(report.signed.statement, maximumFields: 6)
         let time = fields[4].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         return try identity.openCredentialProjects(report, account: "interop-account", deviceId: "interop-device",
@@ -44,7 +44,7 @@ final class AtemCredentialProjectsTests: XCTestCase {
             _ = try identity.completeVerification(account: account, deviceId: deviceId, reveal: AtemVerifyReveal(
                 devicePub: encryption.publicKey.rawRepresentation, deviceSignPub: device.publicKey.rawRepresentation,
                 unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, nonce: Data(repeating: 4, count: 32)),
-                transcript: Data(repeating: 5, count: 32), expectedSigningKey: keys.signPub, key: nil)
+                transcript: Data(repeating: 5, count: 32), expectedSigningKey: keys.signPub, keys: nil)
         }
 
         func report(_ names: [String] = ["github.com/org/repo"], time: Date? = nil,

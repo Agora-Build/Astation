@@ -2256,7 +2256,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             unlockAuthPub: reveal.unlockAuthPublicKey, nonce: reveal.nonce, hostChannelPub: reveal.hostChannelPublicKey)
         verified.hostEncryptionKey = reveal.hostEncryptionKey
         _ = try h.identity.completeVerification(account: "account-a", deviceId: hostID, reveal: verified,
-            transcript: Data(repeating: 7, count: 32), expectedSigningKey: h.identity.remotePublicKeys().signing, key: nil,
+            transcript: Data(repeating: 7, count: 32), expectedSigningKey: h.identity.remotePublicKeys().signing, keys: nil,
             listed: coordinator.custodyMembership().host(hostId: hostID))
     }
 
@@ -2278,7 +2278,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
             deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
             unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, nonce: Data(repeating: 4, count: 32))
         _ = try h.identity.completeVerification(account: "account-a", deviceId: hostID, reveal: reveal,
-            transcript: Data(repeating: 7, count: 32), expectedSigningKey: h.identity.remotePublicKeys().signing, key: nil)
+            transcript: Data(repeating: 7, count: 32), expectedSigningKey: h.identity.remotePublicKeys().signing, keys: nil)
         XCTAssertNil(try pin(hostID, harness: h)?.hostTrustGen)
     }
 

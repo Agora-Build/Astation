@@ -243,6 +243,18 @@ struct AtemDevicePin: Codable, Equatable {
     }
 }
 
+/// What a pairing hands a new host of K rotation v2, at the committed list after its `add_host`.
+struct AtemPairingKeys {
+    let log: MembershipLog
+    /// This Mac's device id: the items' signer.
+    let signer: String
+    /// `K` by kid.
+    let keys: [String: Data]
+    let retired: Set<String>
+    /// This Mac's `on` the Station keeps, for a `k_backup` that lists one kid.
+    let on: KeySignedState?
+}
+
 final class AtemE2EIdentity {
     static let storedVersion = 3
 
@@ -655,7 +667,7 @@ final class AtemE2EIdentity {
 
     func completeVerification(
         account: String, deviceId: String, reveal: AtemVerifyReveal, transcript: Data,
-        expectedSigningKey: Data, key: AccountDataKey?, listed: HostInfo? = nil
+        expectedSigningKey: Data, keys pairing: AtemPairingKeys?, listed: HostInfo? = nil
     ) throws -> AtemDeviceVerified {
         lock.lock(); defer { lock.unlock() }
         guard var record = try read(), record.recoverySaved else { throw AtemIdentityError.recoveryNotSaved }
@@ -668,19 +680,44 @@ final class AtemE2EIdentity {
         let certificate = try sign(AtemStatements.deviceVerified(
             account: account, deviceId: deviceId, reveal: reveal, transcript: transcript, epoch: verificationEpoch
         ), record: record)
-        let accountState = try signState(account: account, key: key, record: &record)
-        var grants: [AtemGrantWire] = []
-        if let key, record.accounts[account]?.permitsGrant(for: key) == true {
-            grants.append(try grant(account: account, deviceId: deviceId, publicKey: reveal.devicePub, key: key, record: &record))
-        }
+        let items = try pairingItems(pairing, account: account, host: KeyHost(deviceId: deviceId, devicePub: reveal.devicePub),
+            record: record)
         record.devices[deviceId] = AtemDevicePin(
             account: account, devicePub: reveal.devicePub, deviceSignPub: reveal.deviceSignPub, unlockAuthPub: reveal.unlockAuthPub,
             hostTrustGen: listed?.hostTrustGen, hostChannelPub: listed?.hostKey.raw
         )
         record.deviceVerificationEpochs[deviceId] = verificationEpoch
-        // Pins, account state and epochs commit together, only after every signature succeeds.
+        // The pin commits only after every signature succeeds.
         try save(record)
-        return AtemDeviceVerified(deviceVerified: certificate, accountState: accountState, grants: grants)
+        return AtemDeviceVerified(deviceVerified: certificate, accountState: items.state.map(AtemKeyStateWire.init),
+            grants: items.grants.map(AtemKeyGrantJSON.init))
+    }
+
+    /// The current kid's grant and the older listed kids' this Mac holds, at most 8; `on` only for a one-kid
+    /// `k_backup` (R-19: any other state goes over the host's channel). None before the first `k_backup`.
+    private func pairingItems(_ pairing: AtemPairingKeys?, account: String, host: KeyHost,
+                              record: Stored) throws -> (state: KeySignedState?, grants: [KeyGrantWire]) {
+        guard let pairing, let current = keyCurrentKid(log: pairing.log), pairing.keys[current] != nil else { return (nil, []) }
+        guard pairing.log.accountId() == account else { throw AtemIdentityError.invalidState }
+        let listed = keyListedKids(log: pairing.log)
+        let kids = ([current] + listed.dropFirst().filter { !pairing.retired.contains($0) && pairing.keys[$0] != nil })
+            .prefix(RemoteKeyCustodian.maximumGrants)
+        let grants = try kids.map { kid -> KeyGrantWire in
+            let request = try keyGrantRequest(log: pairing.log, signer: pairing.signer, host: host, kid: kid,
+                key: pairing.keys[kid] ?? Data())
+            let signing = request.signingRequest(keyId: pairing.signer)
+            try RemoteKeySigner.validate(signing, keyID: pairing.signer, signer: pairing.signer)
+            guard case .grant(let grant) = try request.finish(signature: crypto.sign(signing.input, material: record.material)) else {
+                throw AtemIdentityError.invalidState
+            }
+            return grant
+        }
+        var state: KeySignedState?
+        if listed.count == 1, let on = pairing.on, let fields = try? keyStateParse(statement: on.statement),
+           fields.mode == .on, fields.kid == current, fields.account == account, fields.signer == pairing.signer {
+            state = on
+        }
+        return (state, grants)
     }
 
     func keyGrant(account: String, deviceId: String, publicKey: Data, key: AccountDataKey) throws -> AtemGrantWire {

@@ -311,6 +311,80 @@ final class AtemKeyControllerTests: XCTestCase {
 
     // MARK: Rotation
 
+    // MARK: Pairing
+
+    private func pair(at seq: Int, with keys: AtemKeyController) throws -> AtemDeviceVerified {
+        head = seq
+        let verify = try identity.verificationKeys(nonce: Data(repeating: 8, count: 32))
+        try identity.markRecoverySaved(signingPublicKey: verify.signPub)
+        let reveal = AtemVerifyReveal(devicePub: try hostPub,
+            deviceSignPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
+            unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, nonce: Data(repeating: 4, count: 32))
+        return try identity.completeVerification(account: account, deviceId: "host-a", reveal: reveal,
+            transcript: Data(repeating: 9, count: 32), expectedSigningKey: verify.signPub,
+            keys: keys.pairingKeys(account: account, log: try log()))
+    }
+
+    private func opened(_ grant: AtemKeyGrantJSON) throws -> (kid: String, key: Data) {
+        let fields = try keyGrantParse(statement: grant.grant.statement)
+        XCTAssertEqual([fields.account, fields.signer, fields.deviceId], [account, "dev-mac", "host-a"])
+        let secret = Self.hex(try XCTUnwrap(((root["inputs"] as? [String: Any])?["host"] as? [String: Any])?["device_secret"] as? String))
+        var recipient = try HPKE.Recipient(privateKey: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret),
+            ciphersuite: .Curve25519_SHA256_ChachaPoly,
+            info: keyGrantInfo(account: account, deviceId: "host-a", devicePub: try hostPub, kid: fields.kid),
+            encapsulatedKey: grant.encappedKey)
+        return (fields.kid, try recipient.open(grant.ciphertext))
+    }
+
+    func testAPairingBeforeTheFirstKBackupCarriesNoKeyItems() throws {
+        let verified = try pair(at: 7, with: controller())
+        XCTAssertNil(verified.accountState)
+        XCTAssertTrue(verified.grants.isEmpty)
+        XCTAssertTrue(try identity.isVerified(account: account, deviceId: "host-a"))
+    }
+
+    func testAOneKidPairingGrantsItWithTheOnTheStationKeeps() async throws {
+        let keys = controller()
+        let before = try pair(at: 8, with: keys)
+        XCTAssertNil(before.accountState, "no on at the Station yet")
+        XCTAssertEqual(try before.grants.map(opened).map(\.kid), [kid1])
+
+        keys.committed(kid: kid1)
+        try await settle { station.stored.count == 1 }
+        let verified = try pair(at: 8, with: keys)
+        let state = try XCTUnwrap(verified.accountState)
+        XCTAssertEqual(state.signed, station.stored[0])
+        XCTAssertEqual(try keyStateParse(statement: state.statement).mode, .on)
+        let opened = try verified.grants.map(opened)
+        XCTAssertEqual(opened.map(\.kid), [kid1])
+        XCTAssertEqual(opened.first?.key, held[kid1])
+        XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(verified.deviceVerified.signature,
+            message: verified.deviceVerified.statement, publicKey: crypto.signing.publicKey.x963Representation),
+            "the certificate is still atem-device-verified-v1 by this Mac's key")
+        XCTAssertEqual(atemStatementFields(verified.deviceVerified).first, Data("atem-device-verified-v1".utf8))
+
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(XCTUnwrap(verified.grants.first))) as? NSDictionary)
+        let reference = try JSONSerialization.jsonObject(with: Data(keyGrantToJson(grant: XCTUnwrap(verified.grants.first).wire).utf8)) as? NSDictionary
+        XCTAssertEqual(wire, reference, "the grant wire is the core's")
+        let stateWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? NSDictionary
+        XCTAssertEqual(stateWire, try JSONSerialization.jsonObject(with: Data(keyStateToJson(state: state.signed).utf8)) as? NSDictionary)
+    }
+
+    func testAPairingDuringARotationGrantsEveryUnretiredKidAndNoState() async throws {
+        try await committedEnabling()
+        let rotating = try pair(at: 11, with: controller())
+        XCTAssertNil(rotating.accountState, "an enabling only goes over the host's channel (R-19)")
+        XCTAssertEqual(try rotating.grants.map(opened).map(\.kid), [kid2, kid1])
+
+        book?.retired = [kid1]
+        let later = try pair(at: 17, with: controller())
+        XCTAssertNil(later.accountState)
+        XCTAssertEqual(try later.grants.map(opened).map(\.kid), [kid3, kid2], "a retired kid is never granted again")
+
+        let missing = try pair(at: 17, with: controller(kids: [kid1, kid2]))
+        XCTAssertTrue(missing.grants.isEmpty, "nothing without the current kid's key")
+    }
+
     func testRotationIsDueAfterARemovalARemovedHostOrADemotionAfterTheNewestKBackup() throws {
         XCTAssertFalse(AtemKeyRotation.due(try log(7), now: clock), "a removal before the first k_backup")
         XCTAssertFalse(AtemKeyRotation.due(try log(8), now: clock))

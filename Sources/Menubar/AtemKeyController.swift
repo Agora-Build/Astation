@@ -275,6 +275,16 @@ final class AtemKeyController {
         return book.on
     }
 
+    /// What a pairing at `log` (after the new host's `add_host`) hands the host.
+    func pairingKeys(account: String, log: MembershipLog) throws -> AtemPairingKeys? {
+        guard let session = current(), session.scope.account == account, log.genesisHash() == session.scope.genesis,
+              let current = keyCurrentKid(log: log) else { return nil }
+        let book = try self.book(session)
+        let on = book.own(.on, kid: current, device: session.scope.device).flatMap { book.stored.contains($0.stateHash) ? $0.wire : nil }
+        return AtemPairingKeys(log: log, signer: session.scope.device, keys: try env.keys(session.scope),
+            retired: book.retired, on: on)
+    }
+
     func status(log: MembershipLog, hosts: [String], due: Bool) -> AtemKeyStatus {
         guard let session = current() else { return .unavailable }
         return AtemKeyStatus.read(log: log, book: try? book(session), hosts: hosts, due: due)

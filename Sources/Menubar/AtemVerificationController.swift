@@ -50,7 +50,8 @@ final class AtemVerificationController {
 
     let identity: AtemE2EIdentity
     private let account: () -> String
-    private let key: (String, String?) throws -> AccountDataKey?
+    /// K rotation v2's items for a new host, at the committed list after its `add_host`.
+    private let pairingKeys: (_ account: String, MembershipLog) throws -> AtemPairingKeys?
     private let isCurrent: (AtemVerificationRoute) -> Bool
     private let send: (AstationMessage, AtemVerificationRoute) -> Void
     private let approve: (AtemVerificationApproval, @escaping (Bool) -> Void) -> (() -> Void)
@@ -67,7 +68,7 @@ final class AtemVerificationController {
     private let timeout: TimeInterval = 180
 
     init(identity: AtemE2EIdentity, account: @escaping () -> String,
-        key: @escaping (String, String?) throws -> AccountDataKey?,
+        pairingKeys: @escaping (String, MembershipLog) throws -> AtemPairingKeys?,
         isCurrent: @escaping (AtemVerificationRoute) -> Bool,
         send: @escaping (AstationMessage, AtemVerificationRoute) -> Void,
         approve: @escaping (AtemVerificationApproval, @escaping (Bool) -> Void) -> (() -> Void),
@@ -78,7 +79,7 @@ final class AtemVerificationController {
         verified: @escaping (String, String, String, RemoteCredentialCertificate) -> Void = { _, _, _, _ in }) {
         self.identity = identity
         self.account = account
-        self.key = key
+        self.pairingKeys = pairingKeys
         self.isCurrent = isCurrent
         self.send = send
         self.approve = approve
@@ -157,12 +158,10 @@ final class AtemVerificationController {
                                         monoMs: DispatchTime.now().uptimeNanoseconds / 1_000_000, bootId: "astation-verification"))
                                 _ = try keys.remote().membershipEntries(log: log, managerID: AstationIdentity.shared.id,
                                     commit: attempt.commit, reveal: capturedReveal)
-                                let state = try self.identity.state(account: attempt.commit.context.accountID)
-                                // Recovery can retain a data key while account encryption is off.
-                                let key = state?.mode == "off" ? nil : try self.key(attempt.commit.context.accountID, state?.kid)
                                 var certificate = try self.identity.completeVerification(account: attempt.commit.context.accountID,
                                     deviceId: route.deviceId, reveal: reveal, transcript: capturedReveal.transcript(keys: keys.remote()),
-                                    expectedSigningKey: keys.signPub, key: key, listed: log.host(hostId: route.deviceId))
+                                    expectedSigningKey: keys.signPub,
+                                    keys: self.pairingKeys(attempt.commit.context.accountID, log), listed: log.host(hostId: route.deviceId))
                                 certificate.membership = try AtemVerifiedMembership(entries: entries)
                                 self.attempts.removeValue(forKey: route)
                                 self.send(.deviceVerified(certificate), route)
@@ -196,19 +195,6 @@ final class AtemVerificationController {
     func disconnect(clientId: String) {
         dispatchPrecondition(condition: .onQueue(.main))
         for route in Array(attempts.keys) where route.clientId == clientId { cancel(route: route) }
-    }
-
-    func requestKey(publicKey: String, route: AtemVerificationRoute) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        guard isCurrent(route) else { return }
-        do {
-            let account = account()
-            guard let publicKey = Data(base64Encoded: publicKey), publicKey.count == 32,
-                  let state = try identity.state(account: account), state.mode != "off",
-                  let key = try key(account, state.kid) else { throw AtemIdentityError.invalidState }
-            let grant = try identity.keyGrant(account: account, deviceId: route.deviceId, publicKey: publicKey, key: key)
-            if isCurrent(route) { send(.keyGrant(grant: grant), route) }
-        } catch { send(.error(message: error.localizedDescription), route) }
     }
 
     private func current(_ attempt: Attempt) -> Bool {

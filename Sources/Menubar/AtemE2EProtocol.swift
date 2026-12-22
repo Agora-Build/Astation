@@ -1,5 +1,6 @@
 import Foundation
 import AstationRemote
+import AtemClient
 
 typealias AtemSignedWire = AstationRemote.AtemSignedWire
 
@@ -141,10 +142,43 @@ struct AtemVerifyReveal: Codable, Equatable {
     }
 }
 
+/// An `atem-account-state-v2` on the wire: standard base64.
+struct AtemKeyStateWire: Codable, Equatable {
+    let statement: Data
+    let signature: Data
+
+    init(_ state: KeySignedState) { statement = state.statement; signature = state.signature }
+    var signed: KeySignedState { KeySignedState(statement: statement, signature: signature) }
+}
+
+/// An `atem-grant-v2` on the wire (the `unlockGrant` shape).
+struct AtemKeyGrantJSON: Codable, Equatable {
+    let grant: AtemKeyStateWire
+    let encappedKey: Data
+    let ciphertext: Data
+
+    init(_ wire: KeyGrantWire) {
+        grant = AtemKeyStateWire(KeySignedState(statement: wire.statement, signature: wire.signature))
+        encappedKey = wire.encappedKey
+        ciphertext = wire.ciphertext
+    }
+
+    var wire: KeyGrantWire {
+        KeyGrantWire(statement: grant.statement, signature: grant.signature, encappedKey: encappedKey, ciphertext: ciphertext)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case grant, ciphertext
+        case encappedKey = "encapped_key"
+    }
+}
+
+/// The certificate stays `atem-device-verified-v1`; the items are K rotation v2's, judged by the host as `key_put`'s.
 struct AtemDeviceVerified: Codable, Equatable {
     let deviceVerified: AtemSignedWire
-    let accountState: AtemSignedWire
-    let grants: [AtemGrantWire]
+    /// Only an `on` for the only kid (R-19): the host takes any other state over its channel.
+    let accountState: AtemKeyStateWire?
+    let grants: [AtemKeyGrantJSON]
     var membership: AtemVerifiedMembership? = nil
 
     enum CodingKeys: String, CodingKey {

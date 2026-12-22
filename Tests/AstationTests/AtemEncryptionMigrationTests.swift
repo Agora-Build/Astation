@@ -29,12 +29,11 @@ private final class MigrationFixture: @unchecked Sendable {
     }
 
     func verify() throws {
-        let state = try identity.state(account: account)
         _ = try identity.completeVerification(account: account, deviceId: deviceId,
             reveal: AtemVerifyReveal(devicePub: device.publicKey.rawRepresentation,
                 deviceSignPub: signing.publicKey.rawRepresentation, unlockAuthPub: unlockAuth.publicKey.rawRepresentation,
                 nonce: Data(repeating: 4, count: 32)), transcript: Data(repeating: 9, count: 32),
-            expectedSigningKey: keys.signPub, key: state?.mode != nil && state?.mode != "off" ? key : nil)
+            expectedSigningKey: keys.signPub, keys: nil)
     }
 
     func report(target: String = "on", epoch: UInt64? = nil, stores: UInt64 = 7, remaining: UInt64 = 0,
@@ -333,7 +332,7 @@ final class AtemEncryptionMigrationTests: XCTestCase {
             unlockAuthPub: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
             nonce: Data(repeating: 5, count: 32))
         _ = try f.identity.completeVerification(account: f.account, deviceId: f.deviceId, reveal: replacement,
-            transcript: Data(repeating: 10, count: 32), expectedSigningKey: f.keys.signPub, key: f.key)
+            transcript: Data(repeating: 10, count: 32), expectedSigningKey: f.keys.signPub, keys: nil)
         let reloaded = AtemE2EIdentity(storage: f.storage, crypto: f.crypto)
         XCTAssertThrowsError(try reloaded.finishAcceptedMigration(account: f.account, key: f.key))
         XCTAssertTrue(try reloaded.pendingMigrationAccounts().isEmpty)
@@ -560,9 +559,8 @@ final class AtemEncryptionMigrationTests: XCTestCase {
             reveal: AtemVerifyReveal(devicePub: f.device.publicKey.rawRepresentation,
                 deviceSignPub: f.signing.publicKey.rawRepresentation, unlockAuthPub: f.unlockAuth.publicKey.rawRepresentation,
                 nonce: Data(repeating: 4, count: 32)), transcript: Data(repeating: 9, count: 32),
-            expectedSigningKey: f.keys.signPub, key: nil)
+            expectedSigningKey: f.keys.signPub, keys: nil)
         XCTAssertTrue(verified.grants.isEmpty)
-        XCTAssertEqual(atemStatementFields(verified.accountState)[3], Data("off".utf8))
         let restarted = AtemE2EIdentity(storage: f.storage, crypto: f.crypto)
         XCTAssertEqual(try restarted.state(account: account)?.mode, "off")
         try relay.socket.emit(frame)

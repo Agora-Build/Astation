@@ -1068,7 +1068,9 @@ class AstationHubManager: ObservableObject {
     private lazy var atemVerification = AtemVerificationController(
         identity: atemE2EIdentity,
         account: { [weak self] in self?.e2eDataAccount ?? "" },
-        key: { account, kid in try DataEncryptionKeyManager.shared.load(dataAccount: account, kid: kid) },
+        pairingKeys: { [weak self] account, log in
+            try MainActor.assumeIsolated { try self?.atemKeys.pairingKeys(account: account, log: log) }
+        },
         isCurrent: { [weak self] route in self?.verificationRoute(clientId: route.clientId, relayConnectionId: self?.identityRelayAuthentication.connectionId(for: route.clientId)) == route },
         send: { [weak self] message, route in
             self?.sendMessage(message, to: route.clientId, expectedRelayConnectionId: route.clientId.hasPrefix("relay-") ? route.connectionId : nil)
@@ -2065,13 +2067,6 @@ class AstationHubManager: ObservableObject {
                 } catch {
                     Log.warn("[AstationHub] Rejected credential project report")
                 }
-            }
-            return nil
-
-        case .keyRequest(let publicKey):
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let route = self.verificationRoute(clientId: clientId, relayConnectionId: relayConnectionId) else { return }
-                self.atemVerification.requestKey(publicKey: publicKey, route: route)
             }
             return nil
 

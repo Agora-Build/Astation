@@ -1,3 +1,4 @@
+import AtemClient
 import CryptoKit
 import XCTest
 @testable import Menubar
@@ -101,7 +102,11 @@ final class AtemE2EKnownAnswerTests: XCTestCase {
             genesis: XCTUnwrap(wireKeys.genesisHash), host: "dev-1", generation: 3)
         for message in [
             commit, .verifyKeys(wireKeys), .verifyReveal(wireReveal),
-            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate, accountState: state, grants: [grant])),
+            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate,
+                accountState: AtemKeyStateWire(KeySignedState(statement: Data([1, 2]), signature: Data(repeating: 3, count: 64))),
+                grants: [AtemKeyGrantJSON(KeyGrantWire(statement: Data([4]), signature: Data(repeating: 5, count: 64),
+                    encappedKey: Data(repeating: 6, count: 32), ciphertext: Data(repeating: 7, count: 48)))])),
+            .deviceVerified(AtemDeviceVerified(deviceVerified: certificate, accountState: nil, grants: [])),
             .encryptionMode(accountState: state), .keyGrant(grant: grant), .verifyAbort(reason: "denied"),
         ] {
             let encoded = try JSONEncoder().encode(message)
