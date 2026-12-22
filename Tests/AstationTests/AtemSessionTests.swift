@@ -1299,10 +1299,21 @@ final class AtemSessionClientTests: XCTestCase {
         XCTAssertTrue(f.reconnects.isEmpty)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
-        f.client.channelFailed("Unsupported version.", unsupported: true)
+        f.client.channelFailed("Unsupported version.", kind: .unsupported)
         XCTAssertNil(Support.session(f.client.connectionStatus).actionTitle)
         f.client.retryFailedChannel()
         XCTAssertEqual(f.opens.count, opens.count + 1)
+    }
+
+    func testAFailedConfirmationLeavesTheSessionClientAvailableAndAnyOtherFailureDoesNot() throws {
+        let f = SessionFixture()
+        try f.ready()
+        f.client.channelFailed("Touch ID or password confirmation was not completed.", kind: .confirmation)
+        XCTAssertTrue(f.client.connectionStatus.confirmationIncomplete)
+        f.client.retryFailedChannel()
+        XCTAssertFalse(f.client.connectionStatus.confirmationIncomplete, "A new attempt is no longer failed")
+        f.client.channelFailed("The encrypted r9 channel closed.")
+        XCTAssertFalse(f.client.connectionStatus.confirmationIncomplete)
     }
 
     func testVerificationAfterAWelcomeNeverReplacesTheAttachmentOrAcquiresControl() throws {

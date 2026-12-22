@@ -116,15 +116,25 @@ Local logs identify `welcome.host_trust_gen_rollback` with the two counters,
 `welcome.journal_storage`, or the failed welcome field name. They never include
 account/device values, host-error text, prompt content or other session payloads.
 
-**Paired offline** means the pairing is saved but Astation has no authenticated
-connection for that device. The Atem process and its local agent may still be
-running. A live relay socket alone does not make the device online.
+**Host statuses.** The Mac, iPhone and Android show each host with one of five:
+
+- **Connected**: this app has the host's encrypted session open.
+- **Connecting…**: this app is opening it, including the Touch ID or Face ID step.
+- **Disconnected**: the host is reachable, but this app's attempt failed or its
+  session ended with an error. The agents panel gives the reason.
+- **Available**: the host is connected to Station, or directly to this Mac, and
+  isn't open in this app. A cancelled Touch ID or Face ID returns here.
+- **Offline**: the host isn't connected to Station or to this Mac.
+
+Station's presence answer (`GET /api/remote/v1/hosts/presence?genesis=…`) tells
+Available from Offline. Apps ask every 15 seconds while a host list is on screen,
+and an answer counts for 60 seconds.
 
 When Astation alone reconnects, it requests a fresh endpoint proof from the
 relay's restored connections. Atem must handle that challenge on its existing
 socket and discard previous remote streams and control leases before resuming.
 Older Atem builds that ignore late authentication challenges can leave a running
-Atem paired offline. That companion fix is coordinated with the Atem owner
+Atem without an authenticated connection. That companion fix is coordinated with the Atem owner
 through shared project memory. On 2026-10-14 at 17:17 PDT, the running Genie host
 answered a fresh challenge and authenticated after Astation restarted. The new runtime owns independent workers, which survive its restart; preserve
 active conversations while arranging host updates with the Atem owner.

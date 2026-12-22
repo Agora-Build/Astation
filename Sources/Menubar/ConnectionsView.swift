@@ -50,56 +50,48 @@ enum AtemClientListModel {
         return candidate.id < existing.id
     }
 
-    struct StationHost: Identifiable, Equatable {
+    /// One host, however this Mac reaches it: its own link's client, else its Station session's.
+    struct HostRow: Identifiable, Equatable {
         let atemId: String
-        let displayName: String?
-        var id: String { StationHostSessions.clientID(atemId) }
-        var label: String { AtemClientListModel.displayName(displayName: displayName, atemId: atemId, fallbackId: atemId) }
+        let clientID: String
+        let label: String
+        let status: RemoteHostStatus
+        var id: String { clientID }
+        var route: HostRoute { .of(clientID: clientID) }
+        var detail: String { status.label + " · " + route.label }
     }
 
-    /// Hosts on the signed device list with no connection to this Mac, which it reaches through Station.
-    static func stationHosts(
+    /// Hosts linked to this Mac and the device list's other hosts, best status first.
+    static func hostRows(
+        online: [ConnectedClient],
         listed: [String],
-        connectedClients: [ConnectedClient],
-        displayName: (String) -> String? = { _ in nil }
-    ) -> [StationHost] {
-        let online = onlineAtemIds(connectedClients)
-        return Set(listed).subtracting(online).map { StationHost(atemId: $0, displayName: displayName($0)) }.sorted {
+        displayName: (String) -> String? = { _ in nil },
+        status: (String) -> RemoteHostStatus
+    ) -> [HostRow] {
+        var rows = online.map { client in
+            HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
+                label: Self.displayName(displayName: client.displayName, atemId: client.atemId, fallbackId: client.id),
+                status: status(client.id))
+        }
+        rows += Set(listed).subtracting(onlineAtemIds(online)).map { host in
+            let id = StationHostSessions.clientID(host)
+            return HostRow(atemId: host, clientID: id,
+                label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id))
+        }
+        return rows.sorted {
+            if $0.status != $1.status { return $0.status.rank < $1.status.rank }
             let order = $0.label.localizedCaseInsensitiveCompare($1.label)
             return order == .orderedSame ? $0.atemId < $1.atemId : order == .orderedAscending
         }
     }
 
-    /// A listed host is never offline here: it is online or offered through Station.
-    static func offlineSessions(
-        activeSessions: [SessionInfo],
-        connectedClients: [ConnectedClient],
-        listed: [String] = []
-    ) -> [SessionInfo] {
-        let hidden = onlineAtemIds(connectedClients).union(listed)
-
-        var latestSessionByDevice: [String: SessionInfo] = [:]
-        for session in activeSessions where session.isValid {
-            let atemId = session.atemId
-            if hidden.contains(atemId) {
-                continue
-            }
-
-            let deviceKey = "atem:\(atemId)"
-            if let existing = latestSessionByDevice[deviceKey],
-               existing.lastActivity > session.lastActivity ||
-               (existing.lastActivity == session.lastActivity && existing.id < session.id) {
-                    continue
-            }
-            latestSessionByDevice[deviceKey] = session
+    /// "1 connected · 3 offline", in status order.
+    static func summary(_ rows: [HostRow]) -> String {
+        let parts = RemoteHostStatus.allCases.compactMap { status -> String? in
+            let count = rows.filter { $0.status == status }.count
+            return count == 0 ? nil : "\(count) " + status.label.replacingOccurrences(of: "…", with: "").lowercased()
         }
-
-        return latestSessionByDevice.values.sorted {
-            if $0.lastActivity != $1.lastActivity {
-                return $0.lastActivity > $1.lastActivity
-            }
-            return $0.hostname.localizedCaseInsensitiveCompare($1.hostname) == .orderedAscending
-        }
+        return parts.isEmpty ? "no hosts" : parts.joined(separator: " · ")
     }
 
     private static func onlineAtemIds(_ clients: [ConnectedClient]) -> Set<String> {
@@ -130,8 +122,10 @@ struct ConnectionsView: View {
         .frame(minWidth: 620, minHeight: 400)
         .onAppear {
             hubManager.loadListedHosts()
+            hubManager.hostListVisible(true)
             selectAvailableClientIfNeeded()
         }
+        .onDisappear { hubManager.hostListVisible(false) }
         .onChange(of: hubManager.connectedClients.map(\.id)) { _, _ in
             selectAvailableClientIfNeeded()
         }
@@ -173,42 +167,22 @@ private struct ClientListPanel: View {
     @ObservedObject var hubManager: AstationHubManager
     @Binding var selectedClientId: String?
 
-    private var onlineAtems: [ConnectedClient] {
-        AtemClientListModel.onlineClients(
-            hubManager.supportedAtemClients,
-            preferredClientId: hubManager.pinnedClientId
-        )
-    }
-
-    private var listedHosts: [String] { hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs }
-
-    private var stationHosts: [AtemClientListModel.StationHost] {
-        AtemClientListModel.stationHosts(listed: listedHosts, connectedClients: hubManager.connectedClients,
-            displayName: hubManager.stationHostName)
-    }
-
-    private var offlineAtems: [SessionInfo] {
-        AtemClientListModel.offlineSessions(
-            activeSessions: hubManager.deviceSessionStore.getAllActive(),
-            connectedClients: hubManager.connectedClients,
-            listed: listedHosts
-        )
-    }
-
-    private var statusText: String {
-        let parts = [(onlineAtems.count, "online"), (stationHosts.count, "through Station"),
-                     (offlineAtems.count, "paired offline")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
-        return parts.isEmpty ? "none paired" : parts.joined(separator: " · ")
+    private var rows: [AtemClientListModel.HostRow] {
+        AtemClientListModel.hostRows(
+            online: AtemClientListModel.onlineClients(hubManager.supportedAtemClients, preferredClientId: hubManager.pinnedClientId),
+            listed: hubManager.needsAccountSignIn ? [] : hubManager.listedHostIDs,
+            displayName: hubManager.stationHostName,
+            status: hubManager.hostStatus(clientID:))
     }
 
     var body: some View {
+        let rows = rows
         VStack(alignment: .leading, spacing: 0) {
-            // ── Header ────────────────────────────────────────────────────
             HStack {
-                Text("Atem Clients")
+                Text("Atem Hosts")
                     .font(.headline)
                 Spacer()
-                Text(statusText)
+                Text(AtemClientListModel.summary(rows))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -226,56 +200,24 @@ private struct ClientListPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // ── Body ──────────────────────────────────────────────────────
-            if onlineAtems.isEmpty && stationHosts.isEmpty && offlineAtems.isEmpty {
+            if rows.isEmpty {
                 emptyState
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(onlineAtems) { client in
-                            OnlineClientRow(
-                                client: client,
-                                isSelected: selectedClientId == client.id,
-                                isPinned: hubManager.pinnedClientId == client.id,
-                                onSelect: { selectedClientId = client.id },
-                                onTogglePin: {
-                                    if hubManager.pinnedClientId == client.id {
-                                        hubManager.unpinClient()
-                                    } else {
-                                        hubManager.pinClient(id: client.id)
-                                    }
+                        ForEach(rows) { row in
+                            HostRowView(
+                                row: row,
+                                isSelected: selectedClientId == row.id,
+                                isPinned: hubManager.pinnedClientId == row.id,
+                                isFocused: hubManager.client(withId: row.id)?.isFocused == true && row.route != .station,
+                                onSelect: { select(row) },
+                                onTogglePin: row.route == .station ? nil : {
+                                    if hubManager.pinnedClientId == row.id { hubManager.unpinClient() }
+                                    else { hubManager.pinClient(id: row.id) }
                                 },
-                                onRefreshAgents: {
-                                    hubManager.requestAgentList(from: client.id)
-                                }
+                                onRefreshAgents: row.route == .station ? nil : { hubManager.requestAgentList(from: row.id) }
                             )
-                        }
-
-                        ForEach(stationHosts) { host in
-                            StationHostRow(
-                                host: host,
-                                status: hubManager.sessionStatusByClientId[host.id],
-                                isSelected: selectedClientId == host.id,
-                                onSelect: {
-                                    selectedClientId = host.id
-                                    hubManager.openStationHost(host.atemId)
-                                }
-                            )
-                        }
-
-                        if !offlineAtems.isEmpty {
-                            Text("Paired offline")
-                                .font(.caption)
-                                .fontWeight(.semibold)
-                                .foregroundColor(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .padding(.top, onlineAtems.isEmpty && stationHosts.isEmpty ? 4 : 10)
-                                .padding(.bottom, 3)
-
-                            ForEach(offlineAtems, id: \.id) { session in
-                                OfflineClientRow(session: session)
-                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -285,12 +227,18 @@ private struct ClientListPanel: View {
         .background(Color(NSColor.windowBackgroundColor))
     }
 
+    /// A Station row opens its session when it can; an offline host is only shown.
+    private func select(_ row: AtemClientListModel.HostRow) {
+        selectedClientId = row.id
+        if row.route == .station, row.status == .available { hubManager.openStationHost(row.atemId) }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "antenna.radiowaves.left.and.right.slash")
                 .font(.system(size: 36))
                 .foregroundColor(.secondary)
-            Text("No Atem clients")
+            Text("No Atem hosts")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             Text("Pair an Atem to add it here.")
@@ -303,42 +251,33 @@ private struct ClientListPanel: View {
     }
 }
 
-// MARK: - Online client row
+// MARK: - Host row
 
-private struct OnlineClientRow: View {
-    let client: ConnectedClient
+private struct HostRowView: View {
+    let row: AtemClientListModel.HostRow
     let isSelected: Bool
     let isPinned: Bool
+    let isFocused: Bool
     let onSelect: () -> Void
-    let onTogglePin: () -> Void
-    let onRefreshAgents: () -> Void
-
-    private var displayName: String {
-        AtemClientListModel.displayName(
-            displayName: client.displayName,
-            atemId: client.atemId,
-            fallbackId: client.id
-        )
-    }
+    let onTogglePin: (() -> Void)?
+    let onRefreshAgents: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 8, height: 8)
+            StatusDot(status: row.status)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(displayName)
+                    Text(row.label)
                         .font(.subheadline)
                         .fontWeight(isPinned ? .semibold : .regular)
                         .lineLimit(2)
-                        .help(displayName)
+                        .help(row.label)
                     if isPinned {
                         Image(systemName: "star.fill")
                             .font(.caption2)
                             .foregroundColor(.yellow)
-                    } else if client.isFocused {
+                    } else if isFocused {
                         Text("active")
                             .font(.caption2)
                             .padding(.horizontal, 4).padding(.vertical, 1)
@@ -346,28 +285,22 @@ private struct OnlineClientRow: View {
                             .cornerRadius(3)
                     }
                 }
-                HStack(spacing: 6) {
-                    if !client.tag.isEmpty {
-                        Text(client.tag)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Text("connected \(relativeTime(from: client.connectedAt))")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
+                Text(row.detail)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Spacer()
 
-            // Pin / unpin button
-            Button(action: onTogglePin) {
-                Image(systemName: isPinned ? "star.fill" : "star")
-                    .foregroundColor(isPinned ? .yellow : .secondary)
-                    .font(.caption)
+            if let onTogglePin {
+                Button(action: onTogglePin) {
+                    Image(systemName: isPinned ? "star.fill" : "star")
+                        .foregroundColor(isPinned ? .yellow : .secondary)
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help(isPinned ? "Unpin — revert to auto-routing" : "Pin as active routing target")
             }
-            .buttonStyle(.plain)
-            .help(isPinned ? "Unpin — revert to auto-routing" : "Pin as active routing target")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -377,98 +310,23 @@ private struct OnlineClientRow: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .contextMenu {
-            Button(isPinned ? "Unpin as Active" : "Pin as Active", action: onTogglePin)
-            Button("Refresh Agents", action: onRefreshAgents)
+            if let onTogglePin { Button(isPinned ? "Unpin as Active" : "Pin as Active", action: onTogglePin) }
+            if let onRefreshAgents { Button("Refresh Agents", action: onRefreshAgents) }
         }
     }
 }
 
-// MARK: - Station host row
-
-private struct StationHostRow: View {
-    let host: AtemClientListModel.StationHost
-    let status: AtemSessionClient.ConnectionStatus?
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    private var detail: String {
-        switch status?.phase {
-        case .connecting?, .reconnecting?: return "Through Station · connecting"
-        case .failed?: return "Through Station · not connected"
-        default: return "Through Station"
-        }
-    }
+private struct StatusDot: View {
+    let status: RemoteHostStatus
 
     var body: some View {
-        HStack(spacing: 10) {
-            // Station reports no host presence, so only a live session shows a host as online.
-            if status?.phase == .ready {
-                Circle().fill(Color.green).frame(width: 8, height: 8)
-            } else {
-                Circle().strokeBorder(Color.secondary, lineWidth: 1).frame(width: 8, height: 8)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(host.label)
-                    .font(.subheadline)
-                    .lineLimit(2)
-                    .help(host.label)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
+        switch status {
+        case .connected: Circle().fill(Color.green).frame(width: 8, height: 8)
+        case .connecting: ProgressView().controlSize(.mini).frame(width: 8, height: 8)
+        case .disconnected: Circle().fill(Color.orange).frame(width: 8, height: 8)
+        case .available: Circle().strokeBorder(Color.secondary, lineWidth: 1).frame(width: 8, height: 8)
+        case .offline: Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .cornerRadius(6)
-        .padding(.horizontal, 4)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-    }
-}
-
-// MARK: - Paired offline client row
-
-private struct OfflineClientRow: View {
-    let session: SessionInfo
-
-    private var displayName: String {
-        AtemClientListModel.displayName(
-            displayName: session.displayName,
-            atemId: session.atemId,
-            fallbackId: session.id
-        )
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Color(NSColor.tertiaryLabelColor))
-                .frame(width: 8, height: 8)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(displayName)
-                    .font(.subheadline)
-                    .lineLimit(2)
-                    .help(displayName)
-                Text("Paired · last seen \(relativeTime(from: session.lastActivity))")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-
-            Text("offline")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .padding(.horizontal, 4)
-        .help("Pairing expires after 7 days without activity")
     }
 }
 
@@ -585,24 +443,28 @@ private struct AgentListPanel: View {
                         .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let host = stationHost, selectedClient == nil {
+            } else if let host = stationHost, selectedClient == nil, let id = clientId {
                 let notice = hubManager.stationHostNotices[host]
+                let offline = hubManager.hostStatus(clientID: id) == .offline
                 VStack(spacing: 12) {
                     Image(systemName: "network")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
-                    Text("Connect through Station")
+                    Text(offline ? RemoteHostStatus.offline.label : RemoteHostStatus.available.label)
                         .font(.headline)
-                    Text(notice ?? "This host is on your device list but not connected to this Mac. Its agents open through Station once you confirm with Touch ID or your password.")
+                    Text(notice ?? (offline ? StationChannelSocket.notConnected
+                        : "This host is connected to Station. Its agents open here once you confirm with Touch ID or your password."))
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
-                    Button(notice == nil ? "Connect" : "Retry") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        hubManager.openStationHost(host)
+                    if !offline {
+                        Button(notice == nil ? "Connect" : "Retry") {
+                            NSApp.activate(ignoringOtherApps: true)
+                            hubManager.openStationHost(host)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding(28)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -630,7 +492,7 @@ private struct AgentListPanel: View {
                             .font(.system(size: 32))
                             .foregroundColor(.secondary)
                     }
-                    Text(sessionStatus.phase == .failed ? "Session connection failed"
+                    Text(sessionStatus.phase == .failed ? clientId.map { hubManager.hostStatus(clientID: $0).label } ?? "Disconnected"
                          : sessionStatus.phase == .reconnecting ? "Reconnecting sessions"
                          : sessionStatus.phase == .connecting ? "Connecting securely" : "Loading sessions")
                         .font(.headline)
@@ -803,14 +665,4 @@ private struct AgentRow: View {
         .background(Color(NSColor.controlBackgroundColor).opacity(0.6))
         .cornerRadius(8)
     }
-}
-
-// MARK: - Utility
-
-private func relativeTime(from date: Date) -> String {
-    let secs = Int(-date.timeIntervalSinceNow)
-    if secs < 5  { return "just now" }
-    if secs < 60 { return "\(secs)s ago" }
-    if secs < 3600 { return "\(secs / 60)m ago" }
-    return "\(secs / 3600)h ago"
 }

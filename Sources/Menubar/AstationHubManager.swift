@@ -1256,6 +1256,13 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var stationSessionHosts: Set<String> = []
     /// Why a Station session could not start, by host, until the owner retries.
     @Published private(set) var stationHostNotices: [String: String] = [:]
+    /// Listed hosts Station's latest presence answer reaches.
+    @Published private(set) var stationPresentHosts: Set<String> = []
+    @MainActor private var listedGenesis: String?
+    private struct PresenceScope: Equatable { let owner: String, origin: String, genesis: String }
+    @MainActor private var stationPresence: (scope: PresenceScope, presence: RemoteHostPresence)?
+    @MainActor private var hostListShown = false
+    private let injectedPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)?
     private lazy var hostNames = HostNameCache(defaults: accountDefaults)
     @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
         connector: stationConnector, signer: { [weak self] in
@@ -1305,8 +1312,10 @@ class AstationHubManager: ObservableObject {
         stationRouteCodec: RemoteStationRoute.Codec? = .shared,
         loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)? = nil,
         stationHostChannels: StationHostChannels? = nil,
-        stationConnector: StationHostChannels.Connector? = nil
+        stationConnector: StationHostChannels.Connector? = nil,
+        stationPresenceRead: (@MainActor (_ genesis: String) async throws -> Set<String>)? = nil
     ) {
+        injectedPresenceRead = stationPresenceRead
         self.prepareR9Channel = prepareR9Channel
         injectedStationHostChannels = stationHostChannels
         injectedStationConnector = stationConnector
@@ -2856,10 +2865,10 @@ class AstationHubManager: ObservableObject {
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
                 }, receive: { [weak self] message in
                     self?.receiveR9Application(message, context: context)
-                }, failed: { [weak self] message, unsupported in
+                }, failed: { [weak self] message, kind in
                     guard let self, self.r9Connections[context.route.clientId]?.generation == generation else { return }
                     self.stationSessions.closeLink(generation)
-                    self.nativeSessionClients[context.route.clientId]?.channelFailed(message, unsupported: unsupported)
+                    self.nativeSessionClients[context.route.clientId]?.channelFailed(message, kind: kind)
                 }, refreshMembership: { [weak self] head in
                     self?.refreshR9Membership(context, requiredHead: head)
                 }, authorizationChanged: { [weak self] stage in
@@ -2991,14 +3000,63 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func refreshListedHosts() {
-        var hosts: [String] = []
+        var hosts: [String] = [], genesis: String?
         if let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, coordinator.relayURL == stationRelayUrl,
            let log = try? coordinator.custodyMembership(), log.accountId() == coordinator.accountID, log.frozen() == nil,
            let member = log.member(deviceId: coordinator.managerID), member.kind == "native", member.status == .active,
            member.roles.contains("view") {
             hosts = (try? RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)) ?? []
+            genesis = log.genesisHash()
         }
+        listedGenesis = genesis
         if hosts != listedHostIDs { listedHostIDs = hosts }
+        updateStationPresence()
+    }
+
+    /// Station is asked which listed hosts it reaches only while a host list is on screen.
+    @MainActor func hostListVisible(_ visible: Bool) {
+        hostListShown = visible
+        updateStationPresence()
+    }
+
+    /// One presence per owner, Station and list, so an answer never outlives the sign-in or list it was asked for.
+    @MainActor private func updateStationPresence() {
+        let scope = signedInAccount.flatMap { owner in
+            listedGenesis.map { PresenceScope(owner: owner, origin: stationRelayUrl, genesis: $0) }
+        }
+        if stationPresence?.scope != scope {
+            stationPresence?.presence.stop()
+            stationPresence = scope.flatMap { scope in (try? makeStationPresence(scope)).map { (scope, $0) } }
+        }
+        if hostListShown { stationPresence?.presence.start() } else { stationPresence?.presence.stop() }
+        publishStationPresence()
+    }
+
+    @MainActor private func makeStationPresence(_ scope: PresenceScope) throws -> RemoteHostPresence {
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            self?.signedInAccount == scope.owner && self?.stationRelayUrl == scope.origin
+                && self?.listedGenesis == scope.genesis
+        }
+        let read: @MainActor () async throws -> Set<String>
+        if let injected = injectedPresenceRead {
+            read = { try await injected(scope.genesis) }
+        } else {
+            let http = try verifierTransport(for: scope.origin, current: current)
+            read = { try await http.hostPresence(genesisHash: scope.genesis) }
+        }
+        return RemoteHostPresence(read: read, changed: { [weak self] in self?.publishStationPresence() })
+    }
+
+    @MainActor private func publishStationPresence() {
+        let hosts = stationPresence.map { entry in Set(listedHostIDs.filter { entry.presence.present($0) }) } ?? []
+        if hosts != stationPresentHosts { stationPresentHosts = hosts }
+    }
+
+    /// A host's status on this Mac: its session first, then its own link or Station's presence.
+    func hostStatus(clientID: String) -> RemoteHostStatus {
+        let present = StationHostSessions.host(clientID: clientID).map { stationPresentHosts.contains($0) }
+            ?? connectedClients.contains { $0.id == clientID }
+        return RemoteHostStatus(session: sessionStatusByClientId[clientID], present: present)
     }
 
     /// The owner's click opens a session through Station to a listed host this Mac has no other connection to.
@@ -3088,6 +3146,9 @@ class AstationHubManager: ObservableObject {
         stationHostChannels.closeAll()
         closeStationSessions { _ in true }
         stationHostNotices = [:]
+        stationPresence?.presence.stop()
+        stationPresence = nil
+        updateStationPresence()
     }
 
     @MainActor private func stationSessionsChanged() {

@@ -54,7 +54,7 @@ final class AstationR9Connection {
     private let current: () -> Bool
     private let welcomed: (AtemSessionMessage) -> Void
     private let receiveMessage: (AstationMessage) -> Void
-    private let failed: (String, Bool) -> Void
+    private let failed: (String, AtemSessionClient.ChannelFailure) -> Void
     private let refreshMembership: (LogHead) -> Void
     private let authorizationChanged: (AstationChannelSigner.PreparationStage) -> Void
     private let handshakeStarted: () -> Void
@@ -72,7 +72,7 @@ final class AstationR9Connection {
          write: @escaping (Data, @escaping (Error?) -> Void) -> Void,
          welcomed: @escaping (AtemSessionMessage) -> Void,
          receive: @escaping (AstationMessage) -> Void,
-         failed: @escaping (String, Bool) -> Void,
+         failed: @escaping (String, AtemSessionClient.ChannelFailure) -> Void,
          refreshMembership: @escaping (LogHead) -> Void,
          authorizationChanged: @escaping (AstationChannelSigner.PreparationStage) -> Void = { _ in },
          handshakeStarted: @escaping () -> Void = {},
@@ -134,7 +134,7 @@ final class AstationR9Connection {
                 if let failure = error as? RemoteOwnerAuthenticationError {
                     Log.warn("[R9] Owner authentication stopped before channel init: \(failure.rawValue)")
                 }
-                finish(Self.connectionFailureMessage(error))
+                finish(Self.connectionFailureMessage(error), kind: Self.failureKind(error))
             }
         }
     }
@@ -255,7 +255,7 @@ final class AstationR9Connection {
         switch event {
         case .ready(let info):
             guard info.revision == 9, info.clientKind == "native", info.accountId == context.account,
-                  info.atemDeviceId == context.device else { finish("Upgrade Atem to a supported r9 build.", unsupported: true); return }
+                  info.atemDeviceId == context.device else { finish("Upgrade Atem to a supported r9 build.", kind: .unsupported); return }
             if let membershipHead, info.head.seq > membershipHead.seq {
                 refresh(head: info.head); return
             }
@@ -331,17 +331,24 @@ final class AstationR9Connection {
             }
         case .closed(let error):
             Log.warn("[R9] Channel to \(context.device) closed: \(error.map { String(describing: $0) } ?? "no error")")
-            let unsupported: Bool
-            if let error = error as? AtemError, case .Refused(let code, _, _, _) = error { unsupported = code == "unsupported_version" }
-            else { unsupported = false }
-            finish(unsupported ? "Upgrade Atem to a supported r9 build."
-                : Self.connectionFailureMessage(error), unsupported: unsupported, sendClose: false)
+            let kind = Self.failureKind(error)
+            finish(kind == .unsupported ? "Upgrade Atem to a supported r9 build."
+                : Self.connectionFailureMessage(error), kind: kind, sendClose: false)
         default: break
         }
     }
 
+    static func failureKind(_ error: Error?) -> AtemSessionClient.ChannelFailure {
+        if let error = error as? AtemError, case .Refused(let code, _, _, _) = error, code == "unsupported_version" { return .unsupported }
+        if error is RemoteOwnerAuthenticationError || error as? RemoteRecoveryError == .confirmationRequired { return .confirmation }
+        return .error
+    }
+
     static func connectionFailureMessage(_ error: Error?) -> String {
         if let waiting = RemoteHostRecoveryWait.message(for: error) { return waiting }
+        if let error = error as? AtemError, case .Invalid(_, let detail) = error {
+            return "Atem sent a message this Astation can't read (\(detail)). Update Astation and Atem to matching versions, then retry."
+        }
         if let error = error as? AtemError, case .Channel(let code, _) = error, code == "stale_target" {
             return "Check that this is the paired Atem host. Run atem status on that host. If it has no pinned device list, run atem pair verify, then retry the connection."
         }
@@ -375,11 +382,11 @@ final class AstationR9Connection {
         refreshMembership(head)
     }
 
-    private func finish(_ message: String, unsupported: Bool = false, sendClose: Bool = true) {
+    private func finish(_ message: String, kind: AtemSessionClient.ChannelFailure = .error, sendClose: Bool = true) {
         guard !closed else { return }
         Log.warn("[R9] Channel to \(context.device) ended: \(message)")
         disconnect(sendClose: sendClose)
-        failed(message, unsupported)
+        failed(message, kind)
     }
 }
 

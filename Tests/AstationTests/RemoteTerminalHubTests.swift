@@ -303,7 +303,7 @@ final class RemoteTerminalHubTests: XCTestCase {
         let f = try TerminalHubFixture()
         try await f.start(); try await f.authenticate()
         let client = try XCTUnwrap(f.hub.sessionClient(for: f.clientId))
-        client.channelFailed("Upgrade Atem", unsupported: true)
+        client.channelFailed("Upgrade Atem", kind: .unsupported)
         XCTAssertTrue(client.unsupportedVersion)
         XCTAssertTrue(f.hub.supportedAtemClients.isEmpty)
         XCTAssertNil(f.hub.routeToFocusedAtem())

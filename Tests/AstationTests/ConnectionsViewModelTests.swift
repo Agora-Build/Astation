@@ -97,129 +97,33 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertEqual(result.map(\.id), ["legacy-1", "legacy-2"])
     }
 
-    func testOfflineSessionsExcludeConnectedDevice() {
-        let onlineSession = makeSession(id: "session-online", atemId: "atem-online")
-        let offlineSession = makeSession(id: "session-offline", atemId: "atem-offline")
-        let clients = [
-            ConnectedClient(
-                id: "socket-1",
-                clientType: "Atem",
-                connectedAt: Date(),
-                hostname: "online-mac",
-                atemId: "atem-online"
-            )
+    func testEachHostShowsOnceWithItsRouteAndBestStatusFirst() {
+        let connected = [
+            ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online"),
+            ConnectedClient(id: "relay-atem-relay", clientType: "Atem", connectedAt: Date(), atemId: "atem-relay"),
         ]
+        let statuses: [String: RemoteHostStatus] = ["socket-1": .available, "relay-atem-relay": .connected,
+            "station-alpha-listed": .offline, "station-zeta-listed": .disconnected]
+        let rows = AtemClientListModel.hostRows(online: connected, listed: ["zeta-listed", "atem-online", "alpha-listed"],
+            displayName: { $0 == "alpha-listed" ? "Studio" : nil }, status: { statuses[$0] ?? .offline })
 
-        let result = AtemClientListModel.offlineSessions(
-            activeSessions: [onlineSession, offlineSession],
-            connectedClients: clients
-        )
-
-        XCTAssertEqual(result.map(\.id), ["session-offline"])
+        XCTAssertEqual(rows.map(\.atemId), ["atem-relay", "zeta-listed", "atem-online", "alpha-listed"])
+        XCTAssertEqual(rows.map(\.id), ["relay-atem-relay", "station-zeta-listed", "socket-1", "station-alpha-listed"],
+            "A listed host this Mac is linked to shows once, through its own link")
+        XCTAssertEqual(rows.map(\.detail), ["Connected · Relay", "Disconnected · Station", "Available · This Mac",
+            "Offline · Station"])
+        XCTAssertEqual(rows.last?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-listed"))
+        XCTAssertEqual(AtemClientListModel.summary(rows), "1 connected · 1 disconnected · 1 available · 1 offline")
+        XCTAssertEqual(AtemClientListModel.summary([]), "no hosts")
     }
 
-    func testListedHostsWithoutAConnectionAreOfferedThroughStation() {
-        let connected = [ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online")]
-        let hosts = AtemClientListModel.stationHosts(listed: ["zeta-phone-paired", "atem-online", "alpha-mac-paired"],
-            connectedClients: connected, displayName: { $0 == "alpha-mac-paired" ? "Studio" : nil })
-
-        XCTAssertEqual(hosts.map(\.atemId), ["alpha-mac-paired", "zeta-phone-paired"])
-        XCTAssertEqual(hosts.map(\.id), ["station-alpha-mac-paired", "station-zeta-phone-paired"])
-        XCTAssertEqual(hosts.first?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-mac-paired"))
-        XCTAssertEqual(hosts.last?.label, "zeta-phone-paired", "No known name shows the atem id alone")
-        XCTAssertTrue(AtemClientListModel.stationHosts(listed: [], connectedClients: connected).isEmpty,
-            "A host not on the signed list is never offered")
+    func testAHostNotOnTheListIsShownOnlyWhileLinked() {
+        let rows = AtemClientListModel.hostRows(online: [], listed: [], status: { _ in .available })
+        XCTAssertTrue(rows.isEmpty, "Old pairings off the device list aren't shown")
     }
 
-    func testListedHostsLeavePairedOfflineForStation() {
-        let listed = makeSession(id: "session-listed", atemId: "atem-listed")
-        let unlisted = makeSession(id: "session-unlisted", atemId: "atem-unlisted")
-        let online = makeSession(id: "session-online", atemId: "atem-online")
-        let connected = [ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online")]
-
-        let offline = AtemClientListModel.offlineSessions(activeSessions: [listed, unlisted, online],
-            connectedClients: connected, listed: ["atem-listed", "atem-online"])
-        let station = AtemClientListModel.stationHosts(listed: ["atem-listed", "atem-online"], connectedClients: connected)
-
-        XCTAssertEqual(offline.map(\.id), ["session-unlisted"])
-        XCTAssertEqual(station.map(\.atemId), ["atem-listed"], "Each host shows once: online, through Station or offline")
-    }
-
-    func testOfflineSessionsUseMostRecentlyActiveSessionPerDevice() {
-        let older = makeSession(
-            id: "older",
-            atemId: "atem-office",
-            lastActivity: Date().addingTimeInterval(-120)
-        )
-        let newer = makeSession(
-            id: "newer",
-            atemId: "atem-office",
-            lastActivity: Date().addingTimeInterval(-30)
-        )
-
-        let result = AtemClientListModel.offlineSessions(
-            activeSessions: [older, newer],
-            connectedClients: []
-        )
-
-        XCTAssertEqual(result.map(\.id), ["newer"])
-    }
-
-    func testOfflineSessionsUseStableTieBreakForEqualActivity() {
-        let activity = Date().addingTimeInterval(-60)
-        let first = makeSession(
-            id: "a-session",
-            atemId: "atem-office",
-            lastActivity: activity
-        )
-        let second = makeSession(
-            id: "b-session",
-            atemId: "atem-office",
-            lastActivity: first.lastActivity
-        )
-
-        let forward = AtemClientListModel.offlineSessions(
-            activeSessions: [first, second],
-            connectedClients: []
-        )
-        let reversed = AtemClientListModel.offlineSessions(
-            activeSessions: [second, first],
-            connectedClients: []
-        )
-
-        XCTAssertEqual(forward.map(\.id), ["a-session"])
-        XCTAssertEqual(reversed.map(\.id), ["a-session"])
-    }
-
-    func testOfflineSessionsExcludeExpiredPairings() {
-        let expired = makeSession(
-            id: "expired",
-            atemId: "atem-old",
-            lastActivity: Date().addingTimeInterval(-(8 * 24 * 60 * 60)),
-            createdAt: Date()
-        )
-
-        let result = AtemClientListModel.offlineSessions(
-            activeSessions: [expired],
-            connectedClients: []
-        )
-
-        XCTAssertTrue(result.isEmpty)
-    }
-
-    private func makeSession(
-        id: String,
-        atemId: String,
-        lastActivity: Date = Date(),
-        createdAt: Date? = nil
-    ) -> SessionInfo {
-        SessionInfo(
-            id: id,
-            hostname: "office-mac",
-            atemId: atemId,
-            lastActivity: lastActivity,
-            token: "secret",
-            createdAt: createdAt ?? lastActivity
-        )
+    func testSummaryCountsConnectingWithoutItsEllipsis() {
+        let rows = AtemClientListModel.hostRows(online: [], listed: ["a", "b"], status: { _ in .connecting })
+        XCTAssertEqual(AtemClientListModel.summary(rows), "2 connecting")
     }
 }
