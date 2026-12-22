@@ -1,3 +1,4 @@
+import AstationRemote
 import XCTest
 @testable import Menubar
 
@@ -115,6 +116,33 @@ final class ConnectionsViewModelTests: XCTestCase {
         )
 
         XCTAssertEqual(result.map(\.id), ["session-offline"])
+    }
+
+    func testListedHostsWithoutAConnectionAreOfferedThroughStation() {
+        let connected = [ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online")]
+        let hosts = AtemClientListModel.stationHosts(listed: ["zeta-phone-paired", "atem-online", "alpha-mac-paired"],
+            connectedClients: connected, displayName: { $0 == "alpha-mac-paired" ? "Studio" : nil })
+
+        XCTAssertEqual(hosts.map(\.atemId), ["alpha-mac-paired", "zeta-phone-paired"])
+        XCTAssertEqual(hosts.map(\.id), ["station-alpha-mac-paired", "station-zeta-phone-paired"])
+        XCTAssertEqual(hosts.first?.label, HostDisplayName.label(name: "Studio", atemID: "alpha-mac-paired"))
+        XCTAssertEqual(hosts.last?.label, "zeta-phone-paired", "No known name shows the atem id alone")
+        XCTAssertTrue(AtemClientListModel.stationHosts(listed: [], connectedClients: connected).isEmpty,
+            "A host not on the signed list is never offered")
+    }
+
+    func testListedHostsLeavePairedOfflineForStation() {
+        let listed = makeSession(id: "session-listed", atemId: "atem-listed")
+        let unlisted = makeSession(id: "session-unlisted", atemId: "atem-unlisted")
+        let online = makeSession(id: "session-online", atemId: "atem-online")
+        let connected = [ConnectedClient(id: "socket-1", clientType: "Atem", connectedAt: Date(), atemId: "atem-online")]
+
+        let offline = AtemClientListModel.offlineSessions(activeSessions: [listed, unlisted, online],
+            connectedClients: connected, listed: ["atem-listed", "atem-online"])
+        let station = AtemClientListModel.stationHosts(listed: ["atem-listed", "atem-online"], connectedClients: connected)
+
+        XCTAssertEqual(offline.map(\.id), ["session-unlisted"])
+        XCTAssertEqual(station.map(\.atemId), ["atem-listed"], "Each host shows once: online, through Station or offline")
     }
 
     func testOfflineSessionsUseMostRecentlyActiveSessionPerDevice() {

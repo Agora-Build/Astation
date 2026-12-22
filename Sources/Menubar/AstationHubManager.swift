@@ -27,6 +27,7 @@ class AstationHubManager: ObservableObject {
         didSet {
             refreshDirectMigrationContexts()
             refreshSessionConnections()
+            MainActor.assumeIsolated { closeLinkedStationSessions() }
             terminalConnectionsDidChange?()
         }
     }
@@ -387,6 +388,7 @@ class AstationHubManager: ObservableObject {
     @MainActor private var accountRecovery: AstationRecoveryCoordinator? {
         didSet {
             updateVerifierPolling()
+            refreshListedHosts()
             // Settings' key status reads through it; posted later, since a render may ask for the coordinator.
             if accountRecovery !== oldValue {
                 DispatchQueue.main.async { NotificationCenter.default.post(name: .accountKeyChanged, object: nil) }
@@ -1032,6 +1034,7 @@ class AstationHubManager: ObservableObject {
         coordinator.onMembershipCommit = { [weak self, weak coordinator] head in
             guard let self, let coordinator, self.accountRecovery === coordinator,
                   self.e2eDataAccount == account, self.stationRelayUrl == targetRelay else { return }
+            self.stationMembershipCommitted(head)
             self.refreshChannelsAfterMembershipCommit(head)
             self.stationHostChannels.membershipCommitted(head)
             self.updateVerifierPolling()
@@ -1235,11 +1238,27 @@ class AstationHubManager: ObservableObject {
     @MainActor private var r9Connections: [String: AstationR9Connection] = [:]
     @MainActor private var r9Signer: AstationChannelSigner?
     private let injectedStationHostChannels: StationHostChannels?
-    @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
-        connector: { [weak self] genesis, current in
+    private let injectedStationConnector: StationHostChannels.Connector?
+    @MainActor private var stationConnector: StationHostChannels.Connector {
+        injectedStationConnector ?? { [weak self] genesis, current in
             guard let self else { throw AccountLoginError.changed }
             return try await self.stationChannelSockets(genesis: genesis, current: current)
-        }, signer: { [weak self] in
+        }
+    }
+    @MainActor private lazy var stationSessions = StationHostSessions(connector: stationConnector,
+        receive: { [weak self] host, link, bytes in
+            guard let connection = self?.r9Connections[StationHostSessions.clientID(host)],
+                  connection.generation == link else { return }
+            connection.receive(bytes)
+        }, closed: { [weak self] host, link, reason in self?.stationLinkClosed(host: host, link: link, reason: reason) })
+    /// Hosts on the committed signed device list, which the Connections list offers through Station.
+    @Published private(set) var listedHostIDs: [String] = []
+    @Published private(set) var stationSessionHosts: Set<String> = []
+    /// Why a Station session could not start, by host, until the owner retries.
+    @Published private(set) var stationHostNotices: [String: String] = [:]
+    private lazy var hostNames = HostNameCache(defaults: accountDefaults)
+    @MainActor private lazy var stationHostChannels: StationHostChannels = injectedStationHostChannels ?? StationHostChannels(
+        connector: stationConnector, signer: { [weak self] in
             guard let self else { throw AccountLoginError.changed }
             return try self.channelSigner()
         }, identity: {
@@ -1285,10 +1304,12 @@ class AstationHubManager: ObservableObject {
         prepareR9Channel: (@MainActor (AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner))? = nil,
         stationRouteCodec: RemoteStationRoute.Codec? = .shared,
         loadStationRouteAnchor: (@MainActor (String) throws -> RemoteStationRoute.Anchor?)? = nil,
-        stationHostChannels: StationHostChannels? = nil
+        stationHostChannels: StationHostChannels? = nil,
+        stationConnector: StationHostChannels.Connector? = nil
     ) {
         self.prepareR9Channel = prepareR9Channel
         injectedStationHostChannels = stationHostChannels
+        injectedStationConnector = stationConnector
         self.stationRouteCodec = stationRouteCodec
         self.loadStationRouteAnchor = loadStationRouteAnchor
         self.accountDefaults = accountDefaults
@@ -1529,7 +1550,7 @@ class AstationHubManager: ObservableObject {
             pairingSession?.contextChanged()
             stationRoutes?.invalidate()
             closeRetainedRouteRelays()
-            stationHostChannels.closeAll()
+            closeStationChannels()
         }
         let reconnect = identityRelayActive
         pauseIdentityRelay()
@@ -1632,7 +1653,7 @@ class AstationHubManager: ObservableObject {
         accountGeneration = UUID()
         stationRouteAccountDuringTransition = nil
         stationRoutes?.invalidate(); closeRetainedRouteRelays()
-        stationHostChannels.closeAll()
+        closeStationChannels()
         pairingSession?.contextChanged()
         let epoch = accountGeneration
         let oldPortal = portalAuth, oldRelay = accountAuth
@@ -1680,7 +1701,7 @@ class AstationHubManager: ObservableObject {
         accountGeneration = UUID()
         pairingSession?.contextChanged()
         stationRoutes?.invalidate()
-        stationHostChannels.closeAll()
+        closeStationChannels()
         pauseIdentityRelay(retainForRouting: true)
         configuredStationOrigin = stationRelayUrl
         if let auth = try? stationAuthorization(origin: stationRelayUrl) { accountAuth = auth }
@@ -2315,10 +2336,17 @@ class AstationHubManager: ObservableObject {
     /// Update a connected client's metadata from a status update.
     /// Keeps the name a host's welcome gave, for its list row now and for the row once it is offline.
     func learnHostName(_ name: String?, clientId: String) {
+        let name = HostDisplayName.read(name)
+        if let host = StationHostSessions.host(clientID: clientId) {
+            hostNames.remember(name, for: host)
+            deviceSessionStore.setDisplayName(name, atemId: host)
+            objectWillChange.send()
+            return
+        }
         guard let index = connectedClients.firstIndex(where: { $0.id == clientId }),
               let atemId = connectedClients[index].atemId else { return }
-        let name = HostDisplayName.read(name)
         connectedClients[index].displayName = name
+        hostNames.remember(name, for: atemId)
         deviceSessionStore.setDisplayName(name, atemId: atemId)
     }
 
@@ -2655,7 +2683,7 @@ class AstationHubManager: ObservableObject {
                 ? client.registry.values.sorted { $0.session_id < $1.session_id }.map(AtemAgentInfo.init(session:)) : []
             MainActor.assumeIsolated { self.updateHostWork(clientID: id) }
             self.sessionStateDidChange?(id)
-            let host = self.connectedClients.first(where: { $0.id == id })?.label ?? "Atem"
+            let host = self.client(withId: id)?.label ?? "Atem"
             self.approvalSessionDidChange?(id, client, host)
         }
         client.start()
@@ -2672,7 +2700,7 @@ class AstationHubManager: ObservableObject {
     private func refreshSessionConnections() {
         for (id, client) in Array(nativeSessionClients) {
             client.connectionChanged()
-            if !connectedClients.contains(where: { $0.id == id }) {
+            if !connectedClients.contains(where: { $0.id == id }), stationSessionContext(id) == nil {
                 nativeSessionClients.removeValue(forKey: id)
                 MainActor.assumeIsolated {
                     hostWorkClients.removeValue(forKey: id)?.connected(host: nil, attachment: nil, features: [], control: false)
@@ -2698,6 +2726,7 @@ class AstationHubManager: ObservableObject {
     func terminalConnection(for clientId: String, atemId: String? = nil) -> RemoteTerminalConnection? {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !systemIsSleeping else { return nil }
+        if StationHostSessions.host(clientID: clientId) != nil { return stationSessionContext(clientId, atemId: atemId)?.route }
         let sameTransport: (ConnectedClient) -> Bool = {
             $0.id.hasPrefix("relay-") == clientId.hasPrefix("relay-")
         }
@@ -2720,6 +2749,8 @@ class AstationHubManager: ObservableObject {
 
     func remoteAccessBlockReason(for clientId: String) -> RemoteAccessBlockReason? {
         dispatchPrecondition(condition: .onQueue(.main))
+        // The signed device list, not this Mac's pairing, admits a host reached through Station.
+        if StationHostSessions.host(clientID: clientId) != nil { return stationSessionContext(clientId) == nil ? .offline : nil }
         guard let client = connectedClients.first(where: { $0.id == clientId }), client.clientType == "Atem" else { return .offline }
         guard let sessionId = client.authenticationSessionId,
               let session = deviceSessionStore.get(sessionId: sessionId), session.isValid,
@@ -2782,6 +2813,7 @@ class AstationHubManager: ObservableObject {
     }
 
     func sessionContext(for clientId: String, atemId: String? = nil) -> AtemSessionContext? {
+        if StationHostSessions.host(clientID: clientId) != nil { return stationSessionContext(clientId, atemId: atemId) }
         guard let route = terminalConnection(for: clientId, atemId: atemId),
               let client = connectedClients.first(where: { $0.id == route.clientId }),
               let device = client.atemId, let session = client.authenticationSessionId else { return nil }
@@ -2818,7 +2850,7 @@ class AstationHubManager: ObservableObject {
                     guard let self, self.sessionContext(for: context.route.clientId) == context else {
                         completion(RemoteChannelError.staleLink); return
                     }
-                    self.writeR9Envelope(bytes, context: context, completion: completion)
+                    self.writeR9Envelope(bytes, context: context, link: generation, completion: completion)
                 }, welcomed: { [weak self] welcome in
                     self?.nativeSessionClients[context.route.clientId]?.channelWelcomed(welcome, from: context.route)
                     self?.learnHostName(welcome.display_name, clientId: context.route.clientId)
@@ -2826,6 +2858,7 @@ class AstationHubManager: ObservableObject {
                     self?.receiveR9Application(message, context: context)
                 }, failed: { [weak self] message, unsupported in
                     guard let self, self.r9Connections[context.route.clientId]?.generation == generation else { return }
+                    self.stationSessions.closeLink(generation)
                     self.nativeSessionClients[context.route.clientId]?.channelFailed(message, unsupported: unsupported)
                 }, refreshMembership: { [weak self] head in
                     self?.refreshR9Membership(context, requiredHead: head)
@@ -2854,7 +2887,8 @@ class AstationHubManager: ObservableObject {
                           let coordinator = self.accountRecovery, coordinator.accountID == context.account,
                           coordinator.relayURL == self.stationRelayUrl else { throw RemoteChannelError.staleLink }
                     return try coordinator.signedHostControls(for: log)
-                }, generation: generation)
+                }, transport: StationHostSessions.host(clientID: context.route.clientId) != nil ? .relay : nil,
+                generation: generation)
             r9Connections[context.route.clientId] = link
             nativeSessionClients[context.route.clientId]?.channelAuthorizationStarted(context: context)
             try link.start(identity: ClientIdentity(kind: .native, deviceId: AstationIdentity.shared.id,
@@ -2865,8 +2899,11 @@ class AstationHubManager: ObservableObject {
         }
     }
 
-    @MainActor private func writeR9Envelope(_ bytes: Data, context: AtemSessionContext, completion: @escaping (Error?) -> Void) {
-        if context.route.clientId.hasPrefix("relay-") {
+    @MainActor private func writeR9Envelope(_ bytes: Data, context: AtemSessionContext, link: UUID,
+                                            completion: @escaping (Error?) -> Void) {
+        if let host = StationHostSessions.host(clientID: context.route.clientId) {
+            stationSessions.write(bytes, host: host, generation: context.route.connectionId, link: link, completion: completion)
+        } else if context.route.clientId.hasPrefix("relay-") {
             guard let socket = identityRelayTask, identityRelayVerified,
                   identityRelayAuthentication.isAuthenticated(clientId: context.route.clientId, connectionId: context.route.connectionId),
                   let wrapped = try? RemoteRelayEnvelope.wrap(bytes, host: context.device, connection: context.route.connectionId),
@@ -2941,7 +2978,120 @@ class AstationHubManager: ObservableObject {
     @MainActor private func closeR9Channel(_ context: AtemSessionContext) {
         guard let link = r9Connections[context.route.clientId], link.context == context else { return }
         link.disconnect()
+        stationSessions.closeLink(link.generation)
         r9Connections.removeValue(forKey: context.route.clientId)
+    }
+
+    // MARK: - Station sessions
+
+    /// The Connections window's entry: the committed list, read once this account's coordinator is loaded.
+    @MainActor func loadListedHosts() {
+        if !needsAccountSignIn, signedInAccount != nil, portalSettings != nil { _ = try? recoveryCoordinator() }
+        refreshListedHosts()
+    }
+
+    @MainActor private func refreshListedHosts() {
+        var hosts: [String] = []
+        if let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount, coordinator.relayURL == stationRelayUrl,
+           let log = try? coordinator.custodyMembership(), log.accountId() == coordinator.accountID, log.frozen() == nil,
+           let member = log.member(deviceId: coordinator.managerID), member.kind == "native", member.status == .active,
+           member.roles.contains("view") {
+            hosts = (try? RemotePhoneEnrollment.hosts(in: log).map(\.atem_device_id)) ?? []
+        }
+        if hosts != listedHostIDs { listedHostIDs = hosts }
+    }
+
+    /// The owner's click opens a session through Station to a listed host this Mac has no other connection to.
+    /// Its link asks for the owner's confirmation as any r9 channel does.
+    @MainActor func openStationHost(_ host: String) {
+        guard stationSessions.sessions[host] == nil, !systemIsSleeping,
+              !connectedClients.contains(where: { $0.clientType == "Atem" && $0.atemId == host }) else { return }
+        let account = e2eDataAccount, id = StationHostSessions.clientID(host)
+        do {
+            let (log, _) = try channelPreparation(AtemSessionContext(route: RemoteTerminalConnection(clientId: id, connectionId: ""),
+                account: account, device: host, pairingSession: ""))
+            guard log.accountId() == account, log.host(hostId: host) != nil else { throw RemoteRecoveryError.requiresReview }
+            stationSessions.open(host: host, account: account, log: log)
+        } catch {
+            stationHostNotices[host] = error as? RemoteRecoveryError == .requiresReview
+                ? "This Mac or this host isn't on the current device list. Review Settings > Security, then retry."
+                : "The device list isn't available on this Mac right now. Retry in a moment, or check Settings > Security."
+            return
+        }
+        stationHostNotices[host] = nil
+        Log.info("[R9] Opening a Station session to \(host)")
+        stationSessionsChanged()
+        _ = sessionClient(for: id)
+    }
+
+    /// Sessions opened at an earlier list close; the owner reopens them at this one.
+    @MainActor func stationMembershipCommitted(_ head: LogHead) {
+        closeStationSessions { $0.head != head }
+        refreshListedHosts()
+    }
+
+    /// A connected client, or an open Station session presented as one.
+    func client(withId id: String) -> ConnectedClient? {
+        if let client = connectedClients.first(where: { $0.id == id }) { return client }
+        guard let host = StationHostSessions.host(clientID: id) else { return nil }
+        return MainActor.assumeIsolated {
+            stationSessions.sessions[host].map { ConnectedClient(id: id, clientType: "Atem", connectedAt: $0.openedAt,
+                hostname: host, displayName: stationHostName(host), atemId: host) }
+        }
+    }
+
+    /// The name the host's last welcome gave, else its pairing's.
+    func stationHostName(_ host: String) -> String? {
+        hostNames.name(for: host)
+            ?? deviceSessionStore.getAllActive().first { $0.atemId == host && $0.displayName != nil }?.displayName
+    }
+
+    private func stationSessionContext(_ clientId: String, atemId: String? = nil) -> AtemSessionContext? {
+        guard !systemIsSleeping, let host = StationHostSessions.host(clientID: clientId),
+              atemId == nil || atemId == host else { return nil }
+        return MainActor.assumeIsolated {
+            guard let session = stationSessions.sessions[host], session.account == e2eDataAccount else { return nil }
+            return AtemSessionContext(route: RemoteTerminalConnection(clientId: clientId, connectionId: session.generation),
+                account: session.account, device: host, pairingSession: "")
+        }
+    }
+
+    @MainActor private func stationLinkClosed(host: String, link: UUID, reason: String?) {
+        let id = StationHostSessions.clientID(host)
+        guard let connection = r9Connections[id], connection.generation == link, !connection.isClosed else { return }
+        Log.warn("[R9] Station session to \(host) closed: \(reason ?? "the socket closed")")
+        connection.disconnect(sendClose: false)
+        nativeSessionClients[id]?.channelFailed(reason ?? "The connection through Station closed. Retry to reconnect.")
+    }
+
+    @MainActor private func closeStationSessions(where shouldClose: (StationHostSessions.Session) -> Bool) {
+        let closed = stationSessions.close(where: shouldClose)
+        guard !closed.isEmpty else { return }
+        for host in closed {
+            Log.info("[R9] Closed the Station session to \(host)")
+            r9Connections.removeValue(forKey: StationHostSessions.clientID(host))?.disconnect(sendClose: false)
+        }
+        stationSessionsChanged()
+    }
+
+    /// A host's own direct or relay connection replaces its Station session.
+    @MainActor private func closeLinkedStationSessions() {
+        guard !stationSessionHosts.isEmpty else { return }
+        let linked = Set(connectedClients.filter { $0.clientType == "Atem" }.compactMap(\.atemId))
+        closeStationSessions { linked.contains($0.host) }
+    }
+
+    @MainActor private func closeStationChannels() {
+        stationHostChannels.closeAll()
+        closeStationSessions { _ in true }
+        stationHostNotices = [:]
+    }
+
+    @MainActor private func stationSessionsChanged() {
+        let hosts = Set(stationSessions.sessions.keys)
+        if hosts != stationSessionHosts { stationSessionHosts = hosts }
+        refreshSessionConnections()
+        terminalConnectionsDidChange?()
     }
 
     /// Socket adapters capture their authenticated generation before entering the main actor.
@@ -3131,7 +3281,11 @@ class AstationHubManager: ObservableObject {
     private func reconnectSessionTransport(_ expected: AtemSessionContext) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !systemIsSleeping, sessionContext(for: expected.route.clientId) == expected else { return false }
-        if expected.route.clientId.hasPrefix("relay-") {
+        if let host = StationHostSessions.host(clientID: expected.route.clientId) {
+            guard MainActor.assumeIsolated({ stationSessions.renew(host) }) else { return false }
+            // The session client is mid-reconnect; it reads the renewed route afterwards.
+            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.stationSessionsChanged() } }
+        } else if expected.route.clientId.hasPrefix("relay-") {
             Log.info("[Sessions] Resetting the relay transport for fresh session authentication")
             pauseIdentityRelay()
             startIdentityRelay()
@@ -3152,7 +3306,7 @@ class AstationHubManager: ObservableObject {
         verifierReportTasks.values.forEach { $0.cancel() }
         MainActor.assumeIsolated {
             atemCustody.stopPolling()
-            stationHostChannels.closeAll()
+            closeStationChannels()
         }
         resumeRelayAfterSleep = identityRelayReconnectGeneration > 0
         Log.info("[Sessions] Mac sleeping; closing session transports and releasing local authority")

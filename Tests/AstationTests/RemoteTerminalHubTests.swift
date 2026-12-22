@@ -81,7 +81,8 @@ final class TerminalHubFixture {
     init(verified: Bool = true,
          prepareR9Channel: (@MainActor (AtemSessionContext) throws -> (MembershipLog, AstationChannelSigner))? = nil,
          stationRouteCodec: RemoteStationRoute.Codec? = nil,
-         loadStationRouteAnchor: @escaping @MainActor (String) throws -> RemoteStationRoute.Anchor? = { _ in nil }) throws {
+         loadStationRouteAnchor: @escaping @MainActor (String) throws -> RemoteStationRoute.Anchor? = { _ in nil },
+         stationConnector: StationHostChannels.Connector? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -107,7 +108,8 @@ final class TerminalHubFixture {
             relayIdentityKeyManager: manager, relayIdentityRepairDefaults: defaults,
             atemE2EIdentity: identity, sessionJournal: journal, makeIdentityRelayTask: { _ in sockets.makeIdentity() },
             makePairingRelayTask: { _ in sockets.pairing }, workspaceNotifications: workspaceNotifications,
-            prepareR9Channel: prepareR9Channel, stationRouteCodec: stationRouteCodec, loadStationRouteAnchor: loadStationRouteAnchor)
+            prepareR9Channel: prepareR9Channel, stationRouteCodec: stationRouteCodec, loadStationRouteAnchor: loadStationRouteAnchor,
+            stationConnector: stationConnector)
     }
 
     func drain() async {

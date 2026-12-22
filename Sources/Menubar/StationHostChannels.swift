@@ -38,7 +38,7 @@ final class StationHostChannels {
 
     private struct Channel {
         let connection: AstationR9Connection
-        let socket: IdentityRelaySocket
+        let socket: StationChannelSocket
         var welcomed = false
     }
 
@@ -108,37 +108,25 @@ final class StationHostChannels {
     private func start(_ host: String, log: MembershipLog, socket: IdentityRelaySocket,
                        signer: AstationChannelSigner, live: @escaping () -> Bool) throws {
         let generation = UUID()
-        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: "station-" + host,
+        let context = AtemSessionContext(route: RemoteTerminalConnection(clientId: StationHostSessions.clientID(host),
             connectionId: generation.uuidString), account: log.accountId(), device: host, pairingSession: "")
+        let transport = StationChannelSocket(socket, receive: { [weak self] bytes in
+            guard let channel = self?.channels[host], channel.connection.generation == generation else { return }
+            channel.connection.receive(bytes)
+        }, closed: { [weak self] _ in
+            guard self?.channels[host]?.connection.generation == generation else { return }
+            self?.close(host)
+        })
         let connection = AstationR9Connection(context: context,
             current: { [weak self] in live() && self?.channels[host]?.connection.generation == generation },
-            write: { bytes, completion in
-                guard let text = String(data: bytes, encoding: .utf8) else { completion(RemoteChannelError.invalidInput); return }
-                socket.send(.string(text)) { completion($0) }
-            }, welcomed: { [weak self] _ in self?.welcomed(host, generation: generation) },
+            write: { bytes, completion in transport.send(bytes, completion: completion) },
+            welcomed: { [weak self] _ in self?.welcomed(host, generation: generation) },
             receive: { _ in },
             failed: { [weak self] message, _ in self?.failed(host, generation: generation, message: message) },
             refreshMembership: { _ in }, transport: .relay, generation: generation)
-        channels[host] = Channel(connection: connection, socket: socket)
-        socket.resume()
-        read(socket, host: host, generation: generation)
+        channels[host] = Channel(connection: connection, socket: transport)
         do { try connection.start(identity: identity(), log: log, signer: signer) }
         catch { close(host); throw error }
-    }
-
-    private func read(_ socket: IdentityRelaySocket, host: String, generation: UUID) {
-        socket.receive { [weak self] result in
-            Task { @MainActor [weak self] in
-                guard let self, let channel = self.channels[host], channel.connection.generation == generation else { return }
-                switch result {
-                case .success(.string(let text)): channel.connection.receive(Data(text.utf8))
-                case .success(.data(let data)): channel.connection.receive(data)
-                default: self.close(host); return
-                }
-                guard self.channels[host]?.connection.generation == generation else { return }
-                self.read(socket, host: host, generation: generation)
-            }
-        }
     }
 
     private func welcomed(_ host: String, generation: UUID) {
@@ -151,7 +139,7 @@ final class StationHostChannels {
     private func failed(_ host: String, generation: UUID, message: String) {
         guard let channel = channels[host], channel.connection.generation == generation else { return }
         channels[host] = nil
-        channel.socket.cancel(with: .goingAway, reason: nil)
+        channel.socket.cancel()
         Log.warn("[R9] Station channel to \(host) closed: \(message)")
         changed()
     }
@@ -159,7 +147,7 @@ final class StationHostChannels {
     private func close(_ host: String) {
         guard let channel = channels.removeValue(forKey: host) else { return }
         channel.connection.disconnect()
-        channel.socket.cancel(with: .goingAway, reason: nil)
+        channel.socket.cancel()
         changed()
     }
 
@@ -184,6 +172,76 @@ final class StationHostChannels {
         for await _ in events {
             guard !Task.isCancelled, current() else { return }
             if hosts.allSatisfy({ channels[$0]?.welcomed != false }) { return }
+        }
+    }
+}
+
+/// One r9 channel's socket through Station. It reads until the socket fails, then reports why, once.
+@MainActor
+final class StationChannelSocket {
+    private let socket: IdentityRelaySocket
+    private var receive: ((Data) -> Void)?
+    private var closed: ((String?) -> Void)?
+
+    init(_ socket: IdentityRelaySocket, receive: @escaping (Data) -> Void, closed: @escaping (String?) -> Void) {
+        self.socket = socket
+        self.receive = receive
+        self.closed = closed
+        socket.resume()
+        read()
+    }
+
+    func send(_ bytes: Data, completion: @escaping (Error?) -> Void) {
+        guard closed != nil, let text = String(data: bytes, encoding: .utf8) else {
+            completion(RemoteChannelError.staleLink); return
+        }
+        socket.send(.string(text)) { [weak self] error in
+            Task { @MainActor in
+                // The refusal is reported before the link hears of the failed write, so its reason wins.
+                if error != nil { self?.fail() }
+                completion(error)
+            }
+        }
+    }
+
+    func cancel() {
+        guard closed != nil else { return }
+        receive = nil
+        closed = nil
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    private func read() {
+        socket.receive { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, let receive = self.receive else { return }
+                switch result {
+                case .success(.string(let text)): receive(Data(text.utf8))
+                case .success(.data(let data)): receive(data)
+                default: self.fail(); return
+                }
+                guard self.receive != nil else { return }
+                self.read()
+            }
+        }
+    }
+
+    private func fail() {
+        guard let closed else { return }
+        let status = ((socket as? URLSessionTask)?.response as? HTTPURLResponse)?.statusCode
+        cancel()
+        closed(Self.refusal(status: status))
+    }
+
+    /// Why Station refused the channel's upgrade; nil when it never answered or the channel had opened.
+    static func refusal(status: Int?) -> String? {
+        switch status {
+        case nil, 101?: return nil
+        case 503?: return "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry."
+        case 404?: return "Station doesn't have this host on your device list yet. Retry once the list has synced."
+        case 401?, 403?: return "Station didn't accept this Mac's sign-in. Sign in again, then retry."
+        case 429?: return "Station is busy. Retry in a moment."
+        case let code?: return "Station declined the connection (HTTP \(code))."
         }
     }
 }

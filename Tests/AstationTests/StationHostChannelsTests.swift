@@ -203,3 +203,208 @@ final class StationHostChannelsTests: XCTestCase {
         channels.release()
     }
 }
+
+@MainActor
+private final class StationSockets {
+    var made: [TerminalHubSocket] = []
+    var connects = 0
+    var closed: [(host: String, link: UUID, reason: String?)] = []
+    var confirmations = 0
+
+    func connector(failing: Error? = nil) -> StationHostChannels.Connector {
+        { [unowned self] _, _ in
+            connects += 1
+            if let failing { throw failing }
+            return { [unowned self] _ in
+                let socket = TerminalHubSocket()
+                made.append(socket)
+                return socket
+            }
+        }
+    }
+
+    func sessions(failing: Error? = nil) -> StationHostSessions {
+        StationHostSessions(connector: connector(failing: failing), receive: { _, _, _ in },
+            closed: { [unowned self] in closed.append(($0, $1, $2)) })
+    }
+}
+
+@MainActor
+final class StationHostSessionsTests: XCTestCase {
+    private func write(_ sessions: StationHostSessions, _ n: Int, host: String = "phone-a", generation: String,
+                       link: UUID) async -> Error? {
+        await withCheckedContinuation { done in
+            sessions.write(Data(#"{"n":\#(n)}"#.utf8), host: host, generation: generation, link: link) { done.resume(returning: $0) }
+        }
+    }
+
+    func testEachLinkOpensItsOwnSocketWithItsFirstFrame() async throws {
+        let f = try ListedHostsFixture(hosts: ["phone-a"])
+        let box = StationSockets()
+        let sessions = box.sessions()
+        let session = sessions.open(host: "phone-a", account: "account-a", log: f.log)
+        XCTAssertEqual(sessions.open(host: "phone-a", account: "account-a", log: f.log), session, "An open session is kept")
+        XCTAssertEqual(session.head, f.log.head())
+        XCTAssertEqual(box.connects, 0, "Nothing reaches Station before a link writes")
+
+        let first = UUID(), second = UUID()
+        let opened = await write(sessions, 1, generation: session.generation, link: first)
+        XCTAssertNil(opened)
+        _ = await write(sessions, 2, generation: session.generation, link: first)
+        XCTAssertEqual(box.made.count, 1)
+        XCTAssertEqual(box.made.first?.sent.map { $0["n"] as? Int }, [1, 2])
+        _ = await write(sessions, 3, generation: session.generation, link: second)
+        XCTAssertEqual(box.made.count, 2, "A reopened link gets a socket of its own")
+
+        sessions.closeLink(first)
+        XCTAssertEqual(box.made[0].cancelCount, 1)
+        XCTAssertTrue(sessions.renew("phone-a"))
+        XCTAssertEqual(box.made[1].cancelCount, 1, "A retry closes the session's links")
+        let renewed = try XCTUnwrap(sessions.sessions["phone-a"])
+        XCTAssertNotEqual(renewed.generation, session.generation)
+        let stale = await write(sessions, 4, generation: session.generation, link: UUID())
+        XCTAssertEqual(stale as? RemoteChannelError, .staleLink)
+        XCTAssertEqual(box.made.count, 2)
+        XCTAssertTrue(box.closed.isEmpty, "Links closed on purpose report nothing")
+    }
+
+    func testAFailedSocketOrConnectionReportsWhyOnce() async throws {
+        let f = try ListedHostsFixture(hosts: ["phone-a"])
+        let box = StationSockets()
+        let sessions = box.sessions()
+        let session = sessions.open(host: "phone-a", account: "account-a", log: f.log)
+        let link = UUID()
+        _ = await write(sessions, 1, generation: session.generation, link: link)
+        box.made[0].fail()
+        for _ in 0..<100 where box.closed.isEmpty { await Task.yield() }
+        XCTAssertEqual(box.closed.map(\.host), ["phone-a"])
+        XCTAssertEqual(box.closed.first?.link, link)
+        XCTAssertNil(box.closed.first?.reason, "A socket with no HTTP refusal leaves the wording to the session")
+        XCTAssertEqual(box.made[0].cancelCount, 1)
+
+        let failing = StationSockets()
+        let refused = failing.sessions(failing: AccountLoginError.signInRequired)
+        let other = refused.open(host: "phone-a", account: "account-a", log: f.log)
+        let error = await write(refused, 1, generation: other.generation, link: UUID())
+        XCTAssertEqual(error as? AccountLoginError, .signInRequired)
+        XCTAssertEqual(failing.closed.map(\.reason), [AccountLoginError.signInRequired.errorDescription])
+        XCTAssertTrue(failing.made.isEmpty)
+    }
+
+    func testOnlySessionsMatchingTheRuleClose() throws {
+        let f = try ListedHostsFixture(hosts: ["phone-a"])
+        let longer = try ListedHostsFixture(hosts: ["phone-a", "phone-b"], sharing: f)
+        let sessions = StationSockets().sessions()
+        sessions.open(host: "phone-a", account: "account-a", log: f.log)
+        sessions.open(host: "phone-b", account: "account-a", log: longer.log)
+        XCTAssertEqual(sessions.close { $0.head != longer.log.head() }, ["phone-a"])
+        XCTAssertEqual(Array(sessions.sessions.keys), ["phone-b"])
+        XCTAssertFalse(sessions.renew("phone-a"))
+    }
+
+    func testStationRefusalsReadAsReasons() {
+        XCTAssertNil(StationChannelSocket.refusal(status: nil))
+        XCTAssertNil(StationChannelSocket.refusal(status: 101))
+        XCTAssertEqual(StationChannelSocket.refusal(status: 503),
+            "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry.")
+        XCTAssertEqual(StationChannelSocket.refusal(status: 418), "Station declined the connection (HTTP 418).")
+    }
+
+    func testStationClientIDsNameTheirHost() {
+        XCTAssertEqual(StationHostSessions.clientID("Genie-dc1649f-956631ec"), "station-Genie-dc1649f-956631ec")
+        XCTAssertEqual(StationHostSessions.host(clientID: "station-Genie-dc1649f-956631ec"), "Genie-dc1649f-956631ec")
+        XCTAssertNil(StationHostSessions.host(clientID: "relay-Genie-dc1649f-956631ec"))
+    }
+}
+
+/// The hub routes a Station client id's session and channel to that session's own Station sockets.
+@MainActor
+final class StationHostSessionRoutingTests: XCTestCase {
+    private let host = "phone-host"
+    private var id: String { StationHostSessions.clientID(host) }
+
+    private func hub() throws -> (TerminalHubFixture, StationSockets, ListedHostsFixture) {
+        let manager = AstationIdentity.shared.id
+        let membership = try ListedHostsFixture(account: manager, manager: manager, hosts: [host])
+        let box = StationSockets()
+        let signer = try AstationChannelSigner(identity: membership.identity, keyID: manager, active: { true }, confirm: {
+            box.confirmations += 1
+            return true
+        }, restoreForeground: {})
+        let log = membership.log
+        let f = try TerminalHubFixture(prepareR9Channel: { _ in (log, signer) }, stationConnector: box.connector())
+        return (f, box, membership)
+    }
+
+    private func waitForOpen(_ box: StationSockets, sockets: Int) async throws {
+        for _ in 0..<300 where box.made.count < sockets || (box.made.last?.sent.count ?? 0) < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testAStationClientRoutesItsSessionToItsOwnStationSocket() async throws {
+        let (f, box, _) = try hub()
+        XCTAssertNil(f.hub.sessionContext(for: id))
+        XCTAssertEqual(f.hub.remoteAccessBlockReason(for: id), .offline)
+
+        f.hub.openStationHost(host)
+        let context = try XCTUnwrap(f.hub.sessionContext(for: id))
+        XCTAssertEqual(context.device, host)
+        XCTAssertEqual(context.account, AstationIdentity.shared.id)
+        XCTAssertEqual(f.hub.terminalConnection(for: id), context.route)
+        XCTAssertNil(f.hub.terminalConnection(for: id, atemId: "another-host"))
+        XCTAssertNil(f.hub.remoteAccessBlockReason(for: id), "The signed list admits it; no pairing is needed")
+        XCTAssertEqual(f.hub.client(withId: id)?.atemId, host)
+        XCTAssertEqual(f.hub.stationSessionHosts, [host])
+        let client = try XCTUnwrap(f.hub.sessionClient(for: id))
+
+        try await waitForOpen(box, sockets: 1)
+        let socket = try XCTUnwrap(box.made.first)
+        XCTAssertEqual(box.made.count, 1)
+        XCTAssertEqual(box.confirmations, 1)
+        XCTAssertEqual(socket.sent.first?["event"] as? String, "open")
+        XCTAssertEqual(socket.sent.first?["transport"] as? String, "relay", "Station accepts only relay opens")
+        XCTAssertEqual((socket.sent.dropFirst().first?["frame"] as? [String: Any])?["op"] as? String, "init")
+        XCTAssertTrue(f.sockets.identity.isEmpty, "Nothing rides this Mac's identity relay")
+
+        // A closed socket fails the session with a retry, never silently.
+        socket.fail()
+        for _ in 0..<300 where client.phase != .failed { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(client.status, "The connection through Station closed. Retry to reconnect.")
+        XCTAssertTrue(client.connectionStatus.canReconnect)
+        XCTAssertEqual(socket.cancelCount, 1)
+
+        f.hub.requestAgentList(from: id)
+        try await waitForOpen(box, sockets: 2)
+        XCTAssertEqual(box.made.count, 2)
+        XCTAssertEqual(box.made.last?.sent.first?["event"] as? String, "open")
+        let renewed = try XCTUnwrap(f.hub.sessionContext(for: id))
+        XCTAssertNotEqual(renewed.route.connectionId, context.route.connectionId, "A retry opens a fresh route")
+        XCTAssertEqual(client.context, renewed)
+    }
+
+    func testAMovedListOrTheHostsOwnConnectionClosesItsStationSession() async throws {
+        let (f, box, membership) = try hub()
+        f.hub.openStationHost(host)
+        let client = try XCTUnwrap(f.hub.sessionClient(for: id))
+        try await waitForOpen(box, sockets: 1)
+
+        f.hub.stationMembershipCommitted(membership.log.head())
+        XCTAssertEqual(f.hub.stationSessionHosts, [host], "The list it opened at keeps it open")
+        f.hub.stationMembershipCommitted(LogHead(seq: 9, hash: String(repeating: "c", count: 64)))
+        XCTAssertTrue(f.hub.stationSessionHosts.isEmpty)
+        XCTAssertNil(f.hub.sessionContext(for: id))
+        XCTAssertNil(f.hub.sessionClient(for: id))
+        XCTAssertNil(f.hub.client(withId: id))
+        XCTAssertEqual(f.hub.remoteAccessBlockReason(for: id), .offline)
+        XCTAssertEqual(client.phase, .offline)
+        XCTAssertEqual(box.made.first?.cancelCount, 1)
+
+        f.hub.openStationHost(host)
+        XCTAssertEqual(f.hub.stationSessionHosts, [host], "It reopens on the owner's next click")
+        f.hub.connectedClients.append(ConnectedClient(id: "direct-socket", clientType: "Atem", connectedAt: Date(), atemId: host))
+        XCTAssertTrue(f.hub.stationSessionHosts.isEmpty, "The host's own connection replaces it")
+        f.hub.openStationHost(host)
+        XCTAssertTrue(f.hub.stationSessionHosts.isEmpty, "A host with its own connection is not opened through Station")
+    }
+}
