@@ -3395,6 +3395,11 @@ class AstationHubManager: ObservableObject {
             self.unlocksSeen += 1
             self.accountReadRetries = self.accountReadAfterUnlock ? 5 : 0
             self.readAccountAfterUnlock()
+            // The verification identity reads only while unlocked; a host checked while locked showed it
+            // unavailable until something else changed. Recheck without opening any channel.
+            self.refreshSessionConnections()
+            self.objectWillChange.send()
+            self.terminalConnectionsDidChange?()
         }
     }
 
