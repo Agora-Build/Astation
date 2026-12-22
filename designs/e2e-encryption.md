@@ -116,7 +116,11 @@ manager that just committed time to store its `enabling`.
 Work a crash or a failed write left is finished first, due or not: a key whose
 `k_backup` committed but which isn't installed, or a rotation by rule not yet
 committed. The committed kid stays in a marker, written with the journal's
-removal, until the key book records it. The background never prompts: a key the
+removal, until the key book records it. When another manager's newer `k_backup`
+lands before such a key is installed, a key that list still names is kept with
+this Mac's other listed keys (unannounced, since it isn't current) and any other
+is dropped. A rotation whose backup writer failed drops its key and checkpoint,
+so the next try starts over. The background never prompts: a key the
 owner started (Settings, an import, the first key) waits for the owner unless a
 rule asks for a rotation, which then finishes it silently. Only owner-started
 steps (setup, pairing, Manager Access) make the first key.
@@ -145,6 +149,7 @@ that never retire a kid, superseded and lost states, the host count, waiting
 for keys, pacing, the per-head list cache and the pre-v2 rule with its
 15-minute boundary. `AstationRecoveryCoordinatorTests` cover silent and Settings
 rotation, missing keys, two Macs racing, a committed key that didn't install,
-the announcement marker across a relaunch, no background prompt, and a pre-v2
+one a later rotation keeps or drops, a failed writer starting over, the
+announcement marker across a relaunch, no background prompt, and a pre-v2
 rotation. native-remote's `RemoteKeyStationTests` cover the
 Station's account-state calls.

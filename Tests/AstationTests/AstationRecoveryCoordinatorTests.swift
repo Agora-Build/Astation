@@ -199,6 +199,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     var followNextAppend: String?
     var loseAppendNumbers: Set<Int> = []
     var loseUploadReply = false
+    var nextUploadOccupied: UInt64?
     var hostOnline = false
     var nextEntries: [String]?
     var entriesUnavailable = false
@@ -387,6 +388,8 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
     func followNextAppend(with entry: String) { followNextAppend = entry }
     func dropAppendReply(number: Int) { loseAppendNumbers.insert(number) }
     func dropNextUploadReply() { loseUploadReply = true }
+    /// The next upload answers 409 with this `max_occupied`.
+    func occupyNextUpload(_ version: UInt64) { nextUploadOccupied = version }
     func setHostOnline(_ value: Bool) { hostOnline = value }
     func hostPublicKey() -> Data { hostKey.publicKey.rawRepresentation }
     func injectNextEntries(_ entries: [String]) { nextEntries = entries }
@@ -442,6 +445,7 @@ private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrol
         XCTAssertEqual(log?.genesisHash(), genesisHash)
         XCTAssertEqual(try signedObjectInfo(json: signedEntryJSON).bodyType, "atem-membership-entry")
         uploads.append(envelopeJSON)
+        if let occupied = nextUploadOccupied { nextUploadOccupied = nil; return occupied }
         if let existing = envelopes[info.blobVersion], existing != envelopeJSON { return info.blobVersion }
         envelopes[info.blobVersion] = envelopeJSON
         if loseUploadReply { loseUploadReply = false; throw RemoteRecoveryTransportError.unavailable }
@@ -5176,6 +5180,105 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(h.ownerRequests.count, prompts, "nothing to sign: it committed already")
         XCTAssertFalse(coordinator.unfinishedKey)
         try await assertKids(h, [second.kid, first.kid])
+    }
+
+    /// Another Mac on the same Station, from a copy of `h`'s checkpoint, holding `keys`.
+    private func otherMac(_ h: RecoveryCoordinatorHarness, store: RecoveryMemoryCheckpoint,
+                          keys: [AccountDataKey], next: [AccountDataKey]) throws -> AstationRecoveryCoordinator {
+        let otherKeys = RecoveryMemoryKeys()
+        otherKeys.keys = keys
+        otherKeys.nextGenerated = next
+        return try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: h.identity,
+            relayURL: "https://configured.example", store: store, transport: h.relay, dataKeys: otherKeys,
+            allowNewDataKey: { true }, confirmOwner: { _ in XCTFail("a rotation by rule asks nobody"); return false },
+            confirmReplacement: { _ in true }, saveKit: { _ in true })
+    }
+
+    /// This Mac commits `mine` but its install fails; another manager then rotates by rule, keeping `on`'s kids.
+    private func commitUninstalledKeyThenRotateElsewhere(_ h: RecoveryCoordinatorHarness,
+        _ coordinator: AstationRecoveryCoordinator, mine: AccountDataKey, theirs: [AccountDataKey],
+        on: (_ index: Int) -> Set<String>) async throws {
+        let otherStore = RecoveryMemoryCheckpoint()
+        otherStore.bytes = h.store.bytes
+        try await addAndRemoveHost(harness: h)
+        h.keys.nextGenerated = [mine]
+        h.keys.failNextInstall = true
+        do {
+            _ = try await coordinator.rotateKey(on: [], manual: false)
+            XCTFail("the key store refused the install")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
+        try await assertKids(h, [mine.kid, RecoveryMemoryKeys.generated.kid])
+        // The other manager got `mine` from the k_backup with its Kit.
+        let other = try otherMac(h, store: otherStore, keys: [mine, RecoveryMemoryKeys.generated], next: theirs)
+        for (index, key) in theirs.enumerated() {
+            _ = try await addNativeMember("phone-gone-\(index)", roles: ["view"], harness: h)
+            try await append(["action": "remove", "device_id": "phone-gone-\(index)"], harness: h)
+            let rotated = try await other.rotateKey(on: on(index), manual: false)
+            XCTAssertEqual(rotated, key.kid)
+        }
+    }
+
+    /// Review fix (#396, Codex): a key this Mac committed stays when another manager rotates after it and still lists
+    /// it; it isn't current, so it isn't announced.
+    func testACommittedKeyAnotherManagersLaterRotationStillListsIsKept() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        var announced: [String] = []
+        coordinator.onKeyCommitted = { announced.append($0); return true }
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated, mine = rotationKey(0x51), theirs = rotationKey(0x52)
+        try await commitUninstalledKeyThenRotateElsewhere(h, coordinator, mine: mine, theirs: [theirs], on: { _ in [] })
+        try await assertKids(h, [theirs.kid, mine.kid, first.kid])
+        XCTAssertEqual(h.keys.keys, [first])
+
+        let after = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(after, "the other manager's key is current")
+        XCTAssertEqual(h.keys.keys, [mine, first], "the committed key stays with the listed keys")
+        XCTAssertFalse(coordinator.unfinishedKey)
+        XCTAssertEqual(announced, [first.kid])
+        try await assertKids(h, [theirs.kid, mine.kid, first.kid])
+    }
+
+    /// Review fix (#396, Codex): once a later rotation no longer lists it, the committed key is dropped.
+    func testACommittedKeyNoLaterRotationListsIsDropped() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated, mine = rotationKey(0x53)
+        let theirs = [rotationKey(0x54), rotationKey(0x55)]
+        try await commitUninstalledKeyThenRotateElsewhere(h, coordinator, mine: mine, theirs: theirs,
+            on: { $0 == 0 ? [] : [theirs[0].kid] })
+        try await assertKids(h, [theirs[1].kid, theirs[0].kid])
+
+        let after = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(after)
+        XCTAssertEqual(h.keys.keys, [first], "nothing this Mac holds is listed any more")
+        XCTAssertFalse(coordinator.unfinishedKey)
+    }
+
+    /// Review fix (#397, Claude #4, the Mac's twin): a rotation whose backup writer failed drops its key and checkpoint,
+    /// so the next try starts a new rotation instead of resuming the failed one forever.
+    func testARotationWhoseWriterFailedStartsOverWithANewKey() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated, failed = rotationKey(0x56), next = rotationKey(0x57)
+        try await addAndRemoveHost(harness: h)
+        h.keys.nextGenerated = [failed, next]
+        // A max_occupied this far above the committed version stops the writer (relay misbehaviour).
+        await h.relay.occupyNextUpload(5_000)
+        do {
+            _ = try await coordinator.rotateKey(on: [], manual: false)
+            XCTFail("the writer failed")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
+        XCTAssertFalse(coordinator.unfinishedKey, "the failed rotation's key is dropped")
+        XCTAssertNil(try checkpoint(h.store)["backup"], "and its writer checkpoint")
+        try await assertKids(h, [first.kid])
+
+        let rotated = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertEqual(rotated, next.kid)
+        try await assertKids(h, [next.kid, first.kid])
+        XCTAssertEqual(h.keys.keys, [next, first])
     }
 
     /// Review fix (#396): the pending-key journal gives way to a marker in one write, and the kid is offered again,

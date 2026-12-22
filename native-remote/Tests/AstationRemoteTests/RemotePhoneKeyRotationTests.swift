@@ -55,6 +55,8 @@ private final class ListStation: @unchecked Sendable {
     var entries: [String] = []
     var envelopes: [UInt64: String] = [:]
     var uploadFails = false
+    /// The next append is stored, but its answer is lost.
+    var loseAppendReply = false
     /// Runs once, before the next append is judged: another manager's entry landing first.
     var beforeAppend: (() throws -> Void)?
     var appended: [String] = []
@@ -91,6 +93,7 @@ private final class ListStation: @unchecked Sendable {
             entries.append(entry)
             _ = try log()
             appended.append(entry)
+            if loseAppendReply { loseAppendReply = false; return (503, Data()) }
             return (200, try JSONSerialization.data(withJSONObject: ["entry": body["entry"]!]))
         case ("PUT", "backups", let version):
             if uploadFails { return (503, Data()) }
@@ -322,6 +325,70 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
         let new = try await phone.rotateKey(on: [], current: { true }, preV2Kid: theirs.kid)
         XCTAssertEqual(try f.station.log().kBackup()?.kids, [try XCTUnwrap(new), theirs.kid, f.key.kid])
         XCTAssertEqual(try f.book(phone)?.committed, new)
+    }
+
+    /// The phone's k_backup lands but its answer is lost; manager-a then appends a k_backup listing `listing(new)`.
+    /// The phone's new key.
+    @MainActor
+    private func commitWithLostReplyThenBackUpElsewhere(_ f: RotatingPhoneFixture,
+        listing: (AccountKey) -> [AccountKey]) async throws -> AccountKey {
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        f.station.loseAppendReply = true
+        do {
+            _ = try await phone.rotateKey(on: [], current: { true })
+            XCTFail("the answer was lost")
+        } catch {}
+        let mine = try XCTUnwrap(f.station.appended.first)
+        XCTAssertNil(try f.list.log.extend(entries: [mine], now: f.list.now).stop)
+        let new = try XCTUnwrap(f.list.kit.openBackup(XCTUnwrap(f.station.envelopes[2])).first)
+        let keys = listing(new)
+        let envelope = try sealKBackup(accountId: f.list.kit.accountID, genesisHash: f.list.kit.genesisHash, blobVersion: 3,
+            recoveryKey: f.list.kit.handle.recoveryKey(), keys: keys)
+        let backup = try parseKBackup(envelopeJson: envelope)
+        try f.list.append(["action": "k_backup", "k_backup": ["blob_version": 3, "kids": keys.map(\.kid),
+            "recovery_key": ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(f.list.kit.handle.recoveryKey().raw)],
+            "backup_hash": backup.backupHash]])
+        f.station.envelopes[3] = envelope
+        f.station.entries = f.list.log.entries()
+        return new
+    }
+
+    /// Review fix (#396, Codex, the iPhone's twin): a key this phone committed stays when another manager's later
+    /// k_backup still lists it, though that one dropped another kid the rotation kept; it isn't current, so the book
+    /// doesn't mark it committed.
+    @MainActor
+    func testACommittedKeyAnotherManagersLaterBackupStillListsJoinsTheRing() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let theirs = HandoffFixture.key(0x67)
+        let new = try await commitWithLostReplyThenBackUpElsewhere(f) { [theirs, $0] }
+        let relaunched = f.phone()
+        do {
+            _ = try await relaunched.rotateKey(on: [], current: { true })
+            XCTFail("another manager's k_backup is newer")
+        } catch { XCTAssertEqual(error as? RemoteKeyRotationError, .superseded) }
+        XCTAssertEqual(try relaunched.custodyAccountKeys(f.scope), [new.kid: new.k], "the committed key is kept")
+        XCTAssertNil(try f.book(relaunched)?.committed)
+        let again = try await relaunched.rotateKey(on: [], current: { true })
+        XCTAssertNil(again, "the saved rotation is settled; nothing is due")
+    }
+
+    /// Review fix (#396, Codex): a key no later k_backup lists is dropped, so the saved rotation doesn't wait forever.
+    @MainActor
+    func testACommittedKeyTheNewestBackupDoesntListIsDropped() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let theirs = HandoffFixture.key(0x68)
+        _ = try await commitWithLostReplyThenBackUpElsewhere(f) { _ in [theirs] }
+        let relaunched = f.phone()
+        do {
+            _ = try await relaunched.rotateKey(on: [], current: { true })
+            XCTFail("another manager's k_backup is newer")
+        } catch { XCTAssertEqual(error as? RemoteKeyRotationError, .superseded) }
+        XCTAssertTrue(try relaunched.custodyAccountKeys(f.scope).isEmpty)
+        let again = try await relaunched.rotateKey(on: [], current: { true })
+        XCTAssertNil(again)
     }
 
     /// Without every listed key the phone waits rather than failing, and nothing is signed.

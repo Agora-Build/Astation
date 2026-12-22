@@ -556,21 +556,31 @@ public final class RemotePhoneEnrollment {
         }
         guard let pending = ring.pending else { return nil }
         let kid = RemoteManagerAuthority.kid(of: pending.key)
+        // The rotation can't commit any more (a newer k_backup, or its writer failed). A key the newest k_backup lists
+        // committed here first and joins the ring with this phone's other listed keys; any other was never used.
+        func settle() throws {
+            let listed = log.kBackup()?.kids ?? []
+            var saved = try keyRing(genesis: genesis)
+            saved.pending = nil
+            if listed.contains(kid) {
+                if listed.first == kid { try markCommitted(kid, genesis: genesis) }
+                saved.keys = ([AccountKey(kid: kid, k: pending.key)] + heldKeys(in: log).filter { $0.kid != kid })
+                    .map { KeyRing.Key(kid: $0.kid, k: $0.k) }
+            }
+            try saveKeyRing(saved, genesis: genesis)
+            if listed.first == kid { custody?.keys.committed(kid: kid) }
+        }
+        let newest = log.kBackup()?.kids ?? []
+        if newest != pending.replaces, newest != pending.kids {
+            try settle()
+            throw RemoteKeyRotationError.superseded
+        }
         let held = heldKeys(in: log)
         let keys = try [AccountKey(kid: kid, k: pending.key)] + pending.kids.dropFirst().map { listed in
             guard let key = held.first(where: { $0.kid == listed }) else { throw RemoteKeyRotationError.keysMissing }
             return key
         }
         let kids = keys.map(\.kid)
-        func abandon() throws {
-            var saved = try keyRing(genesis: genesis)
-            saved.pending = nil
-            try saveKeyRing(saved, genesis: genesis)
-        }
-        if pending.publication == nil, log.kBackup()?.kids ?? [] != pending.replaces {
-            try abandon()
-            throw RemoteKeyRotationError.superseded
-        }
         let persist: (Data) throws -> Void = { [unowned self] bytes in
             var saved = try self.keyRing(genesis: genesis)
             guard saved.pending?.key == pending.key else { throw RemoteRecoveryError.invalidCheckpoint }
@@ -581,7 +591,7 @@ public final class RemotePhoneEnrollment {
             try RemoteRecoveryBackup(checkpoint: $0, accountID: log.accountId(), genesisHash: genesis, now: now(), persist: persist)
         } ?? RemoteRecoveryBackup(log: log, kids: kids, signer: deviceID, persist: persist)
         if case .failed = writer.step {
-            try abandon()
+            try settle()
             throw RemoteRecoveryError.requiresReview
         }
         let committed: MembershipLog
@@ -594,8 +604,8 @@ public final class RemotePhoneEnrollment {
                     return try self.identity.signRotationBackup(request, log: signing, kids: kids, check: check)
                 }
         } catch {
-            if error as? RemoteKeyRotationError == .superseded { try abandon() }
-            else if case .failed = writer.step { try abandon() }
+            if error as? RemoteKeyRotationError == .superseded { try settle() }
+            else if case .failed = writer.step { try settle() }
             throw error
         }
         guard committed.kBackup()?.kids == kids else { throw RemoteRecoveryError.requiresReview }

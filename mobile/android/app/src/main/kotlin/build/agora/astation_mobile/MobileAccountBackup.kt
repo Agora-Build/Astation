@@ -19,7 +19,7 @@ import uniffi.atem_client_ffi.parseKBackup
 import uniffi.atem_client_ffi.sealKBackup
 
 internal object MobileAccountBackup {
-    /** The writer gave up: its checkpoint can't finish, so a rotation drops its pending key. */
+    /** The writer gave up: its checkpoint can't finish, so a rotation settles its saved key ([MobileKeyRing.settle]). */
     const val BACKUP_FAILED = "backup_failed"
 
     private fun keyId(key: ByteArray) = MessageDigest.getInstance("SHA-256").digest(key)
@@ -233,14 +233,33 @@ internal object MobileKeyRing {
         val key: ByteArray get() = requireNotNull(MobileManagerCoding.bytes(value.getString("key"), 32))
         val kids: List<String> get() = strings("kids")
         val replaces: List<String> get() = strings("replaces")
-        /** The writer saved a checkpoint, so the rotation resumes it whatever the list shows now. */
-        val started: Boolean get() = value.has("writer")
+
+        /** The rotation goes on while the newest `k_backup` lists [listed]: the one it replaces, or its own. */
+        fun goesOn(listed: List<String>): Boolean = listed == replaces || listed == kids
 
         private fun strings(name: String) = value.getJSONArray(name).let { array -> (0 until array.length()).map(array::getString) }
     }
 
     fun pending(state: JSONObject, genesis: String): Pending? =
         state.optJSONObject(PENDING)?.takeIf { it.opt("genesis") == genesis }?.let(::Pending)
+
+    /**
+     * Ends the saved rotation, with its writer's checkpoint, when it can't commit any more (a newer `k_backup`, or the
+     * writer failed). A new key the newest `k_backup` ([listed]) names committed here first and joins the ring with
+     * [held], this phone's listed keys; any other was never used and is dropped. True when the kept key is current, so
+     * the caller marks it committed.
+     */
+    fun settle(state: JSONObject, genesis: String, listed: List<String>, held: List<AccountKey>): Boolean {
+        val saved = pending(state, genesis) ?: return false
+        state.remove(PENDING)
+        val key = saved.key
+        try {
+            val kid = MobileKeyRotation.kid(key)
+            if (kid !in listed) return false
+            install(state, genesis, listOf(AccountKey(kid, key)) + held.filter { it.kid != kid && it.kid in listed })
+            return listed.first() == kid
+        } finally { key.fill(0) }
+    }
 
     fun begin(state: JSONObject, genesis: String, key: ByteArray, kids: List<String>, replaces: List<String>): Pending {
         val value = JSONObject().put("genesis", genesis).put("key", MobileManagerCoding.text(key))

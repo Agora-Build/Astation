@@ -2691,7 +2691,7 @@ final class AstationRecoveryCoordinator {
         let silent = saved.pendingDataKey?.silent == true
         if let replaces = saved.pendingDataKey?.replaces, log.kBackup()?.kids != keys.map(\.kid),
            log.kBackup()?.kids ?? [] != replaces {
-            try abandonPendingKey()
+            try settlePendingKey(log, keys: keys)
             throw AstationKeyRotationError.superseded
         }
         if saved.backup == nil, let committed = log.kBackup(), committed.kids == keys.map(\.kid),
@@ -2732,13 +2732,32 @@ final class AstationRecoveryCoordinator {
                     guard ownerPresent else { throw RemoteRecoveryError.confirmationRequired }
                     return try await self.confirmed(request)
                 }
-        } catch AstationKeyRotationError.superseded {
-            try abandonPendingKey()
-            throw AstationKeyRotationError.superseded
+        } catch {
+            // A writer that failed never resumes: its key is settled like a superseded one, so a rotation can start over.
+            var failed = false
+            if case .failed = backup?.step { failed = true }
+            if error as? AstationKeyRotationError == .superseded || failed, saved.pendingDataKey?.replaces != nil {
+                try settlePendingKey(log, keys: keys)
+            }
+            throw error
         }
         try commitLog(committed) { $0.backup = nil }
         backup = nil
         try installPendingKey(keys, announce: true)
+    }
+
+    /// A rotation's key whose `k_backup` can no longer commit (a newer one landed, or its writer failed). One the
+    /// newest `k_backup` lists committed here first, so this Mac keeps it with its other listed keys, announcing it only
+    /// while current. Any other was never used and is dropped with its backup.
+    private func settlePendingKey(_ log: MembershipLog, keys: [AccountDataKey]) throws {
+        let listed = log.kBackup()?.kids ?? []
+        guard let pending = saved.pendingDataKey, listed.contains(pending.kid) else { return try abandonPendingKey() }
+        let held = keys + (try dataKeys.recoveryKeys(dataAccount: accountID))
+        try dataKeys.replaceAll(listed.compactMap { kid in held.first { $0.kid == kid } }, dataAccount: accountID)
+        let current = listed.first == pending.kid
+        try persist { $0.pendingDataKey = nil; $0.backup = nil; if current { $0.unannouncedKid = pending.kid } }
+        backup = nil
+        if current { announceCommittedKey() }
     }
 
     /// `keys` are what the committed `k_backup` lists. `announce` when this Mac committed it: only then may it sign
