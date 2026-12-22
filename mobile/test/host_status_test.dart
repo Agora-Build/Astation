@@ -120,7 +120,11 @@ void main() {
     expect(dot(failed).color, AppColors.amber);
     expect(dot(studio).color, AppColors.muted);
     expect(dot(free).color, Colors.white);
-    expect(dot(free).border, isNotNull, reason: 'white shows on the page');
+    expect(
+      dot(free).border,
+      Border.all(color: AppColors.live, width: 1.5),
+      reason: 'a green outline shows on the near-white cards',
+    );
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('host-dot-$connecting')),

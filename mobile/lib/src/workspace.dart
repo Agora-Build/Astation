@@ -640,7 +640,8 @@ class StatusDot extends StatelessWidget {
 }
 
 /// A host's status mark: green connected, a spinner while connecting, orange
-/// disconnected, white available, grey offline, and none while unknown.
+/// disconnected, white with a green outline available, grey offline, and none
+/// while unknown.
 class HostStatusDot extends StatelessWidget {
   const HostStatusDot({super.key, required this.status});
   final HostStatus? status;
@@ -662,9 +663,9 @@ class HostStatusDot extends StatelessWidget {
             HostStatus.available => Colors.white,
             HostStatus.offline || HostStatus.connecting => AppColors.muted,
           },
-          // White shows on the light page only with an outline.
+          // On the near-white cards, the outline is what shows.
           border: known == HostStatus.available
-              ? Border.all(color: AppColors.muted, width: 1)
+              ? Border.all(color: AppColors.live, width: 1.5)
               : null,
         ),
       ),
