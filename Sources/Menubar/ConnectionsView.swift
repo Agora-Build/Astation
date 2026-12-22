@@ -327,9 +327,9 @@ private struct StatusDot: View {
         case .connected?: Circle().fill(Color.green).frame(width: 8, height: 8)
         case .connecting?: ProgressView().controlSize(.mini).frame(width: 8, height: 8)
         case .disconnected?: Circle().fill(Color.orange).frame(width: 8, height: 8)
-        // White, outlined so it shows on a light background too.
+        // As on the phones: white with a green outline, apart from Offline's grey.
         case .available?: Circle().fill(Color.white)
-            .overlay(Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 0.5)).frame(width: 8, height: 8)
+            .overlay(Circle().strokeBorder(Color.green, lineWidth: 1.5)).frame(width: 8, height: 8)
         case .offline?: Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
         case nil: Color.clear.frame(width: 8, height: 8)
         }
