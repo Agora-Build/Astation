@@ -103,6 +103,15 @@ public final class RemoteRelayClient {
         }
     }
 
+    /// K rotation v2's `key_get` and `key_put`, to a host whose welcome lists `host.keys`.
+    public func sendKeys(_ operation: RemoteAgentOperation) -> String? {
+        guard connected, let channel, channel.phase == .ready, channel.advertises("host.keys") == true else { return nil }
+        switch operation {
+        case .keyGet, .keyPut: return try? channel.perform(operation)
+        default: return nil
+        }
+    }
+
     func hostVerifierInventory(member: String, log: MembershipLog, requiredControlFeatures: Set<String> = []) -> VerifierInventory? {
         guard connected else { return nil }
         return channel?.hostVerifierInventory(hostID: hostID, member: member, log: log, requiredControlFeatures: requiredControlFeatures)

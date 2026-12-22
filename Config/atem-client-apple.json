@@ -82,6 +82,8 @@
     "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-station-binding.json": "02e3c1a853e1072b84c194d028d94b8ce9c3036cdd667e52fa5011f5ac3bc715",
     "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-resigned-copy.json": "f5db02a96fa6adbd67e2bb4d4d052fa908f5621aca3fb00b5de47544dad96fa2",
     "native-remote/Tests/AstationRemoteTests/Fixtures/custody-v1.json": "2c015aa5605450943463361b6220ff301efe412ccf0d675f0edf2f32365a5644",
-    "native-remote/Tests/AstationRemoteTests/Fixtures/session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999"
+    "native-remote/Tests/AstationRemoteTests/Fixtures/session-identity-v1.json": "b60e1e41d60e470ffc4ab467eb5a874014f566a9d49932d84aefd7f0f2e9a999",
+    "native-remote/Tests/AstationRemoteTests/Fixtures/keys-v1.json": "2992a6e87c96b941e181ff95a8fe2bbc6749ccbc9f165f0788f4caa30f7a3dc1",
+    "native-remote/Tests/AstationRemoteTests/Fixtures/r9-vectors-push-hint.json": "69d439455df33311f0527f2bb37a99392b07810508726b4f395cd5ececbd7601"
   }
 }
