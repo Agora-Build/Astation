@@ -396,6 +396,10 @@ abstract class AstationGateway {
   );
   Future<void> connectHost(String context, String host, int trustGeneration);
 
+  /// Whether a host list shows in front, so native asks Station every 15 s
+  /// which hosts it reaches.
+  Future<void> watchHostPresence(String context, bool visible);
+
   /// The unlock prompt's answers, for the request at the front.
   Future<void> approveUnlock(String context, String id);
   Future<void> releaseOldKey(String context, String id);
@@ -1306,6 +1310,11 @@ class NativeGateway implements AstationGateway {
         'host': host,
         'trustGeneration': trustGeneration,
       });
+  @override
+  Future<void> watchHostPresence(String context, bool visible) => _invoke<void>(
+    'watchHostPresence',
+    {'context': context, 'visible': visible},
+  );
   @override
   Future<void> openExternal(Uri uri) =>
       _invoke<void>('openExternal', {'url': uri.toString()});

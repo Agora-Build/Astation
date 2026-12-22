@@ -76,6 +76,9 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private var agentApplicant: RemotePhoneEnrollment?
   private var agentGeneration = UUID()
   private var agentUpdate: Task<Void, Never>?
+  /// Flutter shows a host list, for this context.
+  private var hostListShown = false
+  private var presence: (login: MobileAccountLogin, owner: String, genesis: String, poller: RemoteHostPresence)?
 
   private var enrollmentAvailable: Bool {
     developmentBuild && environment == "development" && accountLogin?.subject != nil
@@ -182,6 +185,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var managerOffer: [String: Any]?
     var managerOfferReceived = false
     var live: PhoneAgentWorkspace?
+    var present: RemoteHostPresence?
     var status = notice
     if enrollmentAvailable, let login = accountLogin, let owner = login.subject {
       do {
@@ -237,17 +241,19 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
               if let welcome = agents.welcome { access = welcome.permissions.contains("control") ? "control" : "view" }
             } else { disconnectAgents() }
           }
+          present = hostPresence(login: login, owner: owner, genesis: membership.genesisHash())
           let roster = try RemotePhoneEnrollment.hosts(in: membership)
           let hostNames = HostNameCache()
           hosts = roster.map { host in
             if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
+            let session = live?.host == host ? live : nil
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
-              "platform": "Atem host", "trustGeneration": host.host_trust_gen]
+              "platform": "Atem host", "trustGeneration": host.host_trust_gen,
+              "status": RemoteHostStatus(open: session?.online == true, opening: session?.connecting == true,
+                failed: session?.failed == true, present: present?.present(host.atem_device_id) == true).rawValue]
             if let name = hostNames.name(for: host.atem_device_id) { row["hostName"] = name }
-            if let live, live.host == host {
-              row["connecting"] = live.connecting
+            if let live = session {
               if live.online {
-                row["online"] = true
                 row["attachment"] = live.welcome?.attachmentGen
                 row["workspaceLaunchAvailable"] = live.supportsWorkspaces
                 row["lastLaunch"] = live.lastLaunch
@@ -274,6 +280,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       } catch {
         disconnectAgents()
         live = nil
+        present = nil
         access = "unavailable"
         if error as? RemoteDeviceEnrollmentError == .removed {
           access = "revoked"
@@ -291,6 +298,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         trustedDevices = nil
         status = access == "revoked" ? nil : error.localizedDescription
       }
+    }
+    if present == nil, let presence {
+      presence.poller.stop()
+      self.presence = nil
     }
     if status == nil && access == "notEnrolled" { status = "Verify this device before connecting to your agents." }
     let base: [String: Any] = ["bridgeVersion": 1, "context": contextID, "revision": revision,
@@ -324,6 +335,33 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     return base.merging(custodyPresentation()) { $1 }
   }
 
+  /// Station's host presence for this sign-in's list, kept across snapshots while the list stays the same.
+  private func hostPresence(login: MobileAccountLogin, owner: String, genesis: String) -> RemoteHostPresence? {
+    if let presence, presence.login === login, presence.owner == owner, presence.genesis == genesis {
+      updatePresencePolling()
+      return presence.poller
+    }
+    presence?.poller.stop()
+    presence = nil
+    guard let poller = try? login.hostPresence(genesis: genesis, changed: { [weak self] in
+      guard let self else { return }
+      revision += 1
+      sink?(snapshot())
+    }) else { return nil }
+    presence = (login, owner, genesis, poller)
+    updatePresencePolling()
+    return poller
+  }
+
+  /// Polls only while Flutter shows a host list and Astation is in front, with no native screen over it.
+  private func updatePresencePolling() {
+    guard let poller = presence?.poller else { return }
+    if hostListShown, enrollment == nil, !pairingVisible, !changingServer, accountLogin?.authorizing != true,
+       UIApplication.shared.applicationState != .background, UIApplication.shared.isProtectedDataAvailable {
+      poller.start()
+    } else { poller.stop() }
+  }
+
   private func custodyPresentation() -> [String: Any] {
     guard let custody, custodyApplicant() != nil else { return ["unlockRequests": [], "hostRemovals": [], "custodyNotices": []] }
     return custody.presentation()
@@ -337,6 +375,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
       custodySigner = nil
       custody?.reset()
       contextID = UUID().uuidString
+      hostListShown = false
     }
     resumeHome()
     revision += 1
@@ -375,6 +414,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     managerPrompt?.invalidate()
     managerPrompt = nil
     managerNotices?.notices.stop()
+    presence?.poller.stop()
   }
 
   /// Removed from the verified list: stop reaching hosts and custody until set up again as a new device.
@@ -387,7 +427,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   @objc private func resumeHome() {
-    defer { resumeManagerNotices() }
+    defer { resumeManagerNotices(); updatePresencePolling() }
     guard !changingServer, homeTask == nil, !pairingVisible, enrollmentAvailable,
           UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
           let login = accountLogin, !login.authorizing, let owner = login.subject else { return }
@@ -651,6 +691,14 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   private func handle(_ call: FlutterMethodCall, reply: @escaping FlutterResult) {
     if call.method == "takeOpenTarget" { reply(openTarget); openTarget = nil; return }
     let args = call.arguments as? [String: Any] ?? [:]
+    if call.method == "watchHostPresence" {
+      if args["context"] as? String == contextID, let shown = args["visible"] as? Bool {
+        hostListShown = shown
+        updatePresencePolling()
+      }
+      reply(nil)
+      return
+    }
     if changingServer && call.method != "readState" {
       reply(FlutterError(code: "busy", message: "Station selection is in progress.", details: nil)); return
     }
@@ -1734,6 +1782,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
       }
       enrollment = screen
+      updatePresencePolling()
       navigation.onPairing = { [weak self] visible in
         guard let self, current() else { return }
         self.pairingVisible = visible

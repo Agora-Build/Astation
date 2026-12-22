@@ -67,7 +67,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     final agent = controller.agent(widget.target);
     if (agent == null) {
       final host = controller.host(widget.target.host);
-      final connecting = host?.connecting == true;
+      final connecting = host?.status == HostStatus.connecting;
       return Material(
         color: AppColors.surface,
         child: Padding(

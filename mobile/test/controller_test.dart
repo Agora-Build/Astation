@@ -609,7 +609,7 @@ void main() {
             name: 'Truck-1234567-89abcdef',
             platform: 'Atem host',
             trustGeneration: 1,
-            online: true,
+            status: HostStatus.connected,
           ),
         ]
         ..emit();
@@ -623,7 +623,7 @@ void main() {
             name: 'Truck-1234567-89abcdef',
             platform: 'Atem host',
             trustGeneration: 1,
-            online: false,
+            status: HostStatus.offline,
           ),
         ]
         ..emit();
@@ -664,8 +664,7 @@ void main() {
               name: 'Truck-1234567-89abcdef',
               platform: 'Atem host',
               trustGeneration: 1,
-              online: null,
-              connecting: true,
+              status: HostStatus.connecting,
             ),
           ],
       );
