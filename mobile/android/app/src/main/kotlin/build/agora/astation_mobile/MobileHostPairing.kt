@@ -33,7 +33,8 @@ internal object MobilePairingCode {
 }
 
 internal class MobileHostPairing(private val auth: MobileAccountAuth, private val owner: String,
-    private val identity: MobileDeviceIdentity, private val manager: MobileHomeManager, private val current: () -> Boolean) {
+    private val identity: MobileDeviceIdentity, private val manager: MobileHomeManager, private val keyItems: MobileKeyItems,
+    private val current: () -> Boolean) {
     private data class Introduction(val host: String, val attempt: String)
     private data class Request(val connection: String, val name: String)
 
@@ -177,8 +178,8 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
                 expected = "verifyReveal"
                 room.send(route(target.host, request.connection, attempt.keys()))
                 val review = attempt.Reveal(verification.receive())
-                val certificate = manager.completeHost(target.host, review, current) { safety, grantsKey -> compare(request.name, target.host, safety, grantsKey) }
-                // Hand the next receive to the home manager before Atem can send its first key.
+                val certificate = manager.completeHost(target.host, review, keyItems, current) { safety, grantsKey -> compare(request.name, target.host, safety, grantsKey) }
+                // The home relay takes the next receive.
                 reader.cancelAndJoin()
                 check()
                 room.send(route(target.host, request.connection, certificate))

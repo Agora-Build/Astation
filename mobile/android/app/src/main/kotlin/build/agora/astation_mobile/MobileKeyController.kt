@@ -222,14 +222,20 @@ internal class MobileKeyController(private val env: Environment, private val wor
      */
     suspend fun committed(kid: String) {
         val session = current() ?: return
-        try {
-            val book = book(session)
-            book.committed = kid
-            book.failure = null
-            env.writeBook(session.scope, book)
-        } catch (_: Exception) { return }
+        try { markCommitted(kid, session.scope) } catch (_: Exception) { return }
         env.changed()
         announce(session)
+    }
+
+    /**
+     * The durable "committed, not yet announced" marker for [kid] in [scope]'s book: written before a rotation's
+     * pending key is cleared. Each poll's announcement signs and stores the state until the Station keeps it.
+     */
+    fun markCommitted(kid: String, scope: MobileCustody.Scope) {
+        val book = book(scope)
+        book.committed = kid
+        book.failure = null
+        env.writeBook(scope, book)
     }
 
     /** A rotation stopped; the Account screen shows why while it stays due. */
@@ -309,10 +315,15 @@ internal class MobileKeyController(private val env: Environment, private val wor
             val custodian = custodian(session, book, keys)
             val head = custodian.head(log, host)
             // The host's claim counts for its status only; `answer` reads what it retires for this answer alone.
+            val before = book.json()
             val claim = info.state
-            if (claim != null && claim.mode == KeyModeKind.ON && claim.kid == head.currentKid && host in head.hosts &&
-                (book.hostsOnKid != claim.kid || host !in book.hostsOn)) {
-                book.hostOn(host, claim.kid)
+            val generation = log.host(host)?.hostTrustGen
+            if (claim != null && claim.mode == KeyModeKind.ON && claim.kid == head.currentKid && host in head.hosts && generation != null) {
+                book.hostOn(host, claim.kid, generation)
+            } else {
+                book.hostNotOn(host)
+            }
+            if (book.json() != before) {
                 env.writeBook(session.scope, book)
                 env.changed()
             }
@@ -377,8 +388,9 @@ internal class MobileKeyController(private val env: Environment, private val wor
                 if (item.outcome != KeyItemOutcome.APPLIED && item.outcome != KeyItemOutcome.DUPLICATE) continue
                 // The put's state is one this phone signed or checked.
                 val state = item.item as? MobileKeyCustodian.Outcome.Item.State ?: continue
-                if (state.mode == KeyModeKind.ON && state.kid == current) {
-                    book.hostOn(host, state.kid)
+                val generation = log.host(host)?.hostTrustGen
+                if (state.mode == KeyModeKind.ON && state.kid == current && generation != null) {
+                    book.hostOn(host, state.kid, generation)
                     book.verifiedOn(state.kid, keyListedKids(log))
                 }
             }

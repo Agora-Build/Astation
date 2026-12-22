@@ -7,12 +7,17 @@ import java.security.SecureRandom
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.atem_client_ffi.KeyAlg
+import uniffi.atem_client_ffi.KeyGrantWire
+import uniffi.atem_client_ffi.KeyHost
+import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.PublicKeyData
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.checkPublicKey
 import uniffi.atem_client_ffi.encodeFields
 import uniffi.atem_client_ffi.hashFields
+import uniffi.atem_client_ffi.keyGrantToJson
+import uniffi.atem_client_ffi.keyStateToJson
 import uniffi.atem_client_ffi.signedObjectInfo
 import uniffi.atem_client_ffi.verifyCommitHostTrustGen
 
@@ -107,8 +112,15 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             requireHostEntry(body(index), manager)
         }
 
-        fun certificate(log: MembershipLog, manager: String, epoch: Long, encryption: MobileAccountEncryption,
-            reviewed: MobileAccountEncryption.Policy, sign: (ByteArray) -> ByteArray): JSONObject {
+        /** The host K rotation v2 hands grants to. */
+        val keyHost: KeyHost get() = KeyHost(host, device.copyOf())
+
+        /**
+         * `deviceVerified` with K rotation v2's items for the list after the host's `add_host`: [grants], and
+         * `account_state` only when there is one.
+         */
+        fun certificate(log: MembershipLog, manager: String, epoch: Long, state: KeySignedState?, grants: List<KeyGrantWire>,
+            sign: (ByteArray) -> ByteArray): JSONObject {
             require(epoch in 1 until Long.MAX_VALUE && log.accountId() == account && log.genesisHash() == genesis &&
                 log.frozen() == null && log.recoveryKey().raw.contentEquals(recoveryKey))
             val member = requireNotNull(log.member(manager))
@@ -126,11 +138,10 @@ internal class MobileHostVerification(rawCommit: String, val host: String, val a
             }
             val certificate = signed("atem-device-verified-v1".toByteArray(), account.toByteArray(), number(1), host.toByteArray(),
                 device, signing, unlock, transcript, number(epoch))
-            val state = encryption.pairingState(reviewed, epoch + 1)
-            val grants = JSONArray()
-            if (reviewed.grantsKey) grants.put(encryption.grant(reviewed, host, device))
-            return frame("deviceVerified", JSONObject().put("device_verified", certificate).put("account_state", state)
-                .put("grants", grants).put("membership", JSONObject().put("entries", JSONArray(entries.map(::JSONObject)))))
+            val data = JSONObject().put("device_verified", certificate)
+            if (state != null) data.put("account_state", JSONObject(keyStateToJson(state)))
+            return frame("deviceVerified", data.put("grants", JSONArray(grants.map { JSONObject(keyGrantToJson(it)) }))
+                .put("membership", JSONObject().put("entries", JSONArray(entries.map(::JSONObject)))))
         }
     }
 

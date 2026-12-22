@@ -43,8 +43,8 @@ class MobileKeyRotationTest {
         return (if (row.isNull("current_kid")) null else row.getString("current_kid")) to row.getJSONArray("listed").length()
     }
 
-    private fun status(seq: Int, book: MobileKeyBook?, hosts: List<String>, due: Boolean) =
-        head(seq).let { (current, listed) -> MobileKeyStatus.read(current, listed, book, hosts, due) }
+    private fun status(seq: Int, book: MobileKeyBook?, hosts: List<String>, due: Boolean, generation: ULong = 1uL) =
+        head(seq).let { (current, listed) -> MobileKeyStatus.read(current, listed, book, hosts.associateWith { generation }, due) }
 
     private fun known(signer: String, mode: KeyModeKind, kid: String, tag: Int) =
         MobileKeyCustodian.KnownState("acct-test-1", signer, mode, kid, byteArrayOf(tag.toByte(), 1, 2), ByteArray(64) { tag.toByte() })
@@ -93,8 +93,10 @@ class MobileKeyRotationTest {
         assertEquals(MobileKeyStatus.On(kid1), status(8, null, listOf("host-a"), false))
         val book = MobileKeyBook(genesis)
         assertEquals(MobileKeyStatus.Rotating(kid2, 0, 2), status(11, book, listOf("host-a", "host-b"), false))
-        book.hostOn("host-a", kid2)
+        book.hostOn("host-a", kid2, 1uL)
         assertEquals(MobileKeyStatus.Rotating(kid2, 1, 2), status(11, book, listOf("host-a", "host-b"), false))
+        assertEquals("a host paired again isn't counted under its old generation", MobileKeyStatus.Rotating(kid2, 0, 2),
+            status(11, book, listOf("host-a", "host-b"), false, generation = 2uL))
         assertEquals("a host's claim alone isn't a verified on", MobileKeyStatus.Rotating(kid2, 1, 1), status(11, book, listOf("host-a"), false))
         book.verifiedOn(kid2, listOf(kid2, kid1))
         assertEquals(MobileKeyStatus.On(kid2), status(11, book, listOf("host-a"), false))
@@ -127,10 +129,15 @@ class MobileKeyRotationTest {
         repeat(20) { book.keep(known("dev-mac", KeyModeKind.ENABLING, kid3, 10 + it), listOf(kid3)) }
         assertEquals("at most 16", 16, book.states.size)
 
-        book.hostOn("host-a", kid2)
-        book.hostOn("host-b", kid2)
-        book.hostOn("host-a", kid3)
-        assertEquals("a new kid counts again", setOf("host-a"), book.hostsOn)
+        book.hostOn("host-a", kid2, 1uL)
+        book.hostOn("host-b", kid2, 4uL)
+        assertEquals(setOf("host-a", "host-b"), book.hostsOn(kid2, mapOf("host-a" to 1uL, "host-b" to 4uL)))
+        assertEquals("only the current kid", emptySet<String>(), book.hostsOn(kid3, mapOf("host-a" to 1uL)))
+        book.hostNotOn("host-b")
+        assertEquals("its latest key_info isn't on", setOf("host-a"), book.hostsOn(kid2, mapOf("host-a" to 1uL, "host-b" to 4uL)))
+        book.hostOn("host-b", kid2, 4uL)
+        book.hostOn("host-a", kid3, 1uL)
+        assertEquals("a new kid counts again", mapOf("host-a" to 1L), book.hostsOn)
         book.verifiedOn(kid2, listOf(kid3, kid2, kid1))
         assertEquals(setOf(kid1), book.retired)
         book.committed = kid3
@@ -141,6 +148,32 @@ class MobileKeyRotationTest {
         assertEquals(book.states.map { it.stateHash }, read.states.map { it.stateHash })
         assertEquals(kid3, read.committed)
         assertNull("another build's book starts again", MobileKeyBook.read("{\"version\":2}"))
+    }
+
+    @Test fun announcedKidsAreACurrentManagersCheckedOnesAndThisDevicesStoredOnes() {
+        val book = MobileKeyBook(genesis)
+        val mine = known("dev-mac", KeyModeKind.ENABLING, kid2, 1)
+        val laptop = known("dev-laptop", KeyModeKind.ON, kid1, 2)
+        val demoted = known("dev-phone", KeyModeKind.ENABLING, kid3, 3)
+        listOf(mine, laptop, demoted).forEach { book.keep(it, listOf(kid3, kid2, kid1)) }
+        val custodians = setOf("dev-mac", "dev-laptop")
+        assertEquals("this device's unstored state isn't announced", setOf(kid1), book.announced("dev-mac", custodians::contains))
+        book.stored = setOf(mine.stateHash)
+        assertEquals(setOf(kid1, kid2), book.announced("dev-mac", custodians::contains))
+    }
+
+    @Test fun aMultiKidKBackupNoManagerAnnouncedRotatesAgainAfterFifteenMinutes() {
+        val prefix = bodies.take(11)
+        val signedAt = prefix.last().getLong("signed_at")
+        val later = signedAt + MobileKeyRotation.UNANNOUNCED_AFTER + 1
+        assertTrue(MobileKeyRotation.unannounced(prefix, later, null, false))
+        assertFalse("announced", MobileKeyRotation.unannounced(prefix, later, null, true))
+        assertFalse("this device committed it: it announces", MobileKeyRotation.unannounced(prefix, later, kid2, false))
+        assertFalse("not yet fifteen minutes", MobileKeyRotation.unannounced(prefix, signedAt + MobileKeyRotation.UNANNOUNCED_AFTER, null, false))
+        assertFalse("a clock behind the entry", MobileKeyRotation.unannounced(prefix, signedAt - 1, null, false))
+        assertFalse("a one-kid k_backup goes straight to on", MobileKeyRotation.unannounced(bodies.take(8),
+            bodies[7].getLong("signed_at") + MobileKeyRotation.UNANNOUNCED_AFTER + 1, null, false))
+        assertFalse("no k_backup", MobileKeyRotation.unannounced(bodies.take(7), later, null, false))
     }
 
     @Test fun theStationsStatesReadOnlyTheSpecsWire() {

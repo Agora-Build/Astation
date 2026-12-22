@@ -209,7 +209,7 @@ class MobileKeyControllerTest {
 
         reply(keys, MobileKeyCustodian.Reply.Result(result(lastPut().first, KeyItemOutcome.APPLIED, emptyList())))
         assertTrue("on kid2 retires kid1 for good", book?.retired?.contains(kid1) == true)
-        assertEquals(setOf("host-a"), book?.hostsOn)
+        assertEquals(setOf("host-a"), book?.hostsOn?.keys)
         assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
     }
 
@@ -303,7 +303,13 @@ class MobileKeyControllerTest {
         reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ON))))
         assertEquals("a host's claim alone never retires kid1", emptySet<String>(), book?.retired.orEmpty())
         assertEquals(emptySet<String>(), book?.on.orEmpty())
-        assertEquals("it counts for the status", setOf("host-a"), book?.hostsOn)
+        assertEquals("it counts for the status", setOf("host-a"), book?.hostsOn?.keys)
+        keys.channelReady("host-a")
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ENABLING))))
+        assertEquals("its latest key_info isn't on", emptySet<String>(), book?.hostsOn?.keys)
+        keys.channelReady("host-a")
+        reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1, kid2), KeyCountingState(kid2, KeyModeKind.ON))))
+        assertEquals(mapOf("host-a" to log().host("host-a")!!.hostTrustGen.toLong()), book?.hostsOn)
 
         station.others["dev-desk"] = v.state("S7")
         station.others["dev-phone"] = v.state("S3")

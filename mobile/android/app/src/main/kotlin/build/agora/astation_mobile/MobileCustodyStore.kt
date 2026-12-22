@@ -56,5 +56,10 @@ internal class MobileCustodyStore(context: Context, private val slot: String, pr
         fun slot(issuer: String, scope: MobileCustody.Scope): String =
             hashFields(listOf("astation-phone-custody-v1", issuer, scope.owner, scope.device, scope.station, scope.genesis)
                 .map { it.toByteArray(Charsets.UTF_8) })
+
+        /** K rotation v2's book, beside custody's state. */
+        fun keyBookSlot(issuer: String, scope: MobileCustody.Scope): String =
+            hashFields(listOf("astation-phone-key-book-v1", issuer, scope.owner, scope.device, scope.station, scope.genesis)
+                .map { it.toByteArray(Charsets.UTF_8) })
     }
 }

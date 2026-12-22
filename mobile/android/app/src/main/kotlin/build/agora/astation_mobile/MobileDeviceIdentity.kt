@@ -39,6 +39,8 @@ import uniffi.atem_client_ffi.ProviderException
 import uniffi.atem_client_ffi.PublicKeyData
 import uniffi.atem_client_ffi.SigningPurpose
 import uniffi.atem_client_ffi.KeyAlg
+import uniffi.atem_client_ffi.KeyGrantWire
+import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.MemberStatusKind
 import uniffi.atem_client_ffi.MembershipLog
 import uniffi.atem_client_ffi.VerifierReportRequest
@@ -290,6 +292,23 @@ internal class MobileDeviceIdentity private constructor(
         return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
     }
 
+    /**
+     * A K rotation's `k_backup` naming [kids], signed by rule with no prompt (owner decision) while [log] names this phone
+     * an active manager and its recovery key is the list's.
+     */
+    @Synchronized
+    fun rotationBackupSigner(body: String, log: MembershipLog, kids: List<String>): AppKeyProvider {
+        checkStorage()
+        val fields = JSONObject(body)
+        val backup = fields.getJSONObject("k_backup")
+        val named = backup.getJSONArray("kids").let { array -> (0 until array.length()).map { array.get(it) } }
+        requireManager(log)
+        require(kids.isNotEmpty() && log.kBackup() != null && fields.get("action") == "k_backup" && fields.get("signer") == deviceId &&
+            fields.get("account_id") == log.accountId() && fields.get("genesis_hash") == log.genesisHash() && named == kids &&
+            backup.getJSONObject("recovery_key").let { it.get("alg") == "ed25519" && it.get("pub") == b64(log.recoveryKey().raw) })
+        return reviewedSigner(body, SigningPurpose.KEY_BACKUP)
+    }
+
     @Synchronized
     fun memberDecisionSigner(review: MobileMemberReview, allow: Boolean, stamp: ULong, log: MembershipLog,
         expected: String, evidence: MobileHostGrantEvidence? = null, beforeSign: () -> Unit): AppKeyProvider {
@@ -329,17 +348,11 @@ internal class MobileDeviceIdentity private constructor(
 
     @Synchronized
     fun hostCertificate(review: MobileHostVerification.Reveal, log: MembershipLog, epoch: Long,
-        reviewed: MobileAccountEncryption.Policy, encryption: MobileAccountEncryption): JSONObject {
+        state: KeySignedState?, grants: List<KeyGrantWire>): JSONObject {
         checkStorage()
         review.requireSigner(authPublic, encryptionPublic)
-        return review.certificate(log, deviceId, epoch, encryption, reviewed, ::sign).also { checkStorage() }
+        return review.certificate(log, deviceId, epoch, state, grants, ::sign).also { checkStorage() }
     }
-
-    fun encryption(state: JSONObject, log: MembershipLog, source: MobileAccountEncryption.Source) =
-        MobileAccountEncryption(state, log, authPublicKey, source) { bytes ->
-            checkStorage()
-            sign(bytes)
-        }
 
     private fun signDER(input: ByteArray, beforeSign: () -> Unit = {}): ByteArray {
         val privateKey = keyStore.getKey(authAlias, null) as? PrivateKey ?: throw MobileDeviceIdentityFailure("missing_key")
@@ -574,16 +587,6 @@ internal class MobileDeviceIdentity private constructor(
         checkStorage()
         requireManager(log)
         return sign(input)
-    }
-
-    /** This manager's own `enabling` or `on` state for a handoff, under an epoch the caller has already reserved. */
-    @Synchronized
-    fun signAccountState(log: MembershipLog, mode: String, kid: String, epoch: Long): MobileSignedState {
-        checkStorage()
-        requireManager(log)
-        require(mode in setOf("enabling", "on") && Regex("[0-9a-f]{8}").matches(kid) && epoch in 1..MobileManagerCoding.MAX_SAFE)
-        val statement = MobileManagerHandoff.stateStatement(log.accountId(), mode, kid, epoch)
-        return MobileSignedState(statement, sign(statement))
     }
 
     private val custodyReadPrefix: ByteArray get() {

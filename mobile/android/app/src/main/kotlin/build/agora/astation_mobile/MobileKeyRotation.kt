@@ -4,6 +4,7 @@ import com.google.crypto.tink.subtle.Base64
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.atem_client_ffi.CustodyStanding
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KeyGrantWire
 import uniffi.atem_client_ffi.KeyHost
@@ -11,6 +12,7 @@ import uniffi.atem_client_ffi.KeyModeKind
 import uniffi.atem_client_ffi.KeySigned
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.custodyStanding
 import uniffi.atem_client_ffi.keyCurrentKid
 import uniffi.atem_client_ffi.keyGrantRequest
 import uniffi.atem_client_ffi.keyListedKids
@@ -51,16 +53,36 @@ internal object MobileKeyRotation {
 
     fun due(log: MembershipLog, now: HostClock): Boolean {
         val entries = log.entries()
-        val bodies = entries.map { entry ->
-            try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
-        }
-        return due(bodies) { index, device ->
+        return due(bodies(entries)) { index, device ->
             try {
                 MembershipLog.verify(log.accountId(), log.genesisHash(), entries.take(index), now).use { before ->
                     before.member(device)?.roles?.contains("manage") == true
                 }
             } catch (_: Exception) { false }
         }
+    }
+
+    /**
+     * A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than 15 minutes before [nowMs], this
+     * device didn't commit its first kid, and no current manager's v2 state for that kid is kept at the Station
+     * ([announced]). No manager will announce it, so the key changes again.
+     */
+    fun unannounced(bodies: List<JSONObject>, nowMs: Long, committed: String?, announced: Boolean): Boolean {
+        if (announced) return false
+        val entry = bodies.lastOrNull { it.opt("action") == "k_backup" } ?: return false
+        val kids = entry.optJSONObject("k_backup")?.optJSONArray("kids") ?: return false
+        if (kids.length() < 2 || committed == kids.opt(0)) return false
+        val signedAt = (entry.opt("signed_at") as? Number)?.toLong() ?: return false
+        return nowMs > signedAt && nowMs - signedAt > UNANNOUNCED_AFTER
+    }
+
+    fun unannounced(log: MembershipLog, now: HostClock, committed: String?, announced: Boolean): Boolean =
+        !announced && unannounced(bodies(log.entries()), now.wallMs.toLong(), committed, false)
+
+    const val UNANNOUNCED_AFTER = 15 * 60_000L
+
+    private fun bodies(entries: List<String>) = entries.map { entry ->
+        try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
     }
 
     /**
@@ -116,8 +138,8 @@ internal class MobileKeyBook(val genesis: String) {
     var committed: String? = null
     /** Hashes of this device's states the Station kept (or answered superseded for). */
     var stored: Set<String> = emptySet()
-    /** Hosts whose `key_info` counted `on` for [hostsOnKid]: for the status only. */
-    var hostsOn: Set<String> = emptySet()
+    /** Hosts whose latest `key_info` counted `on` for [hostsOnKid], by the trust generation it came under: for the status only. */
+    var hostsOn: Map<String, Long> = emptyMap()
     var hostsOnKid: String? = null
     /** Why the last rotation stopped; cleared by the next commit. */
     var failure: String? = null
@@ -132,10 +154,29 @@ internal class MobileKeyBook(val genesis: String) {
         stored = stored.filter { hash -> states.any { it.stateHash == hash } }.toSet()
     }
 
-    fun hostOn(host: String, kid: String) {
-        if (hostsOnKid != kid) { hostsOnKid = kid; hostsOn = emptySet() }
-        hostsOn = hostsOn + host
+    fun hostOn(host: String, kid: String, generation: ULong) {
+        if (hostsOnKid != kid) { hostsOnKid = kid; hostsOn = emptyMap() }
+        hostsOn = hostsOn + (host to generation.toLong())
     }
+
+    /** The host's latest `key_info` isn't `on` for the current kid. */
+    fun hostNotOn(host: String) { hostsOn = hostsOn - host }
+
+    /** Of [hosts] (each current host with its trust generation), those counted `on` for [current] under that generation. */
+    fun hostsOn(current: String?, hosts: Map<String, ULong>): Set<String> {
+        if (current == null || hostsOnKid != current) return emptySet()
+        return hosts.filter { (host, generation) -> hostsOn[host] == generation.toLong() }.keys
+    }
+
+    /**
+     * Kids with a current manager's v2 state the Station keeps, as last read: [device]'s stored ones and the other
+     * managers' checked ones. [custodian] answers whether a signer is a key custodian now.
+     */
+    fun announced(device: String, custodian: (String) -> Boolean): Set<String> =
+        states.filter { custodian(it.signer) && (it.signer != device || it.stateHash in stored) }.map { it.kid }.toSet()
+
+    fun announced(log: MembershipLog, device: String): Set<String> =
+        announced(device) { custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
 
     fun verifiedOn(kid: String, listed: List<String>) {
         on = on + kid
@@ -150,7 +191,7 @@ internal class MobileKeyBook(val genesis: String) {
             .put("account", state.account).put("signer", state.signer).put("mode", mode(state.mode)).put("kid", state.kid))
         return JSONObject().put("version", 1).put("genesis", genesis).put("states", saved)
             .put("retired", JSONArray(retired.sorted())).put("on", JSONArray(on.sorted())).put("stored", JSONArray(stored.sorted()))
-            .put("hosts_on", JSONArray(hostsOn.sorted())).putOpt("hosts_on_kid", hostsOnKid).putOpt("committed", committed)
+            .put("hosts_on", JSONObject(hostsOn.toSortedMap() as Map<*, *>)).putOpt("hosts_on_kid", hostsOnKid).putOpt("committed", committed)
             .putOpt("failure", failure).toString()
     }
 
@@ -177,7 +218,7 @@ internal class MobileKeyBook(val genesis: String) {
                 retired = strings("retired")
                 on = strings("on")
                 stored = strings("stored")
-                hostsOn = strings("hosts_on")
+                hostsOn = value.getJSONObject("hosts_on").let { row -> row.keys().asSequence().associateWith { row.getLong(it) } }
                 hostsOnKid = value.opt("hosts_on_kid") as? String
                 committed = value.opt("committed") as? String
                 failure = value.opt("failure") as? String
@@ -207,20 +248,26 @@ internal sealed class MobileKeyStatus {
         }
 
     companion object {
-        /** [current] and [listed] are the newest `k_backup`'s; [hosts] the hosts current in the list; [due] is [MobileKeyRotation.due]. */
-        fun read(current: String?, listed: Int, book: MobileKeyBook?, hosts: List<String>, due: Boolean): MobileKeyStatus {
+        /**
+         * [current] and [listed] are the newest `k_backup`'s; [hosts] the hosts current in the list, with their trust
+         * generations; [due] is [MobileKeyRotation.due].
+         */
+        fun read(current: String?, listed: Int, book: MobileKeyBook?, hosts: Map<String, ULong>, due: Boolean): MobileKeyStatus {
             if (current == null) return NoKey
             val failure = book?.failure
             if (failure != null && due) return RotationFailed(current, failure)
             if (due) return RotationDue(current)
             if (listed == 1) return On(current)
-            val on = if (book?.hostsOnKid == current) book.hostsOn.intersect(hosts.toSet()) else emptySet()
+            val on = book?.hostsOn(current, hosts).orEmpty()
             if (book?.on?.contains(current) == true && on.size == hosts.size) return On(current)
             return Rotating(current, on.size, hosts.size)
         }
 
         fun read(log: MembershipLog, book: MobileKeyBook?, hosts: List<String>, due: Boolean): MobileKeyStatus =
-            read(keyCurrentKid(log), keyListedKids(log).size, book, hosts, due)
+            read(keyCurrentKid(log), keyListedKids(log).size, book, generations(log, hosts), due)
+
+        fun generations(log: MembershipLog, hosts: List<String>): Map<String, ULong> =
+            hosts.mapNotNull { host -> log.host(host)?.let { host to it.hostTrustGen } }.toMap()
     }
 }
 
@@ -229,6 +276,64 @@ internal sealed class MobileKeyRotationError(message: String) : Exception(messag
     class Superseded : MobileKeyRotationError("Another manager changed the key first.")
     /** This phone doesn't hold every key the newest `k_backup` lists. */
     class KeysMissing : MobileKeyRotationError("This phone doesn't have every account key.")
+
+    companion object {
+        /** What the Account screen says stopped a rotation. */
+        fun reason(failure: Throwable): String = when (failure) {
+            is MobileKeyRotationError -> requireNotNull(failure.message)
+            is java.io.IOException, is MobileLoginFailure -> "This phone couldn't reach the Station."
+            else -> "This phone couldn't change the key."
+        }
+    }
+}
+
+/**
+ * Runs a rotation by rule, one at a time and silently: wanted when it is due, a pending key waits to finish, or no
+ * manager announced the newest first kid ([MobileKeyRotation.unannounced]). A missing key is a wait, not a failure:
+ * every trigger then holds back for a minute. Another manager's newer `k_backup` and a changed context end it quietly.
+ */
+internal class MobileKeyRotationRunner(private val now: () -> Long) {
+    sealed class Outcome {
+        data class Rotated(val kid: String) : Outcome()
+        /** Not wanted, already running, or waiting out a missing key. */
+        data object Skipped : Outcome()
+        data object KeysMissing : Outcome()
+        data object Quiet : Outcome()
+        data class Failed(val reason: String) : Outcome()
+    }
+
+    private var running = false
+    private var keysMissingUntil = 0L
+
+    /**
+     * [wanted] reads the saved list; [onKids] the other managers' states; [rotate] rotates at the refreshed list (nil
+     * when nothing was wanted there) and [committed] announces the new kid. A failure goes to [failed].
+     */
+    suspend fun run(wanted: suspend () -> Boolean, onKids: suspend () -> Set<String>, rotate: suspend (Set<String>) -> String?,
+        committed: suspend (String) -> Unit, failed: suspend (String) -> Unit): Outcome {
+        if (running || now() < keysMissingUntil) return Outcome.Skipped
+        running = true
+        try {
+            if (!wanted()) return Outcome.Skipped
+            val kid = rotate(onKids()) ?: return Outcome.Skipped
+            committed(kid)
+            return Outcome.Rotated(kid)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: MobileKeyRotationError.KeysMissing) {
+            keysMissingUntil = now() + MobileKeyController.RETRY_DELAY
+            return Outcome.KeysMissing
+        } catch (_: MobileKeyRotationError.Superseded) { return Outcome.Quiet }
+        catch (failure: MobileDeviceIdentityFailure) {
+            if (failure.reason in setOf("context_changed", "busy", "interrupted")) return Outcome.Quiet
+            val reason = MobileKeyRotationError.reason(failure)
+            failed(reason)
+            return Outcome.Failed(reason)
+        } catch (failure: Exception) {
+            val reason = MobileKeyRotationError.reason(failure)
+            failed(reason)
+            return Outcome.Failed(reason)
+        } finally { running = false }
+    }
 }
 
 /**

@@ -731,19 +731,6 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         response
     }
 
-    fun managerStates(owner: String, current: () -> Boolean) = MobileManagerStateStation { method, path, body ->
-        val epoch = generation
-        require(current() && subject == owner)
-        require(Regex("/api/remote/v1/logs/[0-9a-f]{64}/account-states/[A-Za-z0-9._:-]{1,128}").matches(path))
-        val token = accessToken()
-        checked(epoch)
-        require(current() && subject == owner)
-        val response = http(config.station + path, token = token, jsonBody = body, method = method, maximumBytes = 16_384)
-        checked(epoch)
-        require(current() && subject == owner)
-        response
-    }
-
     fun managerOffers(owner: String, current: () -> Boolean) = MobileManagerOfferStation(config.station) { method, path, body ->
         val epoch = generation
         require(current() && subject == owner)
