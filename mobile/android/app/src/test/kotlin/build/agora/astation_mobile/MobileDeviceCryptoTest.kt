@@ -1,6 +1,7 @@
 package build.agora.astation_mobile
 
 import com.google.crypto.tink.subtle.X25519
+import kotlinx.coroutines.async
 import java.math.BigInteger
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -27,6 +28,22 @@ class MobileDeviceCryptoTest {
         approval.clear()
         assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
         assertEquals(3, prompts)
+    }
+
+    @Test fun aClearWhileTheOwnerIsAskedVoidsTheirAnswer() {
+        kotlinx.coroutines.runBlocking {
+            val approval = MobileChannelApproval { 100L }
+            val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val asking = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val confirmed = async(kotlinx.coroutines.Dispatchers.Default) {
+                approval.confirm { asking.complete(Unit); answer.await() }
+            }
+            asking.await()
+            approval.clear()
+            answer.complete(true)
+            assertFalse(confirmed.await())
+            assertThrows(MobileCustody.NeedsOwner::class.java) { approval.quietly() }
+        }
     }
 
     @Test fun hpkeUsesThePublishedRFC9180BaseVector() {
