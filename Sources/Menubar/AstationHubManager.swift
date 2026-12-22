@@ -3866,6 +3866,8 @@ class AstationHubManager: ObservableObject {
         }
         try await recoveryCoordinator(account: account).installBackedUpKey(value)
         guard e2eDataAccount == account else { throw AtemIdentityError.identityChanged }
+        // The owner holds this key's AEK1 text, so it is the one the out-of-date note compares.
+        accountDefaults.set(value.kid, forKey: Self.shownRecoveryKidKey + account)
     }
 
     func discardEncryptionKeyForCurrentAccount() throws {
