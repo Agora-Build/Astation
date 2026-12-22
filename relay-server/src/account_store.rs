@@ -1918,7 +1918,7 @@ mod tests {
             .await
             .unwrap();
         vault
-            .rewrite_encrypted_fields("a", &vault_id, &envelope(kid1), &[])
+            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid1)), &[])
             .await
             .unwrap();
 
@@ -1936,7 +1936,7 @@ mod tests {
             Err(Refused::MigrationIncomplete { obsolete: 1 })
         );
         vault
-            .rewrite_encrypted_fields("a", &vault_id, &envelope(kid2), &[])
+            .rewrite_encrypted_fields("a", &vault_id, Some(&envelope(kid2)), &[])
             .await
             .unwrap();
         let on2 = store.set_key_state("a", KeyMode::On, kid2, 2, 5).await.unwrap().unwrap();
@@ -2283,7 +2283,7 @@ mod tests {
                 "a",
                 &vault_id,
                 // A host empties a plain summary when it migrates.
-                "",
+                Some(""),
                 &[VaultRewriteEntry { entry_no: sealed.entry_no, version: sealed.version, content: envelope(kid2) }],
             )
             .await
@@ -2324,7 +2324,7 @@ mod tests {
             .rewrite_encrypted_fields(
                 "a",
                 &vault_id,
-                "",
+                None,
                 &[VaultRewriteEntry { entry_no: 999, version: 1, content: envelope(kid2) }],
             )
             .await

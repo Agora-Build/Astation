@@ -582,7 +582,8 @@ fn router(state: AppState) -> Router {
         )
         .route(
             "/api/vault/:id/encryption",
-            post(vault_routes::rewrite_encryption_handler),
+            post(vault_routes::rewrite_encryption_handler)
+                .layer(DefaultBodyLimit::max(vault_routes::VAULT_REWRITE_BODY_LIMIT)),
         )
         // Atem Credentials, a host's reads (Atem #236)
         .route("/api/cred/v1/device", get(credentials::host::device))

@@ -1,4 +1,5 @@
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
@@ -320,29 +321,45 @@ pub async fn set_summary_handler(
     Ok(Json(json!({})))
 }
 
+/// Byte limit on a `/api/vault/:id/encryption` body (also the route's `DefaultBodyLimit` and nginx's
+/// `client_max_body_size`). A vault's history has no size cap, so a larger rewrite goes in several calls.
+pub(crate) const VAULT_REWRITE_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub struct RewriteVaultRequest {
+    /// Absent keeps the summary, so only one call of a split rewrite need carry it.
     #[serde(default)]
-    pub summary: String,
+    pub summary: Option<String>,
     #[serde(default)]
     pub entries: Vec<VaultRewriteEntry>,
 }
 
-/// POST /api/vault/:id/encryption rewrites summary and exact history rows.
+/// POST /api/vault/:id/encryption re-seals exactly the listed history rows, and the summary when given, in one
+/// transaction; unlisted rows keep their content. An unknown row is 404 and nothing changes.
 pub async fn rewrite_encryption_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(vault_id): Path<String>,
     Query(query): Query<VaultQuery>,
-    Json(body): Json<RewriteVaultRequest>,
+    body: Body,
 ) -> Result<Json<serde_json::Value>, ErrResp> {
     let caller = resolve_caller(&state, &headers, query.id.as_deref()).await?;
+    // Read only after the caller is authenticated, as the knowledge batches do.
+    let bytes = axum::body::to_bytes(body, VAULT_REWRITE_BODY_LIMIT).await.map_err(|e| {
+        if crate::knowledge_routes::is_length_limit(&e) {
+            err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
+        } else {
+            err(StatusCode::BAD_REQUEST, "could not read request body")
+        }
+    })?;
+    let body: RewriteVaultRequest = serde_json::from_slice(&bytes)
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "invalid vault rewrite"))?;
     let meta = load_meta(&state, &vault_id).await?;
     if !can_write(&meta, &caller) {
         return Err(err(StatusCode::FORBIDDEN, "not authorized to rewrite this vault"));
     }
     let encryption = encryption_state(&state, &caller.work_session_id).await?;
-    if !migration_content(&body.summary, &encryption)
+    if body.summary.as_deref().is_some_and(|summary| !migration_content(summary, &encryption))
         || body
             .entries
             .iter()
@@ -355,7 +372,7 @@ pub async fn rewrite_encryption_handler(
         .rewrite_encrypted_fields(
             &caller.work_session_id,
             &vault_id,
-            &body.summary,
+            body.summary.as_deref(),
             &body.entries,
         )
         .await
