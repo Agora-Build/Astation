@@ -451,18 +451,47 @@ public final class RemotePhoneEnrollment {
         return RemoteKeyRotation.unannounced(log, now: now(), committed: book?.committed, announced: announced)
     }
 
-    /// Each foreground custody poll, at most once a minute: a rotation that is due, unfinished or unannounced runs by
-    /// rule and silently.
+    /// Each foreground custody poll, at most once a minute: a phone with its own Recovery Kit that lacks a listed key,
+    /// as after another manager's rotation, opens the newest `k_backup` with it; then a rotation that is due,
+    /// unfinished or unannounced runs by rule and silently.
     public func rotateKeyIfDue(current: @escaping () -> Bool) {
         let time = now().wallMs
         guard keyRotation == nil, time >= keyRotationTriedAt + RemoteKeyController.retryDelay,
-              let log = try? localMembership(), custodyStanding(log: log, deviceId: deviceID) == .custodian,
-              rotationWanted(log) else { return }
+              let log = try? localMembership(), custodyStanding(log: log, deviceId: deviceID) == .custodian else { return }
+        let lacking = log.kBackup().map { RemoteManagerAuthority.currentKeys(kids: $0.kids, in: heldKeys(in: log)) == nil } ?? false
+        guard lacking || rotationWanted(log) else { return }
         keyRotationTriedAt = time
         keyRotation = Task { @MainActor [weak self] in
+            if lacking { _ = try? await self?.openKeysWithKit(current: current) }
             await self?.rotateKey(current: current)
             self?.keyRotation = nil
         }
+    }
+
+    /// Opens the newest `k_backup` with this phone's own Recovery Kit and keeps its keys in the ring. False when the
+    /// phone already holds them or has no Kit.
+    func openKeysWithKit(current: () -> Bool) async throws -> Bool {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        guard let backup = log.kBackup(), RemoteManagerAuthority.currentKeys(kids: backup.kids, in: heldKeys(in: log)) == nil
+        else { return false }
+        let checkpoint = try saved()
+        switch checkpoint {
+        case .home(let home) where home.kitSaved: break
+        case .replacement(let recovery) where recovery.active: break
+        default: return false
+        }
+        let keys = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint).1
+        try Task.checkCancellation()
+        guard current(), try localMembership().kBackup() == backup,
+              RemoteManagerAuthority.currentKeys(kids: backup.kids, in: keys) != nil else { throw AccountLoginError.changed }
+        var ring = try keyRing(genesis: log.genesisHash())
+        ring.keys = keys.map { KeyRing.Key(kid: $0.kid, k: $0.k) }
+        try saveKeyRing(ring, genesis: log.genesisHash())
+        return true
     }
 
     /// Rotates when wanted, then hands the new keys to the other managers. A stop shows on the Account screen while the

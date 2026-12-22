@@ -278,6 +278,28 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
         XCTAssertNil(after, "the other manager's rotation covered the removal; the dropped key isn't resumed")
     }
 
+    /// Another manager's rotation retired the key this phone restored with: its Kit opens the new backup, and the
+    /// phone holds the new key and can pair again.
+    @MainActor
+    func testAnotherManagersRotationIsOpenedWithThePhonesOwnKit() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let theirs = HandoffFixture.key(0x66)
+        f.station.envelopes[2] = try f.list.backUp(theirs, version: 2)
+        f.station.entries = f.list.log.entries()
+        _ = try await phone.refreshCustodyMembership(current: { true })
+        XCTAssertFalse(try phone.canPairHost(), "it lacks the new key")
+
+        let opened = try await phone.openKeysWithKit(current: { true })
+        XCTAssertTrue(opened)
+        XCTAssertEqual(try phone.custodyAccountKeys(f.scope), [theirs.kid: theirs.k], "the retired key is gone")
+        XCTAssertTrue(try phone.canPairHost())
+        let again = try await phone.openKeysWithKit(current: { true })
+        XCTAssertFalse(again, "it holds them now")
+    }
+
     /// Without every listed key the phone waits rather than failing, and nothing is signed.
     @MainActor
     func testAPhoneWithoutEveryListedKeyDoesntRotate() async throws {

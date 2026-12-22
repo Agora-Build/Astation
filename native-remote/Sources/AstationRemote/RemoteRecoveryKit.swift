@@ -40,7 +40,7 @@ public struct RemoteRecoveryKit: Equatable, Sendable {
     func currentBackupKeys(_ envelope: String, in log: MembershipLog, retaining retained: [AccountKey]) throws -> [AccountKey] {
         guard accountID == log.accountId(), genesisHash == log.genesisHash(), recoveryKey == log.recoveryKey(),
               let backup = log.kBackup(), backup.recoveryKey == recoveryKey, try parseKBackup(envelopeJson: envelope) == backup,
-              !retained.isEmpty, Set(retained.map(\.kid)).count == retained.count else { throw RemoteRecoveryError.kitNotCurrent }
+              Set(retained.map(\.kid)).count == retained.count else { throw RemoteRecoveryError.kitNotCurrent }
         let keys = try openBackup(envelope)
         guard keys.map(\.kid).sorted() == backup.kids.sorted(), retained.allSatisfy(keys.contains) else {
             throw RemoteRecoveryError.kitNotCurrent
