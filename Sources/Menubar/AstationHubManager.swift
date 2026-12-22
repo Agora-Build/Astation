@@ -759,7 +759,64 @@ class AstationHubManager: ObservableObject {
                 self?.publishManagerAccountState()
             },
             taskHinted: { [weak self] hint in self?.taskHinted(hint) },
-            keyHints: { [weak self] hints in self?.atemKeys.poll(hints: hints) })
+            keyHints: { [weak self] hints in
+                self?.atemKeys.poll(hints: hints)
+                self?.retryKeyRotation()
+            })
+    }
+
+    @MainActor private var keyRotation: Task<Void, Never>?
+    @MainActor private var keyRotationTriedAt: UInt64 = 0
+
+    /// The account key changes by rule, silently in the background, when a removal or demotion came after the newest
+    /// `k_backup` and this Mac is a key custodian.
+    @MainActor func rotateKeyIfDue() {
+        guard keyRotation == nil, let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+              let log = try? coordinator.custodyMembership(),
+              custodyStanding(log: log, deviceId: coordinator.managerID) == .custodian,
+              AtemKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()) else { return }
+        keyRotationTriedAt = AtemCustodyController.wallMs()
+        keyRotation = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let on = await self.atemKeys.onKids()
+            do {
+                if let kid = try await coordinator.rotateKey(on: on, manual: false) { Log.info("[Keys] Rotated to key \(kid)") }
+            } catch RemoteRecoveryError.busy {
+                // Tried again at the next commit or poll.
+            } catch {
+                Log.warn("[Keys] Rotation stopped: \(error.localizedDescription)")
+                self.atemKeys.rotationFailed(error.localizedDescription)
+            }
+            self.keyRotation = nil
+        }
+    }
+
+    @MainActor private func retryKeyRotation() {
+        guard AtemCustodyController.wallMs() >= keyRotationTriedAt + AtemKeyController.retryDelay else { return }
+        rotateKeyIfDue()
+    }
+
+    /// Settings' Rotate Key…: the same path, after the owner confirms the new backup.
+    @MainActor func rotateAccountKey() async throws {
+        let coordinator = try recoveryCoordinator()
+        let on = await atemKeys.onKids()
+        do { _ = try await coordinator.rotateKey(on: on, manual: true) } catch {
+            atemKeys.rotationFailed(error.localizedDescription)
+            throw error
+        }
+    }
+
+    @MainActor func accountKeyStatus() -> AtemKeyStatus {
+        guard let coordinator = accountRecovery, coordinator.accountID == e2eDataAccount,
+              let log = try? coordinator.custodyMembership() else { return .unavailable }
+        let hosts = log.entries().compactMap { entry -> String? in
+            guard let body = (try? signedObjectInfo(json: entry)).flatMap({
+                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
+            }), body["action"] as? String == "add_host" else { return nil }
+            return (body["host"] as? [String: Any])?["host_id"] as? String
+        }.filter { log.host(hostId: $0) != nil }
+        return atemKeys.status(log: log, hosts: Array(Set(hosts)).sorted(),
+            due: AtemKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()))
     }
 
     @MainActor private func keyEnvironment() -> AtemKeyController.Environment {
@@ -965,7 +1022,7 @@ class AstationHubManager: ObservableObject {
         let coordinator = try AstationRecoveryCoordinator(accountID: account, managerID: AstationIdentity.shared.id,
             identity: atemE2EIdentity, relayURL: targetRelay,
             accessToken: { [accountAuth] in try await accountAuth.accessToken(relayURL: targetRelay) },
-            allowNewDataKey: { [weak self] in self?.e2eDataAccount == account && self?.relayEncryptionState?.mode == "off" },
+            allowNewDataKey: { [weak self] in self?.e2eDataAccount == account },
             retainedControlTransport: { [weak self] origin in
                 guard let self, self.e2eDataAccount == account, let owner = self.signedInAccount,
                       !self.accountSignInRequired else { throw AccountLoginError.changed }
@@ -986,7 +1043,13 @@ class AstationHubManager: ObservableObject {
             // The first refresh after launch commits the list this Mac's state is checked against.
             self.publishManagerAccountState()
             self.resendSkippedRelaySessions()
+            self.rotateKeyIfDue()
             NotificationCenter.default.post(name: .membershipCommitted, object: coordinator)
+            NotificationCenter.default.post(name: .accountKeyChanged, object: nil)
+        }
+        coordinator.onKeyCommitted = { [weak self, weak coordinator] kid in
+            guard let self, let coordinator, self.accountRecovery === coordinator else { return }
+            self.atemKeys.committed(kid: kid)
         }
         coordinator.custodyHandover = { [weak self] log in
             guard let self else { throw RemoteChannelError.staleLink }

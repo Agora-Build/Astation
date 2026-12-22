@@ -16,8 +16,24 @@ protocol AstationRecoveryDataKeys {
     func generate() throws -> AccountDataKey
     func install(_ value: AccountDataKey, dataAccount: String) throws
     func installRecovered(_ values: [AccountDataKey], dataAccount: String) throws
+    /// Exactly `values`, current first: the keys a committed `k_backup` lists.
+    func replaceAll(_ values: [AccountDataKey], dataAccount: String) throws
 }
 extension DataEncryptionKeyManager: AstationRecoveryDataKeys {}
+
+enum AstationKeyRotationError: LocalizedError, Equatable {
+    /// Another manager committed a newer `k_backup` first.
+    case superseded
+    /// This Mac doesn't hold every key the newest `k_backup` lists.
+    case keysMissing
+
+    var errorDescription: String? {
+        switch self {
+        case .superseded: return "Another manager changed the key first."
+        case .keysMissing: return "This Mac doesn't have every account key."
+        }
+    }
+}
 
 enum AstationHostEnrollmentError: LocalizedError {
     case generationNotAdvanced
@@ -72,7 +88,16 @@ enum ManagerPromotionError: LocalizedError {
 /// A relay reply cannot replace this independently saved genesis or authorize a device.
 @MainActor
 final class AstationRecoveryCoordinator {
-    private struct SavedKey: Codable { let kid: String; let bytes: Data; var initializeOff: Bool? }
+    private struct SavedKey: Codable {
+        let kid: String
+        let bytes: Data
+        /// A key this Mac made: the `k_backup`'s kids, this one first, and the kids of the newest `k_backup` it
+        /// replaces (none for the first key). Nil for an imported key, kept with every held key.
+        var kids: [String]?
+        var replaces: [String]?
+        /// A rotation by rule: its `k_backup` is signed with no prompt.
+        var silent: Bool?
+    }
     private struct PendingPairingKey: Codable {
         let station: String
         let genesis: String
@@ -216,6 +241,8 @@ final class AstationRecoveryCoordinator {
     var onControlDelivery: ((RemoteControlDelivery) -> Void)?
     /// Deliver only durable head changes, after the account operation releases its lock.
     var onMembershipCommit: ((LogHead) -> Void)?
+    /// A `k_backup` this Mac committed lists this kid first, and its key is installed.
+    var onKeyCommitted: ((String) -> Void)?
     var onControlCommit: (() -> Void)?
     var onLocalVerifierSlotChange: (() -> Void)?
     /// This Mac's custody copies for the handoffs at a head (the bridge), or nil when it has none to hand now.
@@ -561,7 +588,6 @@ final class AstationRecoveryCoordinator {
         // has an encryption state. Only the untouched local genesis has no key to back up.
         if policy == .allowEmptyGenesis, currentLog.head().seq == 1,
            saved.pendingDataKey == nil, saved.backup == nil, !allowNewDataKey(),
-           try identity.state(account: accountID) == nil,
            try dataKeys.recoveryKeys(dataAccount: accountID).isEmpty {
             return kit
         }
@@ -577,9 +603,37 @@ final class AstationRecoveryCoordinator {
             guard pending.kid == value.kid, pending.bytes == value.key else { throw RemoteRecoveryError.requiresReview }
         } else {
             guard saved.backup == nil else { throw RemoteRecoveryError.requiresReview }
-            try persist { $0.pendingDataKey = SavedKey(kid: value.kid, bytes: value.key, initializeOff: false) }
+            try persist { $0.pendingDataKey = SavedKey(kid: value.kid, bytes: value.key) }
         }
         try await finishBackup()
+    }
+
+    /// Changes the account key: by rule when a removal, a host's removal or a demotion came after the newest
+    /// `k_backup`, with no prompt, or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps
+    /// the listed kids up to the newest one in `on` (kids with a verified `on`), at most 8. The new kid, or nil when
+    /// nothing was due or another manager changed the key first.
+    func rotateKey(on: Set<String>, manual: Bool) async throws -> String? {
+        try begin(); defer { busy = false }
+        if saved.pendingDataKey == nil, saved.backup == nil {
+            guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+            let log = try await refreshedLog(genesis: kit.genesisHash)
+            guard log.member(deviceId: managerID)?.roles.contains("manage") == true,
+                  let listed = log.kBackup()?.kids, !listed.isEmpty,
+                  manual || AtemKeyRotation.due(log, now: now()) else { return nil }
+            try requireManager(log)
+            let held = Set(try dataKeys.recoveryKeys(dataAccount: accountID).map(\.kid))
+            guard listed.allSatisfy(held.contains) else { throw AstationKeyRotationError.keysMissing }
+            let new = try dataKeys.generate()
+            guard !held.contains(new.kid) else { throw AtemIdentityError.invalidState }
+            try persist { $0.pendingDataKey = SavedKey(kid: new.kid, bytes: new.key,
+                kids: AtemKeyRotation.kids(new: new.kid, listed: listed, on: on), replaces: listed, silent: !manual) }
+        }
+        let kid = saved.pendingDataKey?.kid
+        do { try await finishBackup() } catch AstationKeyRotationError.superseded {
+            Log.info("[Keys] Another manager changed the key first; this Mac's rotation stopped")
+            return nil
+        }
+        return kid
     }
 
     func exportedKit() async throws -> RemoteRecoveryKit {
@@ -2585,24 +2639,38 @@ final class AstationRecoveryCoordinator {
             guard current() else { throw RemoteChannelError.staleLink }
         }
         try check()
+        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
+        let genesis = kit.genesisHash
+        let log = try await refreshedLog(genesis: genesis)
+        try check()
+        try requireManager(log)
         var keys = try dataKeys.recoveryKeys(dataAccount: accountID)
         if let pending = saved.pendingDataKey {
             let candidate = AccountDataKey(kid: pending.kid, key: pending.bytes)
             guard !keys.contains(where: { $0.kid == candidate.kid && $0 != candidate }) else {
                 throw AtemIdentityError.identityChanged
             }
-            keys = [candidate] + keys.filter { $0.kid != candidate.kid }
+            if let kids = pending.kids {
+                keys = try [candidate] + kids.dropFirst().map { kid in
+                    guard let key = keys.first(where: { $0.kid == kid }) else { throw AtemIdentityError.invalidState }
+                    return key
+                }
+            } else {
+                keys = [candidate] + keys.filter { $0.kid != candidate.kid }
+            }
         } else if keys.isEmpty {
-            guard allowNewDataKey() else { throw AtemIdentityError.invalidState }
+            // The first key, for a list with no k_backup yet: an existing one needs the keys it lists.
+            guard allowNewDataKey(), log.kBackup() == nil else { throw AtemIdentityError.invalidState }
             let new = try dataKeys.generate()
-            try persist { $0.pendingDataKey = SavedKey(kid: new.kid, bytes: new.key, initializeOff: true) }
+            try persist { $0.pendingDataKey = SavedKey(kid: new.kid, bytes: new.key, kids: [new.kid], replaces: []) }
             keys = [new]
         }
-        guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
-        let genesis = kit.genesisHash
-        let log = try await refreshedLog(genesis: genesis)
-        try check()
-        try requireManager(log)
+        let silent = saved.pendingDataKey?.silent == true
+        if let replaces = saved.pendingDataKey?.replaces, log.kBackup()?.kids != keys.map(\.kid),
+           log.kBackup()?.kids ?? [] != replaces {
+            try abandonPendingKey()
+            throw AstationKeyRotationError.superseded
+        }
         if saved.backup == nil, let committed = log.kBackup(), committed.kids == keys.map(\.kid),
            committed.recoveryKey == kit.recoveryKey {
             do {
@@ -2611,7 +2679,7 @@ final class AstationRecoveryCoordinator {
                 guard try kit.openBackup(envelope) == keys.map({ AccountKey(kid: $0.kid, k: $0.key) }) else {
                     throw AtemIdentityError.identityChanged
                 }
-                try installPendingKey()
+                try installPendingKey(keys)
                 return
             } catch RemoteRecoveryTransportError.recordNotFound {
                 // A new Station has the signed log but not the old encrypted blob.
@@ -2628,24 +2696,39 @@ final class AstationRecoveryCoordinator {
                     persist: { [unowned self] bytes in try self.persist { $0.backup = bytes } })
             }
         }
-        let committed = try await backup!.publish(keys: keys.map { AccountKey(kid: $0.kid, k: $0.key) },
-            managerID: managerID, transport: http, now: now, check: check) { log, request in
-                try self.requireManager(log)
-                return try await self.confirmed(request)
-            }
+        let committed: MembershipLog
+        do {
+            committed = try await backup!.publish(keys: keys.map { AccountKey(kid: $0.kid, k: $0.key) },
+                managerID: managerID, transport: http, now: now, check: check) { log, request in
+                    try self.requireManager(log)
+                    // A newer k_backup landed first (another Mac's rotation): this one stops.
+                    if let replaces = self.saved.pendingDataKey?.replaces, log.kBackup()?.kids ?? [] != replaces {
+                        throw AstationKeyRotationError.superseded
+                    }
+                    return try await silent ? self.confirmed(request, at: Self.clock().monoMs) : self.confirmed(request)
+                }
+        } catch AstationKeyRotationError.superseded {
+            try abandonPendingKey()
+            throw AstationKeyRotationError.superseded
+        }
         try commitLog(committed) { $0.backup = nil }
         backup = nil
-        try installPendingKey()
+        try installPendingKey(keys)
     }
 
-    private func installPendingKey() throws {
+    /// `keys` are what the committed `k_backup` lists.
+    private func installPendingKey(_ keys: [AccountDataKey]) throws {
         guard let pending = saved.pendingDataKey else { return }
-        if pending.initializeOff != false {
-            guard allowNewDataKey() else { throw AtemIdentityError.invalidState }
-            try identity.initializeEncryptionOff(account: accountID)
-        }
-        try dataKeys.install(AccountDataKey(kid: pending.kid, key: pending.bytes), dataAccount: accountID)
+        if pending.kids != nil { try dataKeys.replaceAll(keys, dataAccount: accountID) }
+        else { try dataKeys.install(AccountDataKey(kid: pending.kid, key: pending.bytes), dataAccount: accountID) }
         try persist { $0.pendingDataKey = nil }
+        onKeyCommitted?(pending.kid)
+    }
+
+    /// The key was never committed or used: it and its unsigned or refused backup are dropped.
+    private func abandonPendingKey() throws {
+        try persist { $0.pendingDataKey = nil; $0.backup = nil }
+        backup = nil
     }
 
     /// Import never replaces an existing genesis, device ID or signing key.

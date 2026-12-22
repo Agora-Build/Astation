@@ -154,7 +154,9 @@ private final class RecoveryMemoryKeys: AstationRecoveryDataKeys {
         let key = Data(repeating: 0x19, count: 32)
         return AccountDataKey(kid: SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined(), key: key)
     }()
-    func generate() throws -> AccountDataKey { Self.generated }
+    /// Keys `generate` returns first, in order, before `generated`.
+    var nextGenerated: [AccountDataKey] = []
+    func generate() throws -> AccountDataKey { nextGenerated.isEmpty ? Self.generated : nextGenerated.removeFirst() }
     func install(_ value: AccountDataKey, dataAccount: String) throws {
         if failNextInstall { failNextInstall = false; throw RemoteRecoveryError.storageUncertain }
         keys = [value] + keys.filter { $0.kid != value.kid }
@@ -162,6 +164,12 @@ private final class RecoveryMemoryKeys: AstationRecoveryDataKeys {
         didInstall?()
     }
     func installRecovered(_ values: [AccountDataKey], dataAccount: String) throws { keys = values; installs += 1 }
+    func replaceAll(_ values: [AccountDataKey], dataAccount: String) throws {
+        if failNextInstall { failNextInstall = false; throw RemoteRecoveryError.storageUncertain }
+        keys = values
+        installs += 1
+        didInstall?()
+    }
 }
 
 private actor RecoveryMemoryRelay: RemoteHostMessagingStation, RemoteDeviceEnrollmentTransport, RemoteControlFeedTransport, RemoteControlStatusTransport, RemoteControlRecoveryOriginalsTransport, RemoteControlRecoveryRetentionTransport, RemoteStationVerifierTransport {
@@ -4997,6 +5005,144 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(uploads.count, 1)
     }
 
+    // MARK: K rotation v2
+
+    private func rotationKey(_ byte: UInt8) -> AccountDataKey {
+        let key = Data(repeating: byte, count: 32)
+        return AccountDataKey(kid: SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined(), key: key)
+    }
+
+    /// A host joins and leaves after the newest k_backup: a rotation is due.
+    private func addAndRemoveHost(harness h: RecoveryCoordinatorHarness) async throws {
+        let hostKey = await h.relay.hostPublicKey()
+        try await append(["action": "add_host", "host": ["host_id": "host-a", "host_trust_gen": 3,
+            "host_key": ["alg": "ed25519", "pub": recoveryTestBase64(hostKey)]]], harness: h)
+        try await append(["action": "remove_host", "host_id": "host-a"], harness: h)
+    }
+
+    private func assertKids(_ h: RecoveryCoordinatorHarness, _ expected: [String], _ message: String = "",
+                            line: UInt = #line) async throws {
+        let stored = await h.relay.log
+        XCTAssertEqual(try XCTUnwrap(XCTUnwrap(stored).kBackup()).kids, expected, message, line: line)
+    }
+
+    func testTheFirstKeyCommitsOneKidAndIsAnnouncedOnlyAfterItsBackupCommits() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        var announced: [(kid: String, listed: [String]?, held: [String])] = []
+        coordinator.onKeyCommitted = { kid in
+            announced.append((kid, try? coordinator.custodyMembership().kBackup()?.kids, h.keys.keys.map(\.kid)))
+        }
+        _ = try await coordinator.setup()
+        let kid = RecoveryMemoryKeys.generated.kid
+        try await assertKids(h, [kid])
+        XCTAssertEqual(announced.map(\.kid), [kid])
+        XCTAssertEqual(announced.first?.listed, [kid], "announced on the committed list")
+        XCTAssertEqual(announced.first?.held, [kid], "with the key installed")
+        _ = try await coordinator.setup()
+        XCTAssertEqual(announced.count, 1, "a repeated setup announces nothing new")
+    }
+
+    func testARemovalAfterTheNewestKBackupRotatesSilentlyAndKeepsKidsUpToTheNewestOn() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        var announced: [String] = []
+        coordinator.onKeyCommitted = { announced.append($0) }
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated
+        let noRemoval = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(noRemoval, "nothing removed since the k_backup")
+
+        try await addAndRemoveHost(harness: h)
+        let second = rotationKey(0x21)
+        h.keys.nextGenerated = [second]
+        let prompts = h.ownerRequests.count
+        let rotated = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertEqual(rotated, second.kid)
+        XCTAssertEqual(h.ownerRequests.count, prompts, "a rotation by rule asks nobody")
+        try await assertKids(h, [second.kid, first.kid])
+        XCTAssertEqual(h.keys.keys, [second, first])
+        XCTAssertEqual(announced, [first.kid, second.kid])
+        let again = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(again, "the new k_backup answers the removal")
+
+        _ = try await addNativeMember("phone-gone", roles: ["view"], harness: h)
+        try await append(["action": "remove", "device_id": "phone-gone"], harness: h)
+        let third = rotationKey(0x22)
+        h.keys.nextGenerated = [third]
+        let pruned = try await coordinator.rotateKey(on: [second.kid], manual: false)
+        XCTAssertEqual(pruned, third.kid)
+        try await assertKids(h, [third.kid, second.kid], "on for the second key retired the first")
+        XCTAssertEqual(h.keys.keys, [third, second], "this Mac keeps exactly what the k_backup lists")
+        let stored = await h.relay.log
+        let envelope = try await h.relay.backup(log: XCTUnwrap(stored))
+        let kit = try await coordinator.exportedKit()
+        XCTAssertEqual(try kit.openBackup(envelope), [third, second].map { AccountKey(kid: $0.kid, k: $0.key) })
+    }
+
+    func testRotateKeyFromSettingsAsksTheOwnerAndARotationNeedsEveryListedKey() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated
+        let manual = rotationKey(0x23)
+        h.keys.nextGenerated = [manual]
+        let prompts = h.ownerRequests.count
+        let rotated = try await coordinator.rotateKey(on: [], manual: true)
+        XCTAssertEqual(rotated, manual.kid)
+        XCTAssertEqual(h.ownerRequests.dropFirst(prompts).map(\.purpose), [.keyBackup])
+        try await assertKids(h, [manual.kid, first.kid])
+
+        try await addAndRemoveHost(harness: h)
+        h.keys.keys = [manual]
+        h.keys.nextGenerated = [rotationKey(0x24)]
+        do {
+            _ = try await coordinator.rotateKey(on: [], manual: false)
+            XCTFail("this Mac lacks a listed key")
+        } catch { XCTAssertEqual(error as? AstationKeyRotationError, .keysMissing) }
+        try await assertKids(h, [manual.kid, first.kid])
+    }
+
+    func testOfTwoMacsRotatingTheOneThatSeesANewerKBackupStops() async throws {
+        let h = RecoveryCoordinatorHarness()
+        let coordinator = try h.coordinator()
+        _ = try await coordinator.setup()
+        let first = RecoveryMemoryKeys.generated
+        try await addAndRemoveHost(harness: h)
+        let before = await h.relay.log
+        let start = try XCTUnwrap(before).snapshot()
+
+        // The other Mac: its own checkpoint and keys on the same Station.
+        let otherStore = RecoveryMemoryCheckpoint()
+        otherStore.bytes = h.store.bytes
+        let otherKeys = RecoveryMemoryKeys()
+        otherKeys.keys = h.keys.keys
+        let theirs = rotationKey(0x31)
+        otherKeys.nextGenerated = [theirs]
+        let other = try AstationRecoveryCoordinator(accountID: "account-a", managerID: "manager-a", identity: h.identity,
+            relayURL: "https://configured.example", store: otherStore, transport: h.relay, dataKeys: otherKeys,
+            allowNewDataKey: { true }, confirmOwner: { _ in XCTFail("a rotation by rule asks nobody"); return false },
+            confirmReplacement: { _ in true }, saveKit: { _ in true })
+        let otherRotated = try await other.rotateKey(on: [], manual: false)
+        XCTAssertEqual(otherRotated, theirs.kid)
+        let afterOther = await h.relay.log
+        let raced = try XCTUnwrap(afterOther).snapshot()
+
+        // This Mac signs against the list before the other Mac's k_backup, which lands first.
+        await h.relay.replaceLog(start)
+        await h.relay.replaceAtNextAppend(raced)
+        var announced: [String] = []
+        coordinator.onKeyCommitted = { announced.append($0) }
+        h.keys.nextGenerated = [rotationKey(0x32)]
+        let mine = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(mine, "the newer k_backup stops this Mac's rotation")
+        try await assertKids(h, [theirs.kid, first.kid])
+        XCTAssertEqual(h.keys.keys, [first], "the unused key is dropped, never installed")
+        XCTAssertTrue(announced.isEmpty)
+        let later = try await coordinator.rotateKey(on: [], manual: false)
+        XCTAssertNil(later, "nothing is due after the other Mac's k_backup")
+    }
+
     func testKeyRotationBacksUpCurrentAndRetainedKeysBeforeInstallAndRetriesExactBytes() async throws {
         let h = RecoveryCoordinatorHarness()
         var coordinator: AstationRecoveryCoordinator? = try h.coordinator()
@@ -5017,7 +5163,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         let uploads = await h.relay.uploads
         XCTAssertEqual(uploads[1], uploads[2])
         XCTAssertEqual(h.ownerRequests.map(\.purpose), [.genesis, .keyBackup, .keyBackup])
-        XCTAssertEqual(try h.identity.state(account: "account-a")?.mode, "off")
     }
 
     func testRestoreWaitsForHostThenPublishesExactlyOneReplacementAndCanResumeAfterApproval() async throws {
@@ -5072,14 +5217,13 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         }.count, 1)
     }
 
-    func testSetupPublishesGenesisAndBackupBeforeInstallingKAndPreservesEncryptionOff() async throws {
+    func testSetupPublishesGenesisAndBackupBeforeInstallingK() async throws {
         let h = RecoveryCoordinatorHarness()
         let kit = try await h.coordinator().setup()
         XCTAssertEqual(kit.accountID, "account-a")
         XCTAssertEqual(h.ownerRequests.map(\.purpose), [.genesis, .keyBackup])
         XCTAssertEqual(h.savedKits, [kit.text()])
         XCTAssertEqual(h.keys.installs, 1)
-        XCTAssertEqual(try h.identity.state(account: "account-a")?.mode, "off")
         let storedLog = await h.relay.log
         let log = try XCTUnwrap(storedLog)
         XCTAssertEqual(log.kBackup()?.kids, [RecoveryMemoryKeys.generated.kid])
@@ -5097,7 +5241,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(keys.genesisHash, kit.genesisHash)
         XCTAssertEqual(h.ownerRequests.map(\.purpose), [.genesis])
         XCTAssertEqual(h.savedKits, [kit.text()])
-        XCTAssertNil(try h.identity.state(account: "account-a"))
         XCTAssertTrue(h.keys.keys.isEmpty)
         do {
             _ = try await coordinator.setup()
@@ -5168,7 +5311,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(retriedUploads, uploads)
         XCTAssertEqual(h.keys.keys.map(\.kid), committed.kBackup()?.kids)
         XCTAssertEqual(h.keys.installs, 1)
-        XCTAssertEqual(try h.identity.state(account: "account-a")?.mode, "off")
     }
 
     func testUncertainCheckpointAfterKeyInstallHaltsThenRestartsIdempotently() async throws {
