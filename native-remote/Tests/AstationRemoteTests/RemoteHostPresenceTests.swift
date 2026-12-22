@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class RemoteHostPresenceTests: XCTestCase {
     func testStatusFollowsTheSessionThenPresence() {
-        typealias Case = (open: Bool, opening: Bool, failed: Bool, present: Bool, status: RemoteHostStatus)
+        typealias Case = (open: Bool, opening: Bool, failed: Bool, present: Bool?, status: RemoteHostStatus?)
         let cases: [Case] = [
             (true, false, false, false, .connected),
             (true, true, true, false, .connected),
@@ -14,7 +14,11 @@ final class RemoteHostPresenceTests: XCTestCase {
             (false, false, true, true, .disconnected),
             (false, false, false, true, .available),
             (false, false, true, false, .offline),
-            (false, false, false, false, .offline)
+            (false, false, false, false, .offline),
+            (true, false, false, nil, .connected),
+            (false, true, false, nil, .connecting),
+            (false, false, true, nil, nil),
+            (false, false, false, nil, nil)
         ]
         for row in cases {
             XCTAssertEqual(RemoteHostStatus(open: row.open, opening: row.opening, failed: row.failed, present: row.present),
@@ -35,10 +39,10 @@ final class RemoteHostPresenceTests: XCTestCase {
             return replies.removeFirst()
         }, changed: { changes += 1 }, now: { time })
 
-        XCTAssertFalse(presence.present("genie"), "no answer yet reads as not present")
+        XCTAssertNil(presence.present("genie"), "no answer yet: unknown, not absent")
         var delay = await presence.poll()
-        XCTAssertTrue(presence.present("genie"))
-        XCTAssertFalse(presence.present("truck"))
+        XCTAssertEqual(presence.present("genie"), true)
+        XCTAssertEqual(presence.present("truck"), false)
         XCTAssertEqual(changes, 1)
         XCTAssertEqual(delay, 14_600)
 
@@ -50,14 +54,14 @@ final class RemoteHostPresenceTests: XCTestCase {
         for (at, wait) in [(1_020_000, 14_600), (1_050_000, 9_600)] as [(UInt64, UInt64)] {
             time = at
             delay = await presence.poll()
-            XCTAssertTrue(presence.present("genie"), "a failed poll keeps the answer")
+            XCTAssertEqual(presence.present("genie"), true, "a failed poll keeps the answer")
             XCTAssertEqual(delay, wait, "the poller wakes when the answer asked at 1_000_000 lapses")
         }
         XCTAssertEqual(reads, 3)
         XCTAssertEqual(changes, 1)
         time += delay
         XCTAssertEqual(time, 1_060_000)
-        XCTAssertFalse(presence.present("genie"))
+        XCTAssertEqual(presence.present("genie"), false, "after failed asks, a lapsed answer leaves no host present")
         delay = await presence.poll()
         XCTAssertEqual(reads, 3, "waking for the lapse doesn't ask early")
         XCTAssertEqual(changes, 2, "the lapse is announced")
@@ -76,7 +80,34 @@ final class RemoteHostPresenceTests: XCTestCase {
             time += RemoteHostPresence.pollInterval
         }
         XCTAssertEqual(counts, [1, 1, 2, 3, 3])
-        XCTAssertFalse(presence.present("b"))
+        XCTAssertEqual(presence.present("b"), false)
+    }
+
+    func testAFailedFirstAskIsAnnouncedAsNoHostPresent() async {
+        var changes = 0
+        let presence = RemoteHostPresence(read: { throw RemoteRecoveryTransportError.unavailable },
+            changed: { changes += 1 }, now: { 0 })
+        XCTAssertNil(presence.present("genie"))
+        await presence.poll()
+        XCTAssertEqual(presence.present("genie"), false)
+        XCTAssertEqual(changes, 1, "unknown to absent is a change, though no host was present either way")
+    }
+
+    func testALapsedAnswerAfterASuccessfulAskIsUnknownUntilTheNextAnswer() async {
+        var time: UInt64 = 0
+        var replies: [Set<String>] = [["genie"], ["genie"]]
+        var changes = 0
+        let presence = RemoteHostPresence(read: { replies.removeFirst() }, changed: { changes += 1 }, now: { time })
+        await presence.poll()
+        XCTAssertEqual(presence.present("genie"), true)
+        // The list closed and polling stopped; it reopens after the answer lapsed.
+        time += RemoteHostPresence.answerLifetime
+        XCTAssertNil(presence.present("genie"), "a list reopened later shows no status, not Offline")
+        XCTAssertNil(presence.present("truck"))
+        await presence.poll()
+        XCTAssertEqual(presence.present("genie"), true)
+        XCTAssertEqual(presence.present("truck"), false)
+        XCTAssertEqual(changes, 3, "known, unknown at the lapse, known again")
     }
 
     func testAnEmptyAnswerNeverWakesTheLoopEarly() async {
@@ -103,7 +134,7 @@ final class RemoteHostPresenceTests: XCTestCase {
         XCTAssertFalse(presence.isPolling)
         release?.resume()
         while changes == 0 { await Task.yield() }
-        XCTAssertTrue(presence.present("genie"))
+        XCTAssertEqual(presence.present("genie"), true)
     }
 
     func testPollingRunsUntilStopped() async throws {

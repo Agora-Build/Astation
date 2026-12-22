@@ -223,8 +223,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
                 if (workspace?.welcomed == true) hostNames.put(id, workspace.hostName)
                 mapOf("id" to id, "name" to id, "hostName" to hostNames.get(id), "platform" to "Atem host", "trustGeneration" to trust,
+                    // No status until Station first answers; with no poller, no host is present.
                     "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
-                        failed = workspace?.failed == true, present = present?.present(id) == true).wire,
+                        failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
                     "attachment" to workspace?.attachment,
                     "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
                     "lastLaunch" to workspace?.lastLaunch,

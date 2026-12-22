@@ -10,7 +10,7 @@ import org.junit.Test
 
 class MobileHostPresenceTest {
     @Test fun statusFollowsTheSessionThenPresence() {
-        data class Case(val open: Boolean, val opening: Boolean, val failed: Boolean, val present: Boolean, val status: MobileHostStatus)
+        data class Case(val open: Boolean, val opening: Boolean, val failed: Boolean, val present: Boolean?, val status: MobileHostStatus?)
         for (case in listOf(
             Case(true, false, false, false, MobileHostStatus.CONNECTED),
             Case(true, true, true, false, MobileHostStatus.CONNECTED),
@@ -20,6 +20,10 @@ class MobileHostPresenceTest {
             Case(false, false, false, true, MobileHostStatus.AVAILABLE),
             Case(false, false, true, false, MobileHostStatus.OFFLINE),
             Case(false, false, false, false, MobileHostStatus.OFFLINE),
+            Case(true, false, false, null, MobileHostStatus.CONNECTED),
+            Case(false, true, false, null, MobileHostStatus.CONNECTING),
+            Case(false, false, true, null, null),
+            Case(false, false, false, null, null),
         )) {
             assertEquals(case.toString(), case.status, MobileHostStatus.of(case.open, case.opening, case.failed, case.present))
         }
@@ -52,10 +56,10 @@ class MobileHostPresenceTest {
             replies.removeAt(0)
         }, now = { time }, changed = { changes++ })
 
-        assertFalse("no answer yet reads as not present", presence.present("genie"))
+        assertNull("no answer yet: unknown, not absent", presence.present("genie"))
         var delay = presence.poll()
-        assertTrue(presence.present("genie"))
-        assertFalse(presence.present("truck"))
+        assertEquals(true, presence.present("genie"))
+        assertEquals(false, presence.present("truck"))
         assertEquals(1, changes)
         assertEquals(14_600L, delay)
 
@@ -67,14 +71,14 @@ class MobileHostPresenceTest {
         for ((at, wait) in listOf(1_020_000L to 14_600L, 1_050_000L to 9_600L)) {
             time = at
             delay = presence.poll()
-            assertTrue("a failed poll keeps the answer", presence.present("genie"))
+            assertEquals("a failed poll keeps the answer", true, presence.present("genie"))
             assertEquals("the poller wakes when the answer asked at 1_000_000 lapses", wait, delay)
         }
         assertEquals(3, reads)
         assertEquals(1, changes)
         time += delay
         assertEquals(1_060_000L, time)
-        assertFalse(presence.present("genie"))
+        assertEquals("after failed asks, a lapsed answer leaves no host present", false, presence.present("genie"))
         delay = presence.poll()
         assertEquals("waking for the lapse doesn't ask early", 3, reads)
         assertEquals("the lapse is announced", 2, changes)
@@ -93,7 +97,34 @@ class MobileHostPresenceTest {
             time += MobileHostPresence.POLL_MS
         }
         assertEquals(listOf(1, 1, 2, 3, 3), counts)
-        assertFalse(presence.present("b"))
+        assertEquals(false, presence.present("b"))
+    }
+
+    @Test fun aFailedFirstAskIsAnnouncedAsNoHostPresent() = runBlocking {
+        var changes = 0
+        val presence = MobileHostPresence(read = { throw MobileLoginFailure("unavailable") }, now = { 0L },
+            changed = { changes++ })
+        assertNull(presence.present("genie"))
+        presence.poll()
+        assertEquals(false, presence.present("genie"))
+        assertEquals("unknown to absent is a change, though no host was present either way", 1, changes)
+    }
+
+    @Test fun aLapsedAnswerAfterASuccessfulAskIsUnknownUntilTheNextAnswer() = runBlocking {
+        var time = 0L
+        val replies = mutableListOf(setOf("genie"), setOf("genie"))
+        var changes = 0
+        val presence = MobileHostPresence(read = { replies.removeAt(0) }, now = { time }, changed = { changes++ })
+        presence.poll()
+        assertEquals(true, presence.present("genie"))
+        // The list closed and polling stopped; it reopens after the answer lapsed.
+        time += MobileHostPresence.ANSWER_MS
+        assertNull("a list reopened later shows no status, not Offline", presence.present("genie"))
+        assertNull(presence.present("truck"))
+        presence.poll()
+        assertEquals(true, presence.present("genie"))
+        assertEquals(false, presence.present("truck"))
+        assertEquals("known, unknown at the lapse, known again", 3, changes)
     }
 
     @Test fun anEmptyAnswerNeverWakesThePollerEarly() = runBlocking {
@@ -115,7 +146,7 @@ class MobileHostPresenceTest {
         assertEquals(MobileHostPresence.POLL_MS, presence.poll())
         reply.complete(setOf("genie"))
         polling.join()
-        assertTrue(presence.present("genie"))
+        assertEquals(true, presence.present("genie"))
         assertEquals(1, changes)
         time += 1_000
         assertEquals(MobileHostPresence.POLL_MS - 1_000, presence.poll())

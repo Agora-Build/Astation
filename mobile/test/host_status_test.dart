@@ -47,12 +47,15 @@ Future<void> settle(WidgetTester tester) async {
   }
 }
 
-Future<PreviewGateway> agents(WidgetTester tester) async {
+Future<PreviewGateway> agents(
+  WidgetTester tester, {
+  List<HostSummary> hosts = others,
+}) async {
   tester.view.physicalSize = const Size(402, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final gateway = PreviewGateway(signedIn: true)..extraHosts = others;
+  final gateway = PreviewGateway(signedIn: true)..extraHosts = hosts;
   await tester.pumpWidget(AstationApp(gateway: gateway));
   await settle(tester);
   await tester.tap(find.text('Agents').last);
@@ -85,26 +88,10 @@ void main() {
       HostStatus.disconnected,
       HostStatus.available,
     ]);
-    for (final invalid in [
-      null,
-      'Connected',
-      'online',
-      'not connected',
-      true,
-    ]) {
+    expect(host(null).status, isNull, reason: 'Station has not answered yet');
+    for (final invalid in ['Connected', 'online', 'not connected', true]) {
       expect(() => host(invalid), throwsFormatException, reason: '$invalid');
     }
-    expect(
-      () => HostSummary.fromJson({
-        'id': 'host-a',
-        'name': 'host-a',
-        'platform': 'Atem host',
-        'online': true,
-        'connecting': false,
-      }),
-      throwsFormatException,
-      reason: 'the old fields are gone',
-    );
   });
 
   testWidgets('each host row shows its status, mark and what it can do', (
@@ -132,8 +119,8 @@ void main() {
     expect(dot(genie).color, AppColors.live);
     expect(dot(failed).color, AppColors.amber);
     expect(dot(studio).color, AppColors.muted);
-    expect(dot(free).color, isNull);
-    expect(dot(free).border, isNotNull);
+    expect(dot(free).color, Colors.white);
+    expect(dot(free).border, isNotNull, reason: 'white shows on the page');
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('host-dot-$connecting')),
@@ -164,6 +151,60 @@ void main() {
       reason: 'all its hosts offline',
     );
     expect(card('atem-free'), AppColors.surface);
+    expect(gateway.connects, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await gateway.dispose();
+  });
+
+  testWidgets('a host Station has not answered for shows no status yet', (
+    tester,
+  ) async {
+    const unknown = 'atem-new-55555555';
+    final gateway = await agents(
+      tester,
+      hosts: [
+        ...others,
+        const HostSummary(
+          id: unknown,
+          name: unknown,
+          platform: 'Atem host',
+          status: null,
+          trustGeneration: 1,
+        ),
+      ],
+    );
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('host-detail-$unknown')))
+          .data,
+      isEmpty,
+      reason: 'no Offline before Station answers',
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('host-dot-$unknown')),
+        matching: find.byType(DecoratedBox),
+      ),
+      findsNothing,
+    );
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            inHost(unknown, find.widgetWithText(OutlinedButton, 'New agent')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester.getSemantics(find.byKey(const ValueKey('machine-atem-new'))).label,
+      isNot(contains('Offline')),
+    );
+
+    await tester.tap(inHost(unknown, find.text('View agents')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('host-page-status')), findsNothing);
+    expect(find.text('Connect to host'), findsNothing);
+    expect(find.text('Retry'), findsNothing);
     expect(gateway.connects, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await gateway.dispose();

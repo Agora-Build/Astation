@@ -55,10 +55,11 @@ enum AtemClientListModel {
         let atemId: String
         let clientID: String
         let label: String
-        let status: RemoteHostStatus
+        /// nil until Station first answers for a host this Mac reaches only through Station.
+        let status: RemoteHostStatus?
         var id: String { clientID }
         var route: HostRoute { .of(clientID: clientID) }
-        var detail: String { status.label + " · " + route.label }
+        var detail: String { (status.map { $0.label + " · " } ?? "") + route.label }
     }
 
     /// Hosts linked to this Mac and the device list's other hosts, best status first.
@@ -66,7 +67,7 @@ enum AtemClientListModel {
         online: [ConnectedClient],
         listed: [String],
         displayName: (String) -> String? = { _ in nil },
-        status: (String) -> RemoteHostStatus
+        status: (String) -> RemoteHostStatus?
     ) -> [HostRow] {
         var rows = online.map { client in
             HostRow(atemId: client.atemId ?? client.id, clientID: client.id,
@@ -79,7 +80,9 @@ enum AtemClientListModel {
                 label: Self.displayName(displayName: displayName(host), atemId: host, fallbackId: host), status: status(id))
         }
         return rows.sorted {
-            if $0.status != $1.status { return $0.status.rank < $1.status.rank }
+            // A host whose status isn't known yet sorts with the offline ones.
+            let ranks = [$0, $1].map { $0.status?.rank ?? RemoteHostStatus.offline.rank }
+            if ranks[0] != ranks[1] { return ranks[0] < ranks[1] }
             let order = $0.label.localizedCaseInsensitiveCompare($1.label)
             return order == .orderedSame ? $0.atemId < $1.atemId : order == .orderedAscending
         }
@@ -317,15 +320,18 @@ private struct HostRowView: View {
 }
 
 private struct StatusDot: View {
-    let status: RemoteHostStatus
+    let status: RemoteHostStatus?
 
     var body: some View {
         switch status {
-        case .connected: Circle().fill(Color.green).frame(width: 8, height: 8)
-        case .connecting: ProgressView().controlSize(.mini).frame(width: 8, height: 8)
-        case .disconnected: Circle().fill(Color.orange).frame(width: 8, height: 8)
-        case .available: Circle().strokeBorder(Color.secondary, lineWidth: 1).frame(width: 8, height: 8)
-        case .offline: Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
+        case .connected?: Circle().fill(Color.green).frame(width: 8, height: 8)
+        case .connecting?: ProgressView().controlSize(.mini).frame(width: 8, height: 8)
+        case .disconnected?: Circle().fill(Color.orange).frame(width: 8, height: 8)
+        // White, outlined so it shows on a light background too.
+        case .available?: Circle().fill(Color.white)
+            .overlay(Circle().strokeBorder(Color.secondary.opacity(0.6), lineWidth: 0.5)).frame(width: 8, height: 8)
+        case .offline?: Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
+        case nil: Color.clear.frame(width: 8, height: 8)
         }
     }
 }
@@ -445,20 +451,26 @@ private struct AgentListPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let host = stationHost, selectedClient == nil, let id = clientId {
                 let notice = hubManager.stationHostNotices[host]
-                let offline = hubManager.hostStatus(clientID: id) == .offline
+                let status = hubManager.hostStatus(clientID: id)
+                let offline = status == .offline
                 VStack(spacing: 12) {
                     Image(systemName: "network")
                         .font(.system(size: 32))
                         .foregroundColor(.secondary)
-                    Text(offline ? RemoteHostStatus.offline.label : RemoteHostStatus.available.label)
-                        .font(.headline)
-                    Text(notice ?? (offline ? StationChannelSocket.notConnected
-                        : "This host is connected to Station. Its agents open here once you confirm with Touch ID or your password."))
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                    if !offline {
+                    // Until Station first answers, nothing says whether the host is there.
+                    if status == nil {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(offline ? RemoteHostStatus.offline.label : RemoteHostStatus.available.label)
+                            .font(.headline)
+                        Text(notice ?? (offline ? StationChannelSocket.notConnected
+                            : "This host is connected to Station. Its agents open here once you confirm with Touch ID or your password."))
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+                    }
+                    if status != nil, !offline {
                         Button(notice == nil ? "Connect" : "Retry") {
                             NSApp.activate(ignoringOtherApps: true)
                             hubManager.openStationHost(host)
@@ -492,7 +504,7 @@ private struct AgentListPanel: View {
                             .font(.system(size: 32))
                             .foregroundColor(.secondary)
                     }
-                    Text(sessionStatus.phase == .failed ? clientId.map { hubManager.hostStatus(clientID: $0).label } ?? "Disconnected"
+                    Text(sessionStatus.phase == .failed ? clientId.flatMap { hubManager.hostStatus(clientID: $0)?.label } ?? "Disconnected"
                          : sessionStatus.phase == .reconnecting ? "Reconnecting sessions"
                          : sessionStatus.phase == .connecting ? "Connecting securely" : "Loading sessions")
                         .font(.headline)

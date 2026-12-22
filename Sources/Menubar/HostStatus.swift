@@ -16,7 +16,8 @@ extension RemoteHostStatus {
     var rank: Int { Self.allCases.firstIndex(of: self) ?? Self.allCases.count }
 
     /// An owner who doesn't finish Touch ID or the password leaves the host available, not disconnected.
-    init(session: AtemSessionClient.ConnectionStatus?, present: Bool) {
+    /// nil while presence isn't known and no open or opening session decides.
+    init?(session: AtemSessionClient.ConnectionStatus?, present: Bool?) {
         let phase = session?.phase
         self.init(open: phase == .ready, opening: phase == .connecting || phase == .reconnecting,
             failed: phase == .failed && session?.confirmationIncomplete == false, present: present)

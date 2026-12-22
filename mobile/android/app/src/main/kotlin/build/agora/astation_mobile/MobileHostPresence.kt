@@ -11,10 +11,12 @@ internal enum class MobileHostStatus(val wire: String) {
 
     companion object {
         /** [failed]: this app's last attempt failed or its session ended with an error, other than the owner not
-         * confirming. [present]: Station reaches the host now. */
-        fun of(open: Boolean, opening: Boolean, failed: Boolean, present: Boolean) = when {
+         * confirming. [present]: Station reaches the host now; null until Station first answers, when a host that
+         * no session decides shows no status rather than Offline. */
+        fun of(open: Boolean, opening: Boolean, failed: Boolean, present: Boolean?) = when {
             open -> CONNECTED
             opening -> CONNECTING
+            present == null -> null
             !present -> OFFLINE
             failed -> DISCONNECTED
             else -> AVAILABLE
@@ -24,7 +26,8 @@ internal enum class MobileHostStatus(val wire: String) {
 
 /**
  * Station's answer to which listed hosts a channel would reach now, polled every 15 s while the app shows a host
- * list in front. A failed poll keeps the last answer for 60 s from when it was asked; with none, no host is present.
+ * list in front. A failed poll keeps the last answer for 60 s from when it was asked; after that, or after a failed
+ * first ask, no host is present. Before any answer or failure, presence is unknown.
  * [now] is elapsed milliseconds that keep counting while the device sleeps.
  */
 internal class MobileHostPresence(private val read: suspend () -> Set<String>, private val now: () -> Long,
@@ -32,9 +35,11 @@ internal class MobileHostPresence(private val read: suspend () -> Set<String>, p
     private var reading = false
     private var attemptedAt: Long? = null
     private var answer: Pair<Set<String>, Long>? = null
-    private var announced = emptySet<String>()
+    private var lastAskFailed = false
+    private var announced: Set<String>? = null
 
-    fun present(host: String) = host in current()
+    /** Whether Station reaches [host]: null until an answer within its lifetime or a failed ask says. */
+    fun present(host: String): Boolean? = if (known()) host in current() else null
 
     /** Asks Station unless an ask started under 15 s ago, and announces any change to the hosts present.
      * Returns the delay before the next call: the poll interval, or sooner when the answer lapses first. */
@@ -46,9 +51,12 @@ internal class MobileHostPresence(private val read: suspend () -> Set<String>, p
             reading = true
             attemptedAt = started
             // Stopping the poll keeps an answer already on its way.
-            try { answer = withContext(NonCancellable) { read() } to started }
-            catch (_: Exception) {}
-            finally { reading = false }
+            try {
+                answer = withContext(NonCancellable) { read() } to started
+                lastAskFailed = false
+            } catch (_: Exception) {
+                lastAskFailed = true
+            } finally { reading = false }
             announce()
         }
         val time = now()
@@ -63,8 +71,11 @@ internal class MobileHostPresence(private val read: suspend () -> Set<String>, p
         return if (now() - at in 0 until ANSWER_MS) hosts else emptySet()
     }
 
+    /** Reopening a list after its answer lapsed shows no status until the next answer, not a flash of Offline. */
+    private fun known() = lastAskFailed || answer?.let { (_, at) -> now() - at in 0 until ANSWER_MS } == true
+
     private fun announce() {
-        val hosts = current()
+        val hosts = if (known()) current() else null
         if (hosts == announced) return
         announced = hosts
         changed()

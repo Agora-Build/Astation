@@ -122,6 +122,14 @@ final class ConnectionsViewModelTests: XCTestCase {
         XCTAssertTrue(rows.isEmpty, "Old pairings off the device list aren't shown")
     }
 
+    func testAStationHostShowsNoStatusUntilStationAnswersAndSortsWithTheOfflineOnes() {
+        let statuses: [String: RemoteHostStatus] = ["station-a": .offline, "station-c": .available]
+        let rows = AtemClientListModel.hostRows(online: [], listed: ["c", "b", "a"], status: { statuses[$0] })
+        XCTAssertEqual(rows.map(\.atemId), ["c", "a", "b"])
+        XCTAssertEqual(rows.map(\.detail), ["Available · Station", "Offline · Station", "Station"])
+        XCTAssertEqual(AtemClientListModel.summary(rows), "1 available · 1 offline", "an unknown status isn't counted")
+    }
+
     func testSummaryCountsConnectingWithoutItsEllipsis() {
         let rows = AtemClientListModel.hostRows(online: [], listed: ["a", "b"], status: { _ in .connecting })
         XCTAssertEqual(AtemClientListModel.summary(rows), "2 connecting")

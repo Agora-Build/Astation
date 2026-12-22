@@ -908,9 +908,7 @@ class WorkspaceController extends ChangeNotifier {
     _leaveSelected();
     notifyListeners();
     final trust = machine.trustGeneration;
-    if (trust == null ||
-        !state.enrolled ||
-        current.status == HostStatus.offline) {
+    if (trust == null || !state.enrolled || !current.status.reachable) {
       return;
     }
     try {

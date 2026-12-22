@@ -640,32 +640,35 @@ class StatusDot extends StatelessWidget {
 }
 
 /// A host's status mark: green connected, a spinner while connecting, orange
-/// disconnected, hollow available, grey offline.
+/// disconnected, white available, grey offline, and none while unknown.
 class HostStatusDot extends StatelessWidget {
   const HostStatusDot({super.key, required this.status});
-  final HostStatus status;
+  final HostStatus? status;
   @override
   Widget build(BuildContext context) => SizedBox.square(
     dimension: 8,
-    child: status == HostStatus.connecting
-        ? const CircularProgressIndicator(
-            strokeWidth: 1.5,
-            color: AppColors.muted,
-          )
-        : DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: switch (status) {
-                HostStatus.connected => AppColors.live,
-                HostStatus.disconnected => AppColors.amber,
-                HostStatus.offline => AppColors.muted,
-                HostStatus.connecting || HostStatus.available => null,
-              },
-              border: status == HostStatus.available
-                  ? Border.all(color: AppColors.muted, width: 1.5)
-                  : null,
-            ),
-          ),
+    child: switch (status) {
+      null => null,
+      HostStatus.connecting => const CircularProgressIndicator(
+        strokeWidth: 1.5,
+        color: AppColors.muted,
+      ),
+      final HostStatus known => DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: switch (known) {
+            HostStatus.connected => AppColors.live,
+            HostStatus.disconnected => AppColors.amber,
+            HostStatus.available => Colors.white,
+            HostStatus.offline || HostStatus.connecting => AppColors.muted,
+          },
+          // White shows on the light page only with an outline.
+          border: known == HostStatus.available
+              ? Border.all(color: AppColors.muted, width: 1)
+              : null,
+        ),
+      ),
+    },
   );
 }
 
@@ -922,25 +925,26 @@ class _AgentsHomeState extends State<AgentsHome> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  key: const ValueKey('host-page-status'),
-                  children: [
-                    HostStatusDot(status: selectedHost.status),
-                    const SizedBox(width: 6),
-                    Text(
-                      selectedHost.status.label,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.muted,
+                if (selectedHost.status case final HostStatus status)
+                  Row(
+                    key: const ValueKey('host-page-status'),
+                    children: [
+                      HostStatusDot(status: status),
+                      const SizedBox(width: 6),
+                      Text(
+                        status.label,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
                 const SectionLabel('Agents'),
                 if (selectedHost.connectionNotice case final String notice)
                   Text(notice, style: const TextStyle(color: AppColors.muted)),
                 if (selectedHost.trustGeneration != null &&
-                    selectedHost.status.canConnect)
+                    selectedHost.status?.canConnect == true)
                   TextButton(
                     onPressed: () => controller.selectHost(selectedHost),
                     child: Text(
@@ -964,8 +968,7 @@ class _AgentsHomeState extends State<AgentsHome> {
                 const SizedBox(height: 14),
                 OutlinedButton.icon(
                   onPressed:
-                      selectedHost.status != HostStatus.offline &&
-                          controller.foreground
+                      selectedHost.status.reachable && controller.foreground
                       ? () => showLaunchAgent(context, controller, selectedHost)
                       : null,
                   icon: const Icon(Icons.add, size: 18),
@@ -1107,7 +1110,7 @@ List<(String, List<HostSummary>)> _machines(
   int rank(List<HostSummary> group) =>
       group.any((h) => h.status == HostStatus.connected)
       ? 0
-      : group.any((h) => h.status != HostStatus.offline)
+      : group.any((h) => h.status.reachable)
       ? 1
       : 2;
   return [
@@ -1207,7 +1210,7 @@ class _HostRow extends StatelessWidget {
         .where((agent) => agent.target.host == host.id)
         .length;
     final detail = [
-      host.status.label,
+      if (host.status case final HostStatus status) status.label,
       if (connected) agents == 1 ? '1 agent' : '$agents agents',
       if (host.platform != 'Atem host') host.platform,
     ].join(' · ');
@@ -1221,7 +1224,10 @@ class _HostRow extends StatelessWidget {
             children: [
               Expanded(
                 child: Semantics(
-                  label: '${host.displayName}, ${host.status.label}',
+                  label: [
+                    host.displayName,
+                    if (host.status case final HostStatus status) status.label,
+                  ].join(', '),
                   excludeSemantics: true,
                   child: Text(
                     host.displayName,
@@ -1266,8 +1272,7 @@ class _HostRow extends StatelessWidget {
               child: const Text('View agents'),
             ),
             OutlinedButton(
-              onPressed:
-                  host.status != HostStatus.offline && controller.foreground
+              onPressed: host.status.reachable && controller.foreground
                   ? () => showLaunchAgent(context, controller, host)
                   : null,
               child: const Text('New agent'),
@@ -1317,7 +1322,7 @@ Future<void> showLaunchAgent(
         agent?.canOpenChat == true;
   }
 
-  if (host.status.canConnect) unawaited(controller.selectHost(host));
+  if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1682,7 +1687,7 @@ Future<void> showLaunchAgent(
                   if (sameManager() &&
                       machine != null &&
                       machine.trustGeneration == host.trustGeneration &&
-                      (machine.status.canConnect ||
+                      (machine.status?.canConnect == true ||
                           (connected && machine.profileReconnectRequired)))
                     TextButton(
                       onPressed: controller.busy || !controller.foreground
@@ -2470,11 +2475,11 @@ class _AccountHomeState extends State<AccountHome> {
                           children: [
                             HostStatusDot(status: host.status),
                             const SizedBox(width: 6),
-                            Text(host.status.label),
+                            Text(host.status?.label ?? ''),
                           ],
                         ),
                         onTap:
-                            !host.status.canConnect ||
+                            host.status?.canConnect != true ||
                                 controller.busy ||
                                 !controller.foreground ||
                                 host.trustGeneration == null

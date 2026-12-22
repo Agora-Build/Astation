@@ -53,7 +53,7 @@ enum HostStatus {
   /// Station reaches the host; not open here.
   available('Available'),
 
-  /// Station doesn't reach the host, or hasn't said yet.
+  /// Station doesn't reach the host.
   offline('Offline');
 
   const HostStatus(this.label);
@@ -61,6 +61,11 @@ enum HostStatus {
 
   /// Connecting could work: Retry or tap to connect.
   bool get canConnect => this == disconnected || this == available;
+}
+
+extension HostReach on HostStatus? {
+  /// Station or this phone reaches the host. Not while its status is unknown.
+  bool get reachable => this != null && this != HostStatus.offline;
 }
 
 enum TrustedDeviceRole { control, manage }
@@ -210,7 +215,10 @@ class HostSummary {
   final String id;
   final String name;
   final String platform;
-  final HostStatus status;
+
+  /// Null until Station first answers: the host shows no status rather than
+  /// Offline.
+  final HostStatus? status;
   final DateTime? lastSeen;
   final int? trustGeneration;
   final String? connectionNotice;
@@ -251,7 +259,9 @@ class HostSummary {
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     platform: _string(json, 'platform'),
-    status: _enum(json, 'status', HostStatus.values),
+    status: json['status'] == null
+        ? null
+        : _enum(json, 'status', HostStatus.values),
     lastSeen: _optionalDate(json['lastSeen']),
     trustGeneration: json['trustGeneration'] == null
         ? null

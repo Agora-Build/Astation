@@ -248,9 +248,12 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
             if let live, live.host == host, let welcome = live.welcome { hostNames.remember(welcome.displayName, for: host.atem_device_id) }
             let session = live?.host == host ? live : nil
             var row: [String: Any] = ["id": host.atem_device_id, "name": host.atem_device_id,
-              "platform": "Atem host", "trustGeneration": host.host_trust_gen,
-              "status": RemoteHostStatus(open: session?.online == true, opening: session?.connecting == true,
-                failed: session?.failed == true, present: present?.present(host.atem_device_id) == true).rawValue]
+              "platform": "Atem host", "trustGeneration": host.host_trust_gen]
+            // No status until Station first answers; with no poller, no host is present.
+            if let status = RemoteHostStatus(open: session?.online == true, opening: session?.connecting == true,
+              failed: session?.failed == true, present: present.map { $0.present(host.atem_device_id) } ?? false) {
+              row["status"] = status.rawValue
+            }
             if let name = hostNames.name(for: host.atem_device_id) { row["hostName"] = name }
             if let live = session {
               if live.online {

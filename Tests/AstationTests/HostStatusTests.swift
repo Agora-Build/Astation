@@ -23,6 +23,13 @@ final class HostStatusTests: XCTestCase {
         XCTAssertEqual(RemoteHostStatus(session: status(.failed), present: false), .offline)
     }
 
+    func testNoStatusUntilStationAnswersUnlessASessionDecides() {
+        XCTAssertNil(RemoteHostStatus(session: nil, present: nil))
+        XCTAssertNil(RemoteHostStatus(session: status(.failed), present: nil))
+        XCTAssertEqual(RemoteHostStatus(session: status(.ready), present: nil), .connected)
+        XCTAssertEqual(RemoteHostStatus(session: status(.connecting), present: nil), .connecting)
+    }
+
     func testAFailureMarksAPresentHostDisconnectedUnlessTheOwnerDidNotConfirm() {
         XCTAssertEqual(RemoteHostStatus(session: status(.failed), present: true), .disconnected)
         XCTAssertEqual(RemoteHostStatus(session: status(.failed, confirmation: true), present: true), .available)

@@ -1256,8 +1256,8 @@ class AstationHubManager: ObservableObject {
     @Published private(set) var stationSessionHosts: Set<String> = []
     /// Why a Station session could not start, by host, until the owner retries.
     @Published private(set) var stationHostNotices: [String: String] = [:]
-    /// Listed hosts Station's latest presence answer reaches.
-    @Published private(set) var stationPresentHosts: Set<String> = []
+    /// Whether Station's presence answer reaches each listed host; a host is missing until Station answers.
+    @Published private(set) var stationHostPresence: [String: Bool] = [:]
     @MainActor private var listedGenesis: String?
     private struct PresenceScope: Equatable { let owner: String, origin: String, genesis: String }
     @MainActor private var stationPresence: (scope: PresenceScope, presence: RemoteHostPresence)?
@@ -3048,14 +3048,18 @@ class AstationHubManager: ObservableObject {
     }
 
     @MainActor private func publishStationPresence() {
-        let hosts = stationPresence.map { entry in Set(listedHostIDs.filter { entry.presence.present($0) }) } ?? []
-        if hosts != stationPresentHosts { stationPresentHosts = hosts }
+        var known: [String: Bool] = [:]
+        if let presence = stationPresence?.presence {
+            for host in listedHostIDs { known[host] = presence.present(host) }
+        }
+        if known != stationHostPresence { stationHostPresence = known }
     }
 
     /// A host's status on this Mac: its session first, then its own link or Station's presence.
-    func hostStatus(clientID: String) -> RemoteHostStatus {
-        let present = StationHostSessions.host(clientID: clientID).map { stationPresentHosts.contains($0) }
-            ?? connectedClients.contains { $0.id == clientID }
+    func hostStatus(clientID: String) -> RemoteHostStatus? {
+        let present: Bool?
+        if let host = StationHostSessions.host(clientID: clientID) { present = stationHostPresence[host] }
+        else { present = connectedClients.contains { $0.id == clientID } }
         return RemoteHostStatus(session: sessionStatusByClientId[clientID], present: present)
     }
 
