@@ -4,12 +4,14 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import org.json.JSONObject
 import uniffi.atem_client_ffi.AccountKey
+import uniffi.atem_client_ffi.AppKeyProvider
 import uniffi.atem_client_ffi.BackupStep
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KBackupInfo
 import uniffi.atem_client_ffi.KBackupWriter
 import uniffi.atem_client_ffi.LogHead
 import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.PublicKeyData
 import uniffi.atem_client_ffi.RecoveryKitHandle
 import uniffi.atem_client_ffi.canonicalJson
 import uniffi.atem_client_ffi.openKBackup
@@ -17,6 +19,9 @@ import uniffi.atem_client_ffi.parseKBackup
 import uniffi.atem_client_ffi.sealKBackup
 
 internal object MobileAccountBackup {
+    /** The writer gave up: its checkpoint can't finish, so a rotation drops its pending key. */
+    const val BACKUP_FAILED = "backup_failed"
+
     private fun keyId(key: ByteArray) = MessageDigest.getInstance("SHA-256").digest(key)
         .take(4).joinToString("") { "%02x".format(it) }
 
@@ -53,20 +58,20 @@ internal object MobileAccountBackup {
         try {
             require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == backup.kids.sorted())
             val byId = opened.associateBy { it.kid }
+            // A key this phone kept must match the opened one while still listed; a rotation drops old ones.
             if (state.has("restore_kit")) {
                 val retained = state.getJSONArray("restore_keys")
-                require(retained.length() in 1..opened.size)
                 val seen = mutableSetOf<String>()
                 for (i in 0 until retained.length()) {
                     val row = retained.getJSONObject(i)
                     val kid = row.getString("kid")
                     require(seen.add(kid))
                     val bytes = MobileDeviceEnrollment.bytes(row.getString("key"), 32)
-                    try { require(bytes.contentEquals(byId.getValue(kid).k)) } finally { bytes.fill(0) }
+                    try { byId[kid]?.let { require(bytes.contentEquals(it.k)) } } finally { bytes.fill(0) }
                 }
             } else {
                 val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
-                try { require(bytes.contentEquals(byId.getValue(keyId(bytes)).k)) }
+                try { byId[keyId(bytes)]?.let { require(bytes.contentEquals(it.k)) } }
                 finally { bytes.fill(0) }
             }
             return opened
@@ -94,7 +99,11 @@ internal object MobileAccountBackup {
             val key = AccountKey(keyId(raw), raw)
             if (log.kBackup() == null) {
                 require(!saved.has("verified_hash"))
-                publish(saved, log, kit, identity, auth, owner, key, now, check, confirm, ::persist)
+                write(saved, log, listOf(key), kit.recoveryKey(), identity.deviceId, auth, owner, now, check, { body, list ->
+                    if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                    check()
+                    identity.initialBackupSigner(body, list, key.kid, kit)
+                }, ::persist)
                 state.put("membership", log.storedJson())
                 persist()
             }
@@ -116,9 +125,21 @@ internal object MobileAccountBackup {
         } finally { raw.fill(0) }
     }
 
-    private suspend fun publish(saved: JSONObject, log: MembershipLog, kit: RecoveryKitHandle,
-        identity: MobileDeviceIdentity, auth: MobileAccountAuth, owner: String, key: AccountKey,
-        now: () -> HostClock, check: () -> Unit, confirm: suspend () -> Boolean, persist: () -> Unit) {
+    /** The setup's first key once its `k_backup` verified. The caller clears it. */
+    fun firstKey(state: JSONObject): AccountKey? {
+        val saved = state.optJSONObject("off_backup")?.takeIf { it.has("verified_hash") } ?: return null
+        val raw = MobileDeviceEnrollment.bytes(saved.getString("key"), 32)
+        return AccountKey(keyId(raw), raw)
+    }
+
+    /**
+     * Publishes a `k_backup` sealing [keys] (the first is current) to [recoveryKey] through a [KBackupWriter] whose
+     * checkpoint lives in [saved] (`writer`, `writer_list`), persisted before each step, so a restart resumes it. [sign]
+     * gets the body and the writer's list at signing. On return [log] has the committed entry.
+     */
+    suspend fun write(saved: JSONObject, log: MembershipLog, keys: List<AccountKey>, recoveryKey: PublicKeyData, device: String,
+        auth: MobileAccountAuth, owner: String, now: () -> HostClock, check: () -> Unit,
+        sign: suspend (String, MembershipLog) -> AppKeyProvider, persist: () -> Unit) {
         val genesis = log.genesisHash()
         val resumed = saved.has("writer")
         val original = if (resumed) MembershipLog.fromStored(log.accountId(), genesis, saved.getString("writer_list"), now())
@@ -126,22 +147,23 @@ internal object MobileAccountBackup {
         original.use { list ->
             require(log.entries().take(list.entries().size) == list.entries())
             val writer = if (resumed) KBackupWriter.resume(saved.getString("writer"))
-                else KBackupWriter.start(list, listOf(key.kid), kit.recoveryKey(), identity.deviceId)
+                else KBackupWriter.start(list, keys.map { it.kid }, recoveryKey, device)
             writer.use {
                 var step = if (resumed) writer.restart() else writer.step()
                 var steps = 0
                 while (step !is BackupStep.Done) {
                     check()
-                    require(++steps <= 128 && step !is BackupStep.Failed)
+                    if (step is BackupStep.Failed) throw MobileDeviceIdentityFailure(BACKUP_FAILED)
+                    require(++steps <= 128)
                     saved.put("writer_list", list.storedJson()).put("writer", requireNotNull(writer.preparedJson()))
                     persist()
                     step = when (val next = step) {
                         is BackupStep.Seal -> writer.sealed(list, sealKBackup(log.accountId(), genesis,
-                            next.blobVersion, kit.recoveryKey(), listOf(key)), now().wallMs)
+                            next.blobVersion, recoveryKey, keys), now().wallMs)
                         is BackupStep.Sign -> {
-                            if (!confirm()) throw MobileDeviceIdentityFailure("confirmation_required")
+                            val provider = sign(next.bodyJson, list)
                             check()
-                            writer.sign(identity.initialBackupSigner(next.bodyJson, list, key.kid, kit), identity.deviceId)
+                            writer.sign(provider, device)
                         }
                         is BackupStep.Put -> {
                             val entry = JSONObject(saved.getString("writer")).getJSONObject("writer")
@@ -180,5 +202,50 @@ internal object MobileAccountBackup {
         val array = page.getJSONArray("entries")
         require(array.length() <= 64)
         return (0 until array.length()).map { canonicalJson(array.getJSONObject(it).toString()) }
+    }
+}
+
+/**
+ * K rotation v2's keys in the home checkpoint: `key_ring`, every key the last rotation this phone committed left
+ * listed, and `key_rotation`, a rotation's new key from before anything is signed until its `k_backup` commits or is
+ * dropped, with the writer's checkpoint. Neither holds anything a host reported.
+ */
+internal object MobileKeyRing {
+    const val KEY = "key_ring"
+    const val PENDING = "key_rotation"
+
+    /** Copies of the ring's keys for [genesis]. The caller clears them. */
+    fun keys(state: JSONObject, genesis: String): List<AccountKey> {
+        val rows = state.optJSONObject(KEY)?.takeIf { it.opt("genesis") == genesis }?.optJSONObject("keys") ?: return emptyList()
+        return rows.keys().asSequence().mapNotNull { kid ->
+            MobileManagerCoding.bytes(rows.getString(kid), 32)?.let { AccountKey(kid, it) }
+        }.toList()
+    }
+
+    fun install(state: JSONObject, genesis: String, keys: List<AccountKey>) {
+        val rows = JSONObject()
+        keys.forEach { rows.put(it.kid, MobileManagerCoding.text(it.k)) }
+        state.put(KEY, JSONObject().put("genesis", genesis).put("keys", rows))
+    }
+
+    /** A rotation's saved new key: [kids] are the `k_backup`'s, new first; [replaces] the newest one's when it began. */
+    class Pending(val value: JSONObject) {
+        val key: ByteArray get() = requireNotNull(MobileManagerCoding.bytes(value.getString("key"), 32))
+        val kids: List<String> get() = strings("kids")
+        val replaces: List<String> get() = strings("replaces")
+        /** The writer saved a checkpoint, so the rotation resumes it whatever the list shows now. */
+        val started: Boolean get() = value.has("writer")
+
+        private fun strings(name: String) = value.getJSONArray(name).let { array -> (0 until array.length()).map(array::getString) }
+    }
+
+    fun pending(state: JSONObject, genesis: String): Pending? =
+        state.optJSONObject(PENDING)?.takeIf { it.opt("genesis") == genesis }?.let(::Pending)
+
+    fun begin(state: JSONObject, genesis: String, key: ByteArray, kids: List<String>, replaces: List<String>): Pending {
+        val value = JSONObject().put("genesis", genesis).put("key", MobileManagerCoding.text(key))
+            .put("kids", org.json.JSONArray(kids)).put("replaces", org.json.JSONArray(replaces))
+        state.put(PENDING, value)
+        return Pending(value)
     }
 }

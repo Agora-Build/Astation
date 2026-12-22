@@ -793,7 +793,7 @@ final class RemotePhoneCustodyTests: XCTestCase {
         let store = try RemoteRecoveryStore(name: "host-authority", directory: directory, backend: backend)
         let authority = RemotePhoneHostAuthority(identity: identity, account: vectors.account, genesis: vectors.genesis,
             append: { _, _ in throw RemoteChannelError.staleLink }, now: { HostClock(wallMs: 2_000, monoMs: 0, bootId: "test") },
-            read: store.read, write: store.write, accountKey: { _ in nil }, localMembership: { throw RemoteChannelError.staleLink },
+            read: store.read, write: store.write, localMembership: { throw RemoteChannelError.staleLink },
             refresh: { _ in throw RemoteChannelError.staleLink })
         for _ in 0..<2 {
             XCTAssertTrue(try authority.hasPin(host: "host-a"))

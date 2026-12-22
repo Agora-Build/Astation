@@ -38,8 +38,6 @@ enum DeviceAccess {
 
 enum AgentActivity { ready, working, waiting, unknown }
 
-enum AccountEncryptionMode { off, enabling, on, disabling }
-
 enum TrustedDeviceRole { control, manage }
 
 enum StationOwnershipAction { bind, transfer, unbind, retry }
@@ -1696,6 +1694,86 @@ class CustodyNotice {
   );
 }
 
+enum KeyStatusState {
+  none,
+  on,
+  rotating,
+  rotationDue,
+  waitingForKeys,
+  failed,
+  unavailable,
+}
+
+/// The account key. Nothing turns it on: it's made with the first account-key
+/// backup and rotates by itself after a device or host is removed or demoted.
+@immutable
+class KeyStatus {
+  const KeyStatus(
+    this.state, {
+    this.kid,
+    this.hostsOn,
+    this.hosts,
+    this.reason,
+  });
+  final KeyStatusState state;
+
+  /// 8 lowercase hex, whenever the account has a key.
+  final String? kid;
+
+  /// While rotating: hosts holding the new key, of all the account's hosts.
+  final int? hostsOn, hosts;
+
+  /// Why the last rotation failed, a full sentence.
+  final String? reason;
+
+  String get text => switch (state) {
+    KeyStatusState.none =>
+      'No key yet. Astation makes one when it backs up your account keys.',
+    KeyStatusState.on => 'On. Key $kid.',
+    KeyStatusState.rotating =>
+      'Rotating to key $kid. $hostsOn of $hosts '
+          '${hosts == 1 ? 'host is' : 'hosts are'} on it.',
+    KeyStatusState.rotationDue =>
+      'Rotation due. A device or host was removed, so the key needs to change.',
+    KeyStatusState.waitingForKeys =>
+      'Rotation waits for this phone to receive every account key.',
+    KeyStatusState.failed => 'Rotation failed. $reason Astation tries again.',
+    KeyStatusState.unavailable => 'The key status is unavailable.',
+  };
+
+  factory KeyStatus.fromJson(Map<String, Object?> json) {
+    final state = _enum(json, 'state', KeyStatusState.values);
+    final rotating = state == KeyStatusState.rotating;
+    final failed = state == KeyStatusState.failed;
+    final kid = json['kid'] == null ? null : _string(json, 'kid');
+    final hostsOn = rotating ? _integer(json, 'hostsOn') : null;
+    final hosts = rotating ? _integer(json, 'hosts') : null;
+    final reason = failed ? _string(json, 'reason', maximum: 1000) : null;
+    // Null where a key is optional (a due, waiting or failed rotation).
+    final keyed = switch (state) {
+      KeyStatusState.on || KeyStatusState.rotating => true,
+      KeyStatusState.none || KeyStatusState.unavailable => false,
+      KeyStatusState.rotationDue ||
+      KeyStatusState.waitingForKeys ||
+      KeyStatusState.failed => null,
+    };
+    if ((kid != null && !RegExp(r'^[0-9a-f]{8}$').hasMatch(kid)) ||
+        (keyed != null && keyed != (kid != null)) ||
+        (!rotating && (json['hostsOn'] != null || json['hosts'] != null)) ||
+        (rotating && hostsOn! > hosts!) ||
+        (!failed && json['reason'] != null)) {
+      throw const FormatException('Invalid key status.');
+    }
+    return KeyStatus(
+      state,
+      kid: kid,
+      hostsOn: hostsOn,
+      hosts: hosts,
+      reason: reason,
+    );
+  }
+}
+
 @immutable
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
@@ -1725,7 +1803,8 @@ class WorkspaceSnapshot {
     this.recoveryKitAvailable = false,
     this.managesDeviceList = false,
     this.trustedDevices = const [],
-    this.encryptionMode,
+    this.keyStatus,
+    this.recoveryKeyStale = false,
     this.hosts = const [],
     this.agents = const [],
     this.savedChats = const [],
@@ -1766,7 +1845,7 @@ class WorkspaceSnapshot {
   final bool managerRequestApproved;
 
   /// Set once this device holds `manage` but did not create the list:
-  /// `waitingForHandoff`, `waitingForEncryption`, `staleHandoff` or `ready`.
+  /// `waitingForHandoff`, `staleHandoff` or `ready`.
   final String? managerSetup;
   bool get managerSetupPending =>
       managerSetup != null && managerSetup != 'ready';
@@ -1779,7 +1858,13 @@ class WorkspaceSnapshot {
   final bool recoveryKitAvailable;
   final bool managesDeviceList;
   final List<TrustedDevice> trustedDevices;
-  final AccountEncryptionMode? encryptionMode;
+
+  /// Null unless this enrolled phone manages the device list.
+  final KeyStatus? keyStatus;
+
+  /// A rotation changed the key after the owner last viewed the encryption
+  /// recovery key on this phone.
+  final bool recoveryKeyStale;
   final List<HostSummary> hosts;
   final List<AgentSummary> agents;
   final List<RecentChat> savedChats;
@@ -1834,7 +1919,6 @@ class WorkspaceSnapshot {
         final String value
             when const {
               'waitingForHandoff',
-              'waitingForEncryption',
               'staleHandoff',
               'ready',
             }.contains(value) =>
@@ -1852,9 +1936,11 @@ class WorkspaceSnapshot {
         TrustedDevice.fromJson,
         maximum: 256,
       ),
-      encryptionMode: json['encryptionMode'] == null
+      keyStatus: json['keyStatus'] == null
           ? null
-          : _enum(json, 'encryptionMode', AccountEncryptionMode.values),
+          : KeyStatus.fromJson(_object(json['keyStatus'])),
+      recoveryKeyStale:
+          json['recoveryKeyStale'] != null && _bool(json, 'recoveryKeyStale'),
       revision: _integer(json, 'revision'),
       environment: environment,
       station: json['station'] as String? ?? environment.station,

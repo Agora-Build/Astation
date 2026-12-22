@@ -626,14 +626,14 @@ final class AstationRecoveryCoordinator {
     }
 
     /// Changes the account key: by rule when a removal, a host's removal or a demotion came after the newest
-    /// `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`AtemKeyRotation.preV2Due`), with no
+    /// `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`), with no
     /// prompt; or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps the listed kids up to
     /// the newest one in `on` (kids with a verified `on`), at most 8. Unfinished work comes first, due or not (see
     /// `unfinishedKey`). The new kid, or nil when nothing was due or another manager changed the key first.
     func rotateKey(on: Set<String>, manual: Bool, preV2Kid: String? = nil) async throws -> String? {
         try begin(); defer { busy = false }
         func byRule(_ log: MembershipLog) -> Bool {
-            AtemKeyRotation.due(log, now: now()) || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
+            RemoteKeyRotation.due(log, now: now()) || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
         }
         if !manual, let pending = saved.pendingDataKey, !pending.silent {
             // A key the owner started (Settings, an import, the first key): finished in the background once its
@@ -656,7 +656,7 @@ final class AstationRecoveryCoordinator {
             let new = try dataKeys.generate()
             guard !held.contains(new.kid) else { throw AtemIdentityError.invalidState }
             try persist { $0.pendingDataKey = SavedKey(kid: new.kid, bytes: new.key,
-                kids: AtemKeyRotation.kids(new: new.kid, listed: listed, on: on), replaces: listed, silent: !manual) }
+                kids: RemoteKeyRotation.kids(new: new.kid, listed: listed, on: on), replaces: listed, silent: !manual) }
         }
         let kid = saved.pendingDataKey?.kid
         do { try await finishBackup(ownerPresent: manual) } catch AstationKeyRotationError.superseded {
@@ -1420,7 +1420,7 @@ final class AstationRecoveryCoordinator {
         let recovery = try dataKeys.recoveryKeys(dataAccount: accountID)
         let keys = recovery.map { AccountKey(kid: $0.kid, k: $0.key) }
         let checked = try handover?.bridges(to: target, log: log) ?? .none
-        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, state: nil)
+        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys)
         let custody = RemoteCustodyBridging(bridges: fitted.bridges, leftOut: checked.leftOut + fitted.leftOut)
         let sent = SentHandoff(marker: marker, custody: custody.digest,
             complete: custodyHandover == nil || (handover != nil && custody.leftOut.isEmpty))
@@ -1432,7 +1432,7 @@ final class AstationRecoveryCoordinator {
             Log.warn("[Custody] \(refusal.host)'s copy isn't handed to \(target): \(refusal.code)")
         }
         let handoff = try RemoteManagerHandoff.seal(log: log, signer: managerID, target: target,
-            keys: keys, state: nil, custody: custody.bridges) { input in
+            keys: keys, custody: custody.bridges) { input in
                 try self.identity.signManagerHandoff(input, log: log, managerID: self.managerID)
             }
         try await station.publishManagerHandoff(handoff, log: log)

@@ -95,7 +95,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var localDeviceID = ""
     private var trustedDevices = emptyList<MobileTrustedDevice>()
     private var recoveryRequests = emptyList<MobileRecoveryRequest>()
-    private var encryptionMode: String? = null
+    /** The newest `k_backup`'s first kid and kid count, and whether a rotation is due, at the last directory. */
+    private var keyCurrent: String? = null
+    private var keyListed = 0
+    private var keyDue = false
+    private val keyRotation = MobileKeyRotationRunner(System::currentTimeMillis)
     private val directoryUnavailable = "Could not verify the device list. Refresh to try again."
     private var directoryJob: Job? = null
     private val identityLock = Mutex()
@@ -190,7 +194,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         "deviceListHead" to deviceListHead,
         "loginAvailable" to (account != null),
         "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
-        "hostPairingAvailable" to hostPairingAvailable, "encryptionMode" to encryptionMode,
+        "hostPairingAvailable" to hostPairingAvailable,
+        "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
         "deviceInvitationAvailable" to deviceInvitationAvailable,
         "recoveryKitAvailable" to recoveryKitAvailable,
         "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
@@ -264,7 +269,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             managerOfferReceived = false
             managerOfferMade = null
             managerOfferJob?.cancel()
-            encryptionMode = null
+            keyCurrent = null
+            keyListed = 0
+            keyDue = false
         }
         if (active == null || owner == null || !managerSetupAvailable) {
             managerContext = null
@@ -376,7 +383,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerOfferAvailable = directory.managerOffers
                     directory.managerOfferReceived?.let { managerOfferReceived = it }
                     managerOfferMade = directory.managerOfferMade
-                    encryptionMode = directory.encryptionMode
+                    keyCurrent = directory.keyCurrent
+                    keyListed = directory.keyListed
+                    keyDue = directory.keyDue
                     if (notice == directoryUnavailable) notice = null
                     publish()
                     startHome(active, owner, directory.homeHosts)
@@ -411,7 +420,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     managerOfferAvailable = false
                     managerOfferReceived = false
                     managerOfferMade = null
-                    encryptionMode = null
+                    keyCurrent = null
+                    keyListed = 0
+                    keyDue = false
                     notice = if (removed) null else directoryUnavailable
                     publish()
                 }
@@ -427,8 +438,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = contextId
         fun current() = (foreground || credential != null) && contextId == context && managerSetupAvailable &&
             managerAccess == "enrolled" && managerJob == null && account === active && active.subject == owner && !isDestroyed && !isFinishing
-        if (!current() || (hosts.isEmpty() && encryptionMode == null)) { paired?.room?.close(); return }
-        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, { if (current()) refreshHosts() }, custody)
+        if (!current() || hosts.isEmpty()) { paired?.room?.close(); return }
+        val relay = MobileHomeRelay(this, active, owner, identityLock, ::current, custody)
         homeRelay = relay
         homeJob = accountScope.launch {
             previous?.join()
@@ -567,7 +578,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "reviewManagerRequests" -> reviewManagerRequests(call, result)
             "requestManagerAccess" -> requestManagerAccess(call, result)
             "showRecoveryKit", "showEncryptionRecoveryKey" -> showRecoveryDocument(call, result)
-            "changeHomeEncryption" -> changeHomeEncryption(call, result)
             "approveUnlock", "releaseOldKey", "denyUnlock", "dismissCustodyNotice" -> {
                 val id = call.argument<String>("id")
                 if (call.argument<String>("context") != contextId || custodyScope() == null || id == null || id.toByteArray().size > 64) {
@@ -842,15 +852,37 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         override suspend fun <T> withKeys(keys: MobileCustodyKeys, block: () -> T): T =
             identityLock.withLock { (keys as MobileCustodyKeyProvider).attach(block) }
 
+        override suspend fun accountKeys(scope: MobileCustody.Scope): Map<String, ByteArray> {
+            val active = requireNotNull(account)
+            return withManager(scope, active) { manager, _ -> manager.accountKeys { current(scope, active) } }
+        }
+
+        override fun keyBook(scope: MobileCustody.Scope): MobileCustody.Store {
+            val active = account?.takeIf { it.subject == scope.owner } ?: throw MobileDeviceIdentityFailure("context_changed")
+            return MobileCustodyStore(this@MainActivity, MobileCustodyStore.keyBookSlot(active.config.issuer, scope))
+        }
+
+        override suspend fun <T> withKeySigner(scope: MobileCustody.Scope, block: (MobileKeySigner) -> T): T {
+            val active = requireNotNull(account)
+            return withManager(scope, active) { _, identity -> block(identity.keySigner()) }
+        }
+
+        override suspend fun rotateKeys() = rotateKeysByRule(refresh = false)
+
         override fun sendLink(link: String, unlockId: String, body: uniffi.atem_client_ffi.UnlockAnswerBody) =
             homeRelay?.sendCustody(link, unlockId, body) == true
 
-        override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit): MobileUnlockChannel {
+        override suspend fun connect(host: String, events: (MobileCustody.ChannelEvent) -> Unit) = open(host, events, quiet = false)
+
+        override suspend fun connectQuietly(host: String, events: (MobileCustody.ChannelEvent) -> Unit) = open(host, events, quiet = true)
+
+        private suspend fun open(host: String, events: (MobileCustody.ChannelEvent) -> Unit, quiet: Boolean): MobileUnlockChannel {
             val (scope, active) = scoped()
             val trust = hostDirectory[host] ?: throw MobileDeviceIdentityFailure("context_changed")
             fun current() = current(scope, active) && (foreground || credential != null)
             fun approved() = custodyApprovedAt?.let { android.os.SystemClock.elapsedRealtime() - it in 0 until 300_000 } == true
             if (!approved()) {
+                if (quiet) throw MobileCustody.NeedsOwner()
                 // Another prompt is up: try again later rather than reading it as the owner's no.
                 if (credential != null || !foreground) throw java.io.IOException("The phone is busy.")
                 if (!confirmOwner("Check unlock requests", "Allow this phone to read your hosts' unlock requests.")) throw MobileCustody.Declined()
@@ -911,6 +943,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     hostDirectory = hostDirectory - host
                     homeHosts = homeHosts - host
                     deviceListHead = null
+                    accountScope.launch { rotateKeysByRule(refresh = true) }
                 }
                 return removed
             } finally {
@@ -950,6 +983,60 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
         override fun wall() = System.currentTimeMillis()
         override fun elapsed() = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * K rotation v2 by rule, silently ([MobileKeyRotationRunner]): from custody's poll at most once a minute, and right
+     * after this phone removes a device or host or takes `manage` away ([refresh] reads the list from the Station
+     * first). A phone with its own Recovery Kit first opens a key it lacks with it. After a commit the new keys go to
+     * the other managers. True when the next poll may try again at once.
+     */
+    private suspend fun rotateKeysByRule(refresh: Boolean): Boolean {
+        val active = account ?: return false
+        val owner = active.subject ?: return false
+        val scope = custodyScope() ?: return false
+        if (!managesList) return false
+        fun current() = account === active && active.subject == owner && custodyScope() == scope &&
+            (foreground || credential != null) && !isFinishing && !isDestroyed
+        suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
+            if (!current()) throw MobileDeviceIdentityFailure("context_changed")
+            MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
+                if (identity.deviceId != scope.device) throw MobileDeviceIdentityFailure("context_changed")
+                operation(MobileHomeManager(this@MainActivity, active, owner, identity))
+            }
+        }
+        val keys = custody.keyController
+        val outcome = keyRotation.run(
+            wanted = {
+                val work = withManager { it.keyWork(::current, refresh) { log -> keys.preV2Due(log, afterReading = false) } }
+                if (work.lacking) withManager { it.openKeysWithKit(::current) }
+                work.lacking || work.rotation
+            },
+            onKids = { keys.onKids() },
+            rotate = { on ->
+                // The pre-v2 rule counts only after onKids read every other manager's states at this head.
+                val preV2 = withManager { it.keyWork(::current) { log -> keys.preV2Due(log, afterReading = true) } }.preV2Kid
+                withManager { manager ->
+                    manager.rotateKey(on, ::current, preV2) { genesis, kid ->
+                        if (genesis != scope.genesis) throw MobileDeviceIdentityFailure("context_changed")
+                        keys.markCommitted(kid, scope)
+                    }
+                }
+            },
+            committed = { kid ->
+                // The custodian reads the refreshed list, not the directory's.
+                custodyLog = null
+                deviceListHead = null
+                keys.committed(kid)
+            },
+            stopped = { keys.rotationStopped(it) })
+        if (outcome is MobileKeyRotationRunner.Outcome.Rotated && current()) {
+            try { withManager { it.fillManagerHandoffs(::current, custody::handover) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+            publish()
+            refreshHosts()
+        }
+        return outcome.retryAtOnce
     }
 
     private fun disconnectAgents() {
@@ -1146,43 +1233,6 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         tasksJob?.start()
     }
 
-    private fun changeHomeEncryption(call: MethodCall, result: MethodChannel.Result) {
-        val active = account
-        val owner = active?.subject
-        val context = call.argument<String>("context")
-        val from = call.argument<String>("from")
-        if (context != contextId || active == null || owner == null || call.argument<String>("account") != owner ||
-            from == null || from != encryptionMode || from != "off" ||
-            !managerSetupAvailable || managerAccess != "enrolled" || !foreground || managerJob != null) {
-            result.error("context_changed", "Open Account again to review encryption.", null); return
-        }
-        fun current() = context == contextId && account === active && active.subject == owner &&
-            (foreground || credential != null) && !isFinishing && !isDestroyed
-        managerJob = accountScope.launch {
-            try {
-                homeJob?.cancelAndJoin()
-                directoryJob?.cancelAndJoin()
-                identityLock.withLock {
-                    MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
-                        MobileHomeManager(this@MainActivity, active, owner, identity).changeEncryption(from, ::current) {
-                            current() && foreground && confirmOwner("Turn on encryption?", "Encrypt stored Atem data for $owner.")
-                        }
-                    }
-                }
-                encryptionMode = "enabling"
-                result.success(null)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                result.error("cancelled", "Encryption change cancelled.", null)
-            } catch (_: Exception) {
-                result.error("encryption_unavailable", "Refresh Account and confirm the current encryption setting.", null)
-            } finally {
-                managerJob = null
-                publish()
-                refreshHosts()
-            }
-        }
-    }
-
     private fun reviewStationOwnership(call: MethodCall, result: MethodChannel.Result) {
         val active = account
         val owner = active?.subject
@@ -1234,10 +1284,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val context = call.argument<String>("context")
         val genesis = call.argument<String>("genesis")
         val encryptionKey = call.method == "showEncryptionRecoveryKey"
-        val mode = call.argument<String>("mode")
+        val kid = call.argument<String>("kid")
         val title = if (encryptionKey) "Encryption Recovery Key" else "Recovery Kit"
-        val available = if (encryptionKey) managesList && mode == encryptionMode && mode in setOf("on", "enabling", "disabling")
-            else recoveryKitAvailable
+        // Only the newest `k_backup`'s first kid is shown.
+        val available = if (encryptionKey) managesList && kid != null && kid == keyCurrent else recoveryKitAvailable
         if (active == null || owner == null || call.argument<String>("account") != owner || context != contextId ||
             genesis == null || genesis != deviceListGenesis || !foreground || !available ||
             !managerSetupAvailable || managerAccess != "enrolled" || managerJob != null) {
@@ -1256,11 +1306,12 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         val confirm: suspend () -> Boolean = {
                             current() && confirmOwner("Show $title", "Show the $title for this device list.")
                         }
-                        if (encryptionKey) manager.encryptionRecoveryKey(genesis, requireNotNull(mode), ::current, confirm)
+                        if (encryptionKey) manager.encryptionRecoveryKey(genesis, requireNotNull(kid), ::current, confirm)
                         else manager.exportedRecoveryKit(genesis, ::current, confirm)
                     }
                 }
                 recoveryKitExport.review(text, ::current, alreadySaved = true, title = title)
+                if (encryptionKey) recoveryKeyShown(owner, requireNotNull(kid))
                 result.success(null)
             } catch (_: kotlinx.coroutines.CancellationException) { result.success(null) }
             catch (error: Exception) {
@@ -1271,6 +1322,26 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 refreshHosts()
             }
         }
+    }
+
+    private fun recoveryKeyShownKey(owner: String) = "encryptionRecoveryShownKid.$owner"
+
+    /** The owner saw the encryption recovery key for [kid]; a later rotation makes it out of date. */
+    private fun recoveryKeyShown(owner: String, kid: String) {
+        getPreferences(MODE_PRIVATE).edit().putString(recoveryKeyShownKey(owner), kid).apply()
+    }
+
+    private fun recoveryKeyStale(): Boolean {
+        val owner = account?.subject ?: return false
+        if (!managesList) return false
+        return MobileKeyRotation.recoveryKeyStale(getPreferences(MODE_PRIVATE).getString(recoveryKeyShownKey(owner), null), keyCurrent)
+    }
+
+    /** The Account screen's key status, for a phone that manages the list. */
+    private fun keyStatus(): MobileKeyStatus? {
+        if (!managesList || managerAccess != "enrolled" || deviceListGenesis == null) return null
+        val book = custody.keyController.savedBook()
+        return MobileKeyStatus.read(keyCurrent, keyListed, book, hostDirectory.mapValues { it.value.toULong() }, keyDue)
     }
 
     private fun inviteDevice(call: MethodCall, result: MethodChannel.Result) {
@@ -1431,7 +1502,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 device.activateManager(::current) {
                     current() && foreground && confirmOwner("Accept manager access", "Accept manager access for this device.")
                 }
-            }.also { custody.receiveBridge() }
+            }.also {
+                custody.receiveBridge()
+                custody.keyController.resync()
+            }
 
             override suspend fun restored() = withDevice { it.isRestoredManager() }
         }
@@ -1829,6 +1903,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                         }
                     }
                 }
+                // A removal or a demotion makes the key change at once, by rule.
+                val rotates = row is MobileHostRemoval || row is MobileDeviceRemoval ||
+                    (row is MobileTrustedDevice && row.changing == MobileTrustedDevice.Role.MANAGE && allow == false)
+                if (rotates) accountScope.launch { rotateKeysByRule(refresh = true) }
                 if (current()) {
                     if (row is MobileRecoveryRequest) recoveryRequests = recoveryRequests.filterNot { it == row }
                     if (row is MobileTrustedDevice || row is MobileDeviceRemoval) trustedDevices = trustedDevices.filterNot { it.device == row.device }
@@ -2000,14 +2078,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                     identityLock.withLock {
                         MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                             val manager = MobileHomeManager(this@MainActivity, active, owner, identity)
-                            val pairing = MobileHostPairing(active, owner, identity, manager, ::current)
+                            val pairing = MobileHostPairing(active, owner, identity, manager, custody.keyController::pairingItems, ::current)
                             paired = pairing.pair(field.text.toString(), homeHosts, { name, id ->
                                 waiting.setMessage("Waiting for the host's safety code…")
                                 dialog("Pair with $name?", "Atem host: $id", "Continue")
                             }, { name, id, code, grantsKey ->
-                                val policy = if (grantsKey) "Approving shares the account data key with this host."
-                                    else "This pairing uses the account's encryption-off setting."
-                                dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code. $policy", "Codes match") &&
+                                val policy = if (grantsKey) " Approving shares the account key with this host." else ""
+                                dialog("Compare the safety code", "$name\nAtem host: $id\n\n$code\n\nCheck that Atem shows the same code.$policy", "Codes match") &&
                                     current() && confirmOwner("Verify Atem", "Approve the host whose safety code you just compared.")
                             })
                             notice = "Verification sent to ${requireNotNull(paired.paired).host}. Finish confirmation in Atem."
@@ -2098,8 +2175,10 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                             dialog("Waiting for device approval", requireNotNull(notice), "Done")
                     } else if (setup == Setup.CREATE && dialog("Set up this phone as a manager?",
                         "Account: $owner\n\nCreate or resume a separate device list on this phone.", "Continue") && current()) {
-                        val kit = manager.prepare(::current, ::confirmOwner) {
+                        val kit = manager.prepare(::current, ::confirmOwner, {
                             confirmOwner("Back up the account key", "Protect this account's data key with your Recovery Kit.")
+                        }) { genesis, kid ->
+                            custody.keyController.markCommitted(kid, MobileCustody.Scope(owner, genesis, identity.deviceId, active.config.station))
                         }
                         if (!current()) throw MobileDeviceIdentityFailure("context_changed")
                         if (recoveryKitExport.review(kit, ::current) && current()) {

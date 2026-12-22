@@ -5163,7 +5163,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
         try await assertKids(h, [second.kid, first.kid])
         let committed = try coordinator.custodyMembership()
-        XCTAssertFalse(AtemKeyRotation.due(committed, now: AstationRecoveryCoordinator.clock()), "the k_backup answers the removal")
+        XCTAssertFalse(RemoteKeyRotation.due(committed, now: AstationRecoveryCoordinator.clock()), "the k_backup answers the removal")
         XCTAssertTrue(coordinator.unfinishedKey, "yet the key isn't installed")
         XCTAssertEqual(h.keys.keys, [first])
         XCTAssertEqual(announced, [first.kid])
@@ -5234,7 +5234,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await assertKids(h, [manual.kid, first.kid])
     }
 
-    /// Review fix (#396): a pre-v2 account's current kid (`AtemKeyRotation.preV2Due`) rotates by rule, silently.
+    /// Review fix (#396): a pre-v2 account's current kid (`RemoteKeyRotation.preV2Due`) rotates by rule, silently.
     func testAPreV2AccountRotatesByRuleForItsCurrentKidOnly() async throws {
         let h = RecoveryCoordinatorHarness()
         let coordinator = try h.coordinator()
@@ -8970,8 +8970,8 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertFalse(held.isEmpty)
         XCTAssertEqual(authority.keys.map(\.kid), held.map(\.kid))
         XCTAssertEqual(log.kBackup()?.kids, held.map(\.kid))
-        // A new account starts Off with a k_backup, so the promoted manager waits for encryption.
-        XCTAssertEqual(authority.readiness(in: log, identity: phone.identity), .waitingForEncryption)
+        // Holding every key of the newest k_backup is all a promoted manager needs.
+        XCTAssertEqual(authority.readiness(in: log, identity: phone.identity), .ready(keys: held.map { AccountKey(kid: $0.kid, k: $0.key) }))
         XCTAssertThrowsError(try handoff.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
             var other = try HPKE.Recipient(privateKey: Curve25519.KeyAgreement.PrivateKey(),
                 ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: enc)

@@ -2,10 +2,10 @@ import Foundation
 import Security
 
 public enum RemotePhonePairingError: LocalizedError {
-    case encryptionStateRequired
+    case accountKeysRequired
 
     public var errorDescription: String? {
-        "Pairing on this phone needs the current account encryption state and key."
+        "Pairing on this phone needs the current account keys."
     }
 }
 
@@ -143,9 +143,6 @@ public final class RemotePhonePairing {
                 try await self.send(certificate, peer: peer, socket: socket)
                 guard self.isCurrent(peer, socket) else { return }
                 self.introduction.verificationCompleted(peer)
-                if self.authority.hasEncryptionOperation {
-                    try await socket.send(.string(#"{"type":"relayEncryptionGet"}"#))
-                }
             } catch { await self.abort(error, peer: peer, socket: socket) }
         }
     }
@@ -184,9 +181,6 @@ public final class RemotePhonePairing {
         let bytes = Data(text.utf8)
         guard bytes.count <= 262_144 else { throw RemoteRecoveryTransportError.invalidResponse }
         let frame = try RawFields.read(bytes)
-        if frame.values["atem_id"] == nil, frame.values["connection_id"] == nil {
-            try await home.receiveStation(frame)
-        }
         if let binding, let request, frame.values["atem_id"] == nil, frame.values["connection_id"] == nil,
            frame.string("type") == "relayAck", frame.string("for") == "relayBind" {
             guard frame.values["ok"] == Data("true".utf8) else { throw RemoteRecoveryTransportError.registrationRequired }
@@ -295,7 +289,7 @@ public final class RemotePhonePairing {
                         current: { self.isCurrent(peer, socket) })
                     guard self.isCurrent(peer, socket) else { return }
                     let safety = try SafetyCode(attempt: UUID(), host: peer.device, code: reveal.safetyCode(keys: keys),
-                        includesAccountKey: ready.encryption?.grantKid != nil)
+                        includesAccountKey: !ready.listed.isEmpty)
                     self.prepared = ready
                     self.safety = safety
                     self.work = nil

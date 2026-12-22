@@ -456,6 +456,26 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
     }
 
+    /// A rotation's `k_backup`: routine, by rule or under the removal's own approval (owner decision), and only for
+    /// exactly `kids` sealed to the list's recovery key, signed by this manager.
+    func signRotationBackup(_ request: SignRequest, log: MembershipLog, kids: [String], check: () throws -> Void) throws -> AppKeyProvider {
+        try check()
+        try checkStorage()
+        guard request.purpose == .keyBackup, request.keyId == publicIdentity.deviceID, !kids.isEmpty,
+              let body = request.bodyJson, request == (try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: publicIdentity.deviceID)),
+              log.kBackup() != nil, log.frozen() == nil, let member = log.member(deviceId: publicIdentity.deviceID),
+              member.status == .active, member.roles.contains("manage"), member.authKey == publicIdentity.authKey,
+              member.encKey == publicIdentity.encryptionKey,
+              let fields = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              fields["account_id"] as? String == log.accountId(), fields["genesis_hash"] as? String == log.genesisHash(),
+              fields["signer"] as? String == publicIdentity.deviceID,
+              let backup = fields["k_backup"] as? [String: Any], backup["kids"] as? [String] == kids,
+              backup["recovery_key"] as? [String: String] == ["alg": "ed25519", "pub": RemoteRecoveryKit.base64URL(log.recoveryKey().raw)]
+        else { throw RemoteRecoveryError.requiresReview }
+        let signature = try RemoteP256Signature.normalize(crypto.sign(request.input, material: material))
+        return ReviewedMembershipSignature(request: request, key: publicIdentity.authKey, signature: signature)
+    }
+
     func signDeviceEnrollment(_ review: RemoteNativeEnrollment, request: RemoteDeviceEnrollmentRequest,
         invitation: RemoteDeviceEnrollmentInvitation, log: MembershipLog, now: HostClock) throws -> AppKeyProvider {
         try checkStorage()
@@ -513,30 +533,13 @@ public final class RemoteAppleDeviceIdentity {
         return ReviewedMembershipSignature(request: request, key: manager.authKey, signature: signature)
     }
 
-    func accountState(account: String, mode: RemoteAccountEncryptionMode, kid: String?, epoch: UInt64) throws -> AtemSignedWire {
-        try checkStorage()
-        guard (mode == .off && kid == nil) || (mode != .off && kid.map(AtemStatementReader.validKid) == true) else {
-            throw RemotePhonePairingError.encryptionStateRequired
-        }
-        let bytes = try RemotePairingStatements.accountState(account: account, mode: mode.rawValue, kid: kid, epoch: epoch)
-        return try signedStatement(bytes)
-    }
-
     private func signedStatement(_ bytes: Data) throws -> AtemSignedWire {
         let signature = try RemoteP256Signature.normalize(crypto.sign(bytes, material: material))
         return AtemSignedWire(statement: bytes, signature: signature)
     }
 
-    func accountGrant(account: String, host: String, publicKey: Data, kid: String, key: Data) throws -> AtemGrantWire {
-        try checkStorage()
-        guard key.count == 32, SHA256.hash(data: key).prefix(4).map({ String(format: "%02x", $0) }).joined() == kid else {
-            throw RemotePhonePairingError.encryptionStateRequired
-        }
-        return try AtemGrantWire.seal(account: account, device: host, recipient: publicKey, kid: kid, key: key, sign: signedStatement)
-    }
-
     func pairingCertificate(commit: RemotePairingCommit, keys: RemotePairingKeys, reveal: RemotePairingReveal,
-        entries: [String], epoch: UInt64, state: AtemSignedWire, grants: [AtemGrantWire]) throws -> Data {
+        entries: [String], epoch: UInt64, state: KeySignedState?, grants: [KeyGrantWire]) throws -> Data {
         try checkStorage()
         try reveal.verifyHostKey(commit: commit, keys: keys)
         guard epoch < UInt64.max, keys.signingPublicKey == publicIdentity.authKey.raw,
@@ -547,11 +550,11 @@ public final class RemoteAppleDeviceIdentity {
         // Embed the SDK-verified entries verbatim. Foundation object keys can normalize Unicode.
         let encoder = JSONEncoder()
         let cert = try String(decoding: encoder.encode(signedStatement(certificate)), as: UTF8.self)
-        let signedState = try String(decoding: encoder.encode(state), as: UTF8.self)
-        let keyGrants = try String(decoding: encoder.encode(grants), as: UTF8.self)
-        let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert +
-            #","account_state":"# + signedState + #","grants":"# + keyGrants + #","membership":{"entries":["# +
-            entries.joined(separator: ",") + "]}}}").utf8)
+        // K rotation v2's items as the core writes them; `account_state` only when there is one (R-19).
+        let signedState = try state.map { #","account_state":"# + (try keyStateToJson(state: $0)) } ?? ""
+        let keyGrants = try grants.map { try keyGrantToJson(grant: $0) }.joined(separator: ",")
+        let result = Data((#"{"type":"deviceVerified","data":{"device_verified":"# + cert + signedState +
+            #","grants":["# + keyGrants + #"],"membership":{"entries":["# + entries.joined(separator: ",") + "]}}}").utf8)
         try checkStorage()
         return result
     }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.atem_client_ffi.AppKeyProvider
 import uniffi.atem_client_ffi.ClientConnection
 import uniffi.atem_client_ffi.ClientEvent
 import uniffi.atem_client_ffi.CustodyStanding
@@ -27,6 +28,7 @@ import uniffi.atem_client_ffi.UnlockAnswerBody
 import uniffi.atem_client_ffi.UnlockOutcome
 import uniffi.atem_client_ffi.UnlockPlain
 import uniffi.atem_client_ffi.custodyStanding
+import uniffi.atem_client_ffi.keysAllowed
 import uniffi.atem_client_ffi.signUnlockGrant
 import uniffi.atem_client_ffi.unlockAllowed
 import uniffi.atem_client_ffi.unlockPendingMatches
@@ -73,6 +75,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     /** The owner declined the confirmation that opens a channel: this phone leaves those unlocks to the others. */
     class Declined : Exception("The owner declined.")
 
+    /** A quiet channel needs the owner's confirmation, which isn't live: the host waits for a channel that is. */
+    class NeedsOwner : Exception("The owner's confirmation isn't live.")
+
     interface Environment {
         fun scope(): Scope?
         suspend fun log(): MembershipLog
@@ -105,6 +110,21 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             MobileCustodyReceipt? = null
         /** A verified hint about a task this phone sent. */
         fun taskHinted(hint: MobileTaskHint)
+        /** Every account key this phone holds, by kid (K rotation v2). The caller clears them. */
+        suspend fun accountKeys(scope: Scope): Map<String, ByteArray> = emptyMap()
+        /** Where K rotation v2's book is kept; it holds no plain key. Null leaves keys out. */
+        fun keyBook(scope: Scope): Store? = null
+        /** Runs [block] with this phone's routine K rotation v2 signer. */
+        suspend fun <T> withKeySigner(scope: Scope, block: (MobileKeySigner) -> T): T = throw MobileDeviceIdentityFailure("context_changed")
+        fun keyStation(scope: Scope): MobileKeyStation =
+            station(scope) as? MobileKeyStation ?: throw MobileDeviceIdentityFailure("context_changed")
+        /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
+        suspend fun connectQuietly(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel = throw NeedsOwner()
+        /**
+         * At most every minute while this phone is a key custodian: a rotation that is due, pending or pre-v2 due runs by
+         * rule. True when the next poll may try again at once (it committed, or another was running).
+         */
+        suspend fun rotateKeys(): Boolean = false
         fun changed()
         fun after(delayMs: Long, work: () -> Unit)
         fun wall(): Long
@@ -133,6 +153,9 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private class Channel {
         var channel: MobileUnlockChannel? = null
         var ready = false
+        /** The host lists `host.unlock`, and `host.keys`. */
+        var unlocks = false
+        var keys = false
         var name: String? = null
         var job: Job? = null
         /** Unlocks already fetched on this channel, with their `unlock_get`'s id. */
@@ -169,10 +192,14 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private val linked = mutableMapOf<String, MutableSet<String>>()
     private var polling: Job? = null
     private var pollFailures = 0
+    private var rotationAt = 0L
     private val queue = mutableListOf<Entry>()
     private val removalList = mutableListOf<Removal>()
     private val noticeList = mutableListOf<Notice>()
     private val bridgeRefusalsShown = mutableSetOf<String>()
+
+    /** K rotation v2: this phone answers hosts' `key_needed` on the channels custody opens. */
+    val keyController = MobileKeyController(keyEnvironment(), work)
 
     val requests: List<Request> get() = queue.map { it.request }
     val removals: List<Removal> get() = removalList.toList()
@@ -257,6 +284,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         for ((host, entry) in session.channels.toList()) {
             close(entry)
             session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
+            keyController.channelClosed(host)
         }
         session.channels.clear()
     }
@@ -268,7 +296,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val log = try { env.log() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return POLL_MS }
         readTaskHints(session, log)
         if (this.session !== session || custodyStanding(log, session.scope.device) != CustodyStanding.CUSTODIAN) return POLL_MS
-        return try {
+        val next = try {
             val hints = session.station.unlockHints(session.scope.genesis, session.scope.device)
             pollFailures = 0
             if (this.session !== session) return POLL_MS
@@ -279,6 +307,27 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         catch (_: Exception) {
             pollFailures += 1
             pollDelay(pollFailures)
+        }
+        pollKeys(session)
+        return next
+    }
+
+    /** K rotation v2's part of the poll: key hints, channels for the hosts that need this phone, and a rotation by rule. */
+    private suspend fun pollKeys(session: Session) {
+        val hints = try { session.station.keyHints(session.scope.genesis, session.scope.device) }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() }
+        if (this.session !== session) return
+        keyController.poll(hints)
+        if (this.session !== session) return
+        for (host in keyController.needed) reachKeys(host, session)
+        for (host in session.channels.keys.toList()) closeIdleChannel(host, session)
+        val now = env.wall()
+        if (now >= rotationAt) {
+            rotationAt = now + ROTATION_MS
+            work.launch {
+                val again = try { env.rotateKeys() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+                if (again && this@MobileCustody.session === session) rotationAt = 0
+            }
         }
     }
 
@@ -303,6 +352,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     private fun end(keepOffers: Boolean) {
         val session = session
         this.session = null
+        keyController.reset()
         session?.flow?.closeAll()
         session?.channels?.values?.forEach(::close)
         session?.channels?.clear()
@@ -519,7 +569,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         val waiting = session.waiting[host] ?: return closeIdleChannel(host, session)
         session.channels[host]?.let { entry ->
             val channel = entry.channel
-            if (!entry.ready || channel == null || entry.retryAt > now) return
+            if (!entry.ready || !entry.unlocks || channel == null || entry.retryAt > now) return
             for ((unlockId, value) in waiting) {
                 if (session.flow.knows(unlockId) || unlockId in entry.asked) continue
                 channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
@@ -532,12 +582,20 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         open(host, session)
     }
 
-    private fun open(host: String, session: Session) {
+    /** A host that needs this phone's keys gets a channel only if that needs no owner prompt. */
+    private fun reachKeys(host: String, session: Session) {
+        if (session.channels[host] != null) return
+        session.channelRetry[host]?.let { if (it.second > env.wall()) return }
+        open(host, session, quiet = true)
+    }
+
+    private fun open(host: String, session: Session, quiet: Boolean = false) {
         val entry = Channel()
         session.channels[host] = entry
         entry.job = work.launch {
             try {
-                val channel = env.connect(host) { event -> channelEvent(host, entry, event, session) }
+                val events: (ChannelEvent) -> Unit = { event -> channelEvent(host, entry, event, session) }
+                val channel = if (quiet) env.connectQuietly(host, events) else env.connect(host, events)
                 if (this@MobileCustody.session !== session || session.channels[host] !== entry) { channel.close(); return@launch }
                 entry.channel = channel
                 if (entry.ready) channelReady(host, session)
@@ -551,6 +609,7 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                     session.waiting.remove(host)
                     return@launch
                 }
+                if (error is NeedsOwner) return@launch
                 backOff(host, session)
             }
         }
@@ -561,10 +620,12 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         when (event) {
             is ChannelEvent.Ready -> {
                 entry.name = event.name
-                if (!unlockAllowed(event.features)) {
+                entry.unlocks = unlockAllowed(event.features)
+                entry.keys = keysAllowed(event.features)
+                if (!entry.unlocks) session.waiting.remove(host)
+                if (!entry.unlocks && !entry.keys) {
                     close(entry)
                     session.channels.remove(host)
-                    session.waiting.remove(host)
                     return
                 }
                 entry.ready = true
@@ -587,8 +648,13 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
                     if (result.outcome != UnlockOutcome.REFUSED) session.waiting[host]?.remove(result.unlockId)
                     closeIdleChannel(host, session)
                 }
+                "key_info", "key_put_result" -> {
+                    val reply = try { MobileKeyCustodian.Reply.read(event.op, event.json) } catch (_: Exception) { null } ?: return
+                    keyController.channelReply(host, reply)
+                }
             }
             is ChannelEvent.Refused -> {
+                if (keyController.channelRefused(host, event.re, event.code.orEmpty())) return
                 // A refused `unlock_get` (`busy`, say) is asked again after a backoff.
                 val unlockId = entry.asked.entries.firstOrNull { it.value == event.re }?.key ?: return
                 entry.asked.remove(unlockId)
@@ -598,20 +664,26 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             ChannelEvent.Closed -> {
                 session.channels.remove(host)
                 session.flow.pathLost(MobileUnlockCustodian.Path.Channel(host))
+                keyController.channelClosed(host)
                 // Closed (or refused by the Station) before the host answered: the next try waits its turn.
                 if (!entry.answered && session.waiting[host]?.isEmpty() == false) backOff(host, session)
             }
         }
     }
 
-    /** A ready channel fetches every hinted unlock again; a resend after the answer gets the same answer. */
+    /**
+     * A ready channel fetches every hinted unlock again (a resend after the answer gets the same answer), and starts a
+     * key exchange when the host lists `host.keys`.
+     */
     private fun channelReady(host: String, session: Session) {
         val entry = session.channels[host] ?: return
         val channel = entry.channel ?: return
         val now = env.wall()
-        for ((unlockId, value) in session.waiting[host].orEmpty()) {
+        if (entry.unlocks) for ((unlockId, value) in session.waiting[host].orEmpty()) {
             if (value.expires > now) channel.sendUnlockGet(unlockId, value.hinted)?.let { entry.asked[unlockId] = it }
         }
+        if (entry.keys) keyController.channelReady(host)
+        closeIdleChannel(host, session)
     }
 
     /** The next try at [host]'s channel waits its turn, doubling up to a minute. */
@@ -620,9 +692,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         session.channelRetry[host] = failures to env.wall() + pollDelay(failures)
     }
 
+    /** Closes [host]'s channel once no unlock or key exchange waits on it, and the host no longer needs this phone's keys. */
     private fun closeIdleChannel(host: String, session: Session) {
         val entry = session.channels[host] ?: return
-        if (entry.channel == null || session.waiting[host]?.isEmpty() == false) return
+        if (entry.channel == null || session.waiting[host]?.isEmpty() == false || keyController.busy(host) ||
+            host in keyController.needed) return
         session.channels.remove(host)
         close(entry)
     }
@@ -661,6 +735,35 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
         }
+    }
+
+    private fun keyEnvironment() = object : MobileKeyController.Environment {
+        override fun scope() = env.scope()
+        override suspend fun log() = env.log()
+        override suspend fun keys(scope: Scope) = env.accountKeys(scope)
+        override fun readBook(scope: Scope) = env.keyBook(scope)?.read()?.let { MobileKeyBook.read(String(it, Charsets.UTF_8)) }
+        override fun writeBook(scope: Scope, book: MobileKeyBook) =
+            (env.keyBook(scope) ?: throw MobileDeviceIdentityFailure("context_changed")).write(book.json().toByteArray(Charsets.UTF_8))
+        override suspend fun <T> withSigner(scope: Scope, block: (MobileKeySigner) -> T) = env.withKeySigner(scope, block)
+        override fun station(scope: Scope) = env.keyStation(scope)
+        override suspend fun hintKeys(scope: Scope): AppKeyProvider = env.keys(scope)
+        override suspend fun <T> withHintKeys(keys: AppKeyProvider, block: () -> T) = env.withKeys(keys as MobileCustodyKeys, block)
+        override val encKeyId = MobileCustodyKeys.ENC
+        override fun send(host: String, operation: MobileKeyController.Operation): String? {
+            val entry = session?.channels?.get(host) ?: return null
+            if (!entry.ready || !entry.keys) return null
+            val channel = entry.channel as? MobileKeyChannel ?: return null
+            return when (operation) {
+                MobileKeyController.Operation.KeyGet -> channel.sendKeyGet()
+                is MobileKeyController.Operation.KeyPut -> channel.sendKeyPut(operation.state, operation.grants)
+            }
+        }
+        override fun ready() = session?.channels?.filter { (_, entry) -> entry.ready && entry.keys && entry.channel != null }?.keys?.toList()
+            .orEmpty()
+        override fun reach(host: String) { session?.let { reachKeys(host, it) } }
+        override fun settled(host: String) { session?.let { closeIdleChannel(host, it) } }
+        override fun changed() = env.changed()
+        override fun wall() = env.wall()
     }
 
     private fun flowEnvironment(session: Session) = object : MobileUnlockCustodian.Environment {
@@ -728,6 +831,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
     companion object {
         const val POLL_MS = 5_000L
         const val MAXIMUM_POLL_MS = 60_000L
+        /** A due rotation runs by rule at most this often. */
+        const val ROTATION_MS = 60_000L
         const val MAXIMUM_NOTICES = 8
         const val MAXIMUM_PRESENTED = 64
 

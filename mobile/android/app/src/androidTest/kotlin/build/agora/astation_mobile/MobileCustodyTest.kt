@@ -107,6 +107,7 @@ class MobileCustodyTest {
             return copies[host]
         }
         override suspend fun taskHints(genesis: String, device: String) = emptyList<String>()
+        override suspend fun keyHints(genesis: String, device: String) = emptyList<String>()
         override suspend fun unlockHints(genesis: String, device: String): List<String> {
             hintCalls += 1
             hintsError?.let { throw it }

@@ -917,36 +917,6 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
     }
 
-    private func managerStateURL(genesis: String, signer: String) throws -> URL {
-        guard RemoteRecoveryKit.validHash(genesis), RemoteRecoveryKit.validID(signer) else { throw RemoteRecoveryError.requiresReview }
-        return path(genesis, "account-states").appendingPathComponent(signer)
-    }
-
-    /// The latest signed account state Station keeps for the manager `signer`, or nil when it keeps none. Station is
-    /// never trusted with it: the reader verifies it against its own list (`RemoteManagerAuthority.stationMode`).
-    @MainActor public func managerAccountState(log: MembershipLog, signer: String) async throws -> AtemSignedWire? {
-        let url = try managerStateURL(genesis: log.genesisHash(), signer: signer)
-        let data: Data
-        do { data = try await perform(url: url, method: "GET", enrollmentErrors: true).1 }
-        catch RemoteDeviceEnrollmentTransportError.notFound { return nil }
-        return try RemoteManagerHandoff.State.parse(String(decoding: data, as: UTF8.self))
-    }
-
-    /// Stores this manager's own signed account state. False when Station keeps a later one from it.
-    @MainActor @discardableResult
-    public func publishManagerAccountState(_ state: AtemSignedWire, signer: String, log: MembershipLog) async throws -> Bool {
-        let url = try managerStateURL(genesis: log.genesisHash(), signer: signer)
-        let wire = RemoteManagerHandoff.State(state)
-        let data: Data
-        do { data = try await perform(url: url, method: "PUT", body: Data(try RemoteEnrollmentCoding.json(wire).utf8),
-            enrollmentErrors: true).1 }
-        catch RemoteDeviceEnrollmentTransportError.superseded { return false }
-        guard try RemoteManagerHandoff.State.parse(String(decoding: data, as: UTF8.self)) == state else {
-            throw RemoteRecoveryTransportError.invalidResponse
-        }
-        return true
-    }
-
     func send(url: URL, method: String, body: Data? = nil, enrollmentErrors: Bool = false) async throws -> (Int, Data) {
         try await perform(url: url, method: method, body: body, enrollmentErrors: enrollmentErrors)
     }

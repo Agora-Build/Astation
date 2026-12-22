@@ -77,7 +77,7 @@ enum RemoteManagerRegistration {
             try await send(#"{"type":"relayEncryptionGet"}"#)
             let encryption = try await frame("relayEncryptionState")
             guard encryption["data_account"] as? String == account, encryption["mode"] as? String == "off",
-                  encryption["kid"] is NSNull else { throw RemotePhonePairingError.encryptionStateRequired }
+                  encryption["kid"] is NSNull else { throw RemotePhonePairingError.accountKeysRequired }
         }
         return account
     }

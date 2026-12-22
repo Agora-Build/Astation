@@ -173,7 +173,8 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
     var deviceListGenesis: String?
     var deviceListHead: String?
     var trustedDevices: [[String: Any]]?
-    var encryptionMode: RemoteAccountEncryptionMode?
+    var keyStatus: RemoteKeyStatus?
+    var recoveryKeyStale = false
     var hosts: [[String: Any]] = []
     var savedChats: [[String: Any]] = []
     var recoveries: [[String: Any]] = []
@@ -208,12 +209,15 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           if trustedDevices != nil, let open = try? device.openManagerOffer() {
             managerOffer = ["device": open.device, "expires": Int(open.expires), "accepted": open.accepted]
           }
-          encryptionMode = try? device.homeEncryptionMode()
           let membership = try device.localMembership()
+          if trustedDevices != nil {
+            keyStatus = device.keyStatus()
+            recoveryKeyStale = RemoteKeyRotation.recoveryKeyStale(
+              shown: EncryptionRecoveryShown.kid(account: membership.accountId()), current: device.currentKeyID())
+          }
           canExportKit = try device.canExportRecoveryKit(in: membership)
           switch try? device.managerActivation(in: membership) {
           case .waitingForHandoff?: managerSetup = "waitingForHandoff"
-          case .waitingForEncryption?: managerSetup = "waitingForEncryption"
           case .staleHandoff?: managerSetup = "staleHandoff"
           case .ready?: managerSetup = "ready"
           case .notManager?, nil: managerSetup = nil
@@ -311,7 +315,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
      "integrationReviewAvailable": trustedDevices != nil,
      "recoveryKitAvailable": canExportKit,
      "deviceInvitationAvailable": canInvite, "managesDeviceList": trustedDevices != nil, "trustedDevices": trustedDevices ?? [],
-     "encryptionMode": encryptionMode?.rawValue as Any? ?? NSNull(),
+     "keyStatus": keyStatus?.presentation as Any? ?? NSNull(), "recoveryKeyStale": recoveryKeyStale,
      "hosts": hosts, "agents": live?.agents ?? [], "approvals": live?.approvals ?? [], "profiles": live?.profiles ?? [], "recoveryRequests": recoveries,
      "managerRequests": managerRequests,
      "savedChats": savedChats,
@@ -416,9 +420,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           // A new home link challenges every host again.
           self?.homeHosts = []
           do {
-            try await applicant.serveHome(label: UIDevice.current.model, current: current, encryptionChanged: { [weak self] in
-              if current() { self?.publish() }
-            }, hostAuthenticated: { [weak self] host in
+            try await applicant.serveHome(label: UIDevice.current.model, current: current, hostAuthenticated: { [weak self] host in
               if current() { self?.homeHosts.insert(host) }
             })
           } catch {
@@ -509,6 +511,27 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         } catch RemoteOwnerAuthenticationError.denied where custodyOwnerUnavailable {
           throw RemoteOwnerAuthenticationError.notForeground
         }
+      },
+      connectQuietly: { [weak self] host, events in
+        let applicant = try Self.custodyApplicant(self)
+        guard let self else { throw RemoteDeviceEnrollmentError.wrongContext }
+        let generation = homeGeneration
+        // A key need is silent: only under a live routine confirmation, never a prompt.
+        return try await applicant.openUnlockChannel(host: host, signer: custodySigner(applicant), current: { [weak self] in
+          self?.homeGeneration == generation && UIApplication.shared.applicationState == .active
+            && UIApplication.shared.isProtectedDataAvailable
+        }, quietly: true, observe: events)
+      },
+      accountKeys: { [weak self] scope in try Self.custodyApplicant(self).custodyAccountKeys(scope) },
+      keyBook: { [weak self] scope in try Self.custodyApplicant(self).custodyKeyBook(scope) },
+      keySigner: { [weak self] scope in try Self.custodyApplicant(self).custodyKeySigner(scope) },
+      keyStation: { [weak self] _ in try Self.custodyApplicant(self).custodyKeyStation() },
+      rotateIfDue: { [weak self] in
+        guard let self, let applicant = custodyApplicant() else { return }
+        let generation = homeGeneration
+        applicant.rotateKeyIfDue(current: { [weak self] in
+          self?.homeGeneration == generation && UIApplication.shared.isProtectedDataAvailable
+        })
       },
       hostName: { [weak self] host in
         guard let agents = self?.agents, agents.host.atem_device_id == host else { return nil }
@@ -1346,29 +1369,6 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         }
         return nil
       }
-    case "changeHomeEncryption":
-      guard enrollmentAvailable, enrollment == nil, let login = accountLogin, let owner = login.subject,
-            args["account"] as? String == owner, let epoch = args["context"] as? String, epoch == contextID,
-            let text = args["from"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: text),
-            mode == .off, UIApplication.shared.applicationState == .active,
-            UIApplication.shared.isProtectedDataAvailable else {
-        reply(FlutterError(code: "context_changed", message: "Open Account again to review encryption.", details: nil)); return
-      }
-      let generation = homeGeneration
-      accountOperation(reply: reply) { currentLogin in
-        let current = {
-          self.homeGeneration == generation && self.contextID == epoch && self.accountLogin === login
-            && currentLogin === login && login.subject == owner && self.enrollment == nil
-            && UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState != .background
-        }
-        guard current() else { throw AccountLoginError.changed }
-        let applicant = try self.activeApplicant(owner) ?? login.phoneEnrollment()
-        let reason = "Turn on encryption for account \(owner)'s stored Atem data?"
-        try await applicant.changeHomeEncryption(from: mode, current: current) {
-          await self.confirmManagerAction(reason, current: current)
-        }
-        return nil
-      }
     case "pairHost":
       guard args["context"] as? String == contextID else {
         reply(FlutterError(code: "context_changed", message: "Refresh the account before pairing.", details: nil))
@@ -1406,10 +1406,10 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
         return
       }
       if call.method == "showEncryptionRecoveryKey" {
-        guard let raw = args["mode"] as? String, let mode = RemoteAccountEncryptionMode(rawValue: raw), mode != .off else {
-          reply(FlutterError(code: "context_changed", message: "Refresh Account to review encryption.", details: nil)); return
+        guard let kid = args["kid"] as? String, kid.utf8.count == 8 else {
+          reply(FlutterError(code: "context_changed", message: "Refresh Account to review the account key.", details: nil)); return
         }
-        presentEnrollment(reply, destination: .recoveryKit(genesis, mode))
+        presentEnrollment(reply, destination: .recoveryKit(genesis, kid))
       } else {
         presentEnrollment(reply, destination: .recoveryKit(genesis, nil))
       }
@@ -1617,7 +1617,7 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
   }
 
   private enum Destination: Equatable {
-    case setup, tasks, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, RemoteAccountEncryptionMode?)
+    case setup, tasks, pairHost, inviteDevice, managerAccess, managerRequests(String?), recoveryKit(String, String?)
   }
 
   /// A short reason for a check that the screen retries; never the raw error.
@@ -1696,16 +1696,17 @@ private final class MobileWorkspaceBridge: NSObject, FlutterStreamHandler {
           suspendHome()
           pairingVisible = true
           navigation.setViewControllers([screen, PhoneHostPairingViewController(applicant: applicant, current: current)], animated: false)
-        } else if case .recoveryKit(let genesis, let encryptionMode) = destination {
+        } else if case .recoveryKit(let genesis, let kid) = destination {
           let log = try applicant.localMembership()
           guard log.genesisHash() == genesis else { throw RemoteRecoveryError.kitNotCurrent }
-          if let encryptionMode {
-            guard try applicant.homeEncryptionMode() == encryptionMode else { throw RemoteRecoveryError.requiresReview }
+          if let kid {
+            guard applicant.currentKeyID() == kid else { throw RemoteRecoveryError.requiresReview }
           } else {
             guard try applicant.canExportRecoveryKit(in: log) else { throw RemoteRecoveryError.kitNotCurrent }
           }
           screen.recoveryKitGenesis = genesis
-          screen.encryptionKeyMode = encryptionMode
+          screen.encryptionKeyID = kid
+          screen.recoveryKeyShown = { [weak self] in self?.publish() }
         } else if destination == .managerAccess {
           let access = PhoneManagerAccessViewController(applicant: applicant, current: current)
           access.onActivation = { [weak self] in

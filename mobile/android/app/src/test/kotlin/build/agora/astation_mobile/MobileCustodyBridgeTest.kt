@@ -40,24 +40,24 @@ class MobileCustodyBridgeTest {
     @Test fun fitLeavesOutWhatAHandoffCantCarry() {
         val keys = listOf(AccountKey("k1", ByteArray(32) { 1 }))
         val broken = MobileCustodyBridge(copy("h2"), "short")
-        val fitted = MobileManagerHandoff.fit(listOf(bridge("h1"), broken, bridge("h1", byte = 6), bridge("h3")), keys, null, host = host)
+        val fitted = MobileManagerHandoff.fit(listOf(bridge("h1"), broken, bridge("h1", byte = 6), bridge("h3")), keys, host = host)
         assertEquals(listOf("h1", "h3"), fitted.bridges.map { host(it.custody) })
         assertEquals(listOf(MobileCustodyRefusal("h2", "malformed"), MobileCustodyRefusal("h1", "duplicate")), fitted.leftOut)
 
-        val many = MobileManagerHandoff.fit((0..64).map { bridge("h$it") }, keys, null, host = host)
+        val many = MobileManagerHandoff.fit((0..64).map { bridge("h$it") }, keys, host = host)
         assertEquals(MobileManagerHandoff.MAXIMUM_HOSTS, many.bridges.size)
         assertEquals(listOf(MobileCustodyRefusal("h64", "too_many")), many.leftOut)
 
         // The sealed part stays within the limit: the second bridge and its comma don't fit.
         val first = bridge("h1")
-        val base = MobileManagerHandoff.fit(emptyList(), keys, null, host = host)
+        val base = MobileManagerHandoff.fit(emptyList(), keys, host = host)
         assertTrue(base.bridges.isEmpty() && base.leftOut.isEmpty())
         val limit = """{"custody":[],"keys":[{"k":"${MobileManagerCoding.text(ByteArray(32) { 1 })}","kid":"k1"}]}""".length +
             first.encodedBytes() + first.encodedBytes()
-        val tight = MobileManagerHandoff.fit(listOf(first, bridge("h2")), keys, null, maximum = limit, host = host)
+        val tight = MobileManagerHandoff.fit(listOf(first, bridge("h2")), keys, maximum = limit, host = host)
         assertEquals(listOf(first), tight.bridges)
         assertEquals(listOf(MobileCustodyRefusal("h2", "too_large")), tight.leftOut)
-        assertEquals(2, MobileManagerHandoff.fit(listOf(first, bridge("h2")), keys, null, maximum = limit + 1, host = host).bridges.size)
+        assertEquals(2, MobileManagerHandoff.fit(listOf(first, bridge("h2")), keys, maximum = limit + 1, host = host).bridges.size)
     }
 
     @Test fun bridgedKeysStayOnlyWhileTheirCopyIsTheFloor() {

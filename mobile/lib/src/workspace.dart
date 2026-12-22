@@ -919,12 +919,11 @@ class _AgentsHomeState extends State<AgentsHome> {
                 if (!state.hostPairingAvailable) ...[
                   const SizedBox(height: 8),
                   Text(switch (state) {
-                    WorkspaceSnapshot(managerSetup: 'waitingForEncryption') => 'This phone is a manager. To pair an Atem, it needs your account\'s encryption setting. Open Account and tap Finish Manager Setup.',
                     WorkspaceSnapshot(
                       managerSetup: 'waitingForHandoff' || 'staleHandoff',
                     ) =>
                       'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
-                    WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account encryption settings before it can pair a host.',
+                    WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
                     WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
                     WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Manager Access in Account to pair an Atem from this phone.',
                     _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
@@ -2510,35 +2509,27 @@ class _AccountHomeState extends State<AccountHome> {
                 ],
               ]),
             ),
-            if (state.encryptionMode case final mode?)
+            if (state.keyStatus case final key?)
               ListTile(
+                key: const ValueKey('account-key-status'),
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.lock_outline),
                 title: const Text('Account data encryption'),
-                subtitle: Text(switch (mode) {
-                  AccountEncryptionMode.off => 'Off',
-                  AccountEncryptionMode.on => 'On',
-                  AccountEncryptionMode.enabling =>
-                    'Turning on · Waiting for a verified Atem',
-                  AccountEncryptionMode.disabling =>
-                    'Turning off · Waiting for a verified Atem',
-                }),
-                // Encryption can be turned on, never off (Atem #130).
-                trailing: mode == AccountEncryptionMode.off
-                    ? const Icon(Icons.chevron_right)
-                    : null,
-                onTap: controller.busy || mode != AccountEncryptionMode.off
-                    ? null
-                    : () => controller.changeHomeEncryption(state),
+                subtitle: Text(key.text),
               ),
-            if (state.managesDeviceList &&
-                state.encryptionMode != null &&
-                state.encryptionMode != AccountEncryptionMode.off)
+            if (state.managesDeviceList && state.keyStatus?.kid != null)
               ListTile(
+                key: const ValueKey('show-encryption-recovery-key'),
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.key_outlined),
                 title: const Text('Show encryption recovery key'),
-                subtitle: const Text('Recovers encrypted Atem data'),
+                subtitle: state.recoveryKeyStale
+                    ? const Text(
+                        'The key changed. Your saved encryption recovery key is out of date. Show it to save the new one.',
+                        key: ValueKey('recovery-key-stale'),
+                        style: TextStyle(color: AppColors.amber),
+                      )
+                    : const Text('Recovers encrypted Atem data'),
                 onTap: !controller.foreground || controller.busy
                     ? null
                     : () => controller.showEncryptionRecoveryKey(state),

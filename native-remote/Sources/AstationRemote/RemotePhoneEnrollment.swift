@@ -62,7 +62,6 @@ public final class RemotePhoneEnrollment {
     private var invitations: RemotePhoneDeviceInvitations?
     /// Held for the enrollment's lifetime, as its store's lock is.
     private var offerMaker: (genesis: String, offers: RemotePhoneManagerOffers)?
-    private var homeEncryptionChanged: (() async -> Void)?
     private weak var homeLink: RemotePhoneHomeLink?
     private var homeConnectionID: UUID?
     /// The custodian a home link hands its `unlockRequest`s to.
@@ -224,12 +223,14 @@ public final class RemotePhoneEnrollment {
     private func recoveryKitAndKeys(for log: MembershipLog, checkpoint: Checkpoint?) async throws -> (RemoteRecoveryKit, [AccountKey]) {
         let kit: RemoteRecoveryKit
         let retained: [AccountKey]
+        var retainedListed = false
         switch checkpoint {
         case .home(let home):
             let bootstrap = try homeBootstrap(home)
             guard home.kitSaved, bootstrap.recoveryIsSaved else { throw RemoteRecoveryError.notCommitted }
             kit = try bootstrap.kit(now: now())
             retained = home.offBackup.map { [$0.accountKey] } ?? []
+            retainedListed = true
         case .replacement(let recovery):
             guard recovery.active else { throw RemoteRecoveryError.enrollmentPending }
             kit = try RemoteRecoveryKit(text: recovery.kitText)
@@ -242,7 +243,11 @@ public final class RemotePhoneEnrollment {
             return (kit, [])
         }
         let envelope = try await transport.backup(log: log)
-        return (kit, try kit.currentBackupKeys(envelope, in: log, retaining: retained))
+        // After a rotation the setup's first key may no longer be listed; what this phone holds that is must open.
+        let listed = Set(log.kBackup()?.kids ?? [])
+        let kept = (retained + (retainedListed ? heldKeys(in: log) : [])).filter { listed.contains($0.kid) }
+        return (kit, try kit.currentBackupKeys(envelope, in: log,
+            retaining: Array(Dictionary(kept.map { ($0.kid, $0) }, uniquingKeysWith: { first, _ in first }).values)))
     }
 
     private func managerRequestStore(for log: MembershipLog) throws -> RemoteRecoveryStore {
@@ -309,6 +314,302 @@ public final class RemotePhoneEnrollment {
         return try PropertyListDecoder().decode(RemoteKitManagerAuthority.self, from: bytes)
     }
 
+    // MARK: Account keys (K rotation v2)
+
+    /// The keys a rotation this phone committed left listed, and a rotation's new key until its `k_backup` commits.
+    /// The setup's first key stays in the home checkpoint; a promoted or restored phone's in its handoff and Kit stores.
+    private struct KeyRing: Codable {
+        struct Key: Codable { let kid: String; let k: Data }
+        struct Pending: Codable {
+            let key: Data
+            let kids: [String]
+            /// The newest `k_backup`'s kids when the rotation began: another manager's newer one stops it.
+            let replaces: [String]
+            var publication: Data?
+        }
+        var keys: [Key] = []
+        var pending: Pending?
+    }
+
+    private static func keyStore(_ fields: [String], _ operation: String) throws -> RemoteRecoveryStore {
+        try RemoteRecoveryStore(journalScope: hashFields(fields: fields.map { Data($0.utf8) }), relatedOperation: operation)
+    }
+
+    // Opened per call: a store holds its lock while open, and the custodian reads these between other operations.
+    private func keyFields(_ genesis: String) -> [String] { [issuer, owner, station, genesis, deviceID] }
+
+    private func keyRing(genesis: String) throws -> KeyRing {
+        try Self.keyStore(keyFields(genesis), "account-keys-v2").read()
+            .map { try PropertyListDecoder().decode(KeyRing.self, from: $0) } ?? KeyRing()
+    }
+
+    private func saveKeyRing(_ ring: KeyRing, genesis: String) throws {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try Self.keyStore(keyFields(genesis), "account-keys-v2").write(encoder.encode(ring))
+    }
+
+    private func ringKeys(genesis: String) -> [AccountKey] {
+        ((try? keyRing(genesis: genesis))?.keys ?? []).map { AccountKey(kid: $0.kid, k: $0.k) }
+    }
+
+    /// Every key of `log`'s newest `k_backup` this phone holds: its ring, its setup's first key, a handoff or its Kit.
+    private func heldKeys(in log: MembershipLog) -> [AccountKey] {
+        let listed = Set(keyListedKids(log: log))
+        var found = ringKeys(genesis: log.genesisHash())
+        if case .home(let home)? = try? saved(), let first = home.offBackup { found.append(first.accountKey) }
+        if let handed = try? promotedAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(handed.keys) }
+        if let kit = try? kitAuthority(in: log) { found += RemoteManagerAuthority.accountKeys(kit.keys) }
+        var seen = Set<String>()
+        return found.filter { key in
+            listed.contains(key.kid) && key.k.count == 32 && RemoteManagerAuthority.kid(of: key.k) == key.kid
+                && seen.insert(key.kid).inserted
+        }
+    }
+
+    private func keyBook(genesis: String) throws -> RemoteKeyBook? {
+        guard let bytes = try Self.keyStore(keyFields(genesis), "account-key-book-v2").read() else { return nil }
+        let book = try PropertyListDecoder().decode(RemoteKeyBook.self, from: bytes)
+        return book.genesis == genesis ? book : nil
+    }
+
+    private func requireScope(_ scope: RemotePhoneCustody.Scope) throws {
+        guard let log = try? localMembership(), scope.account == log.accountId(), scope.genesis == log.genesisHash(),
+              scope.device == deviceID, scope.station == station else { throw AccountLoginError.changed }
+    }
+
+    /// The account keys this phone holds for the custodian's scope, by kid.
+    public func custodyAccountKeys(_ scope: RemotePhoneCustody.Scope) throws -> [String: Data] {
+        try requireScope(scope)
+        return Dictionary(heldKeys(in: try localMembership()).map { ($0.kid, $0.k) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The custodian's key book, kept beside the ring.
+    public func custodyKeyBook(_ scope: RemotePhoneCustody.Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void) {
+        try requireScope(scope)
+        let fields = keyFields(scope.genesis)
+        return (read: { try Self.keyStore(fields, "account-key-book-v2").read() },
+            write: { try Self.keyStore(fields, "account-key-book-v2").write($0) })
+    }
+
+    /// Routine: KeyState and KeyGrant signing needs no Face ID (owner decision).
+    public func custodyKeySigner(_ scope: RemotePhoneCustody.Scope) throws -> RemoteKeySigner {
+        try requireScope(scope)
+        return identity.keySigner()
+    }
+
+    public func custodyKeyStation() throws -> RemoteKeyStation { try transport.custodyStation() }
+
+    /// What a pairing at `log` (after the new host's `add_host`) hands `host`: v2 grants of every listed key, and
+    /// this phone's stored `on` when the newest `k_backup` names one kid.
+    private func pairingKeyItems(log: MembershipLog, host: KeyHost) throws -> (state: KeySignedState?, grants: [KeyGrantWire]) {
+        let book = try keyBook(genesis: log.genesisHash())
+        let on = keyCurrentKid(log: log).flatMap { kid in
+            book.flatMap { book in
+                book.own(.on, kid: kid, device: deviceID).flatMap { book.stored.contains($0.stateHash) ? $0.wire : nil }
+            }
+        }
+        let keys = Dictionary(heldKeys(in: log).map { ($0.kid, $0.k) }, uniquingKeysWith: { first, _ in first })
+        return try RemotePairingKeyItems.build(log: log, host: host, keys: keys, retired: book?.retired ?? [], on: on,
+            signer: identity.keySigner())
+    }
+
+    /// This phone committed a `k_backup` naming `kid` first: only now may it sign `enabling` for it (`on` for a
+    /// one-kid list). The book keeps that until the state is announced, which each custody poll retries.
+    private func markCommitted(_ kid: String, genesis: String) throws {
+        var book = try keyBook(genesis: genesis) ?? RemoteKeyBook(genesis: genesis)
+        guard book.committed != kid || book.failure != nil || book.waitingForKeys else { return }
+        book.committed = kid
+        book.failure = nil
+        book.waitingForKeys = false
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try Self.keyStore(keyFields(genesis), "account-key-book-v2").write(encoder.encode(book))
+    }
+
+    /// The Account screen's key status, for a manager.
+    public func keyStatus() -> RemoteKeyStatus? {
+        guard let log = try? localMembership(), (try? requireHomeManager(in: log)) != nil else { return nil }
+        let hosts = ((try? RemoteMembershipCheckpoint.hosts(in: log)) ?? []).map(\.hostId)
+        return RemoteKeyStatus.read(log: log, book: try? keyBook(genesis: log.genesisHash()), hosts: hosts,
+            due: RemoteKeyRotation.due(log, now: now()))
+    }
+
+    /// The newest `k_backup`'s first kid: the one the encryption recovery key shows.
+    public func currentKeyID() -> String? { (try? localMembership()).flatMap { keyCurrentKid(log: $0) } }
+
+    private var keyRotation: Task<Void, Never>?
+    private var keyRotationTriedAt: UInt64 = 0
+    /// A rotation that found keys missing waits this long on every path; it isn't a failure.
+    private var keysMissingUntil: UInt64 = 0
+
+    /// A rotation runs by rule when it is due, when a saved one is unfinished (due or not), or when `preV2Kid` is
+    /// the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`).
+    private func rotationWanted(_ log: MembershipLog, preV2Kid: String?) -> Bool {
+        RemoteKeyRotation.due(log, now: now()) || (try? keyRing(genesis: log.genesisHash()))?.pending != nil
+            || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
+    }
+
+    /// Each foreground custody poll: a phone with its own Recovery Kit that lacks a listed key, as after another
+    /// manager's rotation, opens the newest `k_backup` with it; then a rotation that is due, unfinished or pre-v2
+    /// runs by rule and silently. An attempt that didn't rotate waits `retryDelay` before the next.
+    public func rotateKeyIfDue(current: @escaping () -> Bool) {
+        let time = now().wallMs
+        guard keyRotation == nil, time >= keyRotationTriedAt + RemoteKeyController.retryDelay,
+              let log = try? localMembership(), custodyStanding(log: log, deviceId: deviceID) == .custodian else { return }
+        let lacking = log.kBackup().map { RemoteManagerAuthority.currentKeys(kids: $0.kids, in: heldKeys(in: log)) == nil } ?? false
+        guard lacking || rotationWanted(log, preV2Kid: nil) || custody?.keys.preV2Due(log: log, afterReading: false) == true
+        else { return }
+        keyRotationTriedAt = time
+        keyRotation = Task { @MainActor [weak self] in
+            if lacking { _ = try? await self?.openKeysWithKit(current: current) }
+            if await self?.rotateKey(current: current) == true { self?.keyRotationTriedAt = 0 }
+            self?.keyRotation = nil
+        }
+    }
+
+    /// Opens the newest `k_backup` with this phone's own Recovery Kit and keeps its keys in the ring. False when the
+    /// phone already holds them or has no Kit.
+    func openKeysWithKit(current: () -> Bool) async throws -> Bool {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        let log = try await refreshMembership(current: current)
+        try requireHomeManager(in: log)
+        guard let backup = log.kBackup(), RemoteManagerAuthority.currentKeys(kids: backup.kids, in: heldKeys(in: log)) == nil
+        else { return false }
+        let checkpoint = try saved()
+        switch checkpoint {
+        case .home(let home) where home.kitSaved: break
+        case .replacement(let recovery) where recovery.active: break
+        default: return false
+        }
+        let keys = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint).1
+        try Task.checkCancellation()
+        guard current(), try localMembership().kBackup() == backup,
+              RemoteManagerAuthority.currentKeys(kids: backup.kids, in: keys) != nil else { throw AccountLoginError.changed }
+        var ring = try keyRing(genesis: log.genesisHash())
+        ring.keys = keys.map { KeyRing.Key(kid: $0.kid, k: $0.k) }
+        try saveKeyRing(ring, genesis: log.genesisHash())
+        return true
+    }
+
+    /// Rotates when wanted, then hands the new keys to the other managers. A stop shows on the Account screen while the
+    /// rotation stays due; it is tried again at a later poll. True when the next ask may try at once: the rotation
+    /// committed, or another account operation held the lock.
+    @discardableResult
+    private func rotateKey(current: () -> Bool) async -> Bool {
+        guard now().wallMs >= keysMissingUntil else { return false }
+        let on = await custody?.keys.onKids() ?? []
+        do {
+            // The Station's states, read in full just now, confirm a pre-v2 account.
+            let log = try localMembership()
+            let preV2 = !rotationWanted(log, preV2Kid: nil) && custody?.keys.preV2Due(log: log, afterReading: true) == true
+                ? keyCurrentKid(log: log) : nil
+            guard try await rotateKey(on: on, current: current, preV2Kid: preV2) != nil else { return false }
+            _ = try? await handOffMissing(to: nil, current: current)
+            return true
+        } catch RemoteRecoveryError.busy {
+            return true
+        } catch RemoteKeyRotationError.superseded {
+        } catch is CancellationError {
+        } catch AccountLoginError.changed {
+        } catch {
+            if error as? RemoteKeyRotationError == .keysMissing {
+                keysMissingUntil = now().wallMs + RemoteKeyController.retryDelay
+            }
+            custody?.keys.rotationStopped(error)
+        }
+        return false
+    }
+
+    /// Changes the account key by rule, with no prompt, when a removal, a host's removal or a demotion follows the
+    /// newest `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`). The next
+    /// `k_backup` lists the new key, then the listed kids up to the newest one in `on` (kids with a verified `on`), at
+    /// most 8. A saved rotation is finished whatever the rule says. The new kid, or nil when nothing was wanted.
+    func rotateKey(on: Set<String>, current: () -> Bool, preV2Kid: String? = nil) async throws -> String? {
+        guard !busy else { throw RemoteRecoveryError.busy }
+        busy = true
+        defer { busy = false }
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() else { throw AccountLoginError.changed }
+        }
+        let log = try await refreshMembership(current: current)
+        try check()
+        try requireHomeManager(in: log)
+        let genesis = log.genesisHash()
+        var ring = try keyRing(genesis: genesis)
+        if ring.pending == nil {
+            guard rotationWanted(log, preV2Kid: preV2Kid), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
+            guard backup.recoveryKey == log.recoveryKey(),
+                  case .ready = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) else {
+                throw RemoteKeyRotationError.keysMissing
+            }
+            let key = try RemotePhoneHostAuthority.nonce()
+            let kid = RemoteManagerAuthority.kid(of: key)
+            guard !backup.kids.contains(kid) else { throw RemoteRecoveryError.requiresReview }
+            // Saved before anything is signed, so a restart finishes or drops this exact key.
+            ring.pending = .init(key: key, kids: RemoteKeyRotation.kids(new: kid, listed: backup.kids, on: on),
+                replaces: backup.kids)
+            try saveKeyRing(ring, genesis: genesis)
+        }
+        guard let pending = ring.pending else { return nil }
+        let kid = RemoteManagerAuthority.kid(of: pending.key)
+        let held = heldKeys(in: log)
+        let keys = try [AccountKey(kid: kid, k: pending.key)] + pending.kids.dropFirst().map { listed in
+            guard let key = held.first(where: { $0.kid == listed }) else { throw RemoteKeyRotationError.keysMissing }
+            return key
+        }
+        let kids = keys.map(\.kid)
+        func abandon() throws {
+            var saved = try keyRing(genesis: genesis)
+            saved.pending = nil
+            try saveKeyRing(saved, genesis: genesis)
+        }
+        if pending.publication == nil, log.kBackup()?.kids ?? [] != pending.replaces {
+            try abandon()
+            throw RemoteKeyRotationError.superseded
+        }
+        let persist: (Data) throws -> Void = { [unowned self] bytes in
+            var saved = try self.keyRing(genesis: genesis)
+            guard saved.pending?.key == pending.key else { throw RemoteRecoveryError.invalidCheckpoint }
+            saved.pending?.publication = bytes
+            try self.saveKeyRing(saved, genesis: genesis)
+        }
+        let writer = try pending.publication.map {
+            try RemoteRecoveryBackup(checkpoint: $0, accountID: log.accountId(), genesisHash: genesis, now: now(), persist: persist)
+        } ?? RemoteRecoveryBackup(log: log, kids: kids, signer: deviceID, persist: persist)
+        if case .failed = writer.step {
+            try abandon()
+            throw RemoteRecoveryError.requiresReview
+        }
+        let committed: MembershipLog
+        do {
+            committed = try await writer.publish(keys: keys, managerID: deviceID, transport: transport, now: now,
+                check: check) { signing, request in
+                    try self.requireHomeManager(in: signing)
+                    // A newer k_backup landed first (another manager's rotation): this one stops.
+                    guard signing.kBackup()?.kids ?? [] == pending.replaces else { throw RemoteKeyRotationError.superseded }
+                    return try self.identity.signRotationBackup(request, log: signing, kids: kids, check: check)
+                }
+        } catch {
+            if error as? RemoteKeyRotationError == .superseded { try abandon() }
+            else if case .failed = writer.step { try abandon() }
+            throw error
+        }
+        guard committed.kBackup()?.kids == kids else { throw RemoteRecoveryError.requiresReview }
+        // The book's marker is on disk before the saved rotation is cleared, so its announcement is never lost.
+        try markCommitted(kid, genesis: genesis)
+        var installed = try keyRing(genesis: genesis)
+        installed.keys = keys.map { KeyRing.Key(kid: $0.kid, k: $0.k) }
+        installed.pending = nil
+        try saveKeyRing(installed, genesis: genesis)
+        _ = try await refreshMembership(current: current)
+        custody?.keys.committed(kid: kid)
+        return kid
+    }
+
     /// The bridge in this device's saved handoff: its signer and the copies it handed on. The custodian takes them
     /// (`RemoteCustodian.receive`) after `activateManager` and when it starts, then calls `custodyBridgeTaken`.
     public func custodyBridge(in log: MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])? {
@@ -323,23 +624,18 @@ public final class RemotePhoneEnrollment {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try managerAuthorityStore(for: log).write(encoder.encode(RemoteManagerAuthority(handoff: authority.handoff,
-            keys: authority.keys, state: authority.state, custody: [], opened: authority.opened)))
+            keys: authority.keys, custody: [])))
     }
 
-    /// What a promoted or restored device's saved handoff and Kit keys allow, with this phone's own signed mode for the
-    /// newest `k_backup`'s first kid, if it has one. Nil when it holds neither.
+    /// What a promoted or restored device's saved handoff, Kit keys and own key ring allow. Nil when it holds neither a
+    /// handoff nor Kit keys.
     private func promotedReadiness(in log: MembershipLog) throws -> RemoteManagerReadiness? {
         guard (try? requireHomeManager(in: log)) != nil else { return nil }
         let handed = try promotedAuthority(in: log), kit = try kitAuthority(in: log)
         guard handed != nil || kit != nil else { return nil }
-        let own = try log.kBackup()?.kids.first.flatMap { try authority(for: log).ownMode(kid: $0) }
-        return RemoteManagerReadiness.best([handed?.readiness(in: log, identity: identity.publicIdentity, own: own),
-            kit?.readiness(in: log, identity: identity.publicIdentity, own: own)])
-    }
-
-    private func inheritedEncryption(for log: MembershipLog) throws -> RemoteAccountEncryptionMode? {
-        guard case .ready(let mode, _) = try promotedReadiness(in: log) else { return nil }
-        return mode
+        let ring = ringKeys(genesis: log.genesisHash())
+        return RemoteManagerReadiness.best([handed?.readiness(in: log, identity: identity.publicIdentity, held: ring),
+            kit?.readiness(in: log, identity: identity.publicIdentity, held: ring)])
     }
 
     /// Presentation only: what a device holding `manage` still needs before it can pair hosts.
@@ -353,9 +649,8 @@ public final class RemotePhoneEnrollment {
     public func isRestoredManager() throws -> Bool { try restoredCheckpoint() }
 
     /// Reads this device's latest sealed handoff, verifies it against the signed list and saves it. A device restored
-    /// from the Recovery Kit also opens the current keys with its Kit and reads the other managers' signed states
-    /// the Station keeps. Once ready from a handed or kept state, the phone signs that mode as its own at once.
-    /// `confirm` runs once, before this device first accepts a handoff.
+    /// from the Recovery Kit also opens the current keys with its Kit. Once ready, its key custodian reads the other
+    /// managers' v2 states from the Station. `confirm` runs once, before this device first accepts a handoff.
     public func activateManager(current: () -> Bool, confirm: (String) async -> Bool) async throws -> RemoteManagerActivation {
         guard try promotedCheckpoint() else { throw RemoteRecoveryError.notCommitted }
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
@@ -412,35 +707,13 @@ public final class RemotePhoneEnrollment {
             guard case .ready? = found else { throw failure }
         }
         guard let readiness = found else { return .waitingForHandoff }
-        if case .ready(let mode, let key?) = readiness, mode != .off {
-            let host = try authority(for: log)
-            try host.adopt(mode, kid: key.kid)
-            await publishAccountState(in: log, current: current)
-        }
+        if case .ready = readiness { custody?.keys.resync() }
         return RemoteManagerActivation(readiness)
     }
 
-    /// The current keys this restored phone's Kit opens, and another current manager's signed state the Station keeps
-    /// that verifies here, if any.
+    /// The current keys this restored phone's Kit opens.
     private func readKitAuthority(for log: MembershipLog) async throws -> RemoteKitManagerAuthority {
-        let keys = try await recoveryKitAndKeys(for: log, checkpoint: saved()).1
-        let chosen = try await RemoteKitManagerAuthority.read(in: log, identity: identity.publicIdentity) {
-            try await transport.managerAccountState(log: log, signer: $0)
-        }
-        return RemoteKitManagerAuthority(keys: keys, signer: chosen?.signer, state: chosen?.state)
-    }
-
-    /// Stores this phone's own signed Enabling or On state at the Station unless it already keeps that copy, so a
-    /// manager restored from the Recovery Kit can read the account's mode once this phone is lost. Best effort:
-    /// a later start, Review Manager Requests or encryption change tries again.
-    func publishAccountState(in log: MembershipLog, current: () -> Bool) async {
-        do {
-            guard (try? requireHomeManager(in: log)) != nil, let kid = log.kBackup()?.kids.first,
-                  let own = try authority(for: log).ownState(kid: kid), current() else { return }
-            if try await transport.managerAccountState(log: log, signer: deviceID) == own { return }
-            guard current() else { return }
-            try await transport.publishManagerAccountState(own, signer: deviceID, log: log)
-        } catch {}
+        RemoteKitManagerAuthority(keys: try await recoveryKitAndKeys(for: log, checkpoint: saved()).1)
     }
 
     public func hasManagerSetup() throws -> Bool {
@@ -641,10 +914,6 @@ public final class RemotePhoneEnrollment {
             keys: { [weak self] log in
                 guard let self else { throw AccountLoginError.changed }
                 return try await self.handoffKeys(for: log)
-            }, mode: { [weak self] log in try? self?.authority(for: log).handoffMode(in: log) },
-            state: { [weak self] log in
-                // Without a state of this phone's own the keys still go: the target waits for one.
-                try? self?.authority(for: log).handoffState(in: log)
             }, handover: { [weak self] log in try await self?.custody?.handover(log: log) },
             sealed: { try markers()[$0] },
             record: { target, marker in
@@ -652,37 +921,26 @@ public final class RemotePhoneEnrollment {
                 saved[target] = marker
                 try store.write(PropertyListEncoder().encode(saved))
             })
-        let sent = try await handoffs.handOff(to: targets ?? log.members().map(\.deviceId), log: log) {
+        return try await handoffs.handOff(to: targets ?? log.members().map(\.deviceId), log: log) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
         }
-        await publishAccountState(in: log, current: current)
-        return sent
     }
 
-    /// Every key of `log`'s newest `k_backup` this phone holds, its first kid first; none when there is no
-    /// `k_backup`. Nil when it doesn't hold them all, so another manager must hand them off.
+    /// Every key of `log`'s newest `k_backup`, its first kid first; none when there is no `k_backup`. Nil when this
+    /// phone doesn't hold them all and has no Kit to open them with, so another manager must hand them off.
     private func handoffKeys(for log: MembershipLog) async throws -> [AccountKey]? {
         guard let backup = log.kBackup() else { return [] }
         guard backup.recoveryKey == log.recoveryKey() else { return nil }
+        if case .ready(let keys) = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) { return keys }
         let checkpoint = try saved()
-        var held: [AccountKey]
         switch checkpoint {
-        case .home(let home) where home.offBackup?.matches(log) == true:
-            held = home.offBackup.map { [$0.accountKey] } ?? []
         case .home, .replacement:
-            (_, held) = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint)
-        case .enrolled(let data):
-            // A promoted phone's handoff is newer than the keys it enrolled with.
-            let handed = try promotedAuthority(in: log)?.keys.map {
-                AccountKey(kid: $0.kid, k: try RemoteEnrollmentCoding.bytes($0.k, count: 32))
-            }
-            held = (handed ?? []) + (try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner,
-                station: station, identity: identity.publicIdentity, now: now()).accountKeys)
-        default: return nil
+            let opened = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint).1
+            if case .ready(let keys) = RemoteManagerAuthority.readiness(in: log, keys: opened) { return keys }
+        default: break
         }
-        let keys = backup.kids.compactMap { kid in held.first { $0.kid == kid } }
-        return keys.count == backup.kids.count ? keys : nil
+        return nil
     }
 
     /// This manager showed `review` to its owner in the unlocked foreground app.
@@ -694,49 +952,28 @@ public final class RemotePhoneEnrollment {
     }
 
     public func canPairHost() throws -> Bool {
+        let log = try localMembership()
         if try promotedCheckpoint() {
-            guard case .ready = try promotedReadiness(in: localMembership()) else { return false }
+            guard case .ready = try promotedReadiness(in: log) else { return false }
             return true
         }
-        guard case .home(let home) = try saved(), home.kitSaved else { return false }
-        let log = try localMembership()
-        guard (try? requireHomeManager(in: log)) != nil else { return false }
-        if let backup = home.offBackup { return backup.matches(log) }
-        return log.kBackup() == nil
+        guard case .home(let home) = try saved(), home.kitSaved, (try? requireHomeManager(in: log)) != nil else { return false }
+        if log.kBackup() == nil { return home.offBackup == nil }
+        guard case .ready = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) else { return false }
+        return true
     }
 
-    private func pairingAccountKey(for log: MembershipLog) throws -> AccountKey? {
-        if try promotedCheckpoint() {
-            guard case .ready(_, let key) = try promotedReadiness(in: log) else { throw RemotePhonePairingError.encryptionStateRequired }
-            return key
-        }
-        guard case .home(let home) = try saved(), home.kitSaved, home.account == log.accountId(),
-              try homeBootstrap(home).genesisHash == log.genesisHash() else { throw RemoteDeviceEnrollmentError.wrongContext }
-        if let backup = home.offBackup, backup.matches(log) { return backup.accountKey }
-        if home.offBackup == nil, log.kBackup() == nil { return nil }
-        throw RemotePhonePairingError.encryptionStateRequired
-    }
-
-    public func homeEncryptionMode() throws -> RemoteAccountEncryptionMode? {
-        guard try hasManagerSetup() else { return nil }
-        let log = try localMembership()
-        guard (try? requireHomeManager(in: log)) != nil else { return nil }
-        return try authority(for: log).encryptionMode(in: log)
-    }
-
-    public func encryptionRecoveryKey(genesis: String, from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
+    /// The AEK1 encryption recovery key of the current kid, after the owner's confirmation.
+    public func encryptionRecoveryKey(genesis: String, kid: String, current: () -> Bool,
         confirm: () async -> Bool) async throws -> String {
-        let log = try localMembership()
-        guard log.genesisHash() == genesis else { throw RemoteDeviceEnrollmentError.wrongContext }
-        return try await authority(for: log).encryptionRecoveryKey(from: mode, current: current, confirm: confirm)
-    }
-
-    public func changeHomeEncryption(from mode: RemoteAccountEncryptionMode, current: @escaping () -> Bool,
-        confirm: () async -> Bool) async throws {
-        let log = try localMembership()
-        try await authority(for: log).setEncryption(from: mode, current: current, confirm: confirm)
-        await homeEncryptionChanged?()
-        await publishAccountState(in: log, current: current)
+        let reviewed = try await currentMembership(current: current)
+        guard reviewed.genesisHash() == genesis, keyCurrentKid(log: reviewed) == kid else { throw RemoteRecoveryError.requiresReview }
+        try requireHomeManager(in: reviewed)
+        guard await confirm() else { throw RemoteRecoveryError.confirmationRequired }
+        let latest = try localMembership()
+        guard current(), keyCurrentKid(log: latest) == kid,
+              let key = heldKeys(in: latest).first(where: { $0.kid == kid }) else { throw RemoteRecoveryError.requiresReview }
+        return try AtemE2ECrypto.encryptionRecoveryKey(key.k, kid: kid)
     }
 
     private func homeBootstrap(_ home: Home, savingKit: Bool = false) throws -> RemoteRecoveryBootstrap {
@@ -818,7 +1055,10 @@ public final class RemotePhoneEnrollment {
             }
         let currentLog = try await refreshHome(updated, check: check)
         try requireHomeManager(in: currentLog)
-        guard updated.offBackup?.matches(currentLog) == true else { throw RemoteRecoveryError.requiresReview }
+        guard let first = updated.offBackup, first.matches(currentLog) else { throw RemoteRecoveryError.requiresReview }
+        // The first key goes straight to `on`, stored at the Station.
+        try markCommitted(first.accountKey.kid, genesis: currentLog.genesisHash())
+        custody?.keys.committed(kid: first.accountKey.kid)
         return kit
     }
 
@@ -1798,21 +2038,7 @@ public final class RemotePhoneEnrollment {
 
     private func invitationKeys(for log: MembershipLog) async throws -> [AccountKey] {
         try requireHomeManager(in: log)
-        let keys: [AccountKey]
-        let checkpoint = try saved()
-        switch checkpoint {
-        case .home(let home) where home.offBackup?.matches(log) == true:
-            guard let key = try pairingAccountKey(for: log) else { throw RemoteRecoveryError.requiresReview }
-            keys = [key]
-        case .enrolled(let data):
-            keys = try RemoteEnrolledDevice(checkpoint: data, issuer: issuer, owner: owner, station: station,
-                identity: identity.publicIdentity, now: now()).accountKeys
-        case .home, .replacement:
-            (_, keys) = try await recoveryKitAndKeys(for: log, checkpoint: checkpoint)
-        default: throw RemoteRecoveryError.notCommitted
-        }
-        guard !keys.isEmpty, let backup = log.kBackup(), backup.recoveryKey == log.recoveryKey(),
-              keys.map(\.kid).sorted() == backup.kids.sorted() else { throw RemoteRecoveryError.requiresReview }
+        guard let keys = try await handoffKeys(for: log), !keys.isEmpty else { throw RemoteRecoveryError.requiresReview }
         return keys
     }
 
@@ -1915,6 +2141,7 @@ public final class RemotePhoneEnrollment {
         let roles = allow ? (row.roles + [role.rawValue]).sorted() : row.roles.filter { $0 != role.rawValue }
         try await publishDecision(.setRoles(device: row.device, roles: roles, changing: role), genesis: row.genesis,
             head: row.head, current: current) { _ in await confirm() }
+        if role == .manage { await rotateKey(current: current) }
     }
 
     public func removeRevokedIntegration(_ id: String, genesis: String, head: String, device: String, fingerprint: String,
@@ -1925,12 +2152,14 @@ public final class RemotePhoneEnrollment {
         try await publishDecision(.removeService(removal), genesis: genesis, head: head, current: current) { _ in
             await confirm("Remove revoked access for \(record.name) on \(self.station)?\nService: \(device)\nKey: \(fingerprint)")
         }
+        await rotateKey(current: current)
     }
 
     public func removeTrustedDevice(genesis: String, head: String, device: String,
         current: () -> Bool, confirm: () async -> Bool) async throws {
         try await publishDecision(.removeDevice(device), genesis: genesis, head: head,
             current: current) { _ in await confirm() }
+        await rotateKey(current: current)
     }
 
     public func removeHost(genesis: String, head: String, host: String, generation: UInt64,
@@ -1939,6 +2168,7 @@ public final class RemotePhoneEnrollment {
             guard log.host(hostId: host)?.hostTrustGen == generation else { throw RemoteRecoveryError.requiresReview }
             return await confirm()
         }
+        await rotateKey(current: current)
     }
 
     private func decisionMembership(genesis: String, current: () -> Bool) async throws -> MembershipLog {
@@ -2033,12 +2263,9 @@ public final class RemotePhoneEnrollment {
         let store = try RemoteRecoveryStore(accountID: scope, operation: "phone-hosts")
         let authority = RemotePhoneHostAuthority(identity: identity, account: pinned.accountId(), genesis: pinned.genesisHash(),
             append: transport.append(genesisHash:request:), now: now, read: store.read, write: store.write,
-            accountKey: { [weak self] log in
+            keyItems: { [weak self] log, host in
                 guard let self else { throw AccountLoginError.changed }
-                return try self.pairingAccountKey(for: log)
-            }, inheritedEncryption: { [weak self] log in
-                guard let self else { throw AccountLoginError.changed }
-                return try self.inheritedEncryption(for: log)
+                return try self.pairingKeyItems(log: log, host: host)
             }, canSignMembership: { [weak self] log in
                 guard let self else { throw AccountLoginError.changed }
                 guard try !self.makeInvitations(for: log).hasOutstanding(in: log),
@@ -2064,7 +2291,7 @@ public final class RemotePhoneEnrollment {
         guard current() else { throw AccountLoginError.changed }
         let pinned = try localMembership()
         try requireHomeManager(in: pinned)
-        _ = try pairingAccountKey(for: pinned)
+        guard try canPairHost() else { throw RemotePhonePairingError.accountKeysRequired }
         activeHostPairing?.cancel()
         let context = NativePairingContext(accountGeneration: UUID(), account: pinned.accountId(),
             station: station, astationID: identity.publicIdentity.deviceID)
@@ -2093,22 +2320,12 @@ public final class RemotePhoneEnrollment {
     /// Holds the home manager's foreground connection until cancelled or the Station disconnects.
     /// `hostAuthenticated` names each host this link has authenticated. A host
     /// ends its agent channels when it answers, so open those after.
-    public func serveHome(label: String, current: @escaping () -> Bool, encryptionChanged: @escaping () -> Void = {},
+    public func serveHome(label: String, current: @escaping () -> Bool,
         hostAuthenticated: @escaping (String) -> Void = { _ in }) async throws {
         guard try hasManagerSetup() else { throw RemoteRecoveryError.notCommitted }
         let membership = try await currentMembership(current: current)
         try requireHomeManager(in: membership)
         let authority = try authority(for: membership)
-        if try await authority.finishAcceptedEncryption(current: current) { encryptionChanged() }
-        await publishAccountState(in: membership, current: current)
-        // A host's completion turns this phone's state On: the Station's copy follows.
-        let stateChanged = { [weak self] in
-            encryptionChanged()
-            Task { @MainActor [weak self] in
-                guard let self, let log = try? self.localMembership() else { return }
-                await self.publishAccountState(in: log, current: current)
-            }
-        }
         let (account, socket, waiting) = try await transport.openManagerRoom(identity, label: label, knownHost: authority.hasPin(host:)) {
             try Task.checkCancellation()
             guard current() else { throw AccountLoginError.changed }
@@ -2124,15 +2341,10 @@ public final class RemotePhoneEnrollment {
         let context = NativePairingContext(accountGeneration: connectionID, account: account, station: station, astationID: deviceID)
         let link = RemotePhoneHomeLink(authority: authority, context: context,
             current: { current() && self.homeConnectionID == connectionID }, room: { socket },
-            encryptionChanged: stateChanged,
             authenticated: hostAuthenticated, custody: custody)
         homeLink = link
-        homeEncryptionChanged = {
-            do { try await link.synchronizeEncryption() }
-            catch { socket.cancel(with: .goingAway, reason: nil) }
-        }
         defer {
-            if homeConnectionID == connectionID { homeEncryptionChanged = nil; homeConnectionID = nil }
+            if homeConnectionID == connectionID { homeConnectionID = nil }
             link.close()
         }
         func receive(_ text: String) async throws {
@@ -2141,10 +2353,9 @@ public final class RemotePhoneEnrollment {
             let frame = try RawFields.read(Data(text.utf8))
             if let host = frame.string("atem_id"), let connection = frame.string("connection_id") {
                 try await link.receive(frame, host: host, connection: connection)
-            } else { try await link.receiveStation(frame) }
+            }
         }
         try await withTaskCancellationHandler {
-            if authority.hasEncryptionOperation { try await link.synchronizeEncryption() }
             for frame in waiting { try await receive(frame) }
             while !Task.isCancelled {
                 guard case .string(let text) = try await socket.receive() else { throw RemoteRecoveryTransportError.invalidResponse }
@@ -2214,11 +2425,12 @@ public final class RemotePhoneEnrollment {
     }
 
     /// This phone's own channel to `host`, to fetch and answer its unlock with `unlock_get` and `unlock_answer`.
+    /// `quietly` for a key need: only under a live routine confirmation, never asking the owner.
     public func openUnlockChannel(host: String, signer: RemoteRoutineChannelSigner, current: @escaping () -> Bool,
-        observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
+        quietly: Bool = false, observe: @escaping (RemoteAgentChannel.Event) -> Void) async throws -> RemoteRelayClient {
         try Task.checkCancellation()
         guard current(), try localMembership().host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
-        try await signer.prepare(isCurrent: current)
+        try await signer.prepare(isCurrent: current, quietly: quietly)
         let log = try await currentMembership(current: current, waitForPreviousRefresh: true)
         guard log.host(hostId: host) != nil else { throw RemoteDeviceEnrollmentError.wrongContext }
         let relay = try await transport.memberRelay(genesis: log.genesisHash(), host: host, observe: observe)
@@ -2226,7 +2438,7 @@ public final class RemotePhoneEnrollment {
         guard current() else { throw AccountLoginError.changed }
         let id = identity.publicIdentity.deviceID
         try relay.connect(identity: ClientIdentity(kind: .native, deviceId: id, keyId: id, grantJson: nil), log: log) { request in
-            try await signer.sign(request, isCurrent: current)
+            try await signer.sign(request, isCurrent: current, quietly: quietly)
         }
         return relay
     }

@@ -348,7 +348,7 @@ abstract class AstationGateway {
     String context,
     String account,
     String genesis,
-    AccountEncryptionMode mode,
+    String kid,
   );
   Future<void> changeDeviceRole(
     String context,
@@ -393,11 +393,6 @@ abstract class AstationGateway {
     String account,
     DeviceRecoveryRequest request,
     bool allow,
-  );
-  Future<void> changeHomeEncryption(
-    String context,
-    String account,
-    AccountEncryptionMode from,
   );
   Future<void> connectHost(String context, String host, int trustGeneration);
 
@@ -1170,12 +1165,12 @@ class NativeGateway implements AstationGateway {
     String context,
     String account,
     String genesis,
-    AccountEncryptionMode mode,
+    String kid,
   ) => _invoke<void>('showEncryptionRecoveryKey', {
     'context': context,
     'account': account,
     'genesis': genesis,
-    'mode': mode.name,
+    'kid': kid,
   });
   @override
   Future<void> changeDeviceRole(
@@ -1304,16 +1299,6 @@ class NativeGateway implements AstationGateway {
   @override
   Future<void> dismissCustodyNotice(String context, String id) =>
       _invoke<void>('dismissCustodyNotice', {'context': context, 'id': id});
-  @override
-  Future<void> changeHomeEncryption(
-    String context,
-    String account,
-    AccountEncryptionMode from,
-  ) => _invoke<void>('changeHomeEncryption', {
-    'context': context,
-    'account': account,
-    'from': from.name,
-  });
   @override
   Future<void> connectHost(String context, String host, int trustGeneration) =>
       _invoke<void>('connectHost', {
