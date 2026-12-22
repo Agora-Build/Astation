@@ -14,11 +14,9 @@ final class AtemKeyControllerTests: XCTestCase {
         var others: [String: KeySignedState] = [:]
         var outcome: RemoteKeyStateStore = .stored
         var fails = false
-        var failsReads = false
         var reads: [String] = []
         func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
             reads.append(signer)
-            if failsReads { throw RemoteCustodyStationError.unavailable }
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
@@ -590,45 +588,5 @@ final class AtemKeyControllerTests: XCTestCase {
         XCTAssertEqual(removed.hosts, ["host-a"], "host-b removed")
         XCTAssertTrue(removed.due)
         XCTAssertEqual(computed, 2)
-    }
-
-    /// K11 lists [kid2, kid1], signed at 1793264011000.
-    func testAPreV2AccountIsDueOnlyAfterFifteenMinutesWithNoV2StateAndNoCommitOnThisDevice() throws {
-        let signed: UInt64 = 1_793_264_011_000, grace = RemoteKeyRotation.preV2Grace
-        XCTAssertEqual(grace, 15 * 60 * 1000)
-        let rotated = try log(11)
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace),
-            "exactly fifteen minutes: a manager may still be storing its enabling")
-        XCTAssertTrue(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: true, nowMs: signed + grace + 1),
-            "a manager's v2 state for kid2 is at the Station")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: kid2, stateStored: false, nowMs: signed + grace + 1),
-            "this device committed kid2: it stores its own enabling")
-        XCTAssertTrue(RemoteKeyRotation.preV2Due(rotated, committed: kid1, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed - 1))
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(8), committed: nil, stateStored: false, nowMs: signed + grace + 1),
-            "one kid: hosts take on at once")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(7), committed: nil, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertTrue(RemoteKeyRotation.preV2Due(try log(16), committed: nil, stateStored: false, nowMs: signed + grace + 1),
-            "the newest k_backup is still K11")
-    }
-
-    func testThePreV2RuleReadsTheOtherManagersStatesInFullFirst() async throws {
-        head = 11
-        wall = 1_793_264_011_000 + RemoteKeyRotation.preV2Grace + 1
-        let keys = controller()
-        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: false), "no state in this Mac's record")
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "not read at this head yet")
-        station.failsReads = true
-        _ = await keys.onKids()
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "a read that failed proves nothing")
-        station.failsReads = false
-        _ = await keys.onKids()
-        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: true))
-
-        station.others["dev-laptop"] = try laptopOn()
-        _ = await keys.onKids()
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "dev-laptop's on for kid2 is at the Station")
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: false), "and kept in this Mac's record")
     }
 }

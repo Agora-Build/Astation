@@ -13,11 +13,9 @@ final class RemoteKeyControllerTests: XCTestCase {
         var others: [String: KeySignedState] = [:]
         var outcome: RemoteKeyStateStore = .stored
         var fails = false
-        var readFails: Set<String> = []
         var reads: [String] = []
         func keyStates(genesis: String, signer: String) async throws -> [KeySignedState] {
             reads.append(signer)
-            if readFails.contains(signer) { throw RemoteCustodyStationError.unavailable }
             if signer == "dev-mac" { return stored.suffix(1) }
             return others[signer].map { [$0] } ?? []
         }
@@ -496,62 +494,6 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertTrue(RemoteKeyRotation.due(try log(12), now: clock), "dev-laptop removed")
         XCTAssertTrue(RemoteKeyRotation.due(try log(16), now: clock), "host-b removed")
         XCTAssertFalse(RemoteKeyRotation.due(try log(17), now: clock), "another manager's newer k_backup: this one stops")
-    }
-
-    private func kBackupSignedAt(_ log: MembershipLog) throws -> UInt64 {
-        let entry = try XCTUnwrap(log.entries().compactMap { entry -> [String: Any]? in
-            guard let info = try? signedObjectInfo(json: entry) else { return nil }
-            return try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any]
-        }.last { $0["action"] as? String == "k_backup" })
-        return try XCTUnwrap((entry["signed_at"] as? NSNumber)?.uint64Value)
-    }
-
-    /// A pre-v2 account: a multi-kid `k_backup` with no current manager's v2 state rotates once it is 15 minutes old.
-    func testAPreV2AccountRotatesByRuleFifteenMinutesAfterItsKBackup() throws {
-        let rotated = try log(11)
-        let late = try kBackupSignedAt(rotated) + RemoteKeyRotation.preV2Grace + 1
-        XCTAssertTrue(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: late))
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: late - 1),
-            "not yet 15 minutes")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: true, nowMs: late),
-            "a current manager's state is at the Station")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: kid2, stateStored: false, nowMs: late),
-            "this device committed it and announces it itself")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(8), committed: nil, stateStored: false, nowMs: late), "one kid")
-        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(7), committed: nil, stateStored: false, nowMs: late), "no k_backup")
-    }
-
-    /// The rule decides only after every other current manager's states were read in full at this head.
-    func testThePreV2RuleWaitsForEveryManagersStatesReadInFull() async throws {
-        head = 11
-        wall = try kBackupSignedAt(log()) + RemoteKeyRotation.preV2Grace + 1
-        let keys = controller()
-        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: false), "worth reading the Station")
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "not read yet")
-        station.readFails = ["dev-laptop"]
-        _ = await keys.onKids()
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "dev-laptop's states couldn't be read")
-        station.readFails = []
-        _ = await keys.onKids()
-        XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: true))
-        head = 12
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "read at an older head")
-        head = 11
-        station.others["dev-laptop"] = try laptopOn()
-        _ = await keys.onKids()
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "dev-laptop's checked state names kid2")
-        XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: false))
-    }
-
-    func testAStoredStateIsThisPhonesKeptOneOrAnotherCurrentManagersCheckedOne() async throws {
-        try await committedEnabling()
-        XCTAssertEqual(book?.stateStored(kid: kid2, in: try log(), device: "dev-mac"), true, "this phone's, kept")
-        XCTAssertEqual(book?.stateStored(kid: kid1, in: try log(), device: "dev-mac"), false)
-        var unstored = try XCTUnwrap(book)
-        unstored.stored = []
-        XCTAssertFalse(unstored.stateStored(kid: kid2, in: try log(), device: "dev-mac"), "signed but not kept")
-        XCTAssertTrue(unstored.stateStored(kid: kid2, in: try log(), device: "dev-laptop"),
-            "to another manager it is a current custodian's state read from the Station")
     }
 
     func testTheNextKBackupKeepsKidsUpToTheNewestOnAndAtMostEight() {

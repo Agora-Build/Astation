@@ -105,14 +105,6 @@ first this Mac stops. After the commit it signs `enabling`, stores it at the
 Station, then sends `key_get` to every ready host. Settings > Security >
 **Rotate Key…** uses the same path and asks the owner to approve the backup.
 
-A pre-v2 account (rotated under v1) lists more than one kid with no v2 state, so
-its hosts wait for a state no custodian can sign. Its rotation is due by the
-same rule (`RemoteKeyRotation.preV2Due`, shared with the phones) once the newest
-`k_backup` lists more than one kid, no current manager's v2 state for `kids[0]`
-is at the Station (read in full), this Mac's record doesn't say it committed
-that kid, and the `k_backup` was signed more than 15 minutes ago, which leaves a
-manager that just committed time to store its `enabling`.
-
 Work a crash or a failed write left is finished first, due or not: a key whose
 `k_backup` committed but which isn't installed, or a rotation by rule not yet
 committed. The committed kid stays in a marker, written with the journal's
@@ -146,10 +138,9 @@ verification epochs. Their fields are ignored on read; nothing is migrated.
 report, resends, nothing signed before the backup commits, the first key, the
 Station before any host, rotation due and pruning, pairing grants, host claims
 that never retire a kid, superseded and lost states, the host count, waiting
-for keys, pacing, the per-head list cache and the pre-v2 rule with its
-15-minute boundary. `AstationRecoveryCoordinatorTests` cover silent and Settings
-rotation, missing keys, two Macs racing, a committed key that didn't install,
-one a later rotation keeps or drops, a failed writer starting over, the
-announcement marker across a relaunch, no background prompt, and a pre-v2
-rotation. native-remote's `RemoteKeyStationTests` cover the
-Station's account-state calls.
+for keys, pacing and the per-head list cache. `AstationRecoveryCoordinatorTests`
+cover silent and Settings rotation, missing keys, two Macs racing, a committed
+key that didn't install, one a later rotation keeps or drops, a failed writer
+starting over, the announcement marker across a relaunch and no background
+prompt. native-remote's `RemoteKeyStationTests` cover the Station's
+account-state calls.

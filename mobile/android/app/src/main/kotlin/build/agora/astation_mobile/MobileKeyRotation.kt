@@ -4,7 +4,6 @@ import com.google.crypto.tink.subtle.Base64
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
-import uniffi.atem_client_ffi.CustodyStanding
 import uniffi.atem_client_ffi.HostClock
 import uniffi.atem_client_ffi.KeyGrantWire
 import uniffi.atem_client_ffi.KeyHost
@@ -12,7 +11,6 @@ import uniffi.atem_client_ffi.KeyModeKind
 import uniffi.atem_client_ffi.KeySigned
 import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.MembershipLog
-import uniffi.atem_client_ffi.custodyStanding
 import uniffi.atem_client_ffi.keyCurrentKid
 import uniffi.atem_client_ffi.keyGrantRequest
 import uniffi.atem_client_ffi.keyListedKids
@@ -61,25 +59,6 @@ internal object MobileKeyRotation {
             } catch (_: Exception) { false }
         }
     }
-
-    /**
-     * A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than [PRE_V2_GRACE_MS] before
-     * [nowMs], this device didn't commit its first kid, and no current manager's v2 state for that kid is kept at the
-     * Station ([stateStored]). No manager will announce it, so the key changes again.
-     */
-    fun preV2Due(bodies: List<JSONObject>, committed: String?, stateStored: Boolean, nowMs: Long): Boolean {
-        if (stateStored) return false
-        val entry = bodies.lastOrNull { it.opt("action") == "k_backup" } ?: return false
-        val kids = entry.optJSONObject("k_backup")?.optJSONArray("kids") ?: return false
-        if (kids.length() < 2 || committed == kids.opt(0)) return false
-        val signedAt = (entry.opt("signed_at") as? Number)?.toLong() ?: return false
-        return nowMs > signedAt && nowMs - signedAt > PRE_V2_GRACE_MS
-    }
-
-    fun preV2Due(log: MembershipLog, committed: String?, stateStored: Boolean, nowMs: Long): Boolean =
-        !stateStored && preV2Due(bodies(log.entries()), committed, false, nowMs)
-
-    const val PRE_V2_GRACE_MS = 15 * 60_000L
 
     private fun bodies(entries: List<String>) = entries.map { entry ->
         try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
@@ -184,16 +163,6 @@ internal class MobileKeyBook(val genesis: String) {
         if (current == null || hostsOnKid != current) return emptySet()
         return hosts.filter { (host, generation) -> hostsOn[host] == generation.toLong() }.keys
     }
-
-    /**
-     * Some state for [kid] is kept at the Station, as last read: [device]'s own once stored, another's while its signer
-     * is a key custodian ([custodian]).
-     */
-    fun stateStored(kid: String, device: String, custodian: (String) -> Boolean): Boolean =
-        states.any { it.kid == kid && if (it.signer == device) it.stateHash in stored else custodian(it.signer) }
-
-    fun stateStored(log: MembershipLog, kid: String, device: String): Boolean =
-        stateStored(kid, device) { custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
 
     fun verifiedOn(kid: String, listed: List<String>) {
         on = on + kid
@@ -309,9 +278,9 @@ internal sealed class MobileKeyRotationError(message: String) : Exception(messag
 }
 
 /**
- * Runs a rotation by rule, one at a time and silently: wanted when it is due, a saved rotation waits to finish, or the
- * pre-v2 rule holds ([MobileKeyRotation.preV2Due]). A missing key is a wait the status shows, not a failure: every
- * trigger then holds back for a minute. Another manager's newer `k_backup` and a changed context end it quietly.
+ * Runs a rotation by rule, one at a time and silently: wanted when it is due or a saved rotation waits to finish. A
+ * missing key is a wait the status shows, not a failure: every trigger then holds back for a minute. Another manager's
+ * newer `k_backup` and a changed context end it quietly.
  */
 internal class MobileKeyRotationRunner(private val now: () -> Long) {
     sealed class Outcome {

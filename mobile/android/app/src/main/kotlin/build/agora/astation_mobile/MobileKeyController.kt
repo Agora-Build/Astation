@@ -76,8 +76,6 @@ internal class MobileKeyController(private val env: Environment, private val wor
         var announcing = false
         /** The Station's copies were read once this session. */
         var synced = false
-        /** The list head at which every other current manager's states were last read in full. */
-        var statesReadAt: String? = null
     }
 
     private var session: Session? = null
@@ -254,20 +252,6 @@ internal class MobileKeyController(private val env: Environment, private val wor
             env.writeBook(session.scope, book)
         } catch (_: Exception) { return }
         env.changed()
-    }
-
-    /**
-     * The pre-v2 rule ([MobileKeyRotation.preV2Due]) at [log] by the saved book. With [afterReading], only once every
-     * other current manager's states were read in full at [log]'s head ([onKids]); without, as a cheap first check.
-     */
-    fun preV2Due(log: MembershipLog, afterReading: Boolean): Boolean {
-        val session = existing() ?: return false
-        if (log.genesisHash() != session.scope.genesis) return false
-        val current = keyCurrentKid(log) ?: return false
-        val book = try { env.readBook(session.scope)?.takeIf { it.genesis == session.scope.genesis } } catch (_: Exception) { null }
-            ?: return false
-        if (afterReading && session.statesReadAt != log.head().hash) return false
-        return MobileKeyRotation.preV2Due(log, book.committed, book.stateStored(log, current, session.scope.device), env.wall())
     }
 
     /**
@@ -509,11 +493,9 @@ internal class MobileKeyController(private val env: Environment, private val wor
         val genesis = session.scope.genesis
         val managers = log.members().map { it.deviceId }.filter { it != device && custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
         val found = mutableListOf<MobileKeyCustodian.KnownState>()
-        // A manager with none (404) counts as read.
-        var complete = true
         for (manager in managers) {
             val kept = try { station.keyStates(genesis, manager) }
-                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { complete = false; continue }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
             found += kept.mapNotNull { wire ->
                 try {
                     MobileKeyCustodian.KnownState.verified(wire.statement, wire.signature, log)
@@ -524,7 +506,6 @@ internal class MobileKeyController(private val env: Environment, private val wor
         val mine = if (!own) null else try { station.keyStates(genesis, device) }
             catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
         if (this.session !== session) return
-        if (complete) session.statesReadAt = log.head().hash
         try {
             val book = book(session)
             val before = book.json()

@@ -121,8 +121,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
         suspend fun connectQuietly(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel = throw NeedsOwner()
         /**
-         * At most every minute while this phone is a key custodian: a rotation that is due, pending or pre-v2 due runs by
-         * rule. True when the next poll may try again at once (it committed, or another was running).
+         * At most every minute while this phone is a key custodian: a rotation that is due or pending runs by rule. True
+         * when the next poll may try again at once (it committed, or another was running).
          */
         suspend fun rotateKeys(): Boolean = false
         fun changed()

@@ -1011,16 +1011,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val keys = custody.keyController
         val outcome = keyRotation.run(
             wanted = {
-                val work = withManager { it.keyWork(::current, refresh) { log -> keys.preV2Due(log, afterReading = false) } }
+                val work = withManager { it.keyWork(::current, refresh) }
                 if (work.lacking) withManager { it.openKeysWithKit(::current) }
                 work.lacking || work.rotation
             },
             onKids = { keys.onKids() },
             rotate = { on ->
-                // The pre-v2 rule counts only after onKids read every other manager's states at this head.
-                val preV2 = withManager { it.keyWork(::current) { log -> keys.preV2Due(log, afterReading = true) } }.preV2Kid
                 withManager { manager ->
-                    manager.rotateKey(on, ::current, preV2) { genesis, kid ->
+                    manager.rotateKey(on, ::current) { genesis, kid ->
                         if (genesis != scope.genesis) throw MobileDeviceIdentityFailure("context_changed")
                         keys.markCommitted(kid, scope)
                     }

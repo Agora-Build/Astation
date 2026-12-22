@@ -25,11 +25,9 @@ class MobileKeyControllerTest {
         val others = mutableMapOf<String, KeySignedState>()
         var outcome: MobileKeyStateStore = MobileKeyStateStore.Stored
         var fails = false
-        var readFails = false
         val reads = mutableListOf<String>()
         override suspend fun keyStates(genesis: String, signer: String): List<KeySignedState> {
             reads += signer
-            if (readFails && signer != "dev-mac") throw java.io.IOException("unavailable")
             if (signer == "dev-mac") return stored.takeLast(1)
             return listOfNotNull(others[signer])
         }
@@ -360,20 +358,6 @@ class MobileKeyControllerTest {
         assertEquals(setOf(kid2), on)
         assertEquals("a current manager's checked on retires kid1", setOf(kid1), book?.retired)
         assertEquals(listOf("n", kid2), MobileKeyRotation.kids("n", listOf(kid2, kid1), on))
-    }
-
-    @Test fun thePreV2RuleCountsOnlyOnceEveryOtherManagersStatesWereReadAtThisHead() = runBlocking<Unit> {
-        head = 11
-        book = MobileKeyBook(v.genesis)
-        val keys = controller(this)
-        assertFalse("no session yet", keys.preV2Due(log(), afterReading = false))
-        station.readFails = true
-        keys.onKids()
-        assertFalse("a manager's read failed", keys.preV2Due(log(), afterReading = true))
-        station.readFails = false
-        keys.onKids()
-        assertEquals(keys.preV2Due(log(), afterReading = false), keys.preV2Due(log(), afterReading = true))
-        assertFalse("read at another head", keys.preV2Due(log(10), afterReading = true))
     }
 
     @Test fun aStopForAMissingKeyIsAWaitAndACommitClearsIt() = runBlocking<Unit> {
