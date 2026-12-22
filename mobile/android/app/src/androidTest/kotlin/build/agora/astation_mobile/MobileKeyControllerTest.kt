@@ -176,7 +176,9 @@ class MobileKeyControllerTest {
     @Test fun onGoesToAHostOnlyAfterItsReportVerifiesAndAfterTheStationKeepsIt() = runBlocking<Unit> {
         committedEnabling()
         val keys = controller(this)
+        // A controller's first channel opens its session on the work scope.
         keys.channelReady("host-a")
+        settle { lastGet != null }
         var get = requireNotNull(lastGet)
         val signs = signatures
 
@@ -219,6 +221,7 @@ class MobileKeyControllerTest {
         committedEnabling()
         val keys = controller(this)
         keys.channelReady("host-a")
+        settle { lastGet != null }
         reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1))))
         val first = lastPut()
         assertEquals(listOf(kid2), first.third.map { it.kid })
@@ -239,6 +242,40 @@ class MobileKeyControllerTest {
         reply(keys, MobileKeyCustodian.Reply.Info(info(requireNotNull(lastGet), listOf(kid1))))
         assertEquals("a new exchange puts again", listOf(kid2), lastPut().third.map { it.kid })
         assertFalse("another id isn't this phone's", keys.channelRefused("host-a", "not-sent", "busy"))
+    }
+
+    /** Each reply counts only on the channel of the host whose `key_get` or `key_put` it answers. */
+    @Test fun aReplyCountsOnlyOnTheChannelOfTheHostWhoseOperationItAnswers() = runBlocking<Unit> {
+        committedEnabling()
+        ready = listOf("host-a", "host-b")
+        val keys = controller(this)
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        val getA = requireNotNull(lastGet)
+        keys.channelReady("host-b")
+        val getB = requireNotNull(lastGet)
+        assertNotEquals(getA, getB)
+
+        val asked = sent.size
+        keys.channelReply("host-b", MobileKeyCustodian.Reply.Info(info(getA, listOf(kid1))))
+        drain()
+        assertEquals("host-a's key_get answered on host-b's channel is ignored", asked, sent.size)
+        assertTrue(keys.busy("host-a"))
+        assertTrue(keys.busy("host-b"))
+
+        reply(keys, MobileKeyCustodian.Reply.Info(info(getA, listOf(kid1))))
+        val put = lastPut()
+        assertEquals(listOf(kid2), put.third.map { it.kid })
+        val putting = sent.size
+        keys.channelReply("host-b", MobileKeyCustodian.Reply.Result(result(put.first, KeyItemOutcome.APPLIED, listOf(KeyItemOutcome.APPLIED))))
+        drain()
+        assertEquals("host-a's key_put result on host-b's channel is ignored", putting, sent.size)
+        assertTrue("host-a's put still waits", keys.busy("host-a"))
+
+        reply(keys, MobileKeyCustodian.Reply.Result(result(put.first, KeyItemOutcome.APPLIED, listOf(KeyItemOutcome.APPLIED))))
+        assertEquals("its own result ends host-a's put: key_get again", "host-a", sent.last().first)
+        assertNotNull(lastGet)
+        assertTrue("host-b still waits for its own key_info", keys.busy("host-b"))
     }
 
     @Test fun nothingIsSignedBeforeThisPhoneCommitsTheKBackup() = runBlocking<Unit> {
@@ -468,6 +505,7 @@ class MobileKeyControllerTest {
     @Test fun statusReadsTheListsKids() {
         assertEquals(MobileKeyStatus.NoKey, MobileKeyStatus.read(log(7), null, listOf("host-a"), false))
         assertEquals(MobileKeyStatus.On(kid1), MobileKeyStatus.read(log(8), null, listOf("host-a"), false))
-        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 2), MobileKeyStatus.read(log(11), MobileKeyBook(v.genesis), listOf("host-a", "host-b"), false))
+        // host-b is in the list from K15 on; kid2 is still current there.
+        assertEquals(MobileKeyStatus.Rotating(kid2, 0, 2), MobileKeyStatus.read(log(15), MobileKeyBook(v.genesis), listOf("host-a", "host-b"), false))
     }
 }

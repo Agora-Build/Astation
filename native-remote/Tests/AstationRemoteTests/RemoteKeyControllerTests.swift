@@ -253,6 +253,37 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertEqual(try lastPut().grants.map(\.kid), [kid2], "a new exchange puts again")
     }
 
+    /// Each reply counts only on the channel of the host whose `key_get` or `key_put` it answers.
+    func testAReplyCountsOnlyOnTheChannelOfTheHostWhoseOperationItAnswers() async throws {
+        try await committedEnabling()
+        ready = ["host-a", "host-b"]
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        let getA = try XCTUnwrap(lastGet)
+        keys.channelReady(host: "host-b")
+        let getB = try XCTUnwrap(lastGet)
+        XCTAssertNotEqual(getA, getB)
+
+        let asked = sent.count
+        keys.channelReply(host: "host-b", .info(try info(re: getA, held: [kid1])))
+        XCTAssertEqual(sent.count, asked, "host-a's key_get answered on host-b's channel is ignored")
+        XCTAssertTrue(keys.busy("host-a"))
+        XCTAssertTrue(keys.busy("host-b"))
+
+        keys.channelReply(host: "host-a", .info(try info(re: getA, held: [kid1])))
+        let put = try lastPut()
+        XCTAssertEqual(put.grants.map(\.kid), [kid2])
+        let putting = sent.count
+        keys.channelReply(host: "host-b", .result(result(re: put.id, state: .applied, grants: [.applied])))
+        XCTAssertEqual(sent.count, putting, "host-a's key_put result on host-b's channel is ignored")
+        XCTAssertTrue(keys.busy("host-a"), "host-a's put still waits")
+
+        keys.channelReply(host: "host-a", .result(result(re: put.id, state: .applied, grants: [.applied])))
+        XCTAssertEqual(sent.last?.host, "host-a", "its own result ends host-a's put: key_get again")
+        XCTAssertNotNil(lastGet)
+        XCTAssertTrue(keys.busy("host-b"), "host-b still waits for its own key_info")
+    }
+
     func testNothingIsSignedBeforeThisPhoneCommitsTheKBackup() async throws {
         head = 11
         let keys = controller()
