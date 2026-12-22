@@ -3832,7 +3832,19 @@ class AstationHubManager: ObservableObject {
         guard let value = try DataEncryptionKeyManager.shared.load(dataAccount: account, kid: current) else {
             throw DataEncryptionKeyError.invalidKey
         }
-        return try DataEncryptionKeyManager.shared.recoveryKey(for: value)
+        let recovery = try DataEncryptionKeyManager.shared.recoveryKey(for: value)
+        accountDefaults.set(value.kid, forKey: Self.shownRecoveryKidKey + account)
+        return recovery
+    }
+
+    private static let shownRecoveryKidKey = "encryptionRecoveryShownKid."
+
+    /// A rotation, automatic ones included, leaves the AEK1 key the owner last saved unable to open new data.
+    @MainActor var encryptionRecoveryKeyStale: Bool {
+        let account = e2eDataAccount
+        let current = (try? recoveryCoordinator(account: account).custodyMembership()).flatMap { keyCurrentKid(log: $0) }
+        return AtemKeyStatus.recoveryKeyStale(shown: accountDefaults.string(forKey: Self.shownRecoveryKidKey + account),
+            current: current)
     }
 
     @MainActor func restoreEncryptionKey(_ text: String) async throws {

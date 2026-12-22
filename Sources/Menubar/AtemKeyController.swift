@@ -117,6 +117,14 @@ enum AtemKeyStatus: Equatable {
         return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count)
     }
 
+    static let staleRecoveryKeyText = "The key changed. Your saved encryption recovery key is out of date. Show it to save the new one."
+
+    /// Only a key the owner was shown can be out of date.
+    static func recoveryKeyStale(shown: String?, current: String?) -> Bool {
+        guard let shown, let current else { return false }
+        return shown != current
+    }
+
     var text: String {
         switch self {
         case .unavailable: return "The key status is unavailable."

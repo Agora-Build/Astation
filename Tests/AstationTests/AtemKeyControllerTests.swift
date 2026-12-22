@@ -500,4 +500,11 @@ final class AtemKeyControllerTests: XCTestCase {
             .rotationFailed("The Station is unavailable."))
         XCTAssertEqual(AtemKeyStatus.rotating(kid: kid2, hostsOn: 1, hosts: 3).text, "Rotating to key 7a3c9e10. 1 of 3 hosts are on it.")
     }
+
+    func testOnlyAShownRecoveryKeyForAnOlderKidIsOutOfDate() {
+        XCTAssertFalse(AtemKeyStatus.recoveryKeyStale(shown: nil, current: kid2), "never shown, so nothing was saved")
+        XCTAssertFalse(AtemKeyStatus.recoveryKeyStale(shown: kid2, current: kid2))
+        XCTAssertFalse(AtemKeyStatus.recoveryKeyStale(shown: kid1, current: nil))
+        XCTAssertTrue(AtemKeyStatus.recoveryKeyStale(shown: kid1, current: kid2), "a rotation, automatic or not")
+    }
 }

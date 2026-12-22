@@ -853,7 +853,11 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
         guard let label = encryptionStatusLabel else { return }
         let status = MainActor.assumeIsolated { hubManager.accountKeyStatus() }
         label.stringValue = status.text
-        if let message = encryptionMessage ?? hubManager.relayEncryptionStatusMessage { label.stringValue += "\n\(message)" }
+        let stale = MainActor.assumeIsolated { hubManager.encryptionRecoveryKeyStale }
+        if let message = encryptionMessage ?? (stale ? AtemKeyStatus.staleRecoveryKeyText : nil)
+            ?? hubManager.relayEncryptionStatusMessage {
+            label.stringValue += "\n\(message)"
+        }
         let hasKey: Bool
         switch status {
         case .unavailable, .noKey: hasKey = false
@@ -894,6 +898,8 @@ class SettingsWindowController: NSObject, NSWindowDelegate, NSTabViewDelegate, N
             do {
                 let recovery = try MainActor.assumeIsolated { try self.hubManager.encryptionRecoveryKey() }
                 self.pendingEncryptionRecoveryKey = recovery
+                self.encryptionMessage = nil
+                self.renderEncryptionState()
                 let alert = NSAlert()
                 alert.messageText = "Encryption Recovery Key"
                 alert.informativeText = recovery
