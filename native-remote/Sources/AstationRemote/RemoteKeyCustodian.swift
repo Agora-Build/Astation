@@ -202,7 +202,9 @@ public struct RemoteKeyCustodian: Sendable {
         case .on?:
             break
         case .enabling?:
-            if let report = info.migration {
+            if head.listed.count == 1 {
+                state = on(current, account: head.account)
+            } else if let report = info.migration {
                 switch verify(report, host: host, kid: current, account: head.account) {
                 case nil: state = on(current, account: head.account)
                 case let failure?: if reason == .satisfied { reason = failure }

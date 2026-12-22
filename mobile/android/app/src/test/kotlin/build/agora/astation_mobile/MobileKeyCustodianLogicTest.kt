@@ -141,6 +141,7 @@ class MobileKeyCustodianLogicTest {
             Triple("one kid, key not held", { custodian(keys = listOf()).answer(info(one, held = listOf(), need = KeyNeedKind.GRANT), "host-a", one) },
                 put(sign(on, k1))),
             Triple("one kid, on counts", { custodian().answer(info(one, held = listOf(k1), state = k1 to on), "host-a", one) }, nothing(Reason.Satisfied)),
+            Triple("one kid, enabling counts", { custodian().answer(info(one, held = listOf(k1), state = k1 to enabling), "host-a", one) }, put(sign(on, k1))),
             // Several: `enabling` first, older kids while migrating.
             Triple("grant with enabling", { custodian(states = listOf("S4")).answer(info(two, held = listOf(k1), need = KeyNeedKind.GRANT), "host-a", two) },
                 put(send("S4"), k2)),

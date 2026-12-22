@@ -207,7 +207,9 @@ internal class MobileKeyCustodian(
             KeyModeKind.ON -> {}
             KeyModeKind.ENABLING -> {
                 val report = info.migration
-                if (report != null) {
+                if (head.listed.size == 1) {
+                    state = on(current, head.account)
+                } else if (report != null) {
                     val failure = verify(report, host, current, head.account)
                     if (failure == null) state = on(current, head.account) else if (reason == Reason.Satisfied) reason = failure
                 } else if (reason == Reason.Satisfied) {

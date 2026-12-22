@@ -356,6 +356,7 @@ final class RemoteKeyCustodianTests: XCTestCase {
             ("one kid, own on kept", try custodian(states: ["S1", "S2"]), one, try info(one, held: [k1], need: .state), .put(state: .send(s2), grants: [])),
             ("one kid, key not held", try custodian(keys: []), one, try info(one, held: [], need: .grant), .put(state: .sign(.on, kid: k1), grants: [])),
             ("one kid, on counts", try custodian(), one, try info(one, held: [k1], state: (k1, .on)), .nothing(.satisfied)),
+            ("one kid, enabling counts", try custodian(), one, try info(one, held: [k1], state: (k1, .enabling)), .put(state: .sign(.on, kid: k1), grants: [])),
             // Several: `enabling` first, older kids while migrating.
             ("grant with enabling", try custodian(states: ["S4"]), two, try info(two, held: [k1], need: .grant), .put(state: .send(s4), grants: [k2])),
             ("grant, older lacking", try custodian(states: ["S4"]), two, try info(two, held: [], need: .grant), .put(state: .send(s4), grants: [k2, k1])),
