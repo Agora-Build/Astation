@@ -69,8 +69,8 @@ impl PushNotice {
             Self::Outcome(hint) => hint.key().alert_id.clone(),
             Self::Unlock(hint) => hint.key().unlock_id.clone(),
             Self::Task(hint) => hint.key().hint_id.clone(),
-            // One per host across episodes, never the need_id.
-            Self::Key(hint) => hint.key().collapse_id(),
+            // Never delivered: `valid` refuses key notices (`key_needed` is silent).
+            Self::Key(hint) => hint.key().need_id.clone(),
         }
     }
 
@@ -1124,9 +1124,6 @@ mod tests {
         let open = f.key_open(NEED, "phone", f.created, f.created + 900_000);
         let open = PushNotice::verify_reporting(&open, &f.log, f.created).unwrap();
         assert!(matches!(open, PushNotice::Key(_)) && open.addressed_to("phone") && !open.addressed_to("tablet"));
-        // One collapse id per host, never the need_id.
-        assert_eq!(open.collapse_id(), f.need_key(NEED).collapse_id());
-        assert_eq!(open.collapse_id(), f.need_key("88888888-8888-4888-8888-888888888888").collapse_id());
         let resolved = f.key_resolved(NEED, f.created, f.created + 900_000);
         let resolved = PushNotice::verify_reporting(&resolved, &f.log, f.created).unwrap();
         assert!(resolved.resolved() && resolved.addressed_to("tablet"));

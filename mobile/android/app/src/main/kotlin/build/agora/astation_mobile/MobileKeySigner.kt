@@ -24,8 +24,8 @@ internal class MobileKeySigner(val deviceId: String, val keyId: String = deviceI
 
     companion object {
         /**
-         * A v2 state or grant by [signer] under its own label, the statement as `input`, no `body_json`. The e79e97c1
-         * bindings still mark `KeyState` a fresh confirmation; it is routine here. [named] reads the statement's signer.
+         * A v2 state or grant by [signer] under its own label, the statement as `input`, no `body_json`. Both are
+         * routine. [named] reads the statement's signer.
          */
         fun validate(request: SignRequest, keyId: String, signer: String, named: (SigningPurpose, ByteArray) -> String? = ::statementSigner) {
             val label = when (request.purpose) {

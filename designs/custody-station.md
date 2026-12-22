@@ -113,9 +113,9 @@ dominates its episode's opens, a resend of one included). Each episode has its
 own `need_id`, so back-to-back episodes of one need are listed side by side
 until each is stale. Verify each with `verify_key_hint` as the client, keep
 them in a `HintBook` (`offer_key`), open an open hint to `{kid, need}`, and
-answer over the host's channel with `key_get` and `key_put`. A notification,
-if any, collapses on `KeyNeedKey::collapse_id` (one per host, never the
-`need_id`). Errors as above, with 503 `key_hints_unavailable`.
+answer over the host's channel with `key_get` and `key_put`. The hint is
+silent: no notification and no provider push, ever. Errors as above, with 503
+`key_hints_unavailable`.
 
 ### Provider delivery
 
