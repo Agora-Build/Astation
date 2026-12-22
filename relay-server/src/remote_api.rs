@@ -22,6 +22,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/capabilities", get(capabilities))
         .route("/channels", get(channels::connect))
+        .route("/hosts/presence", get(recovery::host_presence::presence))
         .route("/logs/:genesis/entries", get(recovery::entries).post(recovery::append))
         .route("/logs/:genesis/control", get(recovery::delegated_http::heads))
         .route("/logs/:genesis/control/recovery/:plan/originals", get(recovery::delegated_http::recovery_originals))

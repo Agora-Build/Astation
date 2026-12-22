@@ -124,6 +124,20 @@ available. `auth.agora.build` remains a deferred production dependency; the
 implementation adds no authentication bypass. No production deployment is
 claimed by the local test results.
 
+### Host presence
+
+`GET /api/remote/v1/hosts/presence?genesis={genesis_hash}`, with the same
+account token, answers `200 {"connected":[host_id, ...]}`: the current hosts of
+the caller's own list that a channel opened now would reach, sorted. A proved
+host counts while the shared room directory holds its proved connection on a
+live replica (its stored binding alone never does); an unproved host counts
+only while its room's owner is present, as the channel routes it. Apps poll it
+every 15 s while a host list is on screen; each account gets 60 a minute across
+replicas (`429` with `Retry-After`). It answers `503` while the replica drains,
+and an unknown or another account's list, or a failed login, exactly as the
+recovery reads below. The answer grants nothing: a channel still resolves and
+fences its own route.
+
 ## Recovery Storage and Fresh Head Probes
 
 With Postgres configured, authenticated account storage is implemented:
