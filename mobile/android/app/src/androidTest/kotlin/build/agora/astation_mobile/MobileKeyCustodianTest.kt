@@ -218,6 +218,23 @@ class MobileKeyCustodianTest {
         assertEquals(0, signatures)
     }
 
+    @Test fun noOnIsSignedOrSentBesideAReportThatLeftRows() {
+        val at11 = v.log(11)
+        val left = v.info("migrating_with_rows_left")
+        assertTrue("the report checks", keyVerifyMigrationReport(v.k(v.kid2), v.account, "host-a", v.kid2, v.known("S4").stateHash, left.migration!!))
+        val subject = custodian(states = listOf("S4", "S5"))
+        for (plan in listOf(MobileKeyCustodian.StatePlan.Sign(KeyModeKind.ON, v.kid2), MobileKeyCustodian.StatePlan.Send(v.known("S5")))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                subject.put(MobileKeyCustodian.Answer.Put(plan, emptyList()), left, at11, signer("dev-mac"))
+            }
+        }
+        assertEquals(0, signatures)
+        val none = v.info("on_needed")
+        val answer = subject.answer(none, "host-a", subject.head(at11, "host-a"))
+        assertEquals("a later report that left none", MobileKeyCustodian.Answer.Put(MobileKeyCustodian.StatePlan.Send(v.known("S5")), emptyList()), answer)
+        assertNotNull(subject.put(answer, none, at11, signer("dev-mac")))
+    }
+
     @Test fun everyStateIsJudgedAtEveryHeadAsTheVectorsSay() {
         val logs = mutableMapOf<String, MembershipLog>()
         var judged = 0
@@ -276,7 +293,9 @@ class MobileKeyCustodianTest {
         val reports = KeyVectors.objects(migration.getJSONArray("reports"))
         for (row in KeyVectors.objects(migration.getJSONArray("checks"))) {
             val named = reports.single { it.getString("name") == row.getString("report") }
-            val report = KeyMigrationReport(named.getString("kid"), named.getString("state_hash"), named.getString("key_proof"))
+            // A check's `remaining` stands in for the report's: the proof binds it.
+            val report = KeyMigrationReport(named.getString("kid"), named.getString("state_hash"), row.getLong("remaining").toULong(),
+                named.getString("key_proof"))
             val verified = keyVerifyMigrationReport(v.k(row.getString("k_kid")), row.getString("account"), row.getString("device_id"),
                 row.getString("kid"), row.getString("state_hash"), report)
             assertEquals(row.toString(), row.getBoolean("verified"), verified)

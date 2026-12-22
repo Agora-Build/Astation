@@ -66,7 +66,7 @@ class MobileKeyControllerTest {
     private fun report(name: String): KeyMigrationReport {
         val rows = v.root.getJSONObject("migration_reports").getJSONArray("reports")
         val row = KeyVectors.objects(rows).single { it.getString("name") == name }
-        return KeyMigrationReport(row.getString("kid"), row.getString("state_hash"), row.getString("key_proof"))
+        return KeyMigrationReport(row.getString("kid"), row.getString("state_hash"), row.getLong("remaining").toULong(), row.getString("key_proof"))
     }
 
     private fun controller(work: CoroutineScope, kids: List<String>? = null): MobileKeyController {
@@ -213,6 +213,28 @@ class MobileKeyControllerTest {
         assertTrue("on kid2 retires kid1 for good", book?.retired?.contains(kid1) == true)
         assertEquals(setOf("host-a"), book?.hostsOn?.keys)
         assertEquals(MobileKeyStatus.On(kid2), keys.status(log(), listOf("host-a"), false))
+    }
+
+    @Test fun aReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() = runBlocking<Unit> {
+        committedEnabling()
+        val keys = controller(this)
+        keys.channelReady("host-a")
+        settle { lastGet != null }
+        var get = requireNotNull(lastGet)
+        val signs = signatures
+
+        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING), null, report("R3"))))
+        drain()
+        assertEquals("37 rows left: no on signed", signs, signatures)
+        assertEquals(0, puts)
+        assertEquals("no on for the Station", 1, station.stored.size)
+
+        keys.channelReady("host-a")
+        get = requireNotNull(lastGet)
+        reply(keys, MobileKeyCustodian.Reply.Info(info(get, listOf(kid2), KeyCountingState(kid2, KeyModeKind.ENABLING),
+            KeyNeedKind.ON, report("R1"))))
+        settle { lastIsPut }
+        assertEquals(KeyModeKind.ON, lastPut().second?.mode)
     }
 
     @Test fun aPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() = runBlocking<Unit> {

@@ -330,8 +330,10 @@ final class RemoteKeyCustodianTests: XCTestCase {
         let reports = try XCTUnwrap(migration["reports"] as? [[String: Any]])
         for row in try XCTUnwrap(migration["checks"] as? [[String: Any]]) {
             let named = try XCTUnwrap(reports.first { $0["name"] as? String == row["report"] as? String })
+            // A check's `remaining` stands in for the report's: the proof binds it.
             let report = KeyMigrationReport(kid: try XCTUnwrap(named["kid"] as? String),
-                stateHash: try XCTUnwrap(named["state_hash"] as? String), keyProof: try XCTUnwrap(named["key_proof"] as? String))
+                stateHash: try XCTUnwrap(named["state_hash"] as? String), remaining: try XCTUnwrap(row["remaining"] as? UInt64),
+                keyProof: try XCTUnwrap(named["key_proof"] as? String))
             let verified = try keyVerifyMigrationReport(key: v.k(XCTUnwrap(row["k_kid"] as? String)), account: XCTUnwrap(row["account"] as? String),
                 deviceId: XCTUnwrap(row["device_id"] as? String), kid: XCTUnwrap(row["kid"] as? String),
                 stateHash: XCTUnwrap(row["state_hash"] as? String), report: report)
@@ -348,6 +350,8 @@ final class RemoteKeyCustodianTests: XCTestCase {
         var tampered = try report
         tampered.keyProof = String(tampered.keyProof.reversed())
         let (k1, k2, k3) = (v.kid1, v.kid2, v.kid3)
+        let leftOnOne = KeyMigrationReport(kid: k1, stateHash: try v.known("S1").stateHash, remaining: 5,
+            keyProof: String(repeating: "0", count: 64))
         typealias Row = (String, Custodian, Custodian.Head, KeyInfoMessage, Custodian.Answer)
         let rows: [Row] = [
             // One listed kid: `on` at once.
@@ -390,6 +394,14 @@ final class RemoteKeyCustodianTests: XCTestCase {
              try info(two, held: [k2], state: (k2, .enabling), need: .on, migration: try report), .nothing(.keyNotHeld(k2))),
             ("on, proof refused", try custodian(states: ["S4"]), two,
              try info(two, held: [k2], state: (k2, .enabling), need: .on, migration: tampered), .nothing(.reportRefused)),
+            // A report that left rows gets no `on`, even one this device already signed.
+            ("rows left", try custodian(states: ["S4"]), two, try v.info("migrating_with_rows_left"), .nothing(.rowsLeft(37))),
+            ("rows left, own on kept", try custodian(states: ["S4", "S5"]), two, try v.info("migrating_with_rows_left"),
+             .nothing(.rowsLeft(37))),
+            ("the most rows left", try custodian(states: ["S4"]), two, try v.info("migrating_with_the_most_rows_left"),
+             .nothing(.rowsLeft(9_007_199_254_740_991))),
+            ("one kid, rows left", try custodian(), one, try info(one, held: [k1], state: (k1, .enabling), migration: leftOnOne),
+             .nothing(.rowsLeft(5))),
             ("on counts", try custodian(states: ["S4", "S5"]), two, try info(two, held: [k2], state: (k2, .on)), .nothing(.satisfied)),
             ("key not held, no enabling", try custodian(keys: [k1]), two, try info(two, held: [k1], need: .grant), .nothing(.keyNotHeld(k2))),
             ("key not held, older lacking", try custodian(keys: [k1], states: ["S4"]), two, try info(two, held: [], need: .grant),
@@ -420,6 +432,24 @@ final class RemoteKeyCustodianTests: XCTestCase {
         }
         XCTAssertEqual(try custodian(states: ["S4"]).answer(try info(two, held: [], need: .grant), host: "host-b", head: two),
             .nothing(.hostNotListed), "the channel's host")
+    }
+
+    func testNoOnIsSignedOrSentBesideAReportThatLeftRows() throws {
+        let log = try v.log(head: 11)
+        let left = try v.info("migrating_with_rows_left")
+        XCTAssertTrue(try keyVerifyMigrationReport(key: v.k(v.kid2), account: v.account, deviceId: "host-a", kid: v.kid2,
+            stateHash: v.known("S4").stateHash, report: XCTUnwrap(left.migration)), "the report checks")
+        let subject = try custodian(states: ["S4", "S5"])
+        XCTAssertThrowsError(try subject.put(.put(state: .sign(.on, kid: v.kid2), grants: []), info: left, log: log,
+            signer: signer("dev-mac")))
+        XCTAssertThrowsError(try subject.put(.put(state: .send(try v.known("S5")), grants: []), info: left, log: log,
+            signer: signer("dev-mac")))
+        XCTAssertEqual(signatures, 0)
+        let none = try v.info("on_needed")
+        XCTAssertEqual(subject.answer(none, host: "host-a", head: subject.head(log, host: "host-a")),
+            .put(state: .send(try v.known("S5")), grants: []), "a later report that left none")
+        XCTAssertNotNil(try subject.put(.put(state: .send(try v.known("S5")), grants: []), info: none, log: log,
+            signer: signer("dev-mac")))
     }
 
     func testAnOnThatCountsRetiresTheOlderKidsForGood() throws {

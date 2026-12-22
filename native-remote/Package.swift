@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [.library(name: "AstationRemote", targets: ["AstationRemote"])],
     dependencies: [
-        .package(path: "../build/atem-client/0e9b6eee2546a5ef6b003aec216f7541a6d70af8/AtemClient")
+        .package(path: "../build/atem-client/08f2ab1498b6a7a7b740bbbc7714b89bf7d05380/AtemClient")
     ],
     targets: [
         .target(name: "AstationRemote", dependencies: [.product(name: "AtemClient", package: "AtemClient")]),

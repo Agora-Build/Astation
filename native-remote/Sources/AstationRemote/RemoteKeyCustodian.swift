@@ -9,8 +9,9 @@ import Foundation
 ///
 /// The owner's rules: `enabling` only for the kid of a `k_backup` this device just committed (`committed`); `on`
 /// only after that host's own migration report checks against an `enabling` this device knows, or at once when the
-/// newest `k_backup` lists one kid; grants only to a host current at this head, sealed to the key its `key_info` gave;
-/// never anything under a retired kid, and a retired kid made current again is a failed rotation.
+/// newest `k_backup` lists one kid, and never to a host whose report left rows (`remaining` > 0); grants only to a
+/// host current at this head, sealed to the key its `key_info` gave; never anything under a retired kid, and a
+/// retired kid made current again is a failed rotation.
 public struct RemoteKeyCustodian: Sendable {
     /// A signed `atem-account-state-v2` this device knows: one it signed, or another manager's copy it verified
     /// on intake (`verified`). An `enabling` names what a host's migration report must answer.
@@ -121,6 +122,9 @@ public struct RemoteKeyCustodian: Sendable {
         case noEnabling
         /// `enabling` counts and the host's migration report isn't ready.
         case migrating
+        /// The host's report left rows under projects it can't name: no `on` until a report leaves none (the Station
+        /// refuses it, `migration_incomplete`).
+        case rowsLeft(UInt64)
         /// The report answers no `enabling` this device knows for the current kid.
         case reportUnknown
         /// The report's proof doesn't check with the current kid's `K`.
@@ -202,7 +206,9 @@ public struct RemoteKeyCustodian: Sendable {
         case .on?:
             break
         case .enabling?:
-            if head.listed.count == 1 {
+            if let left = info.migration?.remaining, left > 0 {
+                if reason == .satisfied { reason = .rowsLeft(left) }
+            } else if head.listed.count == 1 {
                 state = on(current, account: head.account)
             } else if let report = info.migration {
                 switch verify(report, host: host, kid: current, account: head.account) {
@@ -334,8 +340,10 @@ public struct RemoteKeyCustodian: Sendable {
         return Put(state: known?.wire, grants: grants, known: known, signed: signed, grantKids: kids)
     }
 
-    /// `on` goes to a host only on a one-kid list or after its own migration report checks.
+    /// `on` goes to a host only on a one-kid list or after its own migration report checks, and never beside a report
+    /// that left rows.
     private func onAllowed(_ kid: String, info: KeyInfoMessage, log: MembershipLog) -> Bool {
+        if let left = info.migration?.remaining, left > 0 { return false }
         if keyListedKids(log: log).count == 1 { return true }
         guard let report = info.migration else { return false }
         return verify(report, host: info.deviceId, kid: kid, account: log.accountId()) == nil

@@ -68,7 +68,7 @@ final class RemoteKeyControllerTests: XCTestCase {
         let row = try XCTUnwrap(((root["migration_reports"] as? [String: Any])?["reports"] as? [[String: Any]])?
             .first { $0["name"] as? String == name })
         return KeyMigrationReport(kid: try XCTUnwrap(row["kid"] as? String), stateHash: try XCTUnwrap(row["state_hash"] as? String),
-            keyProof: try XCTUnwrap(row["key_proof"] as? String))
+            remaining: try XCTUnwrap(row["remaining"] as? UInt64), keyProof: try XCTUnwrap(row["key_proof"] as? String))
     }
 
     private func signer() -> RemoteKeySigner {
@@ -224,6 +224,28 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertTrue(book?.retired.contains(kid1) == true, "on kid2 retires kid1 for good")
         XCTAssertEqual(book?.hostsOn.keys.sorted(), ["host-a"])
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
+    }
+
+    func testAReportThatLeftRowsGetsNoOnUntilALaterOneLeavesNone() async throws {
+        try await committedEnabling()
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        var get = try XCTUnwrap(lastGet)
+        let signs = signatures
+
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), migration: try report("R3"))))
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(signatures, signs, "37 rows left: no on signed")
+        XCTAssertFalse(lastIsPut)
+        XCTAssertEqual(station.stored.count, 1, "no on for the Station")
+
+        keys.channelReady(host: "host-a")
+        get = try XCTUnwrap(lastGet)
+        keys.channelReply(host: "host-a", .info(try info(re: get, held: [kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling), need: .on, migration: try report("R1"))))
+        try await settle { lastIsPut }
+        XCTAssertEqual(try lastPut().state?.mode, .on)
     }
 
     func testAPendingItemIsNotPutAgainInTheSameExchangeAndABusyHostIsAskedAgainLater() async throws {

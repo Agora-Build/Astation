@@ -77,8 +77,9 @@ kids they retire, the last committed kid, and the states the Station keeps.
   state that won; `migration_incomplete` and `migration_not_started` mean the
   `on` waits and is tried again; `account_state_changed` means the list is read
   again.
-- `on` goes to a host only after that host's migration report verifies and the
-  Station stored the `on`, or at once when the backup lists one kid.
+- `on` goes to a host only after that host's migration report verifies with no
+  rows left (`remaining` 0) and the Station stored the `on`, or at once when the
+  backup lists one kid. A host whose report left rows gets no `on`.
 
 ## Hosts
 
