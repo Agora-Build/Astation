@@ -356,6 +356,25 @@ public final class RemoteRecoveryHTTP: RemoteHostMessagingStation, RemoteDeviceE
         }
     }
 
+    /// The atem_device_ids on `genesisHash`'s current head that a channel opened now would reach. Any reply but a
+    /// 200 with exactly `{"connected":[...]}`, sorted and without duplicates, throws.
+    public func hostPresence(genesisHash: String) async throws -> Set<String> {
+        guard RemoteRecoveryKit.validHash(genesisHash), let origin = URL(string: stationOrigin),
+              var url = URLComponents(url: origin.appendingPathComponent("api/remote/v1/hosts/presence"),
+                resolvingAgainstBaseURL: false) else { throw RemoteChannelError.invalidInput }
+        url.queryItems = [URLQueryItem(name: "genesis", value: genesisHash)]
+        guard let endpoint = url.url else { throw RemoteChannelError.invalidInput }
+        let (_, data) = try await perform(url: endpoint, method: "GET")
+        let object = try Self.dictionary(data)
+        guard Set(object.keys) == ["connected"], let rows = object["connected"] as? [Any],
+              let hosts = rows as? [String], hosts.count == rows.count,
+              hosts.allSatisfy({ (1...128).contains($0.utf8.count) }),
+              zip(hosts, hosts.dropFirst()).allSatisfy({ $0.utf8.lexicographicallyPrecedes($1.utf8) }) else {
+            throw RemoteRecoveryTransportError.invalidResponse
+        }
+        return Set(hosts)
+    }
+
     /// Announcements are synchronization hints, never a trusted device-list head.
     public func controlHeads(genesisHash: String) async throws -> String {
         guard RemoteRecoveryKit.validHash(genesisHash) else { throw RemoteChannelError.invalidInput }
