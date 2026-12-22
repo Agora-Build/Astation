@@ -989,13 +989,13 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
      * K rotation v2 by rule, silently ([MobileKeyRotationRunner]): from custody's poll at most once a minute, and right
      * after this phone removes a device or host or takes `manage` away ([refresh] reads the list from the Station
      * first). A phone with its own Recovery Kit first opens a key it lacks with it. After a commit the new keys go to
-     * the other managers.
+     * the other managers. True when the next poll may try again at once.
      */
-    private suspend fun rotateKeysByRule(refresh: Boolean) {
-        val active = account ?: return
-        val owner = active.subject ?: return
-        val scope = custodyScope() ?: return
-        if (!managesList) return
+    private suspend fun rotateKeysByRule(refresh: Boolean): Boolean {
+        val active = account ?: return false
+        val owner = active.subject ?: return false
+        val scope = custodyScope() ?: return false
+        if (!managesList) return false
         fun current() = account === active && active.subject == owner && custodyScope() == scope &&
             (foreground || credential != null) && !isFinishing && !isDestroyed
         suspend fun <T> withManager(operation: suspend (MobileHomeManager) -> T): T = identityLock.withLock {
@@ -1008,17 +1008,19 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         val keys = custody.keyController
         val outcome = keyRotation.run(
             wanted = {
-                val work = withManager { it.keyWork(keys.savedBook(), ::current, refresh) }
+                val work = withManager { it.keyWork(::current, refresh) { log -> keys.preV2Due(log, afterReading = false) } }
                 if (work.lacking) withManager { it.openKeysWithKit(::current) }
                 work.lacking || work.rotation
             },
             onKids = { keys.onKids() },
             rotate = { on ->
+                // The pre-v2 rule counts only after onKids read every other manager's states at this head.
+                val preV2 = withManager { it.keyWork(::current) { log -> keys.preV2Due(log, afterReading = true) } }.preV2Kid
                 withManager { manager ->
-                    manager.rotateKey(on, keys::savedBook, { genesis, kid ->
+                    manager.rotateKey(on, ::current, preV2) { genesis, kid ->
                         if (genesis != scope.genesis) throw MobileDeviceIdentityFailure("context_changed")
                         keys.markCommitted(kid, scope)
-                    }, ::current)
+                    }
                 }
             },
             committed = { kid ->
@@ -1027,12 +1029,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 deviceListHead = null
                 keys.committed(kid)
             },
-            failed = { keys.rotationFailed(it) })
-        if (outcome !is MobileKeyRotationRunner.Outcome.Rotated || !current()) return
-        try { withManager { it.fillManagerHandoffs(::current, custody::handover) } }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
-        publish()
-        refreshHosts()
+            stopped = { keys.rotationStopped(it) })
+        if (outcome is MobileKeyRotationRunner.Outcome.Rotated && current()) {
+            try { withManager { it.fillManagerHandoffs(::current, custody::handover) } }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) {}
+            publish()
+            refreshHosts()
+        }
+        return outcome.retryAtOnce
     }
 
     private fun disconnectAgents() {

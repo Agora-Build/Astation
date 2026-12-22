@@ -63,23 +63,23 @@ internal object MobileKeyRotation {
     }
 
     /**
-     * A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than 15 minutes before [nowMs], this
-     * device didn't commit its first kid, and no current manager's v2 state for that kid is kept at the Station
-     * ([announced]). No manager will announce it, so the key changes again.
+     * A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than [PRE_V2_GRACE_MS] before
+     * [nowMs], this device didn't commit its first kid, and no current manager's v2 state for that kid is kept at the
+     * Station ([stateStored]). No manager will announce it, so the key changes again.
      */
-    fun unannounced(bodies: List<JSONObject>, nowMs: Long, committed: String?, announced: Boolean): Boolean {
-        if (announced) return false
+    fun preV2Due(bodies: List<JSONObject>, committed: String?, stateStored: Boolean, nowMs: Long): Boolean {
+        if (stateStored) return false
         val entry = bodies.lastOrNull { it.opt("action") == "k_backup" } ?: return false
         val kids = entry.optJSONObject("k_backup")?.optJSONArray("kids") ?: return false
         if (kids.length() < 2 || committed == kids.opt(0)) return false
         val signedAt = (entry.opt("signed_at") as? Number)?.toLong() ?: return false
-        return nowMs > signedAt && nowMs - signedAt > UNANNOUNCED_AFTER
+        return nowMs > signedAt && nowMs - signedAt > PRE_V2_GRACE_MS
     }
 
-    fun unannounced(log: MembershipLog, now: HostClock, committed: String?, announced: Boolean): Boolean =
-        !announced && unannounced(bodies(log.entries()), now.wallMs.toLong(), committed, false)
+    fun preV2Due(log: MembershipLog, committed: String?, stateStored: Boolean, nowMs: Long): Boolean =
+        !stateStored && preV2Due(bodies(log.entries()), committed, false, nowMs)
 
-    const val UNANNOUNCED_AFTER = 15 * 60_000L
+    const val PRE_V2_GRACE_MS = 15 * 60_000L
 
     private fun bodies(entries: List<String>) = entries.map { entry ->
         try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
@@ -143,6 +143,8 @@ internal class MobileKeyBook(val genesis: String) {
     var hostsOnKid: String? = null
     /** Why the last rotation stopped; cleared by the next commit. */
     var failure: String? = null
+    /** The last rotation stopped for a key this phone doesn't hold: it waits, which isn't a failure. */
+    var waitingForKeys = false
 
     fun own(mode: KeyModeKind, kid: String, device: String): MobileKeyCustodian.KnownState? =
         states.firstOrNull { it.mode == mode && it.kid == kid && it.signer == device }
@@ -169,14 +171,14 @@ internal class MobileKeyBook(val genesis: String) {
     }
 
     /**
-     * Kids with a current manager's v2 state the Station keeps, as last read: [device]'s stored ones and the other
-     * managers' checked ones. [custodian] answers whether a signer is a key custodian now.
+     * Some state for [kid] is kept at the Station, as last read: [device]'s own once stored, another's while its signer
+     * is a key custodian ([custodian]).
      */
-    fun announced(device: String, custodian: (String) -> Boolean): Set<String> =
-        states.filter { custodian(it.signer) && (it.signer != device || it.stateHash in stored) }.map { it.kid }.toSet()
+    fun stateStored(kid: String, device: String, custodian: (String) -> Boolean): Boolean =
+        states.any { it.kid == kid && if (it.signer == device) it.stateHash in stored else custodian(it.signer) }
 
-    fun announced(log: MembershipLog, device: String): Set<String> =
-        announced(device) { custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
+    fun stateStored(log: MembershipLog, kid: String, device: String): Boolean =
+        stateStored(kid, device) { custodyStanding(log, it) == CustodyStanding.CUSTODIAN }
 
     fun verifiedOn(kid: String, listed: List<String>) {
         on = on + kid
@@ -192,7 +194,7 @@ internal class MobileKeyBook(val genesis: String) {
         return JSONObject().put("version", 1).put("genesis", genesis).put("states", saved)
             .put("retired", JSONArray(retired.sorted())).put("on", JSONArray(on.sorted())).put("stored", JSONArray(stored.sorted()))
             .put("hosts_on", JSONObject(hostsOn.toSortedMap() as Map<*, *>)).putOpt("hosts_on_kid", hostsOnKid).putOpt("committed", committed)
-            .putOpt("failure", failure).toString()
+            .putOpt("failure", failure).put("waiting_for_keys", waitingForKeys).toString()
     }
 
     override fun equals(other: Any?) = other is MobileKeyBook && other.json() == json()
@@ -222,6 +224,7 @@ internal class MobileKeyBook(val genesis: String) {
                 hostsOnKid = value.opt("hosts_on_kid") as? String
                 committed = value.opt("committed") as? String
                 failure = value.opt("failure") as? String
+                waitingForKeys = value.getBoolean("waiting_for_keys")
             }
         } catch (_: Exception) { null }
     }
@@ -234,6 +237,7 @@ internal sealed class MobileKeyStatus {
     data class On(val kid: String) : MobileKeyStatus()
     data class Rotating(val kid: String, val hostsOn: Int, val hosts: Int) : MobileKeyStatus()
     data class RotationDue(val kid: String) : MobileKeyStatus()
+    data class WaitingForKeys(val kid: String) : MobileKeyStatus()
     data class RotationFailed(val kid: String, val reason: String) : MobileKeyStatus()
 
     /** The Flutter snapshot's `keyStatus`. */
@@ -244,6 +248,7 @@ internal sealed class MobileKeyStatus {
             is On -> mapOf("state" to "on", "kid" to kid)
             is Rotating -> mapOf("state" to "rotating", "kid" to kid, "hostsOn" to hostsOn, "hosts" to hosts)
             is RotationDue -> mapOf("state" to "rotationDue", "kid" to kid)
+            is WaitingForKeys -> mapOf("state" to "waitingForKeys", "kid" to kid)
             is RotationFailed -> mapOf("state" to "failed", "kid" to kid, "reason" to reason)
         }
 
@@ -254,6 +259,7 @@ internal sealed class MobileKeyStatus {
          */
         fun read(current: String?, listed: Int, book: MobileKeyBook?, hosts: Map<String, ULong>, due: Boolean): MobileKeyStatus {
             if (current == null) return NoKey
+            if (due && book?.waitingForKeys == true) return WaitingForKeys(current)
             val failure = book?.failure
             if (failure != null && due) return RotationFailed(current, failure)
             if (due) return RotationDue(current)
@@ -288,30 +294,36 @@ internal sealed class MobileKeyRotationError(message: String) : Exception(messag
 }
 
 /**
- * Runs a rotation by rule, one at a time and silently: wanted when it is due, a pending key waits to finish, or no
- * manager announced the newest first kid ([MobileKeyRotation.unannounced]). A missing key is a wait, not a failure:
- * every trigger then holds back for a minute. Another manager's newer `k_backup` and a changed context end it quietly.
+ * Runs a rotation by rule, one at a time and silently: wanted when it is due, a saved rotation waits to finish, or the
+ * pre-v2 rule holds ([MobileKeyRotation.preV2Due]). A missing key is a wait the status shows, not a failure: every
+ * trigger then holds back for a minute. Another manager's newer `k_backup` and a changed context end it quietly.
  */
 internal class MobileKeyRotationRunner(private val now: () -> Long) {
     sealed class Outcome {
         data class Rotated(val kid: String) : Outcome()
-        /** Not wanted, already running, or waiting out a missing key. */
+        /** Another rotation or account operation is running. */
+        data object Busy : Outcome()
+        /** Not wanted, or waiting out a missing key. */
         data object Skipped : Outcome()
         data object KeysMissing : Outcome()
         data object Quiet : Outcome()
         data class Failed(val reason: String) : Outcome()
+
+        /** A commit or a busy runner lets the next poll try at once; anything else waits its minute. */
+        val retryAtOnce: Boolean get() = this is Rotated || this == Busy
     }
 
     private var running = false
     private var keysMissingUntil = 0L
 
     /**
-     * [wanted] reads the saved list; [onKids] the other managers' states; [rotate] rotates at the refreshed list (nil
-     * when nothing was wanted there) and [committed] announces the new kid. A failure goes to [failed].
+     * [wanted] reads the saved list; [onKids] the other managers' states in full; [rotate] rotates at the refreshed list
+     * (null when nothing was wanted there) and [committed] announces the new kid. A stop goes to [stopped].
      */
     suspend fun run(wanted: suspend () -> Boolean, onKids: suspend () -> Set<String>, rotate: suspend (Set<String>) -> String?,
-        committed: suspend (String) -> Unit, failed: suspend (String) -> Unit): Outcome {
-        if (running || now() < keysMissingUntil) return Outcome.Skipped
+        committed: suspend (String) -> Unit, stopped: suspend (Throwable) -> Unit): Outcome {
+        if (running) return Outcome.Busy
+        if (now() < keysMissingUntil) return Outcome.Skipped
         running = true
         try {
             if (!wanted()) return Outcome.Skipped
@@ -319,19 +331,17 @@ internal class MobileKeyRotationRunner(private val now: () -> Long) {
             committed(kid)
             return Outcome.Rotated(kid)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (_: MobileKeyRotationError.KeysMissing) {
+        catch (missing: MobileKeyRotationError.KeysMissing) {
             keysMissingUntil = now() + MobileKeyController.RETRY_DELAY
+            stopped(missing)
             return Outcome.KeysMissing
         } catch (_: MobileKeyRotationError.Superseded) { return Outcome.Quiet }
-        catch (failure: MobileDeviceIdentityFailure) {
-            if (failure.reason in setOf("context_changed", "busy", "interrupted")) return Outcome.Quiet
-            val reason = MobileKeyRotationError.reason(failure)
-            failed(reason)
-            return Outcome.Failed(reason)
-        } catch (failure: Exception) {
-            val reason = MobileKeyRotationError.reason(failure)
-            failed(reason)
-            return Outcome.Failed(reason)
+        catch (failure: Exception) {
+            val reason = (failure as? MobileDeviceIdentityFailure)?.reason
+            if (reason == "busy") return Outcome.Busy
+            if (reason in setOf("context_changed", "interrupted")) return Outcome.Quiet
+            stopped(failure)
+            return Outcome.Failed(MobileKeyRotationError.reason(failure))
         } finally { running = false }
     }
 }

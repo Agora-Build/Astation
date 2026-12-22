@@ -1015,26 +1015,24 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         finally { held.forEach { it.k.fill(0) } }
     }
 
+    /** A rotation is due at [log], or a saved one waits to finish. */
+    private fun dueOrPending(state: JSONObject, log: MembershipLog) =
+        MobileKeyRotation.due(log, now()) || MobileKeyRing.pending(state, log.genesisHash()) != null
+
     /**
-     * A rotation is wanted at [log]: it is due, a saved rotation waits to finish, or no manager announced the newest
-     * first kid by [book] ([MobileKeyRotation.unannounced]).
+     * What K rotation v2 wants at the stored list: the Kit's keys ([openKeysWithKit]); a rotation that is due or
+     * pending; and the pre-v2 rule ([preV2], a cheap check, or after reading the Station's states in full), with the kid
+     * it holds for.
      */
-    private fun rotationWanted(state: JSONObject, log: MembershipLog, book: MobileKeyBook?): Boolean {
-        if (MobileKeyRotation.due(log, now())) return true
-        if (MobileKeyRing.pending(state, log.genesisHash()) != null) return true
-        val current = keyCurrentKid(log) ?: return false
-        val kept = book?.takeIf { it.genesis == log.genesisHash() }
-        val announced = kept?.announced(log, identity.deviceId)?.contains(current) == true
-        return MobileKeyRotation.unannounced(log, now(), kept?.committed, announced)
+    data class KeyWork(val lacking: Boolean, val dueOrPending: Boolean, val preV2Kid: String?) {
+        val rotation get() = dueOrPending || preV2Kid != null
     }
 
-    /** What K rotation v2 wants at the stored list: the Kit's keys ([openKeysWithKit]), and a rotation ([rotateKey]). */
-    data class KeyWork(val lacking: Boolean, val rotation: Boolean)
-
-    suspend fun keyWork(book: MobileKeyBook?, current: () -> Boolean, refresh: Boolean = false): KeyWork =
+    suspend fun keyWork(current: () -> Boolean, refresh: Boolean = false, preV2: (MembershipLog) -> Boolean): KeyWork =
         withList(current, refresh = refresh) { state, log ->
-        KeyWork(hasSavedKit(state) && lacking(state, log), rotationWanted(state, log, book))
-    }
+            val due = dueOrPending(state, log)
+            KeyWork(hasSavedKit(state) && lacking(state, log), due, if (due || !preV2(log)) null else keyCurrentKid(log))
+        }
 
     /**
      * A phone with its own Recovery Kit (the setup phone, or one restored from it) that lacks a key of the newest
@@ -1056,15 +1054,15 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     }
 
     /**
-     * Changes the account key by rule, with no prompt, when [rotationWanted] at the refreshed list ([book] read after
-     * the Station's states): the next `k_backup` lists a new random key, then the listed kids up to the newest one in
-     * [on], at most 8. The key is saved before anything is signed, so a restart finishes or drops that exact key; a
+     * Changes the account key by rule, with no prompt, when at the refreshed list it is due, a saved rotation waits, or
+     * the pre-v2 rule held for [preV2Kid] and that is still the first kid: the next `k_backup` lists a new random key,
+     * then the listed kids up to the newest one in [on], at most 8. The key is saved before anything is signed, so a restart finishes or drops that exact key; a
      * saved rotation is finished whatever the rule says. Once it commits, [markCommitted] (genesis, kid) is on disk before
      * the ring takes exactly the listed keys and the saved rotation is cleared. The new kid, or null when nothing was
      * wanted; the caller then announces it.
      */
-    suspend fun rotateKey(on: Set<String>, book: () -> MobileKeyBook?, markCommitted: (String, String) -> Unit,
-        current: () -> Boolean): String? {
+    suspend fun rotateKey(on: Set<String>, current: () -> Boolean, preV2Kid: String? = null,
+        markCommitted: (String, String) -> Unit): String? {
         val job = currentCoroutineContext()
         fun check() {
             job.ensureActive()
@@ -1074,7 +1072,8 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             val genesis = log.genesisHash()
             val saved = MobileKeyRing.pending(state, genesis) ?: run {
                 val backup = log.kBackup()
-                if (backup == null || backup.kids.isEmpty() || !rotationWanted(state, log, book())) return@withList null
+                if (backup == null || backup.kids.isEmpty()) return@withList null
+                if (!dueOrPending(state, log) && (preV2Kid == null || backup.kids.first() != preV2Kid)) return@withList null
                 if (!backup.recoveryKey.raw.contentEquals(log.recoveryKey().raw) || lacking(state, log)) {
                     throw MobileKeyRotationError.KeysMissing()
                 }

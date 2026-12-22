@@ -120,8 +120,11 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
             station(scope) as? MobileKeyStation ?: throw MobileDeviceIdentityFailure("context_changed")
         /** Opens a channel to [host] like [connect], only while the owner's confirmation is still live; else [NeedsOwner]. */
         suspend fun connectQuietly(host: String, events: (ChannelEvent) -> Unit): MobileUnlockChannel = throw NeedsOwner()
-        /** At most every minute while this phone is a key custodian: a rotation that is due (or left pending) runs by rule. */
-        suspend fun rotateKeys() {}
+        /**
+         * At most every minute while this phone is a key custodian: a rotation that is due, pending or pre-v2 due runs by
+         * rule. True when the next poll may try again at once (it committed, or another was running).
+         */
+        suspend fun rotateKeys(): Boolean = false
         fun changed()
         fun after(delayMs: Long, work: () -> Unit)
         fun wall(): Long
@@ -322,7 +325,8 @@ internal class MobileCustody(private val env: Environment, private val work: Cor
         if (now >= rotationAt) {
             rotationAt = now + ROTATION_MS
             work.launch {
-                try { env.rotateKeys() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
+                val again = try { env.rotateKeys() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+                if (again && this@MobileCustody.session === session) rotationAt = 0
             }
         }
     }

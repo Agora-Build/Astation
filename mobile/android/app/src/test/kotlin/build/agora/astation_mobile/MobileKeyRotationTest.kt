@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.async
 import uniffi.atem_client_ffi.KeyModeKind
 
 /**
@@ -104,6 +105,10 @@ class MobileKeyRotationTest {
         book.failure = "The Station is unavailable."
         assertEquals(MobileKeyStatus.RotationFailed(kid2, "The Station is unavailable."), status(12, book, listOf("host-a"), true))
         assertEquals("a failure shows only while the rotation is due", MobileKeyStatus.On(kid2), status(11, book, listOf("host-a"), false))
+        book.waitingForKeys = true
+        assertEquals("waiting for keys comes before a failure", MobileKeyStatus.WaitingForKeys(kid2), status(12, book, listOf("host-a"), true))
+        assertEquals(MobileKeyStatus.On(kid2), status(11, book, listOf("host-a"), false))
+        assertEquals(mapOf("state" to "waitingForKeys", "kid" to kid2), MobileKeyStatus.WaitingForKeys(kid2).presentation)
         assertEquals(mapOf("state" to "rotating", "kid" to kid2, "hostsOn" to 1, "hosts" to 3), MobileKeyStatus.Rotating(kid2, 1, 3).presentation)
         assertEquals(mapOf("state" to "none"), MobileKeyStatus.NoKey.presentation)
         assertEquals(mapOf("state" to "unavailable"), MobileKeyStatus.Unavailable.presentation)
@@ -142,7 +147,9 @@ class MobileKeyRotationTest {
         assertEquals(setOf(kid1), book.retired)
         book.committed = kid3
         book.failure = "x"
+        book.waitingForKeys = true
         val read = requireNotNull(MobileKeyBook.read(book.json()))
+        assertTrue(read.waitingForKeys)
         assertEquals(book, read)
         assertEquals(book.states, read.states)
         assertEquals(book.states.map { it.stateHash }, read.states.map { it.stateHash })
@@ -150,30 +157,71 @@ class MobileKeyRotationTest {
         assertNull("another build's book starts again", MobileKeyBook.read("{\"version\":2}"))
     }
 
-    @Test fun announcedKidsAreACurrentManagersCheckedOnesAndThisDevicesStoredOnes() {
+    @Test fun aStoredStateIsACurrentCustodiansOrThisDevicesStoredOne() {
         val book = MobileKeyBook(genesis)
         val mine = known("dev-mac", KeyModeKind.ENABLING, kid2, 1)
         val laptop = known("dev-laptop", KeyModeKind.ON, kid1, 2)
         val demoted = known("dev-phone", KeyModeKind.ENABLING, kid3, 3)
         listOf(mine, laptop, demoted).forEach { book.keep(it, listOf(kid3, kid2, kid1)) }
         val custodians = setOf("dev-mac", "dev-laptop")
-        assertEquals("this device's unstored state isn't announced", setOf(kid1), book.announced("dev-mac", custodians::contains))
+        assertTrue(book.stateStored(kid1, "dev-mac", custodians::contains))
+        assertFalse("this device's unstored state", book.stateStored(kid2, "dev-mac", custodians::contains))
+        assertFalse("a demoted signer's", book.stateStored(kid3, "dev-mac", custodians::contains))
         book.stored = setOf(mine.stateHash)
-        assertEquals(setOf(kid1, kid2), book.announced("dev-mac", custodians::contains))
+        assertTrue(book.stateStored(kid2, "dev-mac", custodians::contains))
     }
 
-    @Test fun aMultiKidKBackupNoManagerAnnouncedRotatesAgainAfterFifteenMinutes() {
+    @Test fun aMultiKidKBackupWithNoStoredStateIsPreV2DueAfterTheGrace() {
         val prefix = bodies.take(11)
         val signedAt = prefix.last().getLong("signed_at")
-        val later = signedAt + MobileKeyRotation.UNANNOUNCED_AFTER + 1
-        assertTrue(MobileKeyRotation.unannounced(prefix, later, null, false))
-        assertFalse("announced", MobileKeyRotation.unannounced(prefix, later, null, true))
-        assertFalse("this device committed it: it announces", MobileKeyRotation.unannounced(prefix, later, kid2, false))
-        assertFalse("not yet fifteen minutes", MobileKeyRotation.unannounced(prefix, signedAt + MobileKeyRotation.UNANNOUNCED_AFTER, null, false))
-        assertFalse("a clock behind the entry", MobileKeyRotation.unannounced(prefix, signedAt - 1, null, false))
-        assertFalse("a one-kid k_backup goes straight to on", MobileKeyRotation.unannounced(bodies.take(8),
-            bodies[7].getLong("signed_at") + MobileKeyRotation.UNANNOUNCED_AFTER + 1, null, false))
-        assertFalse("no k_backup", MobileKeyRotation.unannounced(bodies.take(7), later, null, false))
+        val later = signedAt + MobileKeyRotation.PRE_V2_GRACE_MS + 1
+        assertEquals(15 * 60_000L, MobileKeyRotation.PRE_V2_GRACE_MS)
+        assertTrue(MobileKeyRotation.preV2Due(prefix, null, false, later))
+        assertFalse("a state is stored", MobileKeyRotation.preV2Due(prefix, null, true, later))
+        assertFalse("this device committed it: it announces", MobileKeyRotation.preV2Due(prefix, kid2, false, later))
+        assertFalse("not yet past the grace", MobileKeyRotation.preV2Due(prefix, null, false, signedAt + MobileKeyRotation.PRE_V2_GRACE_MS))
+        assertFalse("a clock behind the entry", MobileKeyRotation.preV2Due(prefix, null, false, signedAt - 1))
+        assertFalse("a one-kid k_backup goes straight to on", MobileKeyRotation.preV2Due(bodies.take(8), null, false,
+            bodies[7].getLong("signed_at") + MobileKeyRotation.PRE_V2_GRACE_MS + 1))
+        assertFalse("no k_backup", MobileKeyRotation.preV2Due(bodies.take(7), null, false, later))
+    }
+
+    @Test fun aMissingKeyWaitsAMinuteOnEveryPathAndACommitOrBusyRunnerRetriesAtOnce() = kotlinx.coroutines.runBlocking {
+        var clock = 1_000L
+        val runner = MobileKeyRotationRunner { clock }
+        val stopped = mutableListOf<Throwable>()
+        suspend fun run(wanted: Boolean = true, rotate: suspend () -> String? = { "k" }) =
+            runner.run({ wanted }, { emptySet() }, { rotate() }, {}, { stopped += it })
+        assertEquals(MobileKeyRotationRunner.Outcome.Rotated("k"), run())
+        assertTrue(run().retryAtOnce)
+        assertFalse("nothing wanted waits", run(wanted = false).retryAtOnce)
+        val missing = run { throw MobileKeyRotationError.KeysMissing() }
+        assertEquals(MobileKeyRotationRunner.Outcome.KeysMissing, missing)
+        assertFalse(missing.retryAtOnce)
+        assertTrue("recorded as a stop", stopped.single() is MobileKeyRotationError.KeysMissing)
+        var tried = false
+        assertEquals("every path waits", MobileKeyRotationRunner.Outcome.Skipped, run { tried = true; "k" })
+        assertFalse(tried)
+        clock += MobileKeyController.RETRY_DELAY
+        assertEquals(MobileKeyRotationRunner.Outcome.Rotated("k"), run())
+        assertEquals("another manager first is quiet", MobileKeyRotationRunner.Outcome.Quiet, run { throw MobileKeyRotationError.Superseded() })
+        assertEquals(1, stopped.size)
+        val failed = run { throw java.io.IOException("down") }
+        assertEquals(MobileKeyRotationRunner.Outcome.Failed("This phone couldn't reach the Station."), failed)
+        assertFalse(failed.retryAtOnce)
+        val locked = run { throw MobileDeviceIdentityFailure("busy") }
+        assertEquals("another account operation holds the lock", MobileKeyRotationRunner.Outcome.Busy, locked)
+        assertTrue(locked.retryAtOnce)
+        assertEquals("a held lock isn't a stop", 2, stopped.size)
+        // A second ask while one runs is busy, and may try again at once.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = async { run { gate.await(); "k2" } }
+        kotlinx.coroutines.yield()
+        val busy = run()
+        assertEquals(MobileKeyRotationRunner.Outcome.Busy, busy)
+        assertTrue(busy.retryAtOnce)
+        gate.complete(Unit)
+        assertEquals(MobileKeyRotationRunner.Outcome.Rotated("k2"), first.await())
     }
 
     @Test fun theStationsStatesReadOnlyTheSpecsWire() {
