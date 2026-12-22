@@ -367,10 +367,10 @@ final class StationHostSessionRoutingTests: XCTestCase {
         XCTAssertEqual((socket.sent.dropFirst().first?["frame"] as? [String: Any])?["op"] as? String, "init")
         XCTAssertTrue(f.sockets.identity.isEmpty, "Nothing rides this Mac's identity relay")
 
-        // A closed socket fails the session with a retry, never silently.
+        // A socket closed before the host's welcome: the host isn't there. Never silent, always with a retry.
         socket.fail()
         for _ in 0..<300 where client.phase != .failed { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(client.status, "The connection through Station closed. Retry to reconnect.")
+        XCTAssertEqual(client.status, StationChannelSocket.notConnected)
         XCTAssertTrue(client.connectionStatus.canReconnect)
         XCTAssertEqual(socket.cancelCount, 1)
 

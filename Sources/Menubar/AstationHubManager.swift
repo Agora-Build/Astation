@@ -3059,9 +3059,12 @@ class AstationHubManager: ObservableObject {
     @MainActor private func stationLinkClosed(host: String, link: UUID, reason: String?) {
         let id = StationHostSessions.clientID(host)
         guard let connection = r9Connections[id], connection.generation == link, !connection.isClosed else { return }
-        Log.warn("[R9] Station session to \(host) closed: \(reason ?? "the socket closed")")
+        // Station upgrades the socket and then closes it when the host isn't there, so the status rarely says so.
+        let reason = reason ?? (connection.isWelcomed ? "The connection through Station closed. Retry to reconnect."
+            : StationChannelSocket.notConnected)
+        Log.warn("[R9] Station session to \(host) closed: \(reason)")
         connection.disconnect(sendClose: false)
-        nativeSessionClients[id]?.channelFailed(reason ?? "The connection through Station closed. Retry to reconnect.")
+        nativeSessionClients[id]?.channelFailed(reason)
     }
 
     @MainActor private func closeStationSessions(where shouldClose: (StationHostSessions.Session) -> Bool) {

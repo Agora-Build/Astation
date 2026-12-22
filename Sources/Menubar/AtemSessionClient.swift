@@ -1047,6 +1047,7 @@ final class AtemSessionClient {
         return sendMessage(message, context.route)
     }
     private func fail(_ text: String) {
+        onDiagnostic?("[Sessions] Session to \(context?.device ?? "Atem") failed: \(text)")
         awaitingChannelAuthorization = false
         chat.reset()
         approvalRules = [:]

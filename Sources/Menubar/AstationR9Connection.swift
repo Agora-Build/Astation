@@ -9,6 +9,7 @@ final class AstationR9Connection {
     let generation: UUID
     var isClosed: Bool { closed }
     var isCurrent: Bool { !closed && current() }
+    var isWelcomed: Bool { welcomeReceivedAt != nil }
     var advertisesHostMessaging: Bool? {
         guard isCurrent, welcomeReceivedAt != nil else { return nil }
         return channel?.advertises("host.senders")
@@ -329,6 +330,7 @@ final class AstationR9Connection {
             default: break
             }
         case .closed(let error):
+            Log.warn("[R9] Channel to \(context.device) closed: \(error.map { String(describing: $0) } ?? "no error")")
             let unsupported: Bool
             if let error = error as? AtemError, case .Refused(let code, _, _, _) = error { unsupported = code == "unsupported_version" }
             else { unsupported = false }
@@ -375,6 +377,7 @@ final class AstationR9Connection {
 
     private func finish(_ message: String, unsupported: Bool = false, sendClose: Bool = true) {
         guard !closed else { return }
+        Log.warn("[R9] Channel to \(context.device) ended: \(message)")
         disconnect(sendClose: sendClose)
         failed(message, unsupported)
     }

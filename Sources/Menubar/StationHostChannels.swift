@@ -233,11 +233,13 @@ final class StationChannelSocket {
         closed(Self.refusal(status: status))
     }
 
+    static let notConnected = "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry."
+
     /// Why Station refused the channel's upgrade; nil when it never answered or the channel had opened.
     static func refusal(status: Int?) -> String? {
         switch status {
         case nil, 101?: return nil
-        case 503?: return "This host isn't connected to Station. Check that Atem is running on it (atem status), then retry."
+        case 503?: return notConnected
         case 404?: return "Station doesn't have this host on your device list yet. Retry once the list has synced."
         case 401?, 403?: return "Station didn't accept this Mac's sign-in. Sign in again, then retry."
         case 429?: return "Station is busy. Retry in a moment."
