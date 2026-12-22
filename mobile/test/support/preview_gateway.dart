@@ -631,7 +631,7 @@ class PreviewGateway implements AstationGateway {
     String context,
     String account,
     String genesis,
-    AccountEncryptionMode mode,
+    String kid,
   ) async => throw const GatewayFailure(
     'preview',
     'Open the encryption recovery key on its trusted manager.',
@@ -745,15 +745,6 @@ class PreviewGateway implements AstationGateway {
   @override
   Future<void> dismissCustodyNotice(String context, String id) async =>
       custodyCalls.add('dismiss $id');
-  @override
-  Future<void> changeHomeEncryption(
-    String context,
-    String account,
-    AccountEncryptionMode from,
-  ) async => throw const GatewayFailure(
-    'preview',
-    'Encryption changes require the home manager.',
-  );
   @override
   Future<String> sendTask(
     String context,

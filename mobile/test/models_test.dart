@@ -306,6 +306,257 @@ void main() {
     }
   });
 
+  group('account key status', () {
+    WorkspaceSnapshot parse(Map<String, Object?> extra) =>
+        WorkspaceSnapshot.fromJson({...workspace(), ...extra});
+    KeyStatus? status(Object? json) => parse({'keyStatus': json}).keyStatus;
+
+    test('each state parses with the fields it carries', () {
+      expect(parse({}).keyStatus, isNull);
+      expect(status(null), isNull);
+      for (final (json, state, kid, hostsOn, hosts, reason) in [
+        ({'state': 'none'}, KeyStatusState.none, null, null, null, null),
+        (
+          {'state': 'on', 'kid': '0a1b2c3d'},
+          KeyStatusState.on,
+          '0a1b2c3d',
+          null,
+          null,
+          null,
+        ),
+        (
+          {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': 1, 'hosts': 3},
+          KeyStatusState.rotating,
+          'ffee0011',
+          1,
+          3,
+          null,
+        ),
+        (
+          {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': 0, 'hosts': 0},
+          KeyStatusState.rotating,
+          'ffee0011',
+          0,
+          0,
+          null,
+        ),
+        (
+          {'state': 'rotationDue'},
+          KeyStatusState.rotationDue,
+          null,
+          null,
+          null,
+          null,
+        ),
+        (
+          {'state': 'rotationDue', 'kid': '0a1b2c3d'},
+          KeyStatusState.rotationDue,
+          '0a1b2c3d',
+          null,
+          null,
+          null,
+        ),
+        (
+          {'state': 'failed', 'reason': 'Station refused the change.'},
+          KeyStatusState.failed,
+          null,
+          null,
+          null,
+          'Station refused the change.',
+        ),
+        (
+          {'state': 'failed', 'kid': '0a1b2c3d', 'reason': 'Try later.'},
+          KeyStatusState.failed,
+          '0a1b2c3d',
+          null,
+          null,
+          'Try later.',
+        ),
+        (
+          {'state': 'unavailable'},
+          KeyStatusState.unavailable,
+          null,
+          null,
+          null,
+          null,
+        ),
+      ]) {
+        final parsed = status(json)!;
+        expect(parsed.state, state, reason: '$json');
+        expect(parsed.kid, kid, reason: '$json');
+        expect(parsed.hostsOn, hostsOn, reason: '$json');
+        expect(parsed.hosts, hosts, reason: '$json');
+        expect(parsed.reason, reason, reason: '$json');
+      }
+      // Absent and null fields are the same.
+      expect(
+        status({
+          'state': 'on',
+          'kid': '0a1b2c3d',
+          'hostsOn': null,
+          'hosts': null,
+          'reason': null,
+        })!.state,
+        KeyStatusState.on,
+      );
+    });
+
+    test('a status outside the contract fails the snapshot', () {
+      for (final json in <Object?>[
+        'on',
+        ['on'],
+        7,
+        <String, Object?>{},
+        {'state': null},
+        {'state': 1},
+        {'state': 'off'},
+        {'state': 'enabling'},
+        {'state': 'disabling'},
+        {'state': 'On', 'kid': '0a1b2c3d'},
+        // A key on or rotating always has a kid; none and unavailable never.
+        {'state': 'on'},
+        {'state': 'rotating', 'hostsOn': 0, 'hosts': 1},
+        {'state': 'none', 'kid': '0a1b2c3d'},
+        {'state': 'unavailable', 'kid': '0a1b2c3d'},
+        // A kid is 8 lowercase hex.
+        {'state': 'on', 'kid': ''},
+        {'state': 'on', 'kid': '0A1B2C3D'},
+        {'state': 'on', 'kid': '0a1b2c3'},
+        {'state': 'on', 'kid': '0a1b2c3d4'},
+        {'state': 'on', 'kid': '0a1b2c3g'},
+        {'state': 'on', 'kid': 12345678},
+        {'state': 'rotationDue', 'kid': 'key'},
+        // Host counts only while rotating, both, and at most every host.
+        {'state': 'rotating', 'kid': 'ffee0011', 'hosts': 1},
+        {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': 1},
+        {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': 2, 'hosts': 1},
+        {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': -1, 'hosts': 1},
+        {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': '1', 'hosts': 1},
+        {'state': 'rotating', 'kid': 'ffee0011', 'hostsOn': 1, 'hosts': 1.5},
+        {'state': 'on', 'kid': '0a1b2c3d', 'hostsOn': 1, 'hosts': 1},
+        {'state': 'on', 'kid': '0a1b2c3d', 'hosts': 1},
+        {'state': 'rotationDue', 'hostsOn': 0},
+        // A reason only for a failed rotation, and always there.
+        {'state': 'failed'},
+        {'state': 'failed', 'kid': '0a1b2c3d'},
+        {'state': 'failed', 'reason': ''},
+        {'state': 'failed', 'reason': 7},
+        {'state': 'failed', 'reason': 'x' * 1001},
+        {'state': 'on', 'kid': '0a1b2c3d', 'reason': 'Fine.'},
+        {'state': 'rotationDue', 'reason': 'A host was removed.'},
+      ]) {
+        expect(() => status(json), throwsFormatException, reason: '$json');
+      }
+    });
+
+    test('each state reads as a plain sentence', () {
+      for (final (status, text) in [
+        (
+          const KeyStatus(KeyStatusState.none),
+          'No key yet. Astation makes one when it backs up your account keys.',
+        ),
+        (
+          const KeyStatus(KeyStatusState.on, kid: '0a1b2c3d'),
+          'On. Key 0a1b2c3d.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 2,
+            hosts: 3,
+          ),
+          'Rotating to key ffee0011. 2 of 3 hosts are on it.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 1,
+            hosts: 2,
+          ),
+          'Rotating to key ffee0011. 1 of 2 hosts are on it.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 1,
+            hosts: 1,
+          ),
+          'Rotating to key ffee0011. 1 of 1 host is on it.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 0,
+            hosts: 1,
+          ),
+          'Rotating to key ffee0011. 0 of 1 host is on it.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.rotating,
+            kid: 'ffee0011',
+            hostsOn: 0,
+            hosts: 0,
+          ),
+          'Rotating to key ffee0011. 0 of 0 hosts are on it.',
+        ),
+        (
+          const KeyStatus(KeyStatusState.rotationDue),
+          'Rotation due. A device or host was removed, so the key needs to change.',
+        ),
+        (
+          const KeyStatus(KeyStatusState.rotationDue, kid: '0a1b2c3d'),
+          'Rotation due. A device or host was removed, so the key needs to change.',
+        ),
+        (
+          const KeyStatus(
+            KeyStatusState.failed,
+            reason: 'This phone doesn\'t have every account key.',
+          ),
+          'Rotation failed. This phone doesn\'t have every account key. Astation tries again.',
+        ),
+        (
+          const KeyStatus(KeyStatusState.unavailable),
+          'The key status is unavailable.',
+        ),
+      ]) {
+        expect(status.text, text);
+      }
+    });
+
+    test('a stale recovery key is said only when native says so', () {
+      expect(parse({}).recoveryKeyStale, isFalse);
+      expect(parse({'recoveryKeyStale': null}).recoveryKeyStale, isFalse);
+      expect(parse({'recoveryKeyStale': false}).recoveryKeyStale, isFalse);
+      expect(parse({'recoveryKeyStale': true}).recoveryKeyStale, isTrue);
+      for (final value in ['true', 1]) {
+        expect(
+          () => parse({'recoveryKeyStale': value}),
+          throwsFormatException,
+          reason: '$value',
+        );
+      }
+    });
+
+    test('encryption v1 is gone from the snapshot', () {
+      // Unknown keys are ignored like any other.
+      final old = parse({'encryptionMode': 'on'});
+      expect(old.keyStatus, isNull);
+      expect(old.recoveryKeyStale, isFalse);
+      // An unknown setup step is no step, as for any other unknown value.
+      final waiting = parse({'managerSetup': 'waitingForEncryption'});
+      expect(waiting.managerSetup, isNull);
+      expect(waiting.managerSetupPending, isFalse);
+      for (final step in ['waitingForHandoff', 'staleHandoff', 'ready']) {
+        expect(parse({'managerSetup': step}).managerSetup, step);
+      }
+    });
+  });
+
   group('agent sign-in and models', () {
     Map<String, Object?> profile([Map<String, Object?> extra = const {}]) => {
       'host': 'host-a',
