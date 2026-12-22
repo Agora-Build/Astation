@@ -17,8 +17,7 @@ public final class RemoteKeySigner {
         primitive = sign
     }
 
-    /// A v2 state or grant by `signer` under its own label, the statement as `input`, no `body_json`. The e79e97c1
-    /// bindings still mark `KeyState` a fresh confirmation; it is routine here.
+    /// A v2 state or grant by `signer` under its own label, the statement as `input`, no `body_json`. Both are routine.
     public nonisolated static func validate(_ request: SignRequest, keyID: String, signer: String) throws {
         guard request.keyId == keyID, request.bodyJson == nil, (1...1024).contains(request.input.count) else {
             throw RemoteChannelError.invalidInput
