@@ -53,6 +53,15 @@ final class AgentAuthTextTests: XCTestCase {
         XCTAssertEqual(texts, ["This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."])
     }
 
+    func testCodexRefusalsNameItsOwnKeyAndSetup() {
+        XCTAssertEqual(AgentAuthText.refusal("no_key", mode: "env", provider: "codex"),
+            "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.")
+        XCTAssertEqual(AgentAuthText.refusal("settings_key", mode: "credentials", provider: "codex"),
+            "This host's Codex setup routes it elsewhere: an admin config in /etc/codex sets a provider or base URL, or the .env in CODEX_HOME sets a proxy. Choose Host setup, or remove that setting.")
+        XCTAssertEqual(AgentAuthText.refusal("settings_key", mode: "credentials", provider: "claude"),
+            "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.")
+    }
+
     func testCodexArgsHasItsOwnText() {
         XCTAssertEqual(AgentAuthText.refusal("codex_args", mode: "credentials"), "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.")
     }

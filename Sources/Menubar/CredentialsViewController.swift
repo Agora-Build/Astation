@@ -122,7 +122,7 @@ final class CredentialEditor: NSObject {
         projectField.isEnabled = entry == nil && projectButton.state == .on
         status.font = .systemFont(ofSize: 11)
         status.textColor = .secondaryLabelColor
-        status.stringValue = "Names use letters, digits, '.', '_' or '-'. Choose a project reported by Atem, reuse a scope, or enter another Git remote. Values may contain up to 64 KiB; show multiline input for PEM or JSON. This Mac encrypts the value before it leaves, then asks for Touch ID or your login password to sign the change."
+        status.stringValue = "Names use letters, digits, '.', '_' or '-'. Choose a project reported by Atem, reuse a scope, or enter another Git remote. Values may contain up to 64 KiB; show multiline input for PEM or JSON. OPENAI_BASE_URL includes /v1, such as https://openrouter.ai/api/v1. This Mac encrypts the value before it leaves, then asks for Touch ID or your login password to sign the change."
         saveButton.target = self
         saveButton.action = #selector(save)
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))

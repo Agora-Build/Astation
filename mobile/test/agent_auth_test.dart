@@ -330,6 +330,29 @@ void main() {
     );
   });
 
+  test('Codex refusals name its own key and setup', () {
+    expect(
+      launchRefusalMessage('no_key', mode: 'env', provider: 'codex'),
+      "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.",
+    );
+    expect(
+      launchRefusalMessage(
+        'settings_key',
+        mode: 'credentials',
+        provider: 'codex',
+      ),
+      "This host's Codex setup routes it elsewhere: an admin config in /etc/codex sets a provider or base URL, or the .env in CODEX_HOME sets a proxy. Choose Host setup, or remove that setting.",
+    );
+    expect(
+      launchRefusalMessage(
+        'settings_key',
+        mode: 'credentials',
+        provider: 'claude',
+      ),
+      "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
+    );
+  });
+
   testWidgets('the sign-in card walks from choice to a started agent', (
     tester,
   ) async {

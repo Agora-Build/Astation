@@ -60,11 +60,15 @@ enum AgentAuthText {
         switch code {
         case "no_key" where mode == "credentials":
             return "Atem Credentials has no usable \(keyName(provider)) key for this workspace. Add one in Credentials, or choose another sign-in."
+        case "no_key" where keyName(provider) == "OpenAI":
+            return "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in."
         case "no_key": return "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in."
         case "cred_locked": return "Atem Credentials is locked on this host. Unlock it there, then launch again."
         case "cred_no_grant": return "This host can't read the account's \(keyName(provider)) key yet. Grant it access in Credentials, then launch again."
         case "cred_integrity": return "The account's credentials failed a security check, so no key was used. Review Credentials before launching again."
         case "cred_unavailable": return "The account's credentials couldn't be read just now. Try again shortly."
+        case "settings_key" where keyName(provider) == "OpenAI":
+            return "This host's Codex setup routes it elsewhere: an admin config in /etc/codex sets a provider or base URL, or the .env in CODEX_HOME sets a proxy. Choose Host setup, or remove that setting."
         case "settings_key": return "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting."
         case "settings_args": return "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again."
         case "codex_args": return "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in."

@@ -31,7 +31,11 @@ but earlier values cannot be read and must be entered again.
    or multiline values. Values retain their exact whitespace and may contain
    up to 64 KiB of UTF-8 text. `ANTHROPIC_BASE_URL` must be an `https://` URL
    with a DNS host name; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` must be
-   visible ASCII, and a scope holds only one of the two.
+   visible ASCII, and a scope holds only one of the two. For Codex, save
+   `OPENAI_API_KEY` and, for a gateway, `OPENAI_BASE_URL`: an `https://` URL with
+   a DNS host name that includes `/v1`, such as `https://openrouter.ai/api/v1`.
+   Without it Codex uses `https://api.openai.com/v1`. Codex never receives the
+   key; Atem's local key proxy adds it.
 4. Click **Save Securely**. Touch ID or your Mac login password approves the
    change; the prompt names it and the hosts that receive grants. The value is
    encrypted on this Mac before anything leaves it.

@@ -69,6 +69,7 @@ String launchRefusalMessage(
 }) => switch (refusal) {
   'no_key' when mode == 'credentials' =>
     'Atem Credentials has no usable ${keyName(provider)} key for this workspace. Add one in Credentials, or choose another sign-in.',
+  'no_key' when keyName(provider) == 'OpenAI' => "This host has no OpenAI key set. Add one to the profile's env file, or use ChatGPT sign-in.",
   'no_key' => "This host has no Claude key set. Add one to the profile's env file, or use Claude sign-in.",
   'cred_locked' => 'Atem Credentials is locked on this host. Unlock it there, then launch again.',
   'cred_no_grant' =>
@@ -76,6 +77,7 @@ String launchRefusalMessage(
   'cred_integrity' => "The account's credentials failed a security check, so no key was used. Review Credentials before launching again.",
   'cred_unavailable' =>
     "The account's credentials couldn't be read just now. Try again shortly.",
+  'settings_key' when keyName(provider) == 'OpenAI' => "This host's Codex setup routes it elsewhere: an admin config in /etc/codex sets a provider or base URL, or the .env in CODEX_HOME sets a proxy. Choose Host setup, or remove that setting.",
   'settings_key' => "This host's Claude settings choose a key or another platform. Choose Host setup, or remove that setting.",
   'settings_args' => "This host's CLAUDE_CLI_ARGS passes --settings, which Atem reserves for chat and approvals. Remove --settings there, then launch again.",
   'codex_args' => "This host's CODEX_CLI_ARGS passes an option that would take Codex past Atem Credentials, such as -c, --profile or a subcommand. Remove it there, or choose another sign-in.",
