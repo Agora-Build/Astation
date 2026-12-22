@@ -24,7 +24,7 @@ struct RemotePhoneAccountBackup: Codable {
         try check()
         guard kit.accountID == log.accountId(), kit.genesisHash == log.genesisHash(),
               kit.recoveryKey == log.recoveryKey(), log.frozen() == nil else { throw RemoteRecoveryError.kitNotCurrent }
-        if saved == nil, log.kBackup() != nil { throw RemotePhonePairingError.encryptionStateRequired }
+        if saved == nil, log.kBackup() != nil { throw RemotePhonePairingError.accountKeysRequired }
         var state = try saved ?? Self(key: RemotePhoneHostAuthority.nonce())
         guard state.key.count == 32 else { throw RemoteRecoveryError.invalidCheckpoint }
         if saved == nil { try persist(state) }
@@ -53,7 +53,7 @@ struct RemotePhoneAccountBackup: Codable {
         }
         guard let backup = committed.kBackup(), backup.kids == [keys[0].kid], backup.recoveryKey == kit.recoveryKey,
               state.verifiedHash == nil || state.verifiedHash == backup.backupHash else {
-            throw RemotePhonePairingError.encryptionStateRequired
+            throw RemotePhonePairingError.accountKeysRequired
         }
         // This also reconciles a Station append whose reply was lost before the app closed.
         let envelope = try await transport.backup(log: committed)

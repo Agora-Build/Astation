@@ -10,8 +10,10 @@ final class PhoneEnrollmentViewController: UIViewController {
   var isCurrent: Bool { accountCurrent() }
   var enrollmentChanged: (() -> Void)?
   var recoveryKitGenesis: String?
-  var encryptionKeyMode: RemoteAccountEncryptionMode?
-  private var recoveryTitle: String { encryptionKeyMode == nil ? "Recovery Kit" : "Encryption Recovery Key" }
+  /// The current kid, when this screen shows the encryption recovery key rather than the Recovery Kit.
+  var encryptionKeyID: String?
+  var recoveryKeyShown: (() -> Void)?
+  private var recoveryTitle: String { encryptionKeyID == nil ? "Recovery Kit" : "Encryption Recovery Key" }
   private let owner: String
   private let accountCurrent: () -> Bool
   private let label = UILabel()
@@ -261,8 +263,11 @@ final class PhoneEnrollmentViewController: UIViewController {
             localizedReason: "Show the \(self.recoveryTitle) for this device list.")) == true
         }
         let text: String
-        if let mode = encryptionKeyMode {
-          text = try await applicant.encryptionRecoveryKey(genesis: genesis, from: mode, current: { self.valid(id) }, confirm: confirm)
+        if let kid = encryptionKeyID {
+          text = try await applicant.encryptionRecoveryKey(genesis: genesis, kid: kid, current: { self.valid(id) }, confirm: confirm)
+          // Settings' out-of-date note clears once the owner has seen the current kid's key.
+          EncryptionRecoveryShown.record(kid: kid, account: try applicant.localMembership().accountId())
+          recoveryKeyShown?()
         } else {
           let kit = try await applicant.exportedRecoveryKit(genesis: genesis, current: { self.valid(id) }, confirm: confirm)
           text = kit.text()
@@ -485,4 +490,12 @@ private final class EnrollmentScanner: UIViewController, AVCaptureMetadataOutput
           text.utf8.count <= 65_536 else { return }
     finish(.success(text))
   }
+}
+
+/// The kid whose encryption recovery key the owner last opened, per data account. After a rotation the saved key is
+/// out of date until it is shown again.
+enum EncryptionRecoveryShown {
+  private static func name(_ account: String) -> String { "encryptionRecoveryShownKid." + account }
+  static func kid(account: String) -> String? { UserDefaults.standard.string(forKey: name(account)) }
+  static func record(kid: String, account: String) { UserDefaults.standard.set(kid, forKey: name(account)) }
 }

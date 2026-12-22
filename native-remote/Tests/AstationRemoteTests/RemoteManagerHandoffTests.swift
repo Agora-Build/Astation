@@ -84,16 +84,10 @@ final class HandoffFixture {
         return envelope
     }
 
-    func state(mode: String, kid: String, account: String = "account-a", signer: P256.Signing.PrivateKey? = nil) throws -> AtemSignedWire {
-        let statement = try RemotePairingStatements.accountState(account: account, mode: mode, kid: kid, epoch: 4)
-        let raw = try (signer ?? manager.key).signature(for: statement).rawRepresentation
-        return AtemSignedWire(statement: statement, signature: try RemoteP256Signature.normalize(raw))
-    }
-
-    func seal(keys: [AccountKey], state: AtemSignedWire? = nil, target: String = "phone-ios",
+    func seal(keys: [AccountKey], target: String = "phone-ios",
         custody: [RemoteCustodyBridge] = [], signer: String = "manager-a", signerKeys: HandoffManagerKeys? = nil) throws
         -> RemoteManagerHandoff {
-        try RemoteManagerHandoff.seal(log: log, signer: signer, target: target, keys: keys, state: state,
+        try RemoteManagerHandoff.seal(log: log, signer: signer, target: target, keys: keys,
             custody: custody, sign: (signerKeys ?? manager).signRaw)
     }
 
@@ -121,136 +115,98 @@ private final class MemoryCheckpoint: RecoveryCheckpointBackend {
 
 final class RemoteManagerHandoffTests: XCTestCase {
     @MainActor
-    func testAccountWithoutBackupHandsOffNoKeysAndIsReadyOff() throws {
+    func testAccountWithoutBackupHandsOffNoKeysAndIsReady() throws {
         let f = try HandoffFixture()
         let handoff = try f.seal(keys: [])
         XCTAssertEqual(try RemoteManagerHandoff(json: handoff.json()), handoff)
         XCTAssertEqual(handoff.signer, "manager-a")
         XCTAssertEqual(handoff.seq, f.log.head().seq)
         let authority = try f.open(handoff)
-        XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .ready(mode: .off, key: nil))
+        XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .ready(keys: []))
     }
 
+    /// Readiness rests only on holding every key of the newest `k_backup`: no account state travels in a handoff.
     @MainActor
-    func testSignedEnablingOrOnStateForTheNewestBackupKidIsReady() throws {
+    func testHoldingEveryNewestBackupKeyIsReadyAndNoStateIsSealed() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        for mode in [RemoteAccountEncryptionMode.enabling, .on] {
-            let handoff = try f.seal(keys: [f.accountKey], state: f.state(mode: mode.rawValue, kid: f.accountKey.kid))
-            XCTAssertEqual(try f.open(handoff).readiness(in: f.log, identity: f.identity), .ready(mode: mode, key: f.accountKey))
+        let handoff = try f.seal(keys: [f.accountKey])
+        var plaintext = Data()
+        _ = try handoff.open(log: f.log, identity: f.identity) { enc, ciphertext, info, aad in
+            var recipient = try HPKE.Recipient(privateKey: f.phoneEnc, ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: info, encapsulatedKey: enc)
+            plaintext = try recipient.open(ciphertext, authenticating: aad)
+            return plaintext
         }
-    }
-
-    @MainActor
-    func testAnythingButACurrentManagersEnablingOrOnStateWaitsForEncryption() throws {
-        let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let states: [AtemSignedWire?] = [
-            nil,
-            try f.state(mode: "off", kid: f.accountKey.kid),
-            try f.state(mode: "on", kid: "89abcdef"),
-            try f.state(mode: "on", kid: f.accountKey.kid, account: "account-b"),
-            try f.state(mode: "on", kid: f.accountKey.kid, signer: P256.Signing.PrivateKey()),
-            try f.state(mode: "on", kid: f.accountKey.kid, signer: f.phoneAuth)
-        ]
-        for state in states {
-            let handoff = try f.seal(keys: [f.accountKey], state: state)
-            XCTAssertEqual(try f.open(handoff).readiness(in: f.log, identity: f.identity), .waitingForEncryption)
-        }
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["keys", "custody"])
+        XCTAssertEqual(try f.open(handoff).readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
     }
 
     @MainActor
     func testRotatedBackupDemotedTargetOrAnotherIdentityIsStale() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        let authority = try f.open(f.seal(keys: [f.accountKey], state: f.state(mode: "on", kid: f.accountKey.kid)))
+        let authority = try f.open(f.seal(keys: [f.accountKey]))
         let other = RemoteDevicePublicIdentity(deviceID: "phone-ios", authKey: f.identity.authKey,
             encryptionKey: PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation))
         XCTAssertEqual(authority.readiness(in: f.log, identity: other), .stale)
 
-        try f.backUp(HandoffFixture.key(0x66), version: 2)
+        let next = HandoffFixture.key(0x66)
+        try f.backUp(next, f.accountKey, version: 2)
         XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .stale)
+        XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity, held: [next]), .ready(keys: [next, f.accountKey]),
+            "a key this phone holds itself, as after its own rotation, completes the handed ones")
         // Keys without the newest kid are stale even when freshly sealed.
         XCTAssertEqual(try f.open(f.seal(keys: [f.accountKey])).readiness(in: f.log, identity: f.identity), .stale)
 
-        let current = try f.open(f.seal(keys: [HandoffFixture.key(0x66), f.accountKey]))
-        XCTAssertEqual(current.readiness(in: f.log, identity: f.identity), .waitingForEncryption)
+        let current = try f.open(f.seal(keys: [next, f.accountKey]))
+        XCTAssertEqual(current.readiness(in: f.log, identity: f.identity), .ready(keys: [next, f.accountKey]))
         try f.append(["action": "set_roles", "device_id": "phone-ios", "roles": ["control", "view"]])
         XCTAssertEqual(current.readiness(in: f.log, identity: f.identity), .stale)
     }
 
-    /// A Mac promotes this phone and is lost: the phone, now the only manager, removes it. What it opened stays
-    /// usable, across a relaunch: the keys, and the mode verified at opening until it signs its own.
+    /// A Mac promotes this phone and is lost: the phone, now the only manager, removes it. The keys it opened stay
+    /// usable, across a relaunch.
     @MainActor
-    func testARemovedSignerLeavesTheOpenedKeysAndModeUsable() throws {
+    func testARemovedSignerLeavesTheOpenedKeysUsable() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        let opened = try f.open(f.seal(keys: [f.accountKey], state: f.state(mode: "on", kid: f.accountKey.kid)))
-        XCTAssertEqual(opened.opened, .init(mode: .on, kid: f.accountKey.kid))
+        let opened = try f.open(f.seal(keys: [f.accountKey]))
         let relaunched = try PropertyListDecoder().decode(RemoteManagerAuthority.self, from: PropertyListEncoder().encode(opened))
+        XCTAssertEqual(relaunched, opened)
         try f.append(["action": "remove", "device_id": "manager-a"], signer: "phone-ios", keys: f.phoneKeys)
         XCTAssertEqual(f.log.member(deviceId: "manager-a")?.status, .removed)
         XCTAssertThrowsError(try opened.handoff.verify(in: f.log), "opening it again would need a current signer")
         for authority in [opened, relaunched] {
-            XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .ready(mode: .on, key: f.accountKey))
-            XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity, own: .enabling),
-                .ready(mode: .enabling, key: f.accountKey), "its own signed state comes first")
+            XCTAssertEqual(authority.readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
         }
-    }
-
-    @MainActor
-    func testADemotedSignerLeavesTheModeVerifiedAtOpeningAndOnlyThat() throws {
-        let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let mac = try f.addManager("mac-b")
-        func open(_ state: AtemSignedWire?) throws -> RemoteManagerAuthority {
-            try f.open(f.seal(keys: [f.accountKey], state: state, signer: "mac-b", signerKeys: mac))
-        }
-        let enabling = try open(f.state(mode: "enabling", kid: f.accountKey.kid, signer: mac.key))
-        // A state that didn't verify at opening is never used, whoever manages later.
-        let foreign = try open(f.state(mode: "on", kid: f.accountKey.kid))
-        XCTAssertNil(foreign.opened)
-        // While its signer manages, the handed state must still verify as what was opened.
-        let edited = RemoteManagerAuthority(handoff: enabling.handoff, keys: enabling.keys, state: enabling.state,
-            custody: [], opened: .init(mode: .on, kid: f.accountKey.kid))
-        XCTAssertEqual(edited.readiness(in: f.log, identity: f.identity), .waitingForEncryption)
-
-        try f.append(["action": "set_roles", "device_id": "mac-b", "roles": ["view"]])
-        XCTAssertEqual(enabling.readiness(in: f.log, identity: f.identity), .ready(mode: .enabling, key: f.accountKey))
-        XCTAssertEqual(foreign.readiness(in: f.log, identity: f.identity), .waitingForEncryption)
-        XCTAssertEqual(foreign.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey))
     }
 
     /// Past the signer, the keys stand for the list's kids by their hashes alone.
     @MainActor
-    func testABackupKidTheOpenedKeysDontCoverIsStaleWithOrWithoutTheSigner() throws {
+    func testAMislabelledKeyOrABackupKidTheKeysDontCoverIsStale() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        let opened = try f.open(f.seal(keys: [f.accountKey], state: f.state(mode: "on", kid: f.accountKey.kid)))
-        let mislabeled = try f.open(f.seal(keys: [AccountKey(kid: f.accountKey.kid, k: Data(repeating: 0x77, count: 32))],
-            state: f.state(mode: "on", kid: f.accountKey.kid)))
-        XCTAssertEqual(mislabeled.readiness(in: f.log, identity: f.identity, own: .on), .stale)
+        let opened = try f.open(f.seal(keys: [f.accountKey]))
+        let mislabeled = try f.open(f.seal(keys: [AccountKey(kid: f.accountKey.kid, k: Data(repeating: 0x77, count: 32))]))
+        XCTAssertEqual(mislabeled.readiness(in: f.log, identity: f.identity), .stale)
         try f.append(["action": "remove", "device_id": "manager-a"], signer: "phone-ios", keys: f.phoneKeys)
-        XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity), .ready(mode: .on, key: f.accountKey))
+        XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
         try f.backUp(HandoffFixture.key(0x66), f.accountKey, version: 2, signer: "phone-ios", signerKeys: f.phoneKeys)
         XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity), .stale)
-        XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity, own: .on), .stale)
     }
 
     @MainActor
-    func testThisPhoneRemovedOrDemotedIsStaleEvenWithItsOwnState() throws {
+    func testThisPhoneRemovedOrDemotedIsStaleWhateverItHolds() throws {
         for change: [String: Any] in [["action": "set_roles", "device_id": "phone-ios", "roles": ["control", "view"]],
                                       ["action": "remove", "device_id": "phone-ios"]] {
             let f = try HandoffFixture()
             try f.backUp(f.accountKey)
-            let mac = try f.addManager("mac-b")
-            let opened = try f.open(f.seal(keys: [f.accountKey], state: f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key),
-                signer: "mac-b", signerKeys: mac))
-            try f.append(["action": "remove", "device_id": "mac-b"])
-            XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey))
+            let opened = try f.open(f.seal(keys: [f.accountKey]))
             try f.append(change)
             XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity), .stale, "\(change)")
-            XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity, own: .on), .stale, "\(change)")
+            XCTAssertEqual(opened.readiness(in: f.log, identity: f.identity, held: [f.accountKey]), .stale, "\(change)")
         }
     }
 
@@ -349,206 +305,46 @@ final class RemoteManagerHandoffTests: XCTestCase {
 
     // MARK: A phone restored from the Recovery Kit
 
-    /// Its Kit opened the current keys. The lost manager's signed state the Station kept counts while that manager
-    /// is still a current one, and this phone's own state comes first.
+    /// Its Kit opened the current keys: that alone makes it ready, with no other manager's copy, even after it removes
+    /// the lost manager.
     @MainActor
-    func testAKitRestoredPhoneIsReadyFromTheKitsKeysAndACurrentManagersStationCopy() throws {
+    func testAKitRestoredPhoneIsReadyFromTheKitsKeysAlone() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        for mode in [RemoteAccountEncryptionMode.enabling, .on] {
-            let copy = try f.state(mode: mode.rawValue, kid: f.accountKey.kid)
-            let chosen = try XCTUnwrap(RemoteKitManagerAuthority.choose(["manager-a": copy], in: f.log, identity: f.identity))
-            XCTAssertEqual(chosen.signer, "manager-a")
-            XCTAssertEqual(chosen.state, copy)
-            let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: chosen.signer, state: chosen.state)
-            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .ready(mode: mode, key: f.accountKey))
-            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey))
-            let relaunched = try PropertyListDecoder().decode(RemoteKitManagerAuthority.self,
-                from: PropertyListEncoder().encode(kit))
-            XCTAssertEqual(relaunched, kit)
-        }
-        // With no k_backup the mode is Off and no key is needed.
-        let fresh = try HandoffFixture()
-        XCTAssertEqual(RemoteKitManagerAuthority(keys: [], signer: nil, state: nil).readiness(in: fresh.log, identity: fresh.identity),
-            .ready(mode: .off, key: nil))
-    }
-
-    /// Nothing but a current manager's Enabling or On state for the newest kid, signed with its `auth_key`, counts.
-    /// Without one the phone waits, even after it removes the manager whose copy it read.
-    @MainActor
-    func testARemovedOrNonManagerSignerAnotherKidAccountOrOffStateNeverCounts() throws {
-        let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let laptop = HandoffManagerKeys()
-        try f.append(["action": "add", "member": ["device_id": "laptop", "kind": "native", "roles": ["control", "view"],
-            "auth_key": ["alg": "p256", "pub": RemoteRecoveryKit.base64URL(laptop.raw)],
-            "enc_key": ["alg": "x25519",
-                        "pub": RemoteRecoveryKit.base64URL(Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)]]])
-        let refused: [(String, AtemSignedWire)] = [
-            ("manager-a", try f.state(mode: "off", kid: f.accountKey.kid)),
-            ("manager-a", try f.state(mode: "disabling", kid: f.accountKey.kid)),
-            ("manager-a", try f.state(mode: "on", kid: "89abcdef")),
-            ("manager-a", try f.state(mode: "on", kid: f.accountKey.kid, account: "account-b")),
-            ("manager-a", try f.state(mode: "on", kid: f.accountKey.kid, signer: P256.Signing.PrivateKey())),
-            ("laptop", try f.state(mode: "on", kid: f.accountKey.kid, signer: laptop.key)),
-            ("phone-ios", try f.state(mode: "on", kid: f.accountKey.kid, signer: f.phoneAuth))
-        ]
-        for (signer, state) in refused {
-            XCTAssertNil(RemoteKitManagerAuthority.choose([signer: state], in: f.log, identity: f.identity), signer)
-            let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: signer, state: state)
-            XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .waitingForEncryption, signer)
-        }
-        XCTAssertNil(RemoteKitManagerAuthority.choose([:], in: f.log, identity: f.identity))
-        XCTAssertEqual(RemoteKitManagerAuthority(keys: [f.accountKey], signer: nil, state: nil).readiness(in: f.log, identity: f.identity),
-            .waitingForEncryption, "no copy: it waits")
-
-        let kept = RemoteKitManagerAuthority(keys: [f.accountKey], signer: "manager-a",
-            state: try f.state(mode: "on", kid: f.accountKey.kid))
+        let kit = RemoteKitManagerAuthority(keys: [f.accountKey])
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
+        let relaunched = try PropertyListDecoder().decode(RemoteKitManagerAuthority.self, from: PropertyListEncoder().encode(kit))
+        XCTAssertEqual(relaunched, kit)
         try f.append(["action": "remove", "device_id": "manager-a"], signer: "phone-ios", keys: f.phoneKeys)
-        XCTAssertEqual(kept.readiness(in: f.log, identity: f.identity), .waitingForEncryption, "a removed signer's copy ends")
-        XCTAssertEqual(kept.readiness(in: f.log, identity: f.identity, own: .on), .ready(mode: .on, key: f.accountKey),
-            "its own signed state outlives the lost manager")
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .ready(keys: [f.accountKey]))
+        let fresh = try HandoffFixture()
+        XCTAssertEqual(RemoteKitManagerAuthority(keys: []).readiness(in: fresh.log, identity: fresh.identity), .ready(keys: []))
     }
 
     @MainActor
     func testKitKeysWithoutEveryCurrentKidOrForAnotherIdentityAreStale() throws {
         let f = try HandoffFixture()
         try f.backUp(f.accountKey)
-        let state = try f.state(mode: "on", kid: f.accountKey.kid)
-        let kit = RemoteKitManagerAuthority(keys: [f.accountKey], signer: "manager-a", state: state)
+        let kit = RemoteKitManagerAuthority(keys: [f.accountKey])
         let other = RemoteDevicePublicIdentity(deviceID: "phone-ios", authKey: f.identity.authKey,
             encryptionKey: PublicKeyData(alg: .x25519, raw: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation))
         XCTAssertEqual(kit.readiness(in: f.log, identity: other), .stale)
-        let mislabelled = RemoteKitManagerAuthority(keys: [AccountKey(kid: f.accountKey.kid, k: Data(repeating: 1, count: 32))],
-            signer: "manager-a", state: state)
-        XCTAssertEqual(mislabelled.readiness(in: f.log, identity: f.identity, own: .on), .stale)
-        try f.backUp(HandoffFixture.key(0x66), f.accountKey, version: 2)
-        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity, own: .on), .stale)
+        let mislabelled = RemoteKitManagerAuthority(keys: [AccountKey(kid: f.accountKey.kid, k: Data(repeating: 1, count: 32))])
+        XCTAssertEqual(mislabelled.readiness(in: f.log, identity: f.identity), .stale)
+        let next = HandoffFixture.key(0x66)
+        try f.backUp(next, f.accountKey, version: 2)
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity), .stale)
+        XCTAssertEqual(kit.readiness(in: f.log, identity: f.identity, held: [next]), .ready(keys: [next, f.accountKey]))
     }
 
-    /// Two managers' copies: an On state before an Enabling one, whatever their order.
     @MainActor
-    func testTheRestoredPhonePrefersAnOnCopyAndReadyFromAnySource() throws {
+    func testReadyFromAnySource() throws {
         let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let mac = try f.addManager("mac-b")
-        let copies = ["manager-a": try f.state(mode: "enabling", kid: f.accountKey.kid),
-                      "mac-b": try f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key)]
-        XCTAssertEqual(RemoteKitManagerAuthority.choose(copies, in: f.log, identity: f.identity)?.signer, "mac-b")
-        XCTAssertEqual(RemoteKitManagerAuthority.choose(copies.filter { $0.key == "manager-a" }, in: f.log,
-            identity: f.identity)?.signer, "manager-a")
-
-        let ready = RemoteManagerReadiness.ready(mode: .on, key: f.accountKey)
+        let ready = RemoteManagerReadiness.ready(keys: [f.accountKey])
         XCTAssertNil(RemoteManagerReadiness.best([nil, nil]))
         XCTAssertEqual(RemoteManagerReadiness.best([.stale, nil]), .stale)
-        XCTAssertEqual(RemoteManagerReadiness.best([.stale, .waitingForEncryption]), .waitingForEncryption)
-        XCTAssertEqual(RemoteManagerReadiness.best([.waitingForEncryption, ready]), ready)
+        XCTAssertEqual(RemoteManagerReadiness.best([.stale, ready]), ready)
         XCTAssertEqual(RemoteManagerReadiness.best([nil, ready]), ready)
-    }
-
-    /// One manager's copy that can't be read doesn't keep another's from counting. With none verified, a failed read
-    /// is thrown so the phone can retry; with none failed, it waits for encryption.
-    @MainActor
-    func testAnUnreadableCopyDoesntHideAnotherAndIsThrownWhenNoneVerifies() async throws {
-        let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let mac = try f.addManager("mac-b")
-        let copy = try f.state(mode: "on", kid: f.accountKey.kid, signer: mac.key)
-        let offline = URLError(.notConnectedToInternet)
-        var reads: [String] = []
-        let chosen = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
-            reads.append(signer)
-            if signer == "manager-a" { throw offline }
-            return copy
-        }
-        XCTAssertEqual(chosen?.signer, "mac-b")
-        XCTAssertEqual(chosen?.state, copy)
-        XCTAssertEqual(Set(reads), ["manager-a", "mac-b"], "every other current manager, never this phone")
-
-        for other in [nil, try f.state(mode: "off", kid: f.accountKey.kid, signer: mac.key)] {
-            do {
-                _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
-                    if signer == "manager-a" { throw offline }
-                    return other
-                }
-                XCTFail("nothing verified")
-            } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
-        }
-        let none = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { _ in nil }
-        XCTAssertNil(none)
-        do {
-            _ = try await RemoteKitManagerAuthority.read(in: f.log, identity: f.identity) { signer in
-                if signer == "manager-a" { throw CancellationError() }
-                return copy
-            }
-            XCTFail("cancellation ends the read")
-        } catch is CancellationError {}
-
-        let fresh = try HandoffFixture()
-        let unkeyed = try await RemoteKitManagerAuthority.read(in: fresh.log, identity: fresh.identity) { _ in
-            XCTFail("no k_backup, nothing to read"); return nil
-        }
-        XCTAssertNil(unkeyed)
-    }
-
-    @MainActor
-    func testStationKeepsEachManagersOwnSignedState() async throws {
-        let f = try HandoffFixture()
-        try f.backUp(f.accountKey)
-        let state = try f.state(mode: "on", kid: f.accountKey.kid)
-        let station = "https://station-account-state.agora.build"
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RecoveryHTTPStub.self]
-        let http = try RemoteRecoveryHTTP(relayURL: station, configuration: config, accessToken: { "test-account-token" })
-        let host = try XCTUnwrap(URL(string: station)?.host)
-        defer { RecoveryHTTPStub.remove(host: host) }
-        var paths: [String] = []
-        var stored: Data?
-        RecoveryHTTPStub.install(host: host) { req in
-            paths.append("\(req.httpMethod ?? "") \(req.url?.path ?? "")")
-            if req.httpMethod == "PUT" {
-                let body = try RemoteRecoveryHTTPTests.requestBody(req)
-                XCTAssertEqual(Set(body.keys), ["statement", "signature"])
-                stored = try JSONSerialization.data(withJSONObject: body)
-                return (200, stored!)
-            }
-            guard let stored else {
-                return (404, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_not_found"]]))
-            }
-            return (200, stored)
-        }
-        let missing = try await http.managerAccountState(log: f.log, signer: "manager-a")
-        XCTAssertNil(missing)
-        let published = try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
-        XCTAssertTrue(published)
-        let fetched = try await http.managerAccountState(log: f.log, signer: "manager-a")
-        XCTAssertEqual(fetched, state)
-        let prefix = "/api/remote/v1/logs/\(f.log.genesisHash())/account-states/"
-        XCTAssertEqual(paths, ["GET \(prefix)manager-a", "PUT \(prefix)manager-a", "GET \(prefix)manager-a"])
-
-        RecoveryHTTPStub.install(host: host) { _ in
-            (409, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_superseded"]]))
-        }
-        let superseded = try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
-        XCTAssertFalse(superseded, "Station keeps a later one")
-        RecoveryHTTPStub.install(host: host) { _ in
-            (409, try JSONSerialization.data(withJSONObject: ["error": ["code": "account_state_changed"]]))
-        }
-        do {
-            try await http.publishManagerAccountState(state, signer: "manager-a", log: f.log)
-            XCTFail("not a current manager's state")
-        } catch { XCTAssertEqual(error as? RemoteDeviceEnrollmentTransportError, .conflict) }
-        RecoveryHTTPStub.install(host: host) { _ in
-            (200, try JSONSerialization.data(withJSONObject: ["statement": "AA", "signature": "AA", "extra": 1]))
-        }
-        do {
-            _ = try await http.managerAccountState(log: f.log, signer: "manager-a")
-            XCTFail("a malformed copy")
-        } catch {}
-        do {
-            _ = try await http.managerAccountState(log: f.log, signer: "../manager-a")
-            XCTFail("an unsafe signer")
-        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .requiresReview) }
     }
 
     /// An approval from a manager build that predates promotion never publishes the role. The phone keeps

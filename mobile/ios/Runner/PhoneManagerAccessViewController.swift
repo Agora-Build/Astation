@@ -178,10 +178,6 @@ final class PhoneManagerAccessViewController: UIViewController {
       detail.text = "This phone was restored from your Recovery Kit. Tap Check again to finish manager setup."
     case .waitingForHandoff:
       detail.text = "This phone holds manager access. Waiting for a manager to send the account keys. On another manager, open Review Manager Requests."
-    case .waitingForEncryption where restored:
-      detail.text = "This phone was restored from your Recovery Kit. To pair an Atem, it needs your account's encryption setting from another manager. Open Astation on another manager, then check again here."
-    case .waitingForEncryption:
-      detail.text = "This phone is a manager. To pair an Atem, turn on encryption on the manager that approved this phone. Then open Review Manager Requests there and check again here."
     case .staleHandoff where restored:
       detail.text = "The account keys changed. Check again here."
     case .staleHandoff:

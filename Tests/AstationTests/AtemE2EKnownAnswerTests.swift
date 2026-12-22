@@ -40,42 +40,14 @@ final class AtemE2EKnownAnswerTests: XCTestCase {
         )
     }
 
-    func testAllSignedStatementEncodingsMatchAtem() throws {
-        XCTAssertEqual(
-            try AtemStatements.accountState(account: "acct-1", mode: "on", kid: "0123abcd", epoch: 2),
-            bytes(AtemKnownAnswers.accountState)
-        )
+    // The v2 account states and grants are the SDK's (`keyStateRequest`, `keyGrantRequest`), checked by its vectors.
+    func testTheDeviceVerifiedCertificateMatchesAtem() throws {
         XCTAssertEqual(try AtemStatements.deviceVerified(
             account: "acct-1", deviceId: "dev-1", reveal: reveal, transcript: bytes(AtemKnownAnswers.transcript), epoch: 1
         ), bytes(AtemKnownAnswers.deviceVerified))
-        XCTAssertEqual(try AtemStatements.grantInfo(
-            account: "acct-1", deviceId: "dev-1", devicePub: reveal.devicePub, kid: "0123abcd"
-        ), bytes(AtemKnownAnswers.grantInfo))
-        XCTAssertEqual(try AtemE2ECrypto.sealedKeyDigest(AtemHPKESealedKey(
-            encapsulatedKey: bytes(AtemKnownAnswers.encappedKey), ciphertext: bytes(AtemKnownAnswers.ciphertext)
-        )), bytes(AtemKnownAnswers.sealedHash))
-        XCTAssertEqual(try AtemStatements.grant(
-            account: "acct-1", deviceId: "dev-1", devicePub: reveal.devicePub, kid: "0123abcd", sealedHash: bytes(AtemKnownAnswers.sealedHash)
-        ), bytes(AtemKnownAnswers.grantStatement))
-    }
-
-    func testAtemCertificateAndGrantSignaturesVerify() {
-        for (statement, signature) in [
-            (AtemKnownAnswers.deviceVerified, AtemKnownAnswers.deviceVerifiedSignature),
-            (AtemKnownAnswers.grantStatement, AtemKnownAnswers.grantSignature),
-        ] {
-            XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(bytes(signature), message: bytes(statement), publicKey: keys.signPub))
-            XCTAssertFalse(AtemE2ECrypto.verifyP256Signature(bytes(signature), message: bytes(statement) + Data([0]), publicKey: keys.signPub))
-        }
-    }
-
-    func testAtemHPKEGrantOpensToTheSpecifiedAccountKey() throws {
-        var receiver = try HPKE.Recipient(
-            privateKey: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: repeated(0x11)),
-            ciphersuite: .Curve25519_SHA256_ChachaPoly, info: bytes(AtemKnownAnswers.grantInfo),
-            encapsulatedKey: bytes(AtemKnownAnswers.encappedKey)
-        )
-        XCTAssertEqual(try receiver.open(bytes(AtemKnownAnswers.ciphertext), authenticating: Data()), repeated(0x99))
+        let signature = bytes(AtemKnownAnswers.deviceVerifiedSignature), statement = bytes(AtemKnownAnswers.deviceVerified)
+        XCTAssertTrue(AtemE2ECrypto.verifyP256Signature(signature, message: statement, publicKey: keys.signPub))
+        XCTAssertFalse(AtemE2ECrypto.verifyP256Signature(signature, message: statement + Data([0]), publicKey: keys.signPub))
     }
 
     func testMessagesUseTheExactAtemWireNamesAndBase64() throws {

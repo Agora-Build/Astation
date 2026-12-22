@@ -1420,7 +1420,7 @@ final class AstationRecoveryCoordinator {
         let recovery = try dataKeys.recoveryKeys(dataAccount: accountID)
         let keys = recovery.map { AccountKey(kid: $0.kid, k: $0.key) }
         let checked = try handover?.bridges(to: target, log: log) ?? .none
-        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys, state: nil)
+        let fitted = try RemoteManagerHandoff.fit(checked.bridges, keys: keys)
         let custody = RemoteCustodyBridging(bridges: fitted.bridges, leftOut: checked.leftOut + fitted.leftOut)
         let sent = SentHandoff(marker: marker, custody: custody.digest,
             complete: custodyHandover == nil || (handover != nil && custody.leftOut.isEmpty))
@@ -1432,7 +1432,7 @@ final class AstationRecoveryCoordinator {
             Log.warn("[Custody] \(refusal.host)'s copy isn't handed to \(target): \(refusal.code)")
         }
         let handoff = try RemoteManagerHandoff.seal(log: log, signer: managerID, target: target,
-            keys: keys, state: nil, custody: custody.bridges) { input in
+            keys: keys, custody: custody.bridges) { input in
                 try self.identity.signManagerHandoff(input, log: log, managerID: self.managerID)
             }
         try await station.publishManagerHandoff(handoff, log: log)

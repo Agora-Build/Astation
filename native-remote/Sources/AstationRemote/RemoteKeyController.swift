@@ -259,9 +259,14 @@ public final class RemoteKeyController {
             let custodian = try custodian(session, book: book)
             let head = custodian.head(log, host: host)
             // The host's claim counts for its status only; `answer` reads what it retires for this answer alone.
+            let before = book
             if let state = info.state, state.mode == .on, state.kid == head.currentKid, head.hosts.contains(host),
-               book.hostsOnKid != state.kid || !book.hostsOn.contains(host) {
-                book.hostOn(host, kid: state.kid)
+               let generation = log.host(hostId: host)?.hostTrustGen {
+                book.hostOn(host, kid: state.kid, generation: generation)
+            } else {
+                book.hostNotOn(host)
+            }
+            if book != before {
                 try env.writeBook(session.scope, book)
                 env.changed()
             }
@@ -317,8 +322,9 @@ public final class RemoteKeyController {
             }
             for item in outcome.results where [.applied, .duplicate].contains(item.outcome) {
                 // The put's state is one this phone signed or checked.
-                if case .state(.on, let kid) = item.item, kid == keyCurrentKid(log: log) {
-                    book.hostOn(host, kid: kid)
+                if case .state(.on, let kid) = item.item, kid == keyCurrentKid(log: log),
+                   let generation = log.host(hostId: host)?.hostTrustGen {
+                    book.hostOn(host, kid: kid, generation: generation)
                     book.verifiedOn(kid, listed: keyListedKids(log: log))
                 }
             }

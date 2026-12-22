@@ -114,19 +114,25 @@ public enum RemoteCustodyLink {
     }
 }
 
-/// A channel the phone opened to fetch and answer an unlock (`host.unlock`).
+/// A channel the phone opened to fetch and answer an unlock (`host.unlock`) or a key need (`host.keys`).
 @MainActor
 public protocol RemotePhoneUnlockChannel: AnyObject {
     /// The operation's id, or nil when it wasn't sent.
     func sendUnlock(_ operation: RemoteAgentOperation) -> String?
+    func sendKeys(_ operation: RemoteAgentOperation) -> String?
     func close()
+}
+
+extension RemotePhoneUnlockChannel {
+    public func sendKeys(_ operation: RemoteAgentOperation) -> String? { nil }
 }
 
 extension RemoteRelayClient: RemotePhoneUnlockChannel {
     public func close() { disconnect() }
 }
 
-/// The phone as an unlock custodian (e2e-encryption.md "Unlock custody (#234)"). Requests arrive on a
+/// The phone as an unlock and key custodian (e2e-encryption.md "Unlock custody (#234)", "K rotation v2"). Unlock
+/// requests arrive on a
 /// paired host's home link (`unlockRequest` with `unlock_id`) and, from the Station's hints polled while
 /// the app is in front, through `unlock_get` on a channel this phone opens to the host. Each `unlock_id`
 /// gets one prompt; prompts wait their turn, one shown at a time.
@@ -154,6 +160,18 @@ public final class RemotePhoneCustody {
         /// Opens this phone's own channel to `host` (a routine owner confirmation signs it).
         public var connect: @MainActor (_ host: String, _ events: @escaping @MainActor (RemoteAgentChannel.Event) -> Void)
             async throws -> RemotePhoneUnlockChannel
+        /// The same channel only when the routine confirmation is still live: it never asks the owner. A key need
+        /// is silent.
+        public var connectQuietly: @MainActor (_ host: String, _ events: @escaping @MainActor (RemoteAgentChannel.Event) -> Void)
+            async throws -> RemotePhoneUnlockChannel
+        /// K rotation v2: the account keys this phone holds by kid, its key book's store, its routine key signer and
+        /// the Station's copies of the managers' states.
+        public var accountKeys: @MainActor (Scope) throws -> [String: Data]
+        public var keyBook: @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void)
+        public var keySigner: @MainActor (Scope) throws -> RemoteKeySigner
+        public var keyStation: @MainActor (Scope) throws -> RemoteKeyStation
+        /// Each foreground poll: a rotation that is due runs, by rule and silently.
+        public var rotateIfDue: @MainActor () -> Void
         public var hostName: @MainActor (_ host: String) -> String?
         /// A promoted manager's handed-on copies (`RemotePhoneEnrollment.custodyBridge`), until `bridgeTaken`.
         public var bridge: @MainActor (MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])?
@@ -181,6 +199,15 @@ public final class RemotePhoneCustody {
             store: @escaping @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void),
             sendLink: @escaping @MainActor (String, String, UnlockAnswerBody) -> Bool,
             connect: @escaping @MainActor (String, @escaping @MainActor (RemoteAgentChannel.Event) -> Void) async throws -> RemotePhoneUnlockChannel,
+            connectQuietly: @escaping @MainActor (String, @escaping @MainActor (RemoteAgentChannel.Event) -> Void) async throws
+                -> RemotePhoneUnlockChannel = { _, _ in throw RemoteOwnerAuthenticationError.expired },
+            accountKeys: @escaping @MainActor (Scope) throws -> [String: Data] = { _ in [:] },
+            keyBook: @escaping @MainActor (Scope) throws -> (read: () throws -> Data?, write: (Data) throws -> Void) = { _ in
+                throw RemoteChannelError.staleLink
+            },
+            keySigner: @escaping @MainActor (Scope) throws -> RemoteKeySigner = { _ in throw RemoteChannelError.staleLink },
+            keyStation: @escaping @MainActor (Scope) throws -> RemoteKeyStation = { _ in throw RemoteChannelError.staleLink },
+            rotateIfDue: @escaping @MainActor () -> Void = {},
             hostName: @escaping @MainActor (String) -> String? = { _ in nil },
             bridge: @escaping @MainActor (MembershipLog) throws -> (handing: String, bridges: [RemoteCustodyBridge])? = { _ in nil },
             bridgeTaken: @escaping @MainActor (MembershipLog) throws -> Void = { _ in },
@@ -196,7 +223,9 @@ public final class RemotePhoneCustody {
             pause: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
             wall: @escaping () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970 * 1000)) }) {
             self.scope = scope; self.log = log; self.refreshLog = refreshLog; self.station = station; self.keys = keys
-            self.store = store; self.sendLink = sendLink; self.connect = connect; self.hostName = hostName
+            self.store = store; self.sendLink = sendLink; self.connect = connect; self.connectQuietly = connectQuietly
+            self.accountKeys = accountKeys; self.keyBook = keyBook; self.keySigner = keySigner; self.keyStation = keyStation
+            self.rotateIfDue = rotateIfDue; self.hostName = hostName
             self.bridge = bridge; self.bridgeTaken = bridgeTaken
             self.authenticate = authenticate; self.revoke = revoke; self.pendingRemoval = pendingRemoval
             self.cancelRemoval = cancelRemoval; self.changed = changed; self.taskHinted = taskHinted
@@ -247,6 +276,8 @@ public final class RemotePhoneCustody {
         let generation = UUID()
         var channel: RemotePhoneUnlockChannel?
         var ready = false
+        /// The host lists `host.keys`.
+        var keys = false
         var name: String?
         /// Unlocks already fetched on this channel, with their `unlock_get`'s id.
         var asked: [String: String] = [:]
@@ -304,6 +335,8 @@ public final class RemotePhoneCustody {
     public private(set) var removals: [Removal] = []
     public private(set) var notices: [Notice] = []
     private var bridgeRefusalsShown: Set<String> = []
+    /// This phone as a key custodian, over the same channels.
+    public private(set) lazy var keys = RemoteKeyController(environment: keyEnvironment())
 
     public init(environment: Environment) { env = environment }
 
@@ -391,6 +424,7 @@ public final class RemotePhoneCustody {
         for (host, entry) in channels {
             entry.channel?.close()
             session.flow.pathLost(.channel(host))
+            keys.channelClosed(host: host)
         }
     }
 
@@ -410,6 +444,7 @@ public final class RemotePhoneCustody {
             guard self.session === session, self.front == front else { return Self.pollInterval }
             for hint in hints { receiveHint(hint) }
             for host in session.waiting.keys { fetch(host: host, session: session) }
+            await readKeyHints(session, front: front)
             return Self.pollInterval
         } catch {
             pollFailures += 1
@@ -428,6 +463,17 @@ public final class RemotePhoneCustody {
         }
     }
 
+    /// Key hints ride the same poll and are answered at once, with no notification; a failure here leaves the
+    /// unlock poll as it is. A host still in need with no channel is reached again; idle channels close.
+    private func readKeyHints(_ session: Session, front: UUID) async {
+        let hints = (try? await session.station.keyHints(genesis: session.scope.genesis, device: session.scope.device)) ?? []
+        guard self.session === session, self.front == front else { return }
+        keys.poll(hints: hints)
+        for host in keys.needed where session.channels[host] == nil { reach(host, session: session) }
+        for host in Array(session.channels.keys) { closeIdleChannel(host, session: session) }
+        env.rotateIfDue()
+    }
+
     static func pollDelay(failures: Int) -> TimeInterval {
         min(pollInterval * pow(2, Double(min(failures, 8))), maximumPollInterval)
     }
@@ -439,6 +485,7 @@ public final class RemotePhoneCustody {
     private func end(keepOffers: Bool) {
         let ended = session
         session = nil
+        if !keepOffers { keys.reset() }
         ended?.flow.closeAll()
         for entry in ended.map({ Array($0.channels.values) }) ?? [] { entry.channel?.close() }
         let dropped = !keepOffers && (!removals.isEmpty || !notices.isEmpty)
@@ -720,7 +767,8 @@ public final class RemotePhoneCustody {
         switch event {
         case .ready(let info):
             entry.name = info.displayName
-            guard unlockAllowed(features: info.features) else {
+            entry.keys = keysAllowed(features: info.features)
+            guard unlockAllowed(features: info.features) || entry.keys else {
                 entry.channel?.close()
                 session.channels[host] = nil
                 session.waiting[host] = nil
@@ -728,6 +776,10 @@ public final class RemotePhoneCustody {
             }
             entry.ready = true
             if entry.channel != nil { channelReady(host: host, session: session) }
+        case .update(let update) where (try? RemoteKeyCustodian.Reply.read(update)) != nil:
+            guard let reply = try? RemoteKeyCustodian.Reply.read(update) else { return }
+            keys.channelReply(host: host, reply)
+            closeIdleChannel(host, session: session)
         case .update(.family("session", let op?, let json)) where op == "unlock_pending":
             guard let pending = try? unlockPendingRead(messageJson: json),
                   let hinted = session.waiting[host]?[pending.unlockId]?.hinted,
@@ -737,6 +789,8 @@ public final class RemotePhoneCustody {
             session.channelRetry[host] = nil
             session.flow.request(unlockID: pending.unlockId, statement: pending.request, signature: pending.signature,
                 via: .channel(host))
+        case .update(.error(let code, let re?, _, _)) where keys.channelRefused(host: host, re: re, code: code):
+            closeIdleChannel(host, session: session)
         case .update(.error(_, let re?, _, _)):
             // A refused `unlock_get` (`busy`, say) is asked again after a backoff.
             guard let unlockID = entry.asked.first(where: { $0.value == re })?.key else { return }
@@ -752,6 +806,7 @@ public final class RemotePhoneCustody {
         case .closed:
             session.channels[host] = nil
             session.flow.pathLost(.channel(host))
+            keys.channelClosed(host: host)
             // Closed (or refused by the Station) before the host answered: the next try waits its turn.
             if !entry.answered, session.waiting[host]?.isEmpty == false { backOff(host, session: session) }
         default:
@@ -762,6 +817,7 @@ public final class RemotePhoneCustody {
     /// A ready channel fetches every hinted unlock again; a resend after the answer gets the same answer.
     private func channelReady(host: String, session: Session) {
         guard let entry = session.channels[host], let channel = entry.channel else { return }
+        if entry.keys { keys.channelReady(host: host) }
         let now = env.wall()
         for (unlockID, value) in session.waiting[host] ?? [:] where value.expires > now {
             entry.asked[unlockID] = channel.sendUnlock(.unlockGet(unlockID: unlockID, hinted: value.hinted))
@@ -774,13 +830,88 @@ public final class RemotePhoneCustody {
     }
 
     private func closeIdleChannel(_ host: String, session: Session) {
-        guard let entry = session.channels[host], entry.channel != nil, session.waiting[host]?.isEmpty != false else { return }
+        guard let entry = session.channels[host], entry.channel != nil, session.waiting[host]?.isEmpty != false,
+              !keys.busy(host), !keys.needed.contains(host) else { return }
         session.channels[host] = nil
         entry.channel?.close()
     }
 
     private func sendChannel(_ host: String, _ operation: RemoteAgentOperation, session: Session) -> Bool {
         session.channels[host]?.channel?.sendUnlock(operation) != nil
+    }
+
+    /// A key need with no channel: one is opened only if that asks the owner nothing.
+    private func reach(_ host: String, session: Session) {
+        guard session.channels[host] == nil, (try? env.log())?.host(hostId: host) != nil else { return }
+        if let retry = session.channelRetry[host], retry.at > env.wall() { return }
+        let entry = Channel()
+        session.channels[host] = entry
+        Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            do {
+                let channel = try await self.env.connectQuietly(host) { [weak self, weak session] event in
+                    guard let self, let session else { return }
+                    self.channelEvent(host: host, generation: entry.generation, event: event, session: session)
+                }
+                guard self.session === session, session.channels[host] === entry else { return channel.close() }
+                entry.channel = channel
+                if entry.ready { self.channelReady(host: host, session: session) }
+            } catch {
+                guard session.channels[host] === entry else { return }
+                session.channels[host] = nil
+                // Without a live confirmation the host waits for a channel the owner opens; tried again later.
+                self.backOff(host, session: session)
+            }
+        }
+    }
+
+    private func keyEnvironment() -> RemoteKeyController.Environment {
+        RemoteKeyController.Environment(
+            scope: { [weak self] in self?.env.scope() },
+            log: { [weak self] in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.env.log()
+            },
+            keys: { [weak self] scope in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.env.accountKeys(scope)
+            },
+            readBook: { [weak self] scope in
+                guard let self, let bytes = try self.env.keyBook(scope).read() else { return nil }
+                return try PropertyListDecoder().decode(RemoteKeyBook.self, from: bytes)
+            },
+            writeBook: { [weak self] scope, book in
+                guard let self else { throw RemoteChannelError.staleLink }
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                try self.env.keyBook(scope).write(encoder.encode(book))
+            },
+            signer: { [weak self] scope in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.env.keySigner(scope)
+            },
+            station: { [weak self] scope in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.env.keyStation(scope)
+            },
+            hintKeys: { [weak self] scope in
+                guard let self else { throw RemoteChannelError.staleLink }
+                return try self.env.keys(scope)
+            },
+            encKeyID: RemotePhoneCustodyKeyProvider.encKeyID,
+            send: { [weak self] host, operation in
+                guard let entry = self?.session?.channels[host], entry.ready, entry.keys else { return nil }
+                return entry.channel?.sendKeys(operation)
+            },
+            ready: { [weak self] in
+                (self?.session?.channels ?? [:]).filter { $0.value.ready && $0.value.keys && $0.value.channel != nil }.map(\.key)
+            },
+            reach: { [weak self] host in
+                guard let self, let session = self.session else { return }
+                self.reach(host, session: session)
+            },
+            changed: { [weak self] in self?.env.changed() },
+            wall: env.wall)
     }
 
     // MARK: Session

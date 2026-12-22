@@ -222,7 +222,7 @@ final class RemoteKeyControllerTests: XCTestCase {
 
         keys.channelReply(host: "host-a", .result(result(re: try lastPut().id, state: .applied, grants: [])))
         XCTAssertTrue(book?.retired.contains(kid1) == true, "on kid2 retires kid1 for good")
-        XCTAssertEqual(book?.hostsOn, ["host-a"])
+        XCTAssertEqual(book?.hostsOn.keys.sorted(), ["host-a"])
         XCTAssertEqual(keys.status(log: try log(), hosts: ["host-a"], due: false), .on(kid: kid2))
     }
 
@@ -325,7 +325,7 @@ final class RemoteKeyControllerTests: XCTestCase {
             state: KeyCountingState(kid: kid2, mode: .on))))
         XCTAssertEqual(book?.retired ?? [], [], "a host's claim alone never retires kid1")
         XCTAssertEqual(book?.on ?? [], [])
-        XCTAssertEqual(book?.hostsOn, ["host-a"], "it counts for the status")
+        XCTAssertEqual(book?.hostsOn.keys.sorted(), ["host-a"], "it counts for the status")
 
         station.others = ["dev-desk": try state("S7"), "dev-phone": try state("S3")]
         let ignored = await keys.onKids()
@@ -337,6 +337,20 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertEqual(on, [kid2])
         XCTAssertEqual(book?.retired, [kid1], "a current manager's checked on retires kid1")
         XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: on), ["n", kid2])
+    }
+
+    func testAHostWhoseLatestKeyInfoIsntOnStopsCounting() async throws {
+        head = 11
+        let keys = controller()
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .on))))
+        XCTAssertEqual(book?.hostsOn.keys.sorted(), ["host-a"])
+        wall += RemoteKeyController.retryDelay
+        keys.channelReady(host: "host-a")
+        keys.channelReply(host: "host-a", .info(try info(re: XCTUnwrap(lastGet), held: [kid1, kid2],
+            state: KeyCountingState(kid: kid2, mode: .enabling))))
+        XCTAssertEqual(book?.hostsOn ?? [:], [:], "its latest key_info isn't on for the current kid")
     }
 
     func testASupersededEnablingReadsTheOnThatBeatItAndIsNotSignedAgain() async throws {
@@ -451,6 +465,35 @@ final class RemoteKeyControllerTests: XCTestCase {
         XCTAssertFalse(RemoteKeyRotation.due(try log(17), now: clock), "another manager's newer k_backup: this one stops")
     }
 
+    /// A pre-v2 rule: a multi-kid `k_backup` no manager announced rotates once it is 15 minutes old.
+    func testAnUnannouncedMultiKidBackupRotatesAfterFifteenMinutes() throws {
+        let rotated = try log(11)
+        let entry = try XCTUnwrap(rotated.entries().compactMap { entry -> [String: Any]? in
+            guard let info = try? signedObjectInfo(json: entry) else { return nil }
+            return try JSONSerialization.jsonObject(with: Data(info.bodyJcs.utf8)) as? [String: Any]
+        }.last { $0["action"] as? String == "k_backup" })
+        let signedAt = try XCTUnwrap((entry["signed_at"] as? NSNumber)?.uint64Value)
+        func at(_ wall: UInt64) -> HostClock { HostClock(wallMs: wall, monoMs: 1, bootId: "phone-key-tests") }
+        let late = at(signedAt + RemoteKeyRotation.unannouncedAfter + 1)
+        XCTAssertTrue(RemoteKeyRotation.unannounced(rotated, now: late, committed: nil, announced: false))
+        XCTAssertFalse(RemoteKeyRotation.unannounced(rotated, now: at(signedAt + RemoteKeyRotation.unannouncedAfter),
+            committed: nil, announced: false), "not yet 15 minutes")
+        XCTAssertFalse(RemoteKeyRotation.unannounced(rotated, now: late, committed: nil, announced: true),
+            "a current manager's state is at the Station")
+        XCTAssertFalse(RemoteKeyRotation.unannounced(rotated, now: late, committed: kid2, announced: false),
+            "this device committed it and announces it itself")
+        XCTAssertFalse(RemoteKeyRotation.unannounced(try log(8), now: late, committed: nil, announced: false), "one kid")
+        XCTAssertFalse(RemoteKeyRotation.unannounced(try log(7), now: late, committed: nil, announced: false), "no k_backup")
+    }
+
+    func testAnnouncedKidsAreACurrentManagersStoredOrCheckedStates() async throws {
+        try await committedEnabling()
+        XCTAssertEqual(book?.announced(in: try log(), device: "dev-mac"), [kid2], "this phone's, kept at the Station")
+        var unstored = try XCTUnwrap(book)
+        unstored.stored = []
+        XCTAssertEqual(unstored.announced(in: try log(), device: "dev-mac"), [], "signed but not kept")
+    }
+
     func testTheNextKBackupKeepsKidsUpToTheNewestOnAndAtMostEight() {
         XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid2]), ["n", kid2])
         XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid1]), ["n", kid2, kid1])
@@ -466,7 +509,11 @@ final class RemoteKeyControllerTests: XCTestCase {
         var book = RemoteKeyBook(genesis: genesis)
         XCTAssertEqual(RemoteKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
             .rotating(kid: kid2, hostsOn: 0, hosts: 2))
-        book.hostOn("host-a", kid: kid2)
+        let generation = try XCTUnwrap(log(11).host(hostId: "host-a")?.hostTrustGen)
+        book.hostOn("host-a", kid: kid2, generation: generation + 1)
+        XCTAssertEqual(RemoteKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
+            .rotating(kid: kid2, hostsOn: 0, hosts: 2), "counted under another trust generation: paired again since")
+        book.hostOn("host-a", kid: kid2, generation: generation)
         XCTAssertEqual(RemoteKeyStatus.read(log: try log(11), book: book, hosts: ["host-a", "host-b"], due: false),
             .rotating(kid: kid2, hostsOn: 1, hosts: 2))
         XCTAssertEqual(RemoteKeyStatus.read(log: try log(11), book: book, hosts: ["host-a"], due: false),

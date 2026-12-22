@@ -8970,8 +8970,8 @@ extension AstationRecoveryCoordinatorTests {
         XCTAssertFalse(held.isEmpty)
         XCTAssertEqual(authority.keys.map(\.kid), held.map(\.kid))
         XCTAssertEqual(log.kBackup()?.kids, held.map(\.kid))
-        // A new account starts Off with a k_backup, so the promoted manager waits for encryption.
-        XCTAssertEqual(authority.readiness(in: log, identity: phone.identity), .waitingForEncryption)
+        // Holding every key of the newest k_backup is all a promoted manager needs.
+        XCTAssertEqual(authority.readiness(in: log, identity: phone.identity), .ready(keys: held.map { AccountKey(kid: $0.kid, k: $0.key) }))
         XCTAssertThrowsError(try handoff.open(log: log, identity: phone.identity) { enc, ciphertext, info, aad in
             var other = try HPKE.Recipient(privateKey: Curve25519.KeyAgreement.PrivateKey(),
                 ciphersuite: .Curve25519_SHA256_ChachaPoly, info: info, encapsulatedKey: enc)

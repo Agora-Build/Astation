@@ -33,6 +33,23 @@ public enum RemoteKeyRotation {
         return false
     }
 
+    /// A pre-v2 rule: the newest `k_backup` lists more than one kid, was signed more than 15 minutes ago, this device
+    /// didn't commit its first kid, and no current manager's v2 state for that kid is kept at the Station (`announced`).
+    /// No manager will announce it, so the key changes again.
+    public static func unannounced(_ log: MembershipLog, now: HostClock, committed: String?, announced: Bool) -> Bool {
+        guard !announced, let backup = log.kBackup(), backup.kids.count > 1, committed != backup.kids[0] else { return false }
+        let bodies = log.entries().compactMap { entry in
+            (try? signedObjectInfo(json: entry)).flatMap {
+                try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
+            }
+        }
+        guard let entry = bodies.last(where: { $0["action"] as? String == "k_backup" }),
+              let signedAt = (entry["signed_at"] as? NSNumber)?.uint64Value else { return false }
+        return now.wallMs > signedAt && now.wallMs - signedAt > unannouncedAfter
+    }
+
+    public static let unannouncedAfter: UInt64 = 15 * 60_000
+
     /// The next `k_backup`'s kids: `new`, then the listed kids up to and including the newest one with a known `on`
     /// (the kids after it are retired), at most 8.
     public static func kids(new: String, listed: [String], on: Set<String>) -> [String] {
@@ -66,8 +83,9 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
     public var committed: String?
     /// Hashes of this device's states the Station kept (or answered superseded for).
     public var stored: Set<String> = []
-    /// Hosts whose `key_info` counted `on` for `hostsOnKid`: for the status only.
-    public var hostsOn: Set<String> = []
+    /// Hosts whose latest `key_info` counted `on` for `hostsOnKid`, by the trust generation it came under: for the
+    /// status only.
+    public var hostsOn: [String: UInt64] = [:]
     public var hostsOnKid: String?
     /// Why the last rotation stopped; cleared by the next commit.
     public var failure: String?
@@ -91,9 +109,27 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
         stored = stored.filter { hash in known.contains { $0.stateHash == hash } }
     }
 
-    public mutating func hostOn(_ host: String, kid: String) {
-        if hostsOnKid != kid { hostsOnKid = kid; hostsOn = [] }
-        hostsOn.insert(host)
+    public mutating func hostOn(_ host: String, kid: String, generation: UInt64) {
+        if hostsOnKid != kid { hostsOnKid = kid; hostsOn = [:] }
+        hostsOn[host] = generation
+    }
+
+    /// The host's latest `key_info` isn't `on` for the current kid.
+    public mutating func hostNotOn(_ host: String) { hostsOn[host] = nil }
+
+    /// Hosts of `log` counted `on` for its current kid under their current trust generation.
+    public func hostsOn(in log: MembershipLog, hosts: [String]) -> Set<String> {
+        guard let current = keyCurrentKid(log: log), hostsOnKid == current else { return [] }
+        return Set(hosts.filter { host in hostsOn[host].map { $0 == log.host(hostId: host)?.hostTrustGen } == true })
+    }
+
+    /// Kids with a current manager's v2 state the Station keeps, as last read: `device`'s stored ones and the other
+    /// managers' checked ones.
+    public func announced(in log: MembershipLog, device: String) -> Set<String> {
+        Set(known.filter { state in
+            custodyStanding(log: log, deviceId: state.signer) == .custodian
+                && (state.signer != device || stored.contains(state.stateHash))
+        }.map(\.kid))
     }
 
     public mutating func verifiedOn(_ kid: String, listed: [String]) {
@@ -117,7 +153,7 @@ public enum RemoteKeyStatus: Equatable, Sendable {
         if let failure = book?.failure, due { return .rotationFailed(kid: current, reason: failure) }
         if due { return .rotationDue(kid: current) }
         if keyListedKids(log: log).count == 1 { return .on(kid: current) }
-        let on = book?.hostsOnKid == current ? (book?.hostsOn ?? []).intersection(hosts) : []
+        let on = book?.hostsOn(in: log, hosts: hosts) ?? []
         if book?.on.contains(current) == true, on.count == hosts.count { return .on(kid: current) }
         return .rotating(kid: current, hostsOn: on.count, hosts: hosts.count)
     }

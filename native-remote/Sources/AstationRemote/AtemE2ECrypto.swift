@@ -16,11 +16,17 @@ public struct AtemHPKESealedKey: Equatable {
     }
 }
 
+public enum AtemKeyError: LocalizedError {
+    case keyUnavailable
+
+    public var errorDescription: String? { "The account key is unavailable. Unlock this device and retry." }
+}
+
 public enum AtemE2ECrypto {
     public static func encryptionRecoveryKey(_ key: Data, kid: String) throws -> String {
         let id = SHA256.hash(data: key).prefix(4)
         guard key.count == 32, kid == id.map({ String(format: "%02x", $0) }).joined() else {
-            throw AtemMigrationError.keyUnavailable
+            throw AtemKeyError.keyUnavailable
         }
         var payload = Data([1])
         payload.append(contentsOf: id)

@@ -48,9 +48,10 @@ public final class RemoteRoutineChannelSigner {
         }
     }
 
-    public func sign(_ request: SignRequest, isCurrent: () -> Bool) async throws -> Data {
+    /// `quietly`: only under a confirmation that is still live, never asking the owner (a key need is silent).
+    public func sign(_ request: SignRequest, isCurrent: () -> Bool, quietly: Bool = false) async throws -> Data {
         try Self.validate(request, keyID: keyID)
-        try await prepare(isCurrent: isCurrent)
+        try await prepare(isCurrent: isCurrent, quietly: quietly)
         let time = now()
         try checkContext(isCurrent)
         guard let confirmedAt, time >= confirmedAt, time - confirmedAt < 300_000 else { throw RemoteOwnerAuthenticationError.expired }
@@ -60,13 +61,15 @@ public final class RemoteRoutineChannelSigner {
 
     /// Prepare owner presence before starting a time-bounded network handshake.
     /// This grants no signing authority beyond routine, validated channel transcripts.
-    public func prepare(isCurrent: () -> Bool) async throws {
+    public func prepare(isCurrent: () -> Bool, quietly: Bool = false) async throws {
         var context = generation
-        try await requireForeground(context: context, isCurrent: isCurrent, stage: .beforeConfirmation)
+        if quietly { try checkContext(isCurrent) }
+        else { try await requireForeground(context: context, isCurrent: isCurrent, stage: .beforeConfirmation) }
         let time = now()
         if let confirmedAt, time < confirmedAt { invalidate() }
         context = generation
         if confirmedAt.map({ time >= $0 && time - $0 < 300_000 }) != true {
+            if quietly { throw RemoteOwnerAuthenticationError.expired }
             let confirmation: (id: UUID, task: Task<UInt64?, Never>)
             if let pending { confirmation = pending }
             else {
