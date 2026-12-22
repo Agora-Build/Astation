@@ -110,7 +110,7 @@ struct Root {
     #[serde(skip)]
     manager_offers: BTreeMap<String, manager_offers::Record>,
     #[serde(skip)]
-    manager_states: BTreeMap<String, manager_states::SignedState>,
+    manager_states: BTreeMap<String, manager_states::Kept>,
     #[serde(default)]
     verifier_reports: BTreeMap<String, verifier_reports::Record>,
     #[serde(default)]
@@ -1455,7 +1455,7 @@ fn apply(
 fn finish_root(root: &mut Root, log: &Membership, wall_ms: u64) -> Result<(), Reply> {
     root.routes.retain(|_, binding| binding.valid(log));
     manager_handoffs::prune(&mut root.manager_handoffs, log);
-    manager_states::prune(&mut root.manager_states, log);
+    manager_states::prune_all(&mut root.manager_states, log);
     retain(root, log, wall_ms);
     root.membership = log.to_stored();
     if serde_json::to_vec(&root).map_err(|_| unavailable())?.len() > MAX_STATE {

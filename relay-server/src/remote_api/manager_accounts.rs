@@ -305,7 +305,7 @@ mod tests {
         accounts.register("tablet", "alice", "Phone", 3).await.unwrap();
         assert_eq!(accounts.resolve_data_account("tablet").await.unwrap(), "tablet");
         sqlx::query("DELETE FROM memories").execute(&database.pool).await.unwrap();
-        sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ('tablet', 'disabling', '0123abcd', 1)")
+        sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ('tablet', 'on', '0123abcd', 1)")
             .execute(&database.pool)
             .await
             .unwrap();

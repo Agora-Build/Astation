@@ -1,3 +1,4 @@
+use atem_client::account_key::KeyMode;
 use serde::Serialize;
 
 pub const ENVELOPE_VERSION: &str = "e1";
@@ -89,88 +90,78 @@ pub fn valid_hash(value: &str, kid: &str) -> bool {
     hash_kid(value) == Some(kid)
 }
 
+/// Why a verified state leaves the replica as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// An `enabling` for a kid that is already `on`.
+    Superseded,
+    /// An `on` for a kid whose migration never started here.
+    MigrationNotStarted,
+    /// An `on` while fields sealed under other kids remain.
+    MigrationIncomplete { obsolete: i64 },
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Superseded => f.write_str("the key is already on"),
+            Self::MigrationNotStarted => f.write_str("the key's migration has not started"),
+            Self::MigrationIncomplete { obsolete } => {
+                write!(f, "encryption migration is incomplete ({obsolete} fields under other keys remain)")
+            }
+        }
+    }
+}
+
+/// What a verified state does to the replica.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Keep,
+    Set(EncryptionState),
+    /// `enabling(k)` to `on(k)`: only once no field is sealed under another kid.
+    Finish(EncryptionState),
+}
+
+/// The replica's move for a verified `atem-account-state-v2` naming `kid`, the
+/// newest `k_backup`'s `kids[0]`, which lists `listed` kids. There is no `off`
+/// or `disabling` any more: `off` is only the replica before any state.
 pub fn transition(
     current: &EncryptionState,
-    requested_mode: &str,
-    requested_kid: Option<&str>,
+    mode: KeyMode,
+    kid: &str,
+    listed: usize,
     now: i64,
-    counts: EncryptionCounts,
-) -> Result<EncryptionState, String> {
-    let requested_kid = requested_kid.map(str::to_ascii_lowercase);
-    let current_kid = || {
-        let kid = current.kid.clone().ok_or_else(|| "encryption key is missing".to_string())?;
-        if requested_kid.as_deref().is_some_and(|requested| requested != kid) {
-            return Err("requested encryption key does not match the active migration key".to_string());
-        }
-        Ok(kid)
-    };
-    let (kid, enabled_at) = match (current.mode.as_str(), requested_mode) {
-        ("off", "enabling") => {
-            let kid = requested_kid.as_deref().filter(|kid| valid_kid(kid))
-                .ok_or_else(|| "enabling encryption requires an 8-character lowercase hex kid".to_string())?;
-            (kid.to_string(), None)
-        }
-        ("enabling", "enabling") if requested_kid.as_deref().is_none_or(|kid| Some(kid) == current.kid.as_deref()) => {
-            (current.kid.clone().unwrap(), current.enabled_at)
-        }
-        ("enabling", "on") => {
-            if counts.plaintext != 0 || counts.obsolete != 0 {
-                return Err(format!(
-                    "encryption migration is incomplete ({} plaintext, {} obsolete fields remain)",
-                    counts.plaintext, counts.obsolete
-                ));
-            }
-            (current_kid()?, Some(current.enabled_at.unwrap_or(now)))
-        }
-        ("on", "disabling") => (current_kid()?, current.enabled_at),
-        ("on", "enabling") => {
-            let kid = requested_kid.as_deref().filter(|kid| valid_kid(kid))
-                .ok_or_else(|| "key rotation requires a new valid kid".to_string())?;
-            if current.kid.as_deref() == Some(kid) {
-                return Err("key rotation requires a new kid".to_string());
-            }
-            (kid.to_string(), current.enabled_at)
-        }
-        ("disabling", "disabling") => (current_kid()?, current.enabled_at),
-        ("disabling", "off") => {
-            current_kid()?;
-            if counts.ciphertext != 0 || counts.obsolete != 0 {
-                return Err(format!(
-                    "decryption migration is incomplete ({} ciphertext, {} obsolete fields remain)",
-                    counts.ciphertext, counts.obsolete
-                ));
-            }
-            return Ok(EncryptionState {
-                data_account: current.data_account.clone(),
-                mode: "off".to_string(),
-                kid: None,
-                enabled_at: None,
-                updated_at: now,
-                plaintext_fields: counts.plaintext,
-                ciphertext_fields: counts.ciphertext,
-                obsolete_fields: counts.obsolete,
-            });
-        }
-        (mode, requested) if mode == requested => {
-            let kid = current.kid.clone().ok_or_else(|| "encryption key is missing".to_string())?;
-            (kid, current.enabled_at)
-        }
-        _ => {
-            return Err(format!(
-                "invalid encryption transition {} -> {}",
-                current.mode, requested_mode
-            ));
-        }
-    };
-    Ok(EncryptionState {
+) -> Result<Step, Refused> {
+    let same = current.kid.as_deref() == Some(kid);
+    let next = |mode: &str, enabled_at| EncryptionState {
         data_account: current.data_account.clone(),
-        mode: requested_mode.to_string(),
-        kid: Some(kid),
+        mode: mode.to_string(),
+        kid: Some(kid.to_string()),
         enabled_at,
         updated_at: now,
+        ..EncryptionState::off(&current.data_account)
+    };
+    match (current.mode.as_str(), mode) {
+        ("enabling" | "on", _) if same && current.mode == mode.as_str() => Ok(Step::Keep),
+        ("on", KeyMode::Enabling) if same => Err(Refused::Superseded),
+        ("off" | "enabling" | "on", KeyMode::Enabling) => Ok(Step::Set(next("enabling", current.enabled_at))),
+        // A first key has nothing to migrate.
+        ("off", KeyMode::On) if listed == 1 => Ok(Step::Set(next("on", Some(now)))),
+        ("enabling", KeyMode::On) if same => Ok(Step::Finish(next("on", Some(current.enabled_at.unwrap_or(now))))),
+        _ => Err(Refused::MigrationNotStarted),
+    }
+}
+
+/// Plain fields never block: hosts don't read them, and nothing migrates them.
+pub fn finish(next: EncryptionState, counts: EncryptionCounts) -> Result<EncryptionState, Refused> {
+    if counts.obsolete != 0 {
+        return Err(Refused::MigrationIncomplete { obsolete: counts.obsolete });
+    }
+    Ok(EncryptionState {
         plaintext_fields: counts.plaintext,
         ciphertext_fields: counts.ciphertext,
-        obsolete_fields: counts.obsolete,
+        obsolete_fields: 0,
+        ..next
     })
 }
 
@@ -237,93 +228,53 @@ mod tests {
         assert_eq!(classify_hash("h1.0123abcd.no", Some("0123abcd")).plaintext, 1);
     }
 
-    #[test]
-    fn transitions_wait_for_migration_and_are_symmetric() {
-        let off = EncryptionState::off("a");
-        let enabling = transition(&off, "enabling", Some("0123abcd"), 1, Default::default()).unwrap();
-        assert_eq!(enabling.mode, "enabling");
-        assert!(transition(
-            &enabling,
-            "on",
-            None,
-            2,
-            EncryptionCounts { plaintext: 1, ..Default::default() }
-        ).is_err());
-        let on = transition(&enabling, "on", None, 2, Default::default()).unwrap();
-        let disabling = transition(&on, "disabling", None, 3, Default::default()).unwrap();
-        assert!(transition(
-            &disabling,
-            "off",
-            None,
-            4,
-            EncryptionCounts { ciphertext: 1, ..Default::default() }
-        ).is_err());
-        assert_eq!(transition(&disabling, "off", None, 4, Default::default()).unwrap().mode, "off");
+    const K1: &str = "0123abcd";
+    const K2: &str = "89abcdef";
+
+    fn at(mode: &str, kid: Option<&str>) -> EncryptionState {
+        EncryptionState { mode: mode.into(), kid: kid.map(str::to_owned), enabled_at: Some(7), ..EncryptionState::off("a") }
     }
 
-    #[test]
-    fn rotation_rejects_old_key_fields_and_reusing_the_same_key() {
-        let enabling = transition(
-            &EncryptionState::off("a"),
-            "enabling",
-            Some("0123abcd"),
-            1,
-            Default::default(),
-        )
-        .unwrap();
-        let on = transition(&enabling, "on", None, 2, Default::default()).unwrap();
-        assert!(transition(&on, "enabling", Some("0123abcd"), 3, Default::default()).is_err());
-        let rotating = transition(&on, "enabling", Some("89abcdef"), 3, Default::default()).unwrap();
-        assert!(transition(
-            &rotating,
-            "on",
-            None,
-            4,
-            EncryptionCounts { obsolete: 1, ..Default::default() },
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn transitions_cannot_replace_the_migration_key() {
-        let enabling = transition(
-            &EncryptionState::off("a"),
-            "enabling",
-            Some("0123abcd"),
-            1,
-            Default::default(),
-        )
-        .unwrap();
-        assert!(transition(&enabling, "on", Some("89abcdef"), 2, Default::default()).is_err());
-        let on = transition(&enabling, "on", Some("0123abcd"), 2, Default::default()).unwrap();
-        assert!(transition(&on, "disabling", Some("89abcdef"), 3, Default::default()).is_err());
-        assert_eq!(
-            transition(&on, "disabling", Some("0123abcd"), 3, Default::default())
-                .unwrap()
-                .kid
-                .as_deref(),
-            Some("0123abcd")
-        );
-    }
-
-    #[test]
-    fn disable_finalization_and_retries_reject_a_different_key() {
-        let disabling = EncryptionState {
-            mode: "disabling".to_string(),
-            kid: Some("0123abcd".to_string()),
-            enabled_at: Some(1),
-            ..EncryptionState::off("a")
-        };
-        for mode in ["disabling", "off"] {
-            assert!(transition(&disabling, mode, Some("89abcdef"), 2, Default::default()).is_err());
-            for kid in [None, Some("0123abcd"), Some("0123ABCD")] {
-                let updated = transition(&disabling, mode, kid, 2, Default::default()).unwrap();
-                assert_eq!(updated.mode, mode);
-                assert_eq!(updated.kid.as_deref(), if mode == "off" { None } else { Some("0123abcd") });
-            }
-            let missing_key = EncryptionState { kid: None, ..disabling.clone() };
-            assert!(transition(&missing_key, mode, None, 2, Default::default()).is_err());
+    fn moved(step: Result<Step, Refused>) -> (String, Option<String>) {
+        match step.unwrap() {
+            Step::Set(next) | Step::Finish(next) => (next.mode, next.kid),
+            Step::Keep => panic!("kept"),
         }
+    }
+
+    #[test]
+    fn each_allowed_transition_moves_the_replica_to_the_states_kid() {
+        let off = EncryptionState::off("a");
+        let enabling = |kid| ("enabling".to_string(), Some(String::from(kid)));
+        assert_eq!(moved(transition(&off, KeyMode::Enabling, K1, 2, 1)), enabling(K1));
+        assert_eq!(moved(transition(&off, KeyMode::On, K1, 1, 1)), ("on".into(), Some(K1.into())));
+        assert_eq!(moved(transition(&at("enabling", Some(K1)), KeyMode::Enabling, K2, 2, 1)), enabling(K2));
+        assert_eq!(moved(transition(&at("on", Some(K1)), KeyMode::Enabling, K2, 2, 1)), enabling(K2));
+        let finish = transition(&at("enabling", Some(K1)), KeyMode::On, K1, 2, 9).unwrap();
+        let Step::Finish(next) = finish else { panic!("{finish:?}") };
+        assert_eq!((next.mode.as_str(), next.kid.as_deref(), next.enabled_at, next.updated_at), ("on", Some(K1), Some(7), 9));
+        for (mode, state) in [("enabling", KeyMode::Enabling), ("on", KeyMode::On)] {
+            assert_eq!(transition(&at(mode, Some(K1)), state, K1, 1, 1), Ok(Step::Keep), "{mode}");
+        }
+    }
+
+    #[test]
+    fn every_other_transition_is_refused() {
+        let off = EncryptionState::off("a");
+        assert_eq!(transition(&off, KeyMode::On, K1, 2, 1), Err(Refused::MigrationNotStarted));
+        assert_eq!(transition(&at("enabling", Some(K1)), KeyMode::On, K2, 1, 1), Err(Refused::MigrationNotStarted));
+        assert_eq!(transition(&at("on", Some(K1)), KeyMode::On, K2, 1, 1), Err(Refused::MigrationNotStarted));
+        assert_eq!(transition(&at("on", Some(K1)), KeyMode::Enabling, K1, 1, 1), Err(Refused::Superseded));
+    }
+
+    #[test]
+    fn finishing_waits_only_for_fields_under_other_kids() {
+        let Ok(Step::Finish(next)) = transition(&at("enabling", Some(K1)), KeyMode::On, K1, 2, 1) else { panic!() };
+        let obsolete = EncryptionCounts { obsolete: 2, ciphertext: 3, ..Default::default() };
+        assert_eq!(finish(next.clone(), obsolete), Err(Refused::MigrationIncomplete { obsolete: 2 }));
+        let plain = EncryptionCounts { plaintext: 5, ciphertext: 3, obsolete: 0 };
+        let on = finish(next, plain).unwrap();
+        assert_eq!((on.mode.as_str(), on.plaintext_fields, on.ciphertext_fields), ("on", 5, 3));
     }
 
     #[test]

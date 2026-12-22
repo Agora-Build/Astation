@@ -295,7 +295,6 @@ fn allowed_field(value: &str, encryption: &EncryptionState, hash: bool) -> bool 
     match encryption.mode.as_str() {
         "off" => !encrypted_prefix(value, hash),
         "enabling" | "on" => valid,
-        "disabling" => valid || !encrypted_prefix(value, hash),
         _ => false,
     }
 }
@@ -309,7 +308,6 @@ fn migration_field(value: &str, encryption: &EncryptionState, hash: bool) -> boo
                 value.is_empty() || valid_envelope(value, kid)
             }
         }),
-        "disabling" => !encrypted_prefix(value, hash),
         _ => false,
     }
 }
@@ -558,7 +556,7 @@ fn skill_files_match_mode(files: &Value, encryption: &EncryptionState, migration
             return false;
         };
         let Ok(content) = std::str::from_utf8(&bytes) else {
-            return matches!(encryption.mode.as_str(), "off" | "disabling");
+            return encryption.mode == "off";
         };
         if migration {
             migration_field(content, encryption, false)
@@ -781,8 +779,9 @@ pub async fn skill_version_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_store::{AccountStore, InMemoryAccountStore};
+    use crate::account_store::InMemoryAccountStore;
     use crate::vault_routes::tests::bind_session;
+    use atem_client::account_key::KeyMode;
     use crate::knowledge_store::{
         InMemoryKnowledgeStore, KnowledgeStore, MemoryAddOutcome, SkillPushOutcome,
         SkillVersionInfo,
@@ -1537,8 +1536,9 @@ mod tests {
         };
         let session = bind_session(&state, "ws-1").await;
         accounts
-            .set_encryption_state("ws-1", "enabling", Some("0123abcd"), 1)
+            .set_key_state("ws-1", KeyMode::Enabling, "0123abcd", 2, 1)
             .await
+            .unwrap()
             .unwrap();
         let app = app(state);
         let payload = base64::engine::general_purpose::STANDARD.encode([0_u8; 40]);
@@ -1582,7 +1582,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn binary_skill_paths_are_validated_for_push_and_disable_migration() {
+    async fn binary_skill_paths_are_validated_for_push() {
         use base64::Engine;
 
         let payload = base64::engine::general_purpose::STANDARD.encode([0_u8; 40]);
@@ -1591,91 +1591,57 @@ mod tests {
         let binary = base64::engine::general_purpose::STANDARD.encode([0xff_u8, 0xfe]);
         let plain_files = json!({"SKILL.md": b64("# Binary skill"), "asset.txt": b64("plain asset")});
 
-        for mode in ["off", "disabling"] {
-            let (mut state, session) = test_state("ws-binary").await;
-            let accounts = Arc::new(InMemoryAccountStore::new(state.knowledge.clone(), state.vault.clone()));
-            state.accounts = accounts.clone();
-            if mode == "disabling" {
-                for requested in ["enabling", "on", "disabling"] {
-                    accounts.set_encryption_state("ws-binary", requested, Some("0123abcd"), 1)
-                        .await.unwrap();
-                }
-            }
-            let knowledge = state.knowledge.clone();
-            let app = crate::router(state);
+        let (state, session) = test_state("ws-binary").await;
+        let knowledge = state.knowledge.clone();
+        let app = crate::router(state);
+        let (_, response) = prod_post_json(
+            &app, "/api/skills/batch?id=atem-binary", &session,
+            json!({"ops": [{"op": "push", "skill": sample_skill("binary", plain_files.clone()), "base_version": 0}]}),
+        ).await;
+        assert_eq!(response["results"][0]["ok"], true, "{response}");
+
+        let (_, response) = prod_post_json(
+            &app, "/api/skills/batch?id=atem-binary", &session,
+            json!({"ops": [{"op": "push", "skill": sample_skill(
+                "binary-refused", json!({"SKILL.md": b64("# Binary skill"), "asset.bin": binary})
+            ), "base_version": 0}]}),
+        ).await;
+        assert_eq!(response["results"][0]["ok"], false, "{response}");
+        assert!(response["results"][0]["error"].as_str().unwrap().contains("unreadable (binary)"));
+
+        for path in [&current_path, &obsolete_path] {
+            let files = json!({"SKILL.md": b64("# Binary skill"), path: binary});
             let (_, response) = prod_post_json(
                 &app, "/api/skills/batch?id=atem-binary", &session,
-                json!({"ops": [{"op": "push", "skill": sample_skill("binary", plain_files.clone()), "base_version": 0}]}),
+                json!({"ops": [{"op": "push", "skill": sample_skill("refused", files), "base_version": 0}]}),
             ).await;
-            assert_eq!(response["results"][0]["ok"], true, "{mode}: {response}");
-
-            let (_, response) = prod_post_json(
-                &app, "/api/skills/batch?id=atem-binary", &session,
-                json!({"ops": [{"op": "push", "skill": sample_skill(
-                    "binary-refused", json!({"SKILL.md": b64("# Binary skill"), "asset.bin": binary})
-                ), "base_version": 0}]}),
-            ).await;
-            assert_eq!(response["results"][0]["ok"], false, "{mode}: {response}");
-            assert!(response["results"][0]["error"].as_str().unwrap().contains("unreadable (binary)"));
-
-            let refused_paths = if mode == "off" {
-                vec![&current_path, &obsolete_path]
-            } else {
-                vec![&obsolete_path]
-            };
-            for path in refused_paths {
-                let files = json!({"SKILL.md": b64("# Binary skill"), path: binary});
-                let (_, response) = prod_post_json(
-                    &app, "/api/skills/batch?id=atem-binary", &session,
-                    json!({"ops": [{"op": "push", "skill": sample_skill("refused", files), "base_version": 0}]}),
-                ).await;
-                assert_eq!(response["results"][0]["ok"], false, "{mode}: {response}");
-                assert_eq!(response["results"][0]["error"], "skill does not match the account encryption mode");
-            }
-
-            if mode == "disabling" {
-                for path in [&current_path, &obsolete_path] {
-                    let (_, response) = prod_post_json(
-                        &app, "/api/skills/batch?id=atem-binary", &session,
-                        json!({"ops": [{
-                            "op": "rewrite", "files_encoding": "base64", "scope": "global", "old_project": "", "project": "",
-                            "name": "binary", "version": 1, "content_hash": "h",
-                            "files": {"SKILL.md": b64("# Binary skill"), path: binary}
-                        }]}),
-                    ).await;
-                    assert_eq!(response["results"][0]["ok"], false, "{response}");
-                    assert_eq!(response["results"][0]["error"], "invalid encryption migration");
-                }
-            }
-            let rows = knowledge.pull_skills("ws-binary", 0, 100).await.unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].files, plain_files);
+            assert_eq!(response["results"][0]["ok"], false, "{response}");
+            assert_eq!(response["results"][0]["error"], "skill does not match the account encryption mode");
         }
+        let rows = knowledge.pull_skills("ws-binary", 0, 100).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].files, plain_files);
     }
 
     #[test]
-    fn binary_skill_content_requires_a_mode_appropriate_path() {
+    fn binary_skill_content_is_plain_text_only_while_off() {
         use base64::Engine;
 
         let payload = base64::engine::general_purpose::STANDARD.encode([0_u8; 40]);
         let current_path = format!("e1.0123abcd.{payload}");
         let obsolete_path = format!("e1.89abcdef.{payload}");
         let binary = base64::engine::general_purpose::STANDARD.encode([0xff_u8, 0xfe]);
-        for mode in ["off", "enabling", "on", "disabling"] {
+        for mode in ["off", "enabling", "on"] {
             let state = EncryptionState {
                 mode: mode.to_string(), kid: Some("0123abcd".to_string()),
                 ..EncryptionState::off("a")
             };
             for migration in [false, true] {
                 assert!(!skill_files_match_mode(&json!({obsolete_path.clone(): binary}), &state, migration));
-                assert_eq!(
-                    skill_files_match_mode(&json!({current_path.clone(): binary}), &state, migration),
-                    mode == "disabling" && !migration,
-                    "{mode}, migration={migration}"
-                );
+                assert!(!skill_files_match_mode(&json!({current_path.clone(): binary}), &state, migration));
                 assert_eq!(
                     skill_files_match_mode(&json!({"asset.bin": binary}), &state, migration),
-                    mode == "disabling" || (mode == "off" && !migration),
+                    mode == "off" && !migration,
                     "{mode}, migration={migration}"
                 );
             }
@@ -1683,7 +1649,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_routes_complete_encryption_and_decryption_migrations() {
+    async fn production_routes_migrate_to_each_key_and_plain_rows_never_block() {
         let knowledge = Arc::new(InMemoryKnowledgeStore::new());
         let vault = Arc::new(InMemoryVaultStore::new());
         let accounts = Arc::new(InMemoryAccountStore::new(knowledge.clone(), vault.clone()));
@@ -1700,282 +1666,126 @@ mod tests {
         };
         let session = bind_session(&state, "ws-1").await;
         let app = crate::router(state);
+        let post = |path: String, body: Value| {
+            let app = app.clone();
+            let session = session.clone();
+            async move { prod_post_json(&app, &path, &session, body).await }
+        };
 
-        let mut memory = sample_memory("mem-migrate", "plain memory");
-        memory["scope"] = json!("project");
-        memory["project"] = json!("project-x");
-        let (status, response) = prod_post_json(
-            &app,
-            "/api/memory/batch?id=atem-a",
-            &session,
-            json!({"ops": [{"op": "add", "memory": memory}]}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(response["results"][0]["ok"], true, "{response}");
-
+        // Written while off, from before encryption. One memory is never migrated.
+        for (id, content, project) in [("mem-migrate", "plain memory", "project-x"), ("mem-legacy", "left behind", "")] {
+            let mut memory = sample_memory(id, content);
+            if !project.is_empty() {
+                memory["scope"] = json!("project");
+                memory["project"] = json!(project);
+            }
+            let (status, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": memory}]})).await;
+            assert_eq!((status, &response["results"][0]["ok"]), (StatusCode::OK, &json!(true)), "{response}");
+        }
         for (base_version, body) in [(0, "skill v1"), (1, "skill v2")] {
             let mut skill = sample_skill("migrate", json!({"SKILL.md": b64(body)}));
             skill["version"] = json!(base_version + 1);
             skill["scope"] = json!("project");
             skill["project"] = json!("project-x");
             skill["content_hash"] = json!(format!("hash-{body}"));
-            let (status, response) = prod_post_json(
-                &app,
-                "/api/skills/batch?id=atem-a",
-                &session,
-                json!({"ops": [{"op": "push", "skill": skill, "base_version": base_version}]}),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(response["results"][0]["ok"], true, "{response}");
-            assert_eq!(response["results"][0]["version"], base_version + 1);
+            let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+                json!({"ops": [{"op": "push", "skill": skill, "base_version": base_version}]})).await;
+            assert_eq!(response["results"][0]["version"], base_version + 1, "{response}");
         }
-
-        let (status, created) = prod_post_json(
-            &app,
-            "/api/vault?id=atem-a",
-            &session,
-            json!({"summary": "plain summary"}),
-        )
-        .await;
+        let (status, created) = post("/api/vault?id=atem-a".into(), json!({"summary": "plain summary"})).await;
         assert_eq!(status, StatusCode::OK);
         let vault_id = created["vault_id"].as_str().unwrap().to_string();
         for body in [json!({"text": "vault v1"}), json!({"text": "vault v2", "entry_id": 1})] {
-            let (status, response) = prod_post_json(
-                &app,
-                &format!("/api/vault/{vault_id}?id=atem-a"),
-                &session,
-                body,
-            )
-            .await;
+            let (status, response) = post(format!("/api/vault/{vault_id}?id=atem-a"), body).await;
             assert_eq!(status, StatusCode::OK, "{response}");
         }
 
-        let kid = "0123abcd";
-        accounts
-            .set_encryption_state("ws-1", "enabling", Some(kid), 1)
-            .await
-            .unwrap();
-        assert!(accounts
-            .set_encryption_state("ws-1", "on", Some(kid), 2)
-            .await
-            .is_err());
-        let envelope = |marker: char| format!("e1.{kid}.{}", b64(&marker.to_string().repeat(40)));
-        let hash = |marker: char| format!("h1.{kid}.{}", marker.to_string().repeat(64));
-        let encrypted_project = hash('a');
-        let encrypted_path = envelope('p');
-        let encrypted_files = |marker: char| {
-            Value::Object(
-                [(
-                    encrypted_path.clone(),
-                    Value::String(b64(&envelope(marker))),
-                )]
-                .into_iter()
-                .collect(),
-            )
+        let envelope = |kid: &str, marker: char| format!("e1.{kid}.{}", b64(&marker.to_string().repeat(40)));
+        let hash = |kid: &str, marker: char| format!("h1.{kid}.{}", marker.to_string().repeat(64));
+        let files = |kid: &str, marker: char| {
+            Value::Object([(envelope(kid, 'p'), Value::String(b64(&envelope(kid, marker))))].into_iter().collect())
         };
+        // One migration pass: every row this account's hosts can read, sealed under `kid`.
+        let migrate = |old_project: String, kid: &'static str| {
+            let (post, vault_id) = (&post, &vault_id);
+            async move {
+                let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{
+                    "op": "rewrite", "id": "mem-migrate", "project": hash(kid, 'a'),
+                    "content": envelope(kid, 'm'), "content_hash": hash(kid, 'b')
+                }]})).await;
+                assert_eq!(response["results"][0]["ok"], true, "{response}");
+                let rewrite = |version: i64, marker: char, content_hash: char| json!({
+                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": old_project,
+                    "name": "migrate", "version": version, "project": hash(kid, 'a'),
+                    "files": files(kid, marker), "content_hash": hash(kid, content_hash)
+                });
+                let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+                    json!({"ops": [rewrite(1, '1', 'c'), rewrite(2, '2', 'd')]})).await;
+                assert!(response["results"].as_array().unwrap().iter().all(|item| item["ok"] == true), "{response}");
+                let (status, response) = post(format!("/api/vault/{vault_id}/encryption?id=atem-a"), json!({
+                    "summary": envelope(kid, 's'),
+                    "entries": [
+                        {"entry_no": 1, "version": 1, "content": envelope(kid, 'v')},
+                        {"entry_no": 1, "version": 2, "content": envelope(kid, 'w')}
+                    ]
+                })).await;
+                assert_eq!(status, StatusCode::OK, "{response}");
+            }
+        };
+        let counts = |state: EncryptionState| (state.plaintext_fields, state.ciphertext_fields, state.obsolete_fields);
 
-        let encrypted_memory = envelope('m');
-        let (status, response) = prod_post_json(
-            &app,
-            "/api/memory/batch?id=atem-a",
-            &session,
-            json!({"ops": [{
-                "op": "rewrite",
-                "id": "mem-migrate",
-                "project": encrypted_project,
-                "content": encrypted_memory,
-                "content_hash": hash('b')
-            }]}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(response["results"][0]["ok"], true, "{response}");
-
-        let (status, response) = prod_post_json(
-            &app,
-            "/api/skills/batch?id=atem-a",
-            &session,
-            json!({"ops": [
-                {
-                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": "project-x",
-                    "name": "migrate", "version": 1, "project": encrypted_project,
-                    "files": encrypted_files('1'), "content_hash": hash('c')
-                },
-                {
-                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": "project-x",
-                    "name": "migrate", "version": 2, "project": encrypted_project,
-                    "files": encrypted_files('2'), "content_hash": hash('d')
-                }
-            ]}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(response["results"].as_array().unwrap().iter().all(|item| item["ok"] == true));
-
-        let encrypted_summary = envelope('s');
-        let encrypted_vault_v1 = envelope('v');
-        let encrypted_vault_v2 = envelope('w');
-        let (status, response) = prod_post_json(
-            &app,
-            &format!("/api/vault/{vault_id}/encryption?id=atem-a"),
-            &session,
-            json!({
-                "summary": encrypted_summary,
-                "entries": [
-                    {"entry_no": 1, "version": 1, "content": encrypted_vault_v1},
-                    {"entry_no": 1, "version": 2, "content": encrypted_vault_v2}
-                ]
-            }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{response}");
-
-        let enabled = accounts
-            .set_encryption_state("ws-1", "on", Some(kid), 3)
-            .await
-            .unwrap();
-        assert_eq!((enabled.plaintext_fields, enabled.ciphertext_fields, enabled.obsolete_fields), (0, 14, 0));
-
+        let kid = "0123abcd";
+        accounts.set_key_state("ws-1", KeyMode::Enabling, kid, 2, 1).await.unwrap().unwrap();
+        migrate("project-x".into(), kid).await;
+        let enabled = accounts.set_key_state("ws-1", KeyMode::On, kid, 2, 3).await.unwrap().unwrap();
+        // The plain memory left behind doesn't hold the on.
+        assert_eq!(counts(enabled), (2, 14, 0));
         let memories = knowledge.pull_memories("ws-1", 0, 10).await.unwrap();
-        assert_eq!(memories.len(), 1);
-        assert_eq!(memories[0].content, encrypted_memory);
+        assert_eq!(memories.iter().find(|m| m.id == "mem-migrate").unwrap().content, envelope(kid, 'm'));
         for version in 1..=2 {
-            let skill = knowledge
-                .skill_version("ws-1", "project", &encrypted_project, "migrate", version)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(skill.files, encrypted_files(char::from_digit(version as u32, 10).unwrap()));
+            let skill = knowledge.skill_version("ws-1", "project", &hash(kid, 'a'), "migrate", version).await.unwrap().unwrap();
+            assert_eq!(skill.files, files(kid, char::from_digit(version as u32, 10).unwrap()));
         }
-        assert_eq!(vault.list_readable("ws-1").await.unwrap()[0].summary, encrypted_summary);
-        let encrypted_history = vault.read(&vault_id, None, true).await.unwrap();
-        assert_eq!(encrypted_history.len(), 2);
-        assert!(encrypted_history.iter().all(|entry| entry.content.starts_with("e1.0123abcd.")));
+        assert_eq!(vault.list_readable("ws-1").await.unwrap()[0].summary, envelope(kid, 's'));
+        let history = vault.read(&vault_id, None, true).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|entry| entry.content.starts_with("e1.0123abcd.")));
 
-        let mut plain_memory = sample_memory("plain-rejected", "plaintext after enable");
-        plain_memory["scope"] = json!("project");
-        plain_memory["project"] = json!("project-x");
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/memory/batch?id=atem-a",
-            &session,
-            json!({"ops": [{"op": "add", "memory": plain_memory}]}),
-        )
-        .await;
+        let mut plain = sample_memory("plain-rejected", "plaintext after enable");
+        plain["scope"] = json!("project");
+        plain["project"] = json!("project-x");
+        let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": plain}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/skills/batch?id=atem-a",
-            &session,
-            json!({"ops": [{"op": "push", "skill": sample_skill(
-                "plain-rejected", json!({"SKILL.md": b64("plaintext after enable")})
-            ), "base_version": 0}]}),
-        )
-        .await;
+        let (_, response) = post("/api/skills/batch?id=atem-a".into(), json!({"ops": [{"op": "push", "skill": sample_skill(
+            "plain-rejected", json!({"SKILL.md": b64("plaintext after enable")})
+        ), "base_version": 0}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (status, _) = prod_post_json(
-            &app,
-            &format!("/api/vault/{vault_id}?id=atem-a"),
-            &session,
-            json!({"text": "plaintext after enable"}),
-        )
-        .await;
+        let (status, _) = post(format!("/api/vault/{vault_id}?id=atem-a"), json!({"text": "plaintext after enable"})).await;
         assert_eq!(status, StatusCode::CONFLICT);
 
-        accounts
-            .set_encryption_state("ws-1", "disabling", Some(kid), 4)
-            .await
-            .unwrap();
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/memory/batch?id=atem-a",
-            &session,
-            json!({"ops": [{
-                "op": "rewrite", "id": "mem-migrate", "project": "project-x",
-                "content": "plain memory", "content_hash": "h:plain memory"
-            }]}),
-        )
-        .await;
-        assert_eq!(response["results"][0]["ok"], true, "{response}");
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/skills/batch?id=atem-a",
-            &session,
-            json!({"ops": [
-                {
-                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": encrypted_project,
-                    "name": "migrate", "version": 1, "project": "project-x",
-                    "files": {"SKILL.md": b64("skill v1")}, "content_hash": "hash-skill v1"
-                },
-                {
-                    "op": "rewrite", "files_encoding": "base64", "scope": "project", "old_project": encrypted_project,
-                    "name": "migrate", "version": 2, "project": "project-x",
-                    "files": {"SKILL.md": b64("skill v2")}, "content_hash": "hash-skill v2"
-                }
-            ]}),
-        )
-        .await;
-        assert!(response["results"].as_array().unwrap().iter().all(|item| item["ok"] == true));
-        let (status, response) = prod_post_json(
-            &app,
-            &format!("/api/vault/{vault_id}/encryption?id=atem-a"),
-            &session,
-            json!({
-                "summary": "plain summary",
-                "entries": [
-                    {"entry_no": 1, "version": 1, "content": "vault v1"},
-                    {"entry_no": 1, "version": 2, "content": "vault v2"}
-                ]
-            }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{response}");
-
-        let disabled = accounts
-            .set_encryption_state("ws-1", "off", Some(kid), 5)
-            .await
-            .unwrap();
-        assert_eq!((disabled.plaintext_fields, disabled.ciphertext_fields, disabled.obsolete_fields), (14, 0, 0));
+        // A rotation's on waits for every field sealed under the old kid.
+        let kid2 = "89abcdef";
+        accounts.set_key_state("ws-1", KeyMode::Enabling, kid2, 2, 4).await.unwrap().unwrap();
         assert_eq!(
-            knowledge
-                .skill_version("ws-1", "project", "project-x", "migrate", 1)
-                .await
-                .unwrap()
-                .unwrap()
-                .files,
-            json!({"SKILL.md": b64("skill v1")})
+            accounts.set_key_state("ws-1", KeyMode::On, kid2, 2, 5).await.unwrap(),
+            Err(crate::encryption::Refused::MigrationIncomplete { obsolete: 14 })
         );
-        assert_eq!(vault.read(&vault_id, None, true).await.unwrap()[0].content, "vault v1");
+        migrate(hash(kid, 'a'), kid2).await;
+        let rotated = accounts.set_key_state("ws-1", KeyMode::On, kid2, 2, 6).await.unwrap().unwrap();
+        assert_eq!(rotated.kid.as_deref(), Some(kid2));
+        assert_eq!(counts(rotated), (2, 14, 0));
 
-        let mut stale_memory = sample_memory("stale-ciphertext", &envelope('z'));
-        stale_memory["content_hash"] = json!(hash('z'));
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/memory/batch?id=atem-a",
-            &session,
-            json!({"ops": [{"op": "add", "memory": stale_memory}]}),
-        )
-        .await;
+        // Once the new kid is on, a field under the old one is refused.
+        let mut stale_memory = sample_memory("stale-ciphertext", &envelope(kid, 'z'));
+        stale_memory["content_hash"] = json!(hash(kid, 'z'));
+        let (_, response) = post("/api/memory/batch?id=atem-a".into(), json!({"ops": [{"op": "add", "memory": stale_memory}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let mut stale_skill = sample_skill("stale-ciphertext", encrypted_files('z'));
-        stale_skill["content_hash"] = json!(hash('z'));
-        let (_, response) = prod_post_json(
-            &app,
-            "/api/skills/batch?id=atem-a",
-            &session,
-            json!({"ops": [{"op": "push", "skill": stale_skill, "base_version": 0}]}),
-        )
-        .await;
+        let mut stale_skill = sample_skill("stale-ciphertext", files(kid, 'z'));
+        stale_skill["content_hash"] = json!(hash(kid, 'z'));
+        let (_, response) = post("/api/skills/batch?id=atem-a".into(),
+            json!({"ops": [{"op": "push", "skill": stale_skill, "base_version": 0}]})).await;
         assert_eq!(response["results"][0]["ok"], false, "{response}");
-        let (status, _) = prod_post_json(
-            &app,
-            &format!("/api/vault/{vault_id}?id=atem-a"),
-            &session,
-            json!({"text": envelope('z')}),
-        )
-        .await;
+        let (status, _) = post(format!("/api/vault/{vault_id}?id=atem-a"), json!({"text": envelope(kid, 'z')})).await;
         assert_eq!(status, StatusCode::CONFLICT);
     }
 

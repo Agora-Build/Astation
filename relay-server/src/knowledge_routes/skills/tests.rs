@@ -1,5 +1,6 @@
 use super::*;
 use crate::account_store::{AccountStore, InMemoryAccountStore};
+use atem_client::account_key::KeyMode;
 use crate::knowledge_routes::tests::{sample_skill, test_state};
 use crate::knowledge_store::PgKnowledgeStore;
 use crate::vault_routes::tests::bind_session;
@@ -73,12 +74,14 @@ async fn encrypted_state() -> (AppState, String, Arc<InMemoryAccountStore>) {
     ));
     state.accounts = accounts.clone();
     accounts
-        .set_encryption_state(ACCOUNT, "enabling", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::Enabling, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     accounts
-        .set_encryption_state(ACCOUNT, "on", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::On, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     (state, session, accounts)
 }
@@ -373,8 +376,9 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     assert_eq!(plain["skill"]["files"], old["files"]);
 
     accounts
-        .set_encryption_state(ACCOUNT, "enabling", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::Enabling, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     let compact = skill_with_empty_file();
     let (_, result) = call(&app, "POST", BATCH, &session, Some(json!({"ops": [{
@@ -384,8 +388,9 @@ async fn migration_history_tombstones_and_purge_keep_legacy_semantics() {
     assert_eq!(result["results"][0]["ok"], true, "{result}");
     let rewrite_seq = result["results"][0]["seq"].clone();
     accounts
-        .set_encryption_state(ACCOUNT, "on", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::On, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     let (_, history) = call(
         &app,
@@ -654,12 +659,14 @@ async fn postgres_replicas_and_restart_preserve_ciphertext_and_cas() {
     sqlx::query("INSERT INTO data_account_encryption (data_account, mode, kid, updated_at) VALUES ($1, 'on', '0123abcd', 1)")
         .bind(ACCOUNT).execute(&database.pool).await.unwrap();
     accounts
-        .set_encryption_state(ACCOUNT, "enabling", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::Enabling, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     accounts
-        .set_encryption_state(ACCOUNT, "on", Some("0123abcd"), 1)
+        .set_key_state(ACCOUNT, KeyMode::On, "0123abcd", 1, 1)
         .await
+        .unwrap()
         .unwrap();
     let app = crate::router(state.clone());
     let (_, result) = call(

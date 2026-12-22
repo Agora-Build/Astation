@@ -521,14 +521,12 @@ async fn validate_encryption_content<'a>(
         if migration {
             match mode.as_str() {
                 "enabling" => valid,
-                "disabling" => !value.starts_with("e1."),
                 _ => false,
             }
         } else {
             match mode.as_str() {
                 "off" => !value.starts_with("e1."),
                 "enabling" | "on" => valid,
-                "disabling" => valid || !value.starts_with("e1."),
                 _ => false,
             }
         }
