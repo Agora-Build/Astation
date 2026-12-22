@@ -776,9 +776,8 @@ class AstationHubManager: ObservableObject {
     @MainActor private var keyListCache = AtemKeyListCache()
 
     /// The account key changes by rule, silently in the background, when this Mac is a key custodian and a removal
-    /// or demotion came after the newest `k_backup`, or the account is pre-v2 (`RemoteKeyRotation.preV2Due`). Rotation
-    /// work a crash or a failed write left is finished first, due or not. From a commit or a poll alike, an attempt
-    /// that didn't rotate waits `retryDelay` before the next.
+    /// or demotion came after the newest `k_backup`. Rotation work a crash or a failed write left is finished first,
+    /// due or not. From a commit or a poll alike, an attempt that didn't rotate waits `retryDelay` before the next.
     @MainActor func rotateKeyIfDue() {
         let now = AtemCustodyController.wallMs()
         guard keyRotation == nil, keyRotationPacing.mayTry(now: now),
@@ -786,18 +785,14 @@ class AstationHubManager: ObservableObject {
               let log = try? coordinator.custodyMembership(),
               custodyStanding(log: log, deviceId: coordinator.managerID) == .custodian else { return }
         let due = keyListCache.reading(log).due, unfinished = coordinator.unfinishedKey
-        guard due || unfinished || atemKeys.preV2Due(log: log, afterReading: false) else { return }
+        guard due || unfinished else { return }
         keyRotationPacing.tried(at: now)
         keyRotation = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.keyRotation = nil }
             let on = await self.atemKeys.onKids()
-            // The Station's states, read in full just now, confirm a pre-v2 account.
-            let preV2 = !due && !unfinished && self.atemKeys.preV2Due(log: log, afterReading: true)
-                ? keyCurrentKid(log: log) : nil
-            guard due || unfinished || preV2 != nil else { return }
             do {
-                if let kid = try await coordinator.rotateKey(on: on, manual: false, preV2Kid: preV2) {
+                if let kid = try await coordinator.rotateKey(on: on, manual: false) {
                     Log.info("[Keys] Rotated to key \(kid)")
                     self.keyRotationPacing.clear()
                 }

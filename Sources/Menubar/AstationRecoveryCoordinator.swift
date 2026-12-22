@@ -626,22 +626,19 @@ final class AstationRecoveryCoordinator {
     }
 
     /// Changes the account key: by rule when a removal, a host's removal or a demotion came after the newest
-    /// `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`), with no
-    /// prompt; or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps the listed kids up to
-    /// the newest one in `on` (kids with a verified `on`), at most 8. Unfinished work comes first, due or not (see
-    /// `unfinishedKey`). The new kid, or nil when nothing was due or another manager changed the key first.
-    func rotateKey(on: Set<String>, manual: Bool, preV2Kid: String? = nil) async throws -> String? {
+    /// `k_backup`, with no prompt; or from Settings (`manual`) after the owner confirms. The next `k_backup` keeps the
+    /// listed kids up to the newest one in `on` (kids with a verified `on`), at most 8. Unfinished work comes first,
+    /// due or not (see `unfinishedKey`). The new kid, or nil when nothing was due or another manager changed the key
+    /// first.
+    func rotateKey(on: Set<String>, manual: Bool) async throws -> String? {
         try begin(); defer { busy = false }
-        func byRule(_ log: MembershipLog) -> Bool {
-            RemoteKeyRotation.due(log, now: now()) || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
-        }
         if !manual, let pending = saved.pendingDataKey, !pending.silent {
             // A key the owner started (Settings, an import, the first key): finished in the background once its
             // k_backup committed (nothing to sign), or as the rotation a rule asks for now; else left for the owner.
             guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
             let log = try await refreshedLog(genesis: kit.genesisHash)
             if log.kBackup()?.kids.contains(pending.kid) != true {
-                guard pending.replaces?.isEmpty == false, byRule(log) else { return nil }
+                guard pending.replaces?.isEmpty == false, RemoteKeyRotation.due(log, now: now()) else { return nil }
                 try persist { $0.pendingDataKey?.silent = true }
             }
         }
@@ -649,7 +646,8 @@ final class AstationRecoveryCoordinator {
             guard let kit = try currentKit() else { throw RemoteRecoveryError.notCommitted }
             let log = try await refreshedLog(genesis: kit.genesisHash)
             guard log.member(deviceId: managerID)?.roles.contains("manage") == true,
-                  let listed = log.kBackup()?.kids, !listed.isEmpty, manual || byRule(log) else { return nil }
+                  let listed = log.kBackup()?.kids, !listed.isEmpty, manual || RemoteKeyRotation.due(log, now: now())
+            else { return nil }
             try requireManager(log)
             let held = Set(try dataKeys.recoveryKeys(dataAccount: accountID).map(\.kid))
             guard listed.allSatisfy(held.contains) else { throw AstationKeyRotationError.keysMissing }

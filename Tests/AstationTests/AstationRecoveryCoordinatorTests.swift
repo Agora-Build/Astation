@@ -5337,29 +5337,6 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await assertKids(h, [manual.kid, first.kid])
     }
 
-    /// Review fix (#396): a pre-v2 account's current kid (`RemoteKeyRotation.preV2Due`) rotates by rule, silently.
-    func testAPreV2AccountRotatesByRuleForItsCurrentKidOnly() async throws {
-        let h = RecoveryCoordinatorHarness()
-        let coordinator = try h.coordinator()
-        _ = try await coordinator.setup()
-        let first = RecoveryMemoryKeys.generated
-        let second = rotationKey(0x43)
-        h.keys.nextGenerated = [second]
-        _ = try await coordinator.rotateKey(on: [], manual: true)
-        try await assertKids(h, [second.kid, first.kid])
-        let prompts = h.ownerRequests.count
-        let third = rotationKey(0x44)
-        h.keys.nextGenerated = [third]
-        let notDue = try await coordinator.rotateKey(on: [], manual: false)
-        XCTAssertNil(notDue)
-        let stale = try await coordinator.rotateKey(on: [], manual: false, preV2Kid: first.kid)
-        XCTAssertNil(stale, "the rule held for a kid that isn't current any more")
-        let rotated = try await coordinator.rotateKey(on: [], manual: false, preV2Kid: second.kid)
-        XCTAssertEqual(rotated, third.kid)
-        XCTAssertEqual(h.ownerRequests.count, prompts, "by rule, with no prompt")
-        try await assertKids(h, [third.kid, second.kid, first.kid])
-    }
-
     /// Review fix (#396): Settings renders the key status again once the hub has its coordinator.
     @MainActor
     func testTheKeyStatusIsAnnouncedWhenTheHubGetsItsCoordinator() async throws {

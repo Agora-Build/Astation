@@ -220,8 +220,6 @@ final class AtemKeyController {
         var announcing = false
         /// The Station's copies were read once this session.
         var synced = false
-        /// The head at which every other current manager's states were last read from the Station in full.
-        var statesReadAt: String?
 
         init(scope: Scope, hints: RemoteKeyHints) { self.scope = scope; self.hints = hints }
     }
@@ -341,20 +339,6 @@ final class AtemKeyController {
         book.failure = book.waitingForKeys ? nil : error.localizedDescription
         try? env.writeBook(session.scope, book)
         env.changed()
-    }
-
-    /// Whether the pre-v2 rule (`RemoteKeyRotation.preV2Due`) holds at `log`, from this Mac's record and the states it
-    /// read. With `afterReading`, only once every other current manager's states were read in full at this head
-    /// (`onKids`); without it, as a cheap check whether that read is worth making.
-    func preV2Due(log: MembershipLog, afterReading: Bool) -> Bool {
-        guard let session = current(), let current = keyCurrentKid(log: log), let book = try? book(session),
-              !afterReading || session.statesReadAt == log.head().hash else { return false }
-        let device = session.scope.device
-        let stored = book.known.contains { state in
-            state.kid == current && (state.signer == device ? book.stored.contains(state.stateHash)
-                : custodyStanding(log: log, deviceId: state.signer) == .custodian)
-        }
-        return RemoteKeyRotation.preV2Due(log, committed: book.committed, stateStored: stored, nowMs: env.wall())
     }
 
     /// The kids with a verified `on`, after reading the other current managers' states from the Station: what a
@@ -574,12 +558,8 @@ final class AtemKeyController {
             $0 != device && custodyStanding(log: log, deviceId: $0) == .custodian
         }
         var found: [RemoteKeyCustodian.KnownState] = []
-        var complete = true
         for manager in managers {
-            guard let kept = try? await station.keyStates(genesis: session.scope.genesis, signer: manager) else {
-                complete = false
-                continue
-            }
+            guard let kept = try? await station.keyStates(genesis: session.scope.genesis, signer: manager) else { continue }
             found += kept.compactMap { wire in
                 guard let known = try? RemoteKeyCustodian.KnownState.verified(statement: wire.statement,
                           signature: wire.signature, log: log),
@@ -590,7 +570,6 @@ final class AtemKeyController {
         var mine: [KeySignedState]?
         if own { mine = try? await station.keyStates(genesis: session.scope.genesis, signer: device) }
         guard self.session === session, var book = try? self.book(session) else { return }
-        if complete { session.statesReadAt = log.head().hash }
         let before = book
         for known in found {
             book.keep(known, listed: listed)

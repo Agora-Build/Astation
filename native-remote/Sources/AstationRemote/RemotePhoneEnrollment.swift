@@ -446,23 +446,20 @@ public final class RemotePhoneEnrollment {
     /// A rotation that found keys missing waits this long on every path; it isn't a failure.
     private var keysMissingUntil: UInt64 = 0
 
-    /// A rotation runs by rule when it is due, when a saved one is unfinished (due or not), or when `preV2Kid` is
-    /// the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`).
-    private func rotationWanted(_ log: MembershipLog, preV2Kid: String?) -> Bool {
+    /// A rotation runs by rule when it is due or when a saved one is unfinished (due or not).
+    private func rotationWanted(_ log: MembershipLog) -> Bool {
         RemoteKeyRotation.due(log, now: now()) || (try? keyRing(genesis: log.genesisHash()))?.pending != nil
-            || (preV2Kid != nil && log.kBackup()?.kids.first == preV2Kid)
     }
 
     /// Each foreground custody poll: a phone with its own Recovery Kit that lacks a listed key, as after another
-    /// manager's rotation, opens the newest `k_backup` with it; then a rotation that is due, unfinished or pre-v2
-    /// runs by rule and silently. An attempt that didn't rotate waits `retryDelay` before the next.
+    /// manager's rotation, opens the newest `k_backup` with it; then a rotation that is due or unfinished runs by
+    /// rule and silently. An attempt that didn't rotate waits `retryDelay` before the next.
     public func rotateKeyIfDue(current: @escaping () -> Bool) {
         let time = now().wallMs
         guard keyRotation == nil, time >= keyRotationTriedAt + RemoteKeyController.retryDelay,
               let log = try? localMembership(), custodyStanding(log: log, deviceId: deviceID) == .custodian else { return }
         let lacking = log.kBackup().map { RemoteManagerAuthority.currentKeys(kids: $0.kids, in: heldKeys(in: log)) == nil } ?? false
-        guard lacking || rotationWanted(log, preV2Kid: nil) || custody?.keys.preV2Due(log: log, afterReading: false) == true
-        else { return }
+        guard lacking || rotationWanted(log) else { return }
         keyRotationTriedAt = time
         keyRotation = Task { @MainActor [weak self] in
             if lacking { _ = try? await self?.openKeysWithKit(current: current) }
@@ -505,11 +502,7 @@ public final class RemotePhoneEnrollment {
         guard now().wallMs >= keysMissingUntil else { return false }
         let on = await custody?.keys.onKids() ?? []
         do {
-            // The Station's states, read in full just now, confirm a pre-v2 account.
-            let log = try localMembership()
-            let preV2 = !rotationWanted(log, preV2Kid: nil) && custody?.keys.preV2Due(log: log, afterReading: true) == true
-                ? keyCurrentKid(log: log) : nil
-            guard try await rotateKey(on: on, current: current, preV2Kid: preV2) != nil else { return false }
+            guard try await rotateKey(on: on, current: current) != nil else { return false }
             _ = try? await handOffMissing(to: nil, current: current)
             return true
         } catch RemoteRecoveryError.busy {
@@ -527,10 +520,10 @@ public final class RemotePhoneEnrollment {
     }
 
     /// Changes the account key by rule, with no prompt, when a removal, a host's removal or a demotion follows the
-    /// newest `k_backup`, or when `preV2Kid` is the current kid of a pre-v2 account (`RemoteKeyRotation.preV2Due`). The next
-    /// `k_backup` lists the new key, then the listed kids up to the newest one in `on` (kids with a verified `on`), at
-    /// most 8. A saved rotation is finished whatever the rule says. The new kid, or nil when nothing was wanted.
-    func rotateKey(on: Set<String>, current: () -> Bool, preV2Kid: String? = nil) async throws -> String? {
+    /// newest `k_backup`. The next `k_backup` lists the new key, then the listed kids up to the newest one in `on`
+    /// (kids with a verified `on`), at most 8. A saved rotation is finished whatever the rule says. The new kid, or
+    /// nil when nothing was wanted.
+    func rotateKey(on: Set<String>, current: () -> Bool) async throws -> String? {
         guard !busy else { throw RemoteRecoveryError.busy }
         busy = true
         defer { busy = false }
@@ -544,7 +537,7 @@ public final class RemotePhoneEnrollment {
         let genesis = log.genesisHash()
         var ring = try keyRing(genesis: genesis)
         if ring.pending == nil {
-            guard rotationWanted(log, preV2Kid: preV2Kid), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
+            guard rotationWanted(log), let backup = log.kBackup(), !backup.kids.isEmpty else { return nil }
             guard backup.recoveryKey == log.recoveryKey(),
                   case .ready = RemoteManagerAuthority.readiness(in: log, keys: heldKeys(in: log)) else {
                 throw RemoteKeyRotationError.keysMissing

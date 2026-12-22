@@ -174,35 +174,6 @@ class MobileKeyRotationTest {
         assertNull("another build's book starts again", MobileKeyBook.read("{\"version\":2}"))
     }
 
-    @Test fun aStoredStateIsACurrentCustodiansOrThisDevicesStoredOne() {
-        val book = MobileKeyBook(genesis)
-        val mine = known("dev-mac", KeyModeKind.ENABLING, kid2, 1)
-        val laptop = known("dev-laptop", KeyModeKind.ON, kid1, 2)
-        val demoted = known("dev-phone", KeyModeKind.ENABLING, kid3, 3)
-        listOf(mine, laptop, demoted).forEach { book.keep(it, listOf(kid3, kid2, kid1)) }
-        val custodians = setOf("dev-mac", "dev-laptop")
-        assertTrue(book.stateStored(kid1, "dev-mac", custodians::contains))
-        assertFalse("this device's unstored state", book.stateStored(kid2, "dev-mac", custodians::contains))
-        assertFalse("a demoted signer's", book.stateStored(kid3, "dev-mac", custodians::contains))
-        book.stored = setOf(mine.stateHash)
-        assertTrue(book.stateStored(kid2, "dev-mac", custodians::contains))
-    }
-
-    @Test fun aMultiKidKBackupWithNoStoredStateIsPreV2DueAfterTheGrace() {
-        val prefix = bodies.take(11)
-        val signedAt = prefix.last().getLong("signed_at")
-        val later = signedAt + MobileKeyRotation.PRE_V2_GRACE_MS + 1
-        assertEquals(15 * 60_000L, MobileKeyRotation.PRE_V2_GRACE_MS)
-        assertTrue(MobileKeyRotation.preV2Due(prefix, null, false, later))
-        assertFalse("a state is stored", MobileKeyRotation.preV2Due(prefix, null, true, later))
-        assertFalse("this device committed it: it announces", MobileKeyRotation.preV2Due(prefix, kid2, false, later))
-        assertFalse("not yet past the grace", MobileKeyRotation.preV2Due(prefix, null, false, signedAt + MobileKeyRotation.PRE_V2_GRACE_MS))
-        assertFalse("a clock behind the entry", MobileKeyRotation.preV2Due(prefix, null, false, signedAt - 1))
-        assertFalse("a one-kid k_backup goes straight to on", MobileKeyRotation.preV2Due(bodies.take(8), null, false,
-            bodies[7].getLong("signed_at") + MobileKeyRotation.PRE_V2_GRACE_MS + 1))
-        assertFalse("no k_backup", MobileKeyRotation.preV2Due(bodies.take(7), null, false, later))
-    }
-
     @Test fun aMissingKeyWaitsAMinuteOnEveryPathAndACommitOrBusyRunnerRetriesAtOnce() = kotlinx.coroutines.runBlocking {
         var clock = 1_000L
         val runner = MobileKeyRotationRunner { clock }

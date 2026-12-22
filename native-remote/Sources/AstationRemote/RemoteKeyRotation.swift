@@ -29,22 +29,6 @@ public enum RemoteKeyRotation {
         return false
     }
 
-    /// A manager that just committed a `k_backup` stores its `enabling` well within this.
-    public static let preV2Grace: UInt64 = 15 * 60_000
-
-    /// An account rotated before K rotation v2: its newest `k_backup` lists more than one kid and no v2 state names
-    /// the current kid, so its hosts wait for a state no custodian can sign. A rotation is due by rule (silently, as
-    /// after a removal) when the newest `k_backup` lists more than one kid, no current manager's v2 state for
-    /// `kids[0]` is at the Station (`stateStored`), this device's own record doesn't say it committed that kid
-    /// (`committed`, the kid it last committed), and the `k_backup` was signed more than `preV2Grace` before
-    /// `nowMs`, so a manager that just committed it has time to store its `enabling`.
-    public static func preV2Due(_ log: MembershipLog, committed: String?, stateStored: Bool, nowMs: UInt64) -> Bool {
-        guard let kids = log.kBackup()?.kids, kids.count > 1, !stateStored, committed != kids[0],
-              let newest = log.entries().lazy.map(body).last(where: { $0["action"] as? String == "k_backup" }),
-              let signedAt = (newest["signed_at"] as? NSNumber)?.uint64Value, nowMs > signedAt else { return false }
-        return nowMs - signedAt > preV2Grace
-    }
-
     private static func body(_ entry: String) -> [String: Any] {
         (try? signedObjectInfo(json: entry)).flatMap {
             try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
@@ -124,15 +108,6 @@ public struct RemoteKeyBook: Codable, Equatable, Sendable {
     public func hostsOn(in log: MembershipLog, hosts: [String]) -> Set<String> {
         guard let current = keyCurrentKid(log: log), hostsOnKid == current else { return [] }
         return Set(hosts.filter { host in hostsOn[host].map { $0 == log.host(hostId: host)?.hostTrustGen } == true })
-    }
-
-    /// A current manager's v2 state for `kid` is at the Station, as last read: this device's that it kept, or
-    /// another current custodian's read from it and checked.
-    public func stateStored(kid: String, in log: MembershipLog, device: String) -> Bool {
-        known.contains { state in
-            state.kid == kid && (state.signer == device ? stored.contains(state.stateHash)
-                : custodyStanding(log: log, deviceId: state.signer) == .custodian)
-        }
     }
 
     public mutating func verifiedOn(_ kid: String, listed: [String]) {

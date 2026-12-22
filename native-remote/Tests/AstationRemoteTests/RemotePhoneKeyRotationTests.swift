@@ -303,30 +303,6 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
         XCTAssertFalse(again, "it holds them now")
     }
 
-    /// A pre-v2 account (a multi-kid k_backup that nothing after it made due): the phone rotates only for the kid the
-    /// rule named, its current one.
-    @MainActor
-    func testAPreV2AccountRotatesOnlyForItsCurrentKid() async throws {
-        let f = try RotatingPhoneFixture()
-        defer { f.close() }
-        let phone = f.phone()
-        _ = try await phone.activateManager(current: { true }) { _ in true }
-        let theirs = HandoffFixture.key(0x66)
-        f.station.envelopes[2] = try f.list.backUp(theirs, f.key, version: 2)
-        f.station.entries = f.list.log.entries()
-        _ = try await phone.refreshCustodyMembership(current: { true })
-        _ = try await phone.openKeysWithKit(current: { true })
-
-        let notDue = try await phone.rotateKey(on: [], current: { true })
-        XCTAssertNil(notDue, "no removal follows the newest k_backup")
-        let older = try await phone.rotateKey(on: [], current: { true }, preV2Kid: f.key.kid)
-        XCTAssertNil(older, "the rule named a kid that isn't current")
-        XCTAssertTrue(f.station.appended.isEmpty)
-        let new = try await phone.rotateKey(on: [], current: { true }, preV2Kid: theirs.kid)
-        XCTAssertEqual(try f.station.log().kBackup()?.kids, [try XCTUnwrap(new), theirs.kid, f.key.kid])
-        XCTAssertEqual(try f.book(phone)?.committed, new)
-    }
-
     /// The phone's k_backup lands but its answer is lost; manager-a then appends a k_backup listing `listing(new)`.
     /// The phone's new key.
     @MainActor
