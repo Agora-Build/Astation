@@ -391,6 +391,23 @@ final class RemotePhoneKeyRotationTests: XCTestCase {
         XCTAssertNil(again)
     }
 
+    /// Review fix (#397, Claude #5, the iPhone's twin): a k_backup whose current key isn't its kid's doesn't pass for
+    /// the Kit's, though another manager's rotation left none of the keys this phone restored with listed.
+    @MainActor
+    func testTheKitRefusesABackupWhoseCurrentKeyIsntItsKids() async throws {
+        let f = try RotatingPhoneFixture()
+        defer { f.close() }
+        let phone = f.phone()
+        _ = try await phone.activateManager(current: { true }) { _ in true }
+        let forged = AccountKey(kid: HandoffFixture.key(0x69).kid, k: Data(repeating: 0x6a, count: 32))
+        f.station.envelopes[2] = try f.list.backUp(forged, version: 2)
+        f.station.entries = f.list.log.entries()
+        do {
+            _ = try await phone.exportedRecoveryKit(genesis: f.list.kit.genesisHash, current: { true }) { true }
+            XCTFail("the current key isn't its kid's")
+        } catch { XCTAssertEqual(error as? RemoteRecoveryError, .kitNotCurrent) }
+    }
+
     /// Without every listed key the phone waits rather than failing, and nothing is signed.
     @MainActor
     func testAPhoneWithoutEveryListedKeyDoesntRotate() async throws {

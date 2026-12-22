@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import uniffi.atem_client_ffi.AccountKey
 
-/** The saved rotation's ring, on the JVM; the writer itself runs against the core. */
+/** The saved rotation's ring and the restore's checks, on the JVM; the writer itself runs against the core. */
 class MobileAccountBackupTest {
     private val genesis = "ab".repeat(32)
     private fun key(byte: Int) = ByteArray(32) { byte.toByte() }.let { AccountKey(MobileKeyRotation.kid(it), it) }
@@ -53,5 +53,32 @@ class MobileAccountBackupTest {
         val state = rotating()
         assertTrue("the caller marks it committed", MobileKeyRing.settle(state, genesis, listOf(new.kid, old.kid), listOf(old)))
         assertEquals(mapOf(new.kid to new.k.toList(), old.kid to old.k.toList()), ring(state))
+    }
+
+    /** Review fix (#397, Claude #5): the opened current key must be its kid's, whatever this phone kept. */
+    @Test fun anOpenedBackupNeedsItsCurrentKeyAndAWellFormedKeptKey() {
+        val opened = listOf(theirs, new)
+        val kids = opened.map { it.kid }
+        MobileAccountBackup.checkOpened(kids, opened, listOf(old))
+        MobileAccountBackup.checkOpened(kids, opened, listOf(new, old))
+        val forged = AccountKey(theirs.kid, ByteArray(32) { 9 })
+        assertThrows("a current key that isn't its kid's", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, listOf(forged, new), listOf(old))
+        }
+        assertThrows("nothing kept", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, opened, emptyList())
+        }
+        assertThrows("a kept row that isn't its kid's", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, opened, listOf(AccountKey("00000000", old.k)))
+        }
+        assertThrows("a listed kept key that differs", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, listOf(theirs, AccountKey(new.kid, old.k)), listOf(new))
+        }
+        assertThrows("a kid kept twice", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, opened, listOf(old, old))
+        }
+        assertThrows("kids other than the list's", IllegalArgumentException::class.java) {
+            MobileAccountBackup.checkOpened(kids, listOf(theirs), listOf(old))
+        }
     }
 }

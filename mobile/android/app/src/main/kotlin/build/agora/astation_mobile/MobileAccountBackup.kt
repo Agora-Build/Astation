@@ -56,28 +56,40 @@ internal object MobileAccountBackup {
         require(sameCommit(info, backup) && backup.recoveryKey.raw.contentEquals(kit.recoveryKey().raw))
         val opened = openKBackup(envelope, kit)
         try {
-            require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == backup.kids.sorted())
-            val byId = opened.associateBy { it.kid }
-            // A key this phone kept must match the opened one while still listed; a rotation drops old ones.
-            if (state.has("restore_kit")) {
-                val retained = state.getJSONArray("restore_keys")
-                val seen = mutableSetOf<String>()
-                for (i in 0 until retained.length()) {
-                    val row = retained.getJSONObject(i)
-                    val kid = row.getString("kid")
-                    require(seen.add(kid))
-                    val bytes = MobileDeviceEnrollment.bytes(row.getString("key"), 32)
-                    try { byId[kid]?.let { require(bytes.contentEquals(it.k)) } } finally { bytes.fill(0) }
+            val kept = mutableListOf<AccountKey>()
+            try {
+                if (state.has("restore_kit")) {
+                    val rows = state.getJSONArray("restore_keys")
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        kept += AccountKey(row.getString("kid"), MobileDeviceEnrollment.bytes(row.getString("key"), 32))
+                    }
+                } else {
+                    val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
+                    kept += AccountKey(keyId(bytes), bytes)
                 }
-            } else {
-                val bytes = MobileDeviceEnrollment.bytes(state.getJSONObject("off_backup").getString("key"), 32)
-                try { byId[keyId(bytes)]?.let { require(bytes.contentEquals(it.k)) } }
-                finally { bytes.fill(0) }
-            }
+                checkOpened(backup.kids, opened, kept)
+            } finally { kept.forEach { it.k.fill(0) } }
             return opened
         } catch (failure: Throwable) {
             opened.forEach { it.k.fill(0) }
             throw failure
+        }
+    }
+
+    /**
+     * What a `k_backup` listing [kids] opened to: its current key must be the one its kid names, whatever this phone
+     * kept. [kept] (the restore's keys, or the setup's first key) must be well formed and match the opened keys while
+     * still listed; a rotation drops old ones.
+     */
+    fun checkOpened(kids: List<String>, opened: List<AccountKey>, kept: List<AccountKey>) {
+        require(opened.isNotEmpty() && opened.map { it.kid }.sorted() == kids.sorted())
+        val byId = opened.associateBy { it.kid }
+        require(keyId(requireNotNull(byId[kids.first()]).k) == kids.first())
+        require(kept.isNotEmpty() && kept.map { it.kid }.toSet().size == kept.size)
+        for (key in kept) {
+            require(keyId(key.k) == key.kid)
+            byId[key.kid]?.let { require(key.k.contentEquals(it.k)) }
         }
     }
 

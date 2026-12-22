@@ -42,7 +42,10 @@ public struct RemoteRecoveryKit: Equatable, Sendable {
               let backup = log.kBackup(), backup.recoveryKey == recoveryKey, try parseKBackup(envelopeJson: envelope) == backup,
               Set(retained.map(\.kid)).count == retained.count else { throw RemoteRecoveryError.kitNotCurrent }
         let keys = try openBackup(envelope)
-        guard keys.map(\.kid).sorted() == backup.kids.sorted(), retained.allSatisfy(keys.contains) else {
+        // The current key must be its kid's even when a rotation left none of the retained keys listed.
+        guard keys.map(\.kid).sorted() == backup.kids.sorted(), retained.allSatisfy(keys.contains),
+              let current = keys.first(where: { $0.kid == backup.kids.first }),
+              RemoteManagerAuthority.kid(of: current.k) == current.kid else {
             throw RemoteRecoveryError.kitNotCurrent
         }
         return keys
