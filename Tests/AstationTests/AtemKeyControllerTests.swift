@@ -360,7 +360,7 @@ final class AtemKeyControllerTests: XCTestCase {
         let on = await keys.onKids()
         XCTAssertEqual(on, [kid2])
         XCTAssertEqual(book?.retired, [kid1], "a current manager's checked on retires kid1")
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: [kid2, kid1], on: on), ["n", kid2])
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: on), ["n", kid2])
     }
 
     func testASupersededEnablingReadsTheOnThatBeatItAndIsNotSignedAgain() async throws {
@@ -468,23 +468,23 @@ final class AtemKeyControllerTests: XCTestCase {
     }
 
     func testRotationIsDueAfterARemovalARemovedHostOrADemotionAfterTheNewestKBackup() throws {
-        XCTAssertFalse(AtemKeyRotation.due(try log(7), now: clock), "a removal before the first k_backup")
-        XCTAssertFalse(AtemKeyRotation.due(try log(8), now: clock))
-        XCTAssertTrue(AtemKeyRotation.due(try log(9), now: clock), "dev-phone demoted")
-        XCTAssertTrue(AtemKeyRotation.due(try log(10), now: clock), "an add after it changes nothing")
-        XCTAssertFalse(AtemKeyRotation.due(try log(11), now: clock), "rotated")
-        XCTAssertTrue(AtemKeyRotation.due(try log(12), now: clock), "dev-laptop removed")
-        XCTAssertTrue(AtemKeyRotation.due(try log(16), now: clock), "host-b removed")
-        XCTAssertFalse(AtemKeyRotation.due(try log(17), now: clock), "another Mac's newer k_backup: this one stops")
+        XCTAssertFalse(RemoteKeyRotation.due(try log(7), now: clock), "a removal before the first k_backup")
+        XCTAssertFalse(RemoteKeyRotation.due(try log(8), now: clock))
+        XCTAssertTrue(RemoteKeyRotation.due(try log(9), now: clock), "dev-phone demoted")
+        XCTAssertTrue(RemoteKeyRotation.due(try log(10), now: clock), "an add after it changes nothing")
+        XCTAssertFalse(RemoteKeyRotation.due(try log(11), now: clock), "rotated")
+        XCTAssertTrue(RemoteKeyRotation.due(try log(12), now: clock), "dev-laptop removed")
+        XCTAssertTrue(RemoteKeyRotation.due(try log(16), now: clock), "host-b removed")
+        XCTAssertFalse(RemoteKeyRotation.due(try log(17), now: clock), "another Mac's newer k_backup: this one stops")
     }
 
     func testTheNextKBackupKeepsKidsUpToTheNewestOnAndAtMostEight() {
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid2]), ["n", kid2])
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid1]), ["n", kid2, kid1])
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: [kid2, kid1], on: []), ["n", kid2, kid1])
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid2]), ["n", kid2])
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: [kid1]), ["n", kid2, kid1])
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: [kid2, kid1], on: []), ["n", kid2, kid1])
         let many = (0..<12).map { String(format: "%08x", $0) }
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: many, on: []), ["n"] + many.prefix(7))
-        XCTAssertEqual(AtemKeyRotation.kids(new: "n", listed: many, on: [many[2]]), ["n"] + many.prefix(3))
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: many, on: []), ["n"] + many.prefix(7))
+        XCTAssertEqual(RemoteKeyRotation.kids(new: "n", listed: many, on: [many[2]]), ["n"] + many.prefix(3))
     }
 
     func testStatusReadsNoKeyRotatingDueAndFailed() throws {
@@ -580,7 +580,7 @@ final class AtemKeyControllerTests: XCTestCase {
         var computed = 0
         var cache = AtemKeyListCache { log in
             computed += 1
-            return (AtemKeyRotation.due(log, now: self.clock), AtemKeyListCache.hosts(log))
+            return (RemoteKeyRotation.due(log, now: self.clock), AtemKeyListCache.hosts(log))
         }
         let fifteen = try log(15)
         XCTAssertEqual(cache.reading(fifteen).hosts, ["host-a", "host-b"])
@@ -594,28 +594,28 @@ final class AtemKeyControllerTests: XCTestCase {
 
     /// K11 lists [kid2, kid1], signed at 1793264011000.
     func testAPreV2AccountIsDueOnlyAfterFifteenMinutesWithNoV2StateAndNoCommitOnThisDevice() throws {
-        let signed: UInt64 = 1_793_264_011_000, grace = AtemKeyRotation.preV2Grace
+        let signed: UInt64 = 1_793_264_011_000, grace = RemoteKeyRotation.preV2Grace
         XCTAssertEqual(grace, 15 * 60 * 1000)
         let rotated = try log(11)
-        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace),
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace),
             "exactly fifteen minutes: a manager may still be storing its enabling")
-        XCTAssertTrue(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: true, nowMs: signed + grace + 1),
+        XCTAssertTrue(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: true, nowMs: signed + grace + 1),
             "a manager's v2 state for kid2 is at the Station")
-        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: kid2, stateStored: false, nowMs: signed + grace + 1),
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: kid2, stateStored: false, nowMs: signed + grace + 1),
             "this device committed kid2: it stores its own enabling")
-        XCTAssertTrue(AtemKeyRotation.preV2Due(rotated, committed: kid1, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertFalse(AtemKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed - 1))
-        XCTAssertFalse(AtemKeyRotation.preV2Due(try log(8), committed: nil, stateStored: false, nowMs: signed + grace + 1),
+        XCTAssertTrue(RemoteKeyRotation.preV2Due(rotated, committed: kid1, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(rotated, committed: nil, stateStored: false, nowMs: signed - 1))
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(8), committed: nil, stateStored: false, nowMs: signed + grace + 1),
             "one kid: hosts take on at once")
-        XCTAssertFalse(AtemKeyRotation.preV2Due(try log(7), committed: nil, stateStored: false, nowMs: signed + grace + 1))
-        XCTAssertTrue(AtemKeyRotation.preV2Due(try log(16), committed: nil, stateStored: false, nowMs: signed + grace + 1),
+        XCTAssertFalse(RemoteKeyRotation.preV2Due(try log(7), committed: nil, stateStored: false, nowMs: signed + grace + 1))
+        XCTAssertTrue(RemoteKeyRotation.preV2Due(try log(16), committed: nil, stateStored: false, nowMs: signed + grace + 1),
             "the newest k_backup is still K11")
     }
 
     func testThePreV2RuleReadsTheOtherManagersStatesInFullFirst() async throws {
         head = 11
-        wall = 1_793_264_011_000 + AtemKeyRotation.preV2Grace + 1
+        wall = 1_793_264_011_000 + RemoteKeyRotation.preV2Grace + 1
         let keys = controller()
         XCTAssertTrue(keys.preV2Due(log: try log(), afterReading: false), "no state in this Mac's record")
         XCTAssertFalse(keys.preV2Due(log: try log(), afterReading: true), "not read at this head yet")

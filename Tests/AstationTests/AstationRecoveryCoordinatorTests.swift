@@ -5163,7 +5163,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         } catch { XCTAssertEqual(error as? RemoteRecoveryError, .storageUncertain) }
         try await assertKids(h, [second.kid, first.kid])
         let committed = try coordinator.custodyMembership()
-        XCTAssertFalse(AtemKeyRotation.due(committed, now: AstationRecoveryCoordinator.clock()), "the k_backup answers the removal")
+        XCTAssertFalse(RemoteKeyRotation.due(committed, now: AstationRecoveryCoordinator.clock()), "the k_backup answers the removal")
         XCTAssertTrue(coordinator.unfinishedKey, "yet the key isn't installed")
         XCTAssertEqual(h.keys.keys, [first])
         XCTAssertEqual(announced, [first.kid])
@@ -5234,7 +5234,7 @@ final class AstationRecoveryCoordinatorTests: XCTestCase {
         try await assertKids(h, [manual.kid, first.kid])
     }
 
-    /// Review fix (#396): a pre-v2 account's current kid (`AtemKeyRotation.preV2Due`) rotates by rule, silently.
+    /// Review fix (#396): a pre-v2 account's current kid (`RemoteKeyRotation.preV2Due`) rotates by rule, silently.
     func testAPreV2AccountRotatesByRuleForItsCurrentKidOnly() async throws {
         let h = RecoveryCoordinatorHarness()
         let coordinator = try h.coordinator()

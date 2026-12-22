@@ -776,7 +776,7 @@ class AstationHubManager: ObservableObject {
     @MainActor private var keyListCache = AtemKeyListCache()
 
     /// The account key changes by rule, silently in the background, when this Mac is a key custodian and a removal
-    /// or demotion came after the newest `k_backup`, or the account is pre-v2 (`AtemKeyRotation.preV2Due`). Rotation
+    /// or demotion came after the newest `k_backup`, or the account is pre-v2 (`RemoteKeyRotation.preV2Due`). Rotation
     /// work a crash or a failed write left is finished first, due or not. From a commit or a poll alike, an attempt
     /// that didn't rotate waits `retryDelay` before the next.
     @MainActor func rotateKeyIfDue() {

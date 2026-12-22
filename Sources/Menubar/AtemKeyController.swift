@@ -82,34 +82,8 @@ struct AtemKeyBook: Codable, Equatable {
     }
 }
 
-/// When the account key must change, and what the next `k_backup` keeps (owner decisions, Astation #327: a removal
-/// and a demotion both rotate; a Mac finishes a rotation by rule, with no prompt).
-enum AtemKeyRotation {
-    static let maximumKids = 8
-
-    /// A `remove`, a `remove_host` or a demotion (a `set_roles` taking `manage` from a member) after the newest
-    /// `k_backup`. False before the first `k_backup`: there is no key to change.
-    static func due(_ log: MembershipLog, now: HostClock) -> Bool {
-        let entries = log.entries()
-        let bodies = entries.map(body)
-        guard let backup = bodies.lastIndex(where: { $0["action"] as? String == "k_backup" }) else { return false }
-        for index in bodies.indices where index > backup {
-            switch bodies[index]["action"] as? String {
-            case "remove", "remove_host":
-                return true
-            case "set_roles":
-                guard let device = bodies[index]["device_id"] as? String,
-                      let roles = bodies[index]["roles"] as? [String], !roles.contains("manage") else { continue }
-                let before = try? MembershipLog.verify(accountId: log.accountId(), genesisHash: log.genesisHash(),
-                    entries: Array(entries.prefix(index)), now: now)
-                if before?.member(deviceId: device)?.roles.contains("manage") == true { return true }
-            default:
-                continue
-            }
-        }
-        return false
-    }
-
+/// The pre-v2 rule, beside the shared one (`RemoteKeyRotation`).
+extension RemoteKeyRotation {
     /// A manager that just committed a `k_backup` stores its `enabling` well within this.
     static let preV2Grace: UInt64 = 15 * 60_000
 
@@ -130,13 +104,6 @@ enum AtemKeyRotation {
         (try? signedObjectInfo(json: entry)).flatMap {
             try? JSONSerialization.jsonObject(with: Data($0.bodyJcs.utf8)) as? [String: Any]
         } ?? [:]
-    }
-
-    /// The next `k_backup`'s kids: `new`, then the listed kids up to and including the newest one with a known `on`
-    /// (the kids after it are retired), at most 8.
-    static func kids(new: String, listed: [String], on: Set<String>) -> [String] {
-        let kept = listed.firstIndex(where: on.contains).map { Array(listed[...$0]) } ?? listed
-        return Array(([new] + kept.filter { $0 != new }).prefix(maximumKids))
     }
 }
 
@@ -167,8 +134,7 @@ enum AtemKeyStatus: Equatable {
 
     /// Only a key the owner was shown can be out of date.
     static func recoveryKeyStale(shown: String?, current: String?) -> Bool {
-        guard let shown, let current else { return false }
-        return shown != current
+        RemoteKeyRotation.recoveryKeyStale(shown: shown, current: current)
     }
 
     var text: String {
@@ -197,14 +163,14 @@ struct AtemKeyRotationPacing {
 }
 
 /// What the key status and the rotation check read from the list, once per head: both ask at every render and
-/// poll, `AtemKeyRotation.due` verifies a prefix per demotion, and the hosts come from every entry.
+/// poll, `RemoteKeyRotation.due` verifies a prefix per demotion, and the hosts come from every entry.
 struct AtemKeyListCache {
     typealias Reading = (due: Bool, hosts: [String])
     private var cached: (head: String, reading: Reading)?
     private let compute: (MembershipLog) -> Reading
 
     init(compute: @escaping (MembershipLog) -> Reading = { log in
-        (AtemKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()), AtemKeyListCache.hosts(log))
+        (RemoteKeyRotation.due(log, now: AstationRecoveryCoordinator.clock()), AtemKeyListCache.hosts(log))
     }) {
         self.compute = compute
     }
@@ -402,7 +368,7 @@ final class AtemKeyController {
         env.changed()
     }
 
-    /// Whether the pre-v2 rule (`AtemKeyRotation.preV2Due`) holds at `log`, from this Mac's record and the states it
+    /// Whether the pre-v2 rule (`RemoteKeyRotation.preV2Due`) holds at `log`, from this Mac's record and the states it
     /// read. With `afterReading`, only once every other current manager's states were read in full at this head
     /// (`onKids`); without it, as a cheap check whether that read is worth making.
     func preV2Due(log: MembershipLog, afterReading: Bool) -> Bool {
@@ -413,7 +379,7 @@ final class AtemKeyController {
             state.kid == current && (state.signer == device ? book.stored.contains(state.stateHash)
                 : custodyStanding(log: log, deviceId: state.signer) == .custodian)
         }
-        return AtemKeyRotation.preV2Due(log, committed: book.committed, stateStored: stored, nowMs: env.wall())
+        return RemoteKeyRotation.preV2Due(log, committed: book.committed, stateStored: stored, nowMs: env.wall())
     }
 
     /// The kids with a verified `on`, after reading the other current managers' states from the Station: what a
