@@ -273,6 +273,9 @@ internal class MobileKeyCustodian(
         val grantKids: List<String>,
     ) {
         val items: List<Outcome.Item> get() = listOfNotNull(known?.let { Outcome.Item.State(it.mode, it.kid) }) + grantKids.map { Outcome.Item.Grant(it) }
+
+        /** The grants alone, for a host whose state can't go yet. */
+        val grantsOnly: Put? get() = if (grants.isEmpty()) null else Put(null, grants, null, false, grantKids)
     }
 
     /**

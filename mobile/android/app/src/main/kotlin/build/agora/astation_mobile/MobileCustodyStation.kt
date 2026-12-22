@@ -4,6 +4,7 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uniffi.atem_client_ffi.KeySignedState
 import uniffi.atem_client_ffi.UnlockAnswerBody
 import uniffi.atem_client_ffi.UnlockDeniedCode
 import uniffi.atem_client_ffi.canonicalJson
@@ -22,12 +23,15 @@ internal interface MobileCustodyStationApi {
     suspend fun unlockHints(genesis: String, device: String): List<String>
     /** The latest `task_status` hint per task this device sent. */
     suspend fun taskHints(genesis: String, device: String): List<String>
+    /** K rotation v2's `key_needed` hints for this custodian. */
+    suspend fun keyHints(genesis: String, device: String): List<String>
 }
 
 internal class MobileCustodyStationFailure(val status: Int, val code: String) : IOException("The Station refused ($status${
     if (code.isEmpty()) "" else ", $code"}).")
 
-internal class MobileCustodyStation(private val station: String, private val token: suspend () -> String) : MobileCustodyStationApi {
+internal class MobileCustodyStation(private val station: String, private val token: suspend () -> String) : MobileCustodyStationApi,
+    MobileKeyStation {
     private fun url(genesis: String, vararg parts: String): String {
         require(MobileDeviceEnrollment.hash(genesis) && parts.all { MobileDeviceEnrollment.id(it) && it != "." && it != ".." })
         return station.trimEnd('/') + "/api/remote/v1/logs/$genesis/" + parts.joinToString("/")
@@ -57,6 +61,22 @@ internal class MobileCustodyStation(private val station: String, private val tok
     override suspend fun unlockHints(genesis: String, device: String) = hints(url(genesis, "custody", "unlocks", device))
 
     override suspend fun taskHints(genesis: String, device: String) = hints(url(genesis, "task-hints", device))
+
+    override suspend fun keyHints(genesis: String, device: String) = hints(url(genesis, "key-hints", device))
+
+    override suspend fun keyStates(genesis: String, signer: String): List<KeySignedState> = try {
+        MobileKeyStateWire.parseKept(call(url(genesis, "account-states", signer), "GET", null, 8192))
+    } catch (refused: MobileCustodyStationFailure) {
+        if (refused.status == 404 && refused.code == "account_state_not_found") emptyList() else throw refused
+    }
+
+    override suspend fun storeKeyState(state: KeySignedState, genesis: String, signer: String): MobileKeyStateStore = try {
+        val kept = MobileKeyStateWire.parseKept(call(url(genesis, "account-states", signer), "PUT", MobileKeyStateWire.json(state), 8192))
+        if (kept.none { MobileKeyStateWire.same(it, state) }) throw IOException("The Station's account state is invalid.")
+        MobileKeyStateStore.Stored
+    } catch (refused: MobileCustodyStationFailure) {
+        (if (refused.status == 409) MobileKeyStateWire.refusal(refused.code) else null) ?: throw refused
+    }
 
     private suspend fun hints(url: String): List<String> {
         val reply = JSONObject(call(url, "GET", null, MAXIMUM_HINTS))

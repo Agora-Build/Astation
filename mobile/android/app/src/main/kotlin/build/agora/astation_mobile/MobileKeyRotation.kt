@@ -1,0 +1,266 @@
+package build.agora.astation_mobile
+
+import com.google.crypto.tink.subtle.Base64
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+import uniffi.atem_client_ffi.HostClock
+import uniffi.atem_client_ffi.KeyGrantWire
+import uniffi.atem_client_ffi.KeyHost
+import uniffi.atem_client_ffi.KeyModeKind
+import uniffi.atem_client_ffi.KeySigned
+import uniffi.atem_client_ffi.KeySignedState
+import uniffi.atem_client_ffi.MembershipLog
+import uniffi.atem_client_ffi.keyCurrentKid
+import uniffi.atem_client_ffi.keyGrantRequest
+import uniffi.atem_client_ffi.keyListedKids
+import uniffi.atem_client_ffi.keyStateParse
+import uniffi.atem_client_ffi.signedObjectInfo
+
+/**
+ * When the account key must change, and what the next `k_backup` keeps (owner decisions, Astation #327: a removal
+ * and a demotion both rotate; any manager that sees a rotation due finishes it by rule, with no prompt), as
+ * native-remote's RemoteKeyRotation.
+ */
+internal object MobileKeyRotation {
+    const val MAXIMUM_KIDS = 8
+
+    /**
+     * A `remove`, a `remove_host` or a demotion (a `set_roles` taking `manage` from a member) after the newest
+     * `k_backup`, from the list's entry bodies in order. [managedBefore] answers whether a device held `manage` just
+     * before entry `index`. False before the first `k_backup`: there is no key to change.
+     */
+    fun due(bodies: List<JSONObject>, managedBefore: (index: Int, device: String) -> Boolean): Boolean {
+        val backup = bodies.indexOfLast { it.opt("action") == "k_backup" }
+        if (backup < 0) return false
+        for (index in backup + 1 until bodies.size) {
+            val body = bodies[index]
+            when (body.opt("action")) {
+                "remove", "remove_host" -> return true
+                "set_roles" -> {
+                    val device = body.opt("device_id") as? String ?: continue
+                    val roles = body.opt("roles") as? JSONArray ?: continue
+                    val names = (0 until roles.length()).map { roles.opt(it) }
+                    if (names.any { it !is String } || "manage" in names) continue
+                    if (managedBefore(index, device)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun due(log: MembershipLog, now: HostClock): Boolean {
+        val entries = log.entries()
+        val bodies = entries.map { entry ->
+            try { JSONObject(signedObjectInfo(entry).bodyJcs) } catch (_: Exception) { JSONObject() }
+        }
+        return due(bodies) { index, device ->
+            try {
+                MembershipLog.verify(log.accountId(), log.genesisHash(), entries.take(index), now).use { before ->
+                    before.member(device)?.roles?.contains("manage") == true
+                }
+            } catch (_: Exception) { false }
+        }
+    }
+
+    /**
+     * The next `k_backup`'s kids: [new], then the listed kids up to and including the newest one with a known `on`
+     * (the kids after it are retired), at most 8.
+     */
+    fun kids(new: String, listed: List<String>, on: Set<String>): List<String> {
+        val index = listed.indexOfFirst { it in on }
+        val kept = if (index < 0) listed else listed.take(index + 1)
+        return (listOf(new) + kept.filter { it != new }).take(MAXIMUM_KIDS)
+    }
+
+    /**
+     * The owner saw the encryption recovery key for [shown]; it is out of date once the current kid differs. A key
+     * never shown is never out of date.
+     */
+    fun recoveryKeyStale(shown: String?, current: String?): Boolean = shown != null && current != null && shown != current
+
+    /** A key's kid: the first 4 bytes of its SHA-256, in lowercase hex. */
+    fun kid(key: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(key).take(4).joinToString("") { "%02x".format(it) }
+
+    /**
+     * The owner's AEK1 encryption recovery key for [key] under [kid]: `[1] + kid + K + sha256(those 37)[0..4]`, in
+     * base32 groups of four.
+     */
+    fun recoveryKeyText(kid: String, key: ByteArray): String {
+        require(key.size == 32 && kid(key) == kid)
+        val payload = ByteArray(41)
+        return try {
+            val sha = MessageDigest.getInstance("SHA-256")
+            payload[0] = 1
+            sha.digest(key).copyInto(payload, 1, 0, 4)
+            key.copyInto(payload, 5)
+            sha.update(payload, 0, 37)
+            sha.digest().copyInto(payload, 37, 0, 4)
+            "AEK1-" + base32(payload).chunked(4).joinToString("-")
+        } finally { payload.fill(0) }
+    }
+}
+
+/**
+ * What a manager keeps of K rotation v2 for one account and genesis, in protected storage (no plain keys), as
+ * native-remote's RemoteKeyBook. States are saved with their parsed fields, so reading the book needs no core.
+ */
+internal class MobileKeyBook(val genesis: String) {
+    /** v2 states this device signed, or a current manager's read from the Station and checked. */
+    var states: List<MobileKeyCustodian.KnownState> = emptyList()
+    /** Kids a verified `on` retired for good. A host's `key_info` claim alone never lands here. */
+    var retired: Set<String> = emptySet()
+    /** Kids with a verified `on`: this device's that the Station keeps, or a current manager's checked. */
+    var on: Set<String> = emptySet()
+    /** The kid of the `k_backup` this device committed last: the only kid it signs `enabling` for. */
+    var committed: String? = null
+    /** Hashes of this device's states the Station kept (or answered superseded for). */
+    var stored: Set<String> = emptySet()
+    /** Hosts whose `key_info` counted `on` for [hostsOnKid]: for the status only. */
+    var hostsOn: Set<String> = emptySet()
+    var hostsOnKid: String? = null
+    /** Why the last rotation stopped; cleared by the next commit. */
+    var failure: String? = null
+
+    fun own(mode: KeyModeKind, kid: String, device: String): MobileKeyCustodian.KnownState? =
+        states.firstOrNull { it.mode == mode && it.kid == kid && it.signer == device }
+
+    /** Keeps [state], and only states for kids [listed] still names (at most 16). */
+    fun keep(state: MobileKeyCustodian.KnownState, listed: List<String>) {
+        if (state !in states) states = states + state
+        states = states.filter { it.kid in listed }.takeLast(16)
+        stored = stored.filter { hash -> states.any { it.stateHash == hash } }.toSet()
+    }
+
+    fun hostOn(host: String, kid: String) {
+        if (hostsOnKid != kid) { hostsOnKid = kid; hostsOn = emptySet() }
+        hostsOn = hostsOn + host
+    }
+
+    fun verifiedOn(kid: String, listed: List<String>) {
+        on = on + kid
+        retired = retired + MobileKeyCustodian.retiredByOn(kid, listed)
+    }
+
+    fun copy(): MobileKeyBook = read(json()) ?: error("unreadable book")
+
+    fun json(): String {
+        val saved = JSONArray()
+        for (state in states) saved.put(JSONObject().put("statement", b64(state.statement)).put("signature", b64(state.signature))
+            .put("account", state.account).put("signer", state.signer).put("mode", mode(state.mode)).put("kid", state.kid))
+        return JSONObject().put("version", 1).put("genesis", genesis).put("states", saved)
+            .put("retired", JSONArray(retired.sorted())).put("on", JSONArray(on.sorted())).put("stored", JSONArray(stored.sorted()))
+            .put("hosts_on", JSONArray(hostsOn.sorted())).putOpt("hosts_on_kid", hostsOnKid).putOpt("committed", committed)
+            .putOpt("failure", failure).toString()
+    }
+
+    override fun equals(other: Any?) = other is MobileKeyBook && other.json() == json()
+    override fun hashCode() = json().hashCode()
+
+    companion object {
+        private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        private fun mode(mode: KeyModeKind) = if (mode == KeyModeKind.ON) "on" else "enabling"
+
+        /** Null for a book this build can't read: it starts again empty. */
+        fun read(text: String): MobileKeyBook? = try {
+            val value = JSONObject(text)
+            require(value.getInt("version") == 1)
+            fun strings(name: String): Set<String> = value.getJSONArray(name).let { array -> (0 until array.length()).map(array::getString).toSet() }
+            MobileKeyBook(value.getString("genesis")).apply {
+                val saved = value.getJSONArray("states")
+                states = (0 until saved.length()).map { index ->
+                    val row = saved.getJSONObject(index)
+                    val mode = when (row.getString("mode")) { "on" -> KeyModeKind.ON; "enabling" -> KeyModeKind.ENABLING; else -> error("mode") }
+                    MobileKeyCustodian.KnownState(row.getString("account"), row.getString("signer"), mode, row.getString("kid"),
+                        Base64.decode(row.getString("statement"), Base64.NO_WRAP), Base64.decode(row.getString("signature"), Base64.NO_WRAP))
+                }
+                retired = strings("retired")
+                on = strings("on")
+                stored = strings("stored")
+                hostsOn = strings("hosts_on")
+                hostsOnKid = value.opt("hosts_on_kid") as? String
+                committed = value.opt("committed") as? String
+                failure = value.opt("failure") as? String
+            }
+        } catch (_: Exception) { null }
+    }
+}
+
+/** Where the account key stands, for the Account screen. */
+internal sealed class MobileKeyStatus {
+    data object Unavailable : MobileKeyStatus()
+    data object NoKey : MobileKeyStatus()
+    data class On(val kid: String) : MobileKeyStatus()
+    data class Rotating(val kid: String, val hostsOn: Int, val hosts: Int) : MobileKeyStatus()
+    data class RotationDue(val kid: String) : MobileKeyStatus()
+    data class RotationFailed(val kid: String, val reason: String) : MobileKeyStatus()
+
+    /** The Flutter snapshot's `keyStatus`. */
+    val presentation: Map<String, Any>
+        get() = when (this) {
+            Unavailable -> mapOf("state" to "unavailable")
+            NoKey -> mapOf("state" to "none")
+            is On -> mapOf("state" to "on", "kid" to kid)
+            is Rotating -> mapOf("state" to "rotating", "kid" to kid, "hostsOn" to hostsOn, "hosts" to hosts)
+            is RotationDue -> mapOf("state" to "rotationDue", "kid" to kid)
+            is RotationFailed -> mapOf("state" to "failed", "kid" to kid, "reason" to reason)
+        }
+
+    companion object {
+        /** [current] and [listed] are the newest `k_backup`'s; [hosts] the hosts current in the list; [due] is [MobileKeyRotation.due]. */
+        fun read(current: String?, listed: Int, book: MobileKeyBook?, hosts: List<String>, due: Boolean): MobileKeyStatus {
+            if (current == null) return NoKey
+            val failure = book?.failure
+            if (failure != null && due) return RotationFailed(current, failure)
+            if (due) return RotationDue(current)
+            if (listed == 1) return On(current)
+            val on = if (book?.hostsOnKid == current) book.hostsOn.intersect(hosts.toSet()) else emptySet()
+            if (book?.on?.contains(current) == true && on.size == hosts.size) return On(current)
+            return Rotating(current, on.size, hosts.size)
+        }
+
+        fun read(log: MembershipLog, book: MobileKeyBook?, hosts: List<String>, due: Boolean): MobileKeyStatus =
+            read(keyCurrentKid(log), keyListedKids(log).size, book, hosts, due)
+    }
+}
+
+internal sealed class MobileKeyRotationError(message: String) : Exception(message) {
+    /** Another manager committed a newer `k_backup` first. */
+    class Superseded : MobileKeyRotationError("Another manager changed the key first.")
+    /** This phone doesn't hold every key the newest `k_backup` lists. */
+    class KeysMissing : MobileKeyRotationError("This phone doesn't have every account key.")
+}
+
+/**
+ * What a pairing hands the new host (R-19): the current kid's grant and the older listed kids' this device holds
+ * that aren't retired, at most 8; `on` only for a one-kid `k_backup`, this device's own the Station keeps. None
+ * before the first `k_backup`. `log` is the committed list after the host's `add_host`.
+ */
+internal object MobilePairingKeyItems {
+    /** The kids to grant: none unless this device holds the current kid's key and it isn't retired. */
+    fun kids(current: String?, listed: List<String>, held: Set<String>, retired: Set<String>): List<String> {
+        if (current == null || current !in held || current in retired) return emptyList()
+        return (listOf(current) + listed.drop(1).filter { it !in retired && it in held }).take(MobileKeyCustodian.MAXIMUM_GRANTS)
+    }
+
+    fun build(log: MembershipLog, host: KeyHost, keys: Map<String, ByteArray>, retired: Set<String>, on: KeySignedState?,
+        signer: MobileKeySigner): Pair<KeySignedState?, List<KeyGrantWire>> {
+        val current = keyCurrentKid(log)
+        val listed = keyListedKids(log)
+        val kids = kids(current, listed, keys.keys, retired)
+        if (kids.isEmpty()) return null to emptyList()
+        val grants = kids.map { kid ->
+            val made = keyGrantRequest(log, signer.deviceId, host, kid, requireNotNull(keys[kid])).use(signer::sign)
+            require(made is KeySigned.Grant)
+            made.grant
+        }
+        val state = on?.takeIf {
+            listed.size == 1 && try {
+                keyStateParse(it.statement).let { fields ->
+                    fields.mode == KeyModeKind.ON && fields.kid == current && fields.account == log.accountId() && fields.signer == signer.deviceId
+                }
+            } catch (_: Exception) { false }
+        }
+        return state to grants
+    }
+}
