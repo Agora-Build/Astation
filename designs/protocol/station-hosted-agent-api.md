@@ -204,8 +204,10 @@ stop require explicit control and acquire only an unheld lease; they cannot
 silently take over another controller. Approval answers and rule revocations
 do not acquire, renew or release another client's lease. Decision values are
 `allow_once`, `allow_always` (with the exact offered rule ID), and `deny`
-(optional message). Host-side first-answer, rule and request-digest checks
-remain authoritative.
+(optional message). A host admits a `deny` message only from a service that
+also holds `agent.prompt`; from an `agent.approve`-only service it is
+`invalid_request` and the approval stays pending (Atem #129). Host-side
+first-answer, rule and request-digest checks remain authoritative.
 
 HTTP attachments close after the response; they do not retain or renew an
 interactive control lease. Use the native Remote Terminal for that workflow.
@@ -413,6 +415,11 @@ must come from its actual permission hook. The prepared probe directory is
 outside the agent's sandbox. The operator test accepts only the recipe's exact
 harmless `touch` commands, uses the actual offered session rule, and never
 supplies a fabricated rule ID.
+
+The approval cases need an integration approved for `agent.prompt` and
+`agent.approve`: each case prompts the agent, and `deny` and `after_revoke`
+answer with a message. The test checks both scopes before it prompts or
+answers, including on a resumed run.
 
 With the normal protected live-test inputs, run the same ignored test once per
 case, refreshing the short-lived Auth token between cases. Each submission uses
