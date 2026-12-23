@@ -14,16 +14,6 @@ final class AgentChatWireTests: XCTestCase {
         XCTAssertEqual(try JSONSerialization.jsonObject(with: encoded) as? NSArray, expected)
     }
 
-    func testUnknownRegistryAndCapabilityDefaultsNeverClaimIdle() throws {
-        for status in [nil, "Unknown", "FutureStatus", "Idle", "Thinking", "WaitingForInput", "Disconnected"] as [String?] {
-            var object = ["id": "agent", "name": "Codex", "kind": "Codex"]
-            object["status"] = status
-            let agent = try JSONDecoder().decode(AtemAgentInfo.self, from: JSONSerialization.data(withJSONObject: object))
-            XCTAssertEqual(agent.status, ["Idle", "Thinking", "WaitingForInput", "Disconnected"].contains(status ?? "") ? (status ?? "Unknown") : "Unknown")
-            XCTAssertTrue(agent.capabilities.isEmpty)
-        }
-    }
-
     func testChatEnvelopesAndURLCapabilitiesAreRedactedFromLogs() throws {
         for text in [
             #"{"type":"agentChat","data":{"op":"message","text":"private reply"}}"#,

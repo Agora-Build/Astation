@@ -62,7 +62,8 @@ enum AstationMessage: Codable {
 
     // Agent hub (Astation ↔ Atem)
     case agentListRequest
-    case agentListResponse(agents: [AtemAgentInfo])
+    // Retired. Still decoded so a stray one is ignored instead of ending the r9 link.
+    case agentListResponse
     case credentialProjectListRequest
     case credentialProjectListResponse(report: AtemProjectReportWire)
     // Remote agent control (Astation → Atem): text or key input to the agent PTY.
@@ -313,10 +314,8 @@ enum AstationMessage: Codable {
             try container.encode(MessageType.credentialProjectListResponse, forKey: .type)
             try container.encode(["report": report], forKey: .data)
 
-        case .agentListResponse(let agents):
+        case .agentListResponse:
             try container.encode(MessageType.agentListResponse, forKey: .type)
-            var dataContainer = container.nestedContainer(keyedBy: AgentListKeys.self, forKey: .data)
-            try dataContainer.encode(agents, forKey: .agents)
 
         case .agentInput(let agentId, let kind, let text, let key):
             try container.encode(MessageType.agentInput, forKey: .type)
@@ -558,9 +557,7 @@ enum AstationMessage: Codable {
             self = .credentialProjectListResponse(report: report)
 
         case .agentListResponse:
-            let dataContainer = try container.nestedContainer(keyedBy: AgentListKeys.self, forKey: .data)
-            let agents = try dataContainer.decode([AtemAgentInfo].self, forKey: .agents)
-            self = .agentListResponse(agents: agents)
+            self = .agentListResponse
 
         case .agentInput:
             let dc = try container.nestedContainer(keyedBy: AgentInputKeys.self, forKey: .data)
@@ -698,10 +695,6 @@ private enum MarkTaskResultKeys: String, CodingKey {
     case taskId, success, message
 }
 
-private enum AgentListKeys: String, CodingKey {
-    case agents
-}
-
 // MARK: - Convenience constructors
 
 extension AstationMessage {
@@ -729,101 +722,30 @@ struct AtemInstanceInfo: Codable {
     }
 }
 
-/// Session presentation snapshot, retaining legacy AgentInfo field names
-/// for existing view and serialization consumers.
-struct AtemAgentInfo: Codable, Identifiable {
-    enum ProcessStatus: Equatable { case running, stopped, unknown }
-
+/// One Atem session as a Connections agent row shows it.
+struct AtemAgentInfo: Identifiable {
     let id: String
     let name: String
-    /// Human-readable kind: "Claude Code", "Codex", or raw unknown string.
+    /// "Claude Code", "Codex", or the provider name Atem reported.
     let kind: String
-    /// Protocol string from Rust: "Acp" or "Pty".
-    let agentProtocol: String
-    /// Semantic registry state. Missing or unfamiliar values never imply readiness.
-    let status: String
-    /// Session process state is independent of provider activity reporting.
-    let processState: String?
-    let sessionIds: [String]
-    let acpUrl: String?
-    let ptyPid: UInt32?
-    var capabilities: [String] = []
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, kind, status
-        case agentProtocol = "protocol"
-        case sessionIds = "session_ids"
-        case acpUrl = "acp_url"
-        case ptyPid = "pty_pid"
-        case capabilities
-        case processState = "process_state"
-    }
-
-    var processStatus: ProcessStatus {
-        switch processState {
-        case "running": return .running
-        case "exited", "interrupted", "recovery_required", "closed", "removed": return .stopped
-        default: return status == "Disconnected" ? .stopped : .unknown
-        }
-    }
-
-    var activityLabel: String {
-        guard processStatus != .stopped else { return "Stopped" }
-        // The same words as the phones and Atem's `ready`; the status codes stay as they are on the wire.
-        return ["Idle": "Ready", "Thinking": "Working", "WaitingForInput": "Waiting"][status] ?? "Unknown"
-    }
+    /// Atem's activity: ready, working, waiting or unknown. It says nothing about the process.
+    let activity: String
+    /// Atem's session state. Every state but running shows as Stopped.
+    let processState: String
 
     init(session: AtemSessionDescriptor) {
         id = session.session_id
         kind = session.provider == "claude" ? "Claude Code" : session.provider == "codex" ? "Codex" : session.provider
         name = session.cwd_label.isEmpty ? kind : session.cwd_label
-        agentProtocol = "Pty"
+        activity = session.activity
         processState = session.state
-        status = session.state != "running" ? "Disconnected"
-            : ["ready": "Idle", "working": "Thinking", "waiting": "WaitingForInput"][session.activity] ?? "Unknown"
-        sessionIds = [session.session_id]
-        acpUrl = nil
-        ptyPid = nil
-        capabilities = session.capabilities
     }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        // Rust's AgentKind serializes as a plain string for unit variants
-        // ("ClaudeCode", "Codex") or as {"Unknown": "..."} for the tuple variant.
-        if let raw = try? c.decode(String.self, forKey: .kind) {
-            switch raw {
-            case "ClaudeCode": kind = "Claude Code"
-            case "Codex":      kind = "Codex"
-            default:           kind = raw
-            }
-        } else {
-            kind = "Unknown"
-        }
-        agentProtocol = (try? c.decode(String.self, forKey: .agentProtocol)) ?? "Pty"
-        let reportedStatus = (try? c.decode(String.self, forKey: .status)) ?? "Unknown"
-        status = ["Idle", "Thinking", "WaitingForInput", "Disconnected", "Unknown"].contains(reportedStatus)
-            ? reportedStatus : "Unknown"
-        processState = try c.decodeIfPresent(String.self, forKey: .processState)
-        sessionIds = (try? c.decode([String].self, forKey: .sessionIds)) ?? []
-        acpUrl = try? c.decodeIfPresent(String.self, forKey: .acpUrl)
-        ptyPid = try? c.decodeIfPresent(UInt32.self, forKey: .ptyPid)
-        capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
-    }
+    var isRunning: Bool { processState == "running" }
 
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(name, forKey: .name)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(agentProtocol, forKey: .agentProtocol)
-        try c.encode(status, forKey: .status)
-        try c.encodeIfPresent(processState, forKey: .processState)
-        if !capabilities.isEmpty { try c.encode(capabilities, forKey: .capabilities) }
-        try c.encode(sessionIds, forKey: .sessionIds)
-        try c.encodeIfPresent(acpUrl, forKey: .acpUrl)
-        try c.encodeIfPresent(ptyPid, forKey: .ptyPid)
+    /// The same words as the phones.
+    var activityLabel: String {
+        guard isRunning else { return "Stopped" }
+        return ["ready": "Ready", "working": "Working", "waiting": "Waiting"][activity] ?? "Unknown"
     }
 }

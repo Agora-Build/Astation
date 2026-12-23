@@ -592,30 +592,7 @@ private struct AgentRow: View {
     let agent: AtemAgentInfo
     let onRemoteControl: () -> Void
 
-    private var statusColor: Color {
-        switch agent.processStatus {
-        case .running: return .green
-        case .stopped: return .red
-        case .unknown: return Color(NSColor.tertiaryLabelColor)
-        }
-    }
-
-    private var protocolBadge: String {
-        agent.agentProtocol == "Acp" ? "ACP" : "PTY"
-    }
-
-    private var endpointLabel: String {
-        if let url = agent.acpUrl {
-            // Show just host:port to keep it compact
-            return URL(string: url).flatMap { parsed in
-                parsed.host.map { host in
-                    let port = parsed.port.map { ":\($0)" } ?? ""
-                    return host + port
-                }
-            } ?? url
-        }
-        return "pty"
-    }
+    private var statusColor: Color { agent.isRunning ? .green : .red }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -623,21 +600,13 @@ private struct AgentRow: View {
                 .fill(statusColor)
                 .frame(width: 9, height: 9)
                 .shadow(color: statusColor.opacity(0.6), radius: 3)
-                .help(agent.processStatus == .running ? "Agent process is running." : "Agent process is not running or its state is unavailable.")
-                .accessibilityLabel(agent.processStatus == .running ? "Running" : agent.processStatus == .stopped ? "Stopped" : "Process state unknown")
+                .help(agent.isRunning ? "Agent process is running." : "Agent process is not running.")
+                .accessibilityLabel(agent.isRunning ? "Running" : "Stopped")
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(agent.kind)
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                    Text(protocolBadge)
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15))
-                        .cornerRadius(4)
-                }
+                Text(agent.kind)
+                    .font(.subheadline)
+                    .fontWeight(.medium)
 
                 HStack(spacing: 10) {
                     Text(agent.name + " [" + String(agent.id.suffix(12)) + "]")
@@ -645,24 +614,12 @@ private struct AgentRow: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .help(agent.id)
-                    Label(endpointLabel, systemImage: agent.agentProtocol == "Acp" ? "network" : "terminal")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-
-                    if !agent.sessionIds.isEmpty {
-                        let s = agent.sessionIds.count
-                        Label("\(s) session\(s == 1 ? "" : "s")",
-                              systemImage: "bubble.left.and.bubble.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
 
                     Text(agent.activityLabel)
                         .font(.caption)
                         .foregroundColor(.secondary)
-                        .help(agent.processStatus == .stopped ? "The agent process is not running."
-                              : agent.status == "Unknown"
+                        .help(!agent.isRunning ? "The agent process is not running."
+                              : agent.activityLabel == "Unknown"
                               ? "Atem has no reliable activity report for this agent. Its terminal is still available."
                               : "Activity reported by Atem's agent integration.")
                 }
@@ -674,7 +631,7 @@ private struct AgentRow: View {
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
-                .disabled(agent.processStatus == .stopped)
+                .disabled(!agent.isRunning)
             }
 
             Spacer()
