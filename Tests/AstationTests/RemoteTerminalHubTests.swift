@@ -539,14 +539,14 @@ final class RemoteTerminalHubTests: XCTestCase {
         XCTAssertFalse(f.hub.sendTerminalMessage(.list, to: route))
     }
 
-    func testDelayedAgentListCannotRestoreCapabilitiesAfterPairingRevocation() async throws {
+    func testRetiredAgentListIsReadAndIgnored() async throws {
         let f = try TerminalHubFixture()
         try await f.start()
         try await f.authenticate()
-        let agent = try JSONDecoder().decode(AtemAgentInfo.self, from: Data(
-            #"{"id":"agent","name":"Claude","kind":"ClaudeCode","status":"Unknown","capabilities":["chat-v1"]}"#.utf8))
-        _ = f.hub.handleMessage(.agentListResponse(agents: [agent]), from: f.clientId, relayConnectionId: f.generation)
-        f.hub.deviceSessionStore.delete(sessionId: f.session.id)
+        let message = try AstationMessage.decodePacket(Data(
+            #"{"type":"agentListResponse","data":{"agents":[{"id":"agent","name":"Claude","kind":"ClaudeCode","status":"Idle"}]}}"#.utf8))
+        guard case .agentListResponse = message else { return XCTFail("A retired agent list must still decode") }
+        XCTAssertNil(f.hub.handleMessage(message, from: f.clientId, relayConnectionId: f.generation))
         await f.drain()
         XCTAssertTrue(f.hub.agentsByClientId[f.clientId]?.isEmpty != false)
     }
