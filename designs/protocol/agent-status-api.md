@@ -57,7 +57,8 @@ A green process dot is not a verification badge or a promise of responsiveness.
 
 Current Mac rows already use process state for the dot: running is green;
 stopped states are red; unavailable process state is gray. Activity supplies
-the separate Idle / Working / Waiting / Unknown label.
+the separate Ready / Working / Waiting / Unknown label, the same words as the
+phones.
 
 ## 3. How Atem captures Claude Code
 
@@ -129,7 +130,7 @@ working/waiting -- turn end ----> ready
 ```
 
 Process exit is handled separately by the worker/registry. It must not be
-represented merely as Idle or as a guessed completed request.
+represented merely as Ready or as a guessed completed request.
 
 Current workers poll adapter events/logs every **200 ms**. They feed ordinary
 events, log records, and then hook turn-end events to the shared state machine,
@@ -148,7 +149,7 @@ agent status capture or UI update frequency.
 the bridge applied activity. It can differ from the chat status `since`,
 especially after adoption/reconnect. Neither timestamp is a last-seen value
 or a monotonic elapsed-time guarantee. A long-running tool can remain Working
-for a long time without new text; silence must not make it Idle.
+for a long time without new text; silence must not make it Ready.
 
 ## 6. How that becomes a consumable API
 
@@ -220,7 +221,7 @@ See [current API readiness](../../docs/remote-api.md) and
 
 | Situation | Required interpretation |
 | --- | --- |
-| Missing/disabled hooks or unsupported agent | Keep activity Unknown; retain terminal access where supported. Do not invent Idle. |
+| Missing/disabled hooks or unsupported agent | Keep activity Unknown; retain terminal access where supported. Do not invent Ready. |
 | Active network, no recent output | The last observed activity remains an observation; it does not prove the agent is responsive. |
 | Transport lost | Mark the view disconnected/stale. Preserve last-known information as such; do not claim the process exited. |
 | UI says Working or Ready | Never use that alone to acknowledge, retry or complete a command. Consult its receipt. |
@@ -247,7 +248,7 @@ Useful follow-up, not new agreed wire fields: show local connection freshness
 separately, expose safe unavailable explanations consistently, and consider
 source/observation metadata in a reviewed future contract if users need to
 inspect why a label appeared. Agree fields and fixtures with Atem before
-emitting them. Do not add a timer that silently turns Working into Idle.
+emitting them. Do not add a timer that silently turns Working into Ready.
 
 This document is a pinned source/design review. No live Claude/Codex mutation
 tests or new runtime conformance results are claimed. Verification should

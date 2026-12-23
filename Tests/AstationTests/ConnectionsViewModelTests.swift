@@ -5,7 +5,7 @@ import XCTest
 final class ConnectionsViewModelTests: XCTestCase {
     func testProcessIndicatorDoesNotDependOnAgentActivity() throws {
         for state in ["running", "exited", "interrupted", "recovery_required", "closed", "removed"] {
-            for (activity, label) in [("ready", "Idle"), ("working", "Working"), ("waiting", "Waiting"), ("unknown", "Unknown")] {
+            for (activity, label) in [("ready", "Ready"), ("working", "Working"), ("waiting", "Waiting"), ("unknown", "Unknown")] {
                 let descriptor: [String: Any] = [
                     "session_id": "ses-aaaaaaaaaaaa", "process_gen": "22222222-2222-4222-8222-222222222222",
                     "provider": "codex", "cwd_label": "Atem", "state": state,

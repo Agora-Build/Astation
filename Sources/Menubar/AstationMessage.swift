@@ -769,7 +769,8 @@ struct AtemAgentInfo: Codable, Identifiable {
 
     var activityLabel: String {
         guard processStatus != .stopped else { return "Stopped" }
-        return ["Idle": "Idle", "Thinking": "Working", "WaitingForInput": "Waiting"][status] ?? "Unknown"
+        // The same words as the phones and Atem's `ready`; the status codes stay as they are on the wire.
+        return ["Idle": "Ready", "Thinking": "Working", "WaitingForInput": "Waiting"][status] ?? "Unknown"
     }
 
     init(session: AtemSessionDescriptor) {

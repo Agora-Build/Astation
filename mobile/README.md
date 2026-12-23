@@ -314,8 +314,13 @@ Atem grants the request when the controller is free. If another device holds it,
 you can keep reading or ask that device to release control. If the link
 drops while a chat is open, tap **Reconnect to chat**. After verifying the same
 host and agent process, the app reopens its history and keeps your unsent draft.
-After restarting the app or switching hosts, open **Chats → Latest chats** and
-tap a conversation to reconnect. A long press opens the conversation switcher.
+Leaving the app closes the host connection. Coming back reconnects the host
+chosen in Agents, else the last one connected, else the newest chat's, passing
+over any host Station doesn't reach. After restarting the app or switching hosts,
+open **Chats → Latest chats** and tap a conversation to reconnect. A saved chat
+whose host isn't open shows the host's status (Available, Disconnected, Offline);
+an Offline host's chat can't reconnect until the host is back. A long press opens
+the conversation switcher.
 Each phone keeps up to 32 opened conversations in protected storage for the
 enrolled device and Station. The list uses the last activity reported by each
 host. Reopening a chat verifies the same host, session and process and reads its

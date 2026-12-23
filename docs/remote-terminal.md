@@ -127,9 +127,25 @@ account/device values, host-error text, prompt content or other session payloads
 - **Offline**: the host isn't connected to Station or to this Mac.
 
 Station's presence answer (`GET /api/remote/v1/hosts/presence?genesis=…`) tells
-Available from Offline. Apps ask every 15 seconds while a host list is on screen,
-and an answer counts for 60 seconds. Until Station first answers, a host that no
-session decides shows no status.
+Available from Offline. Apps ask every 15 seconds while a host list is on screen.
+The phones also ask while a saved chat whose host isn't open is on screen, and
+while their reconnect on return waits to choose a host. An answer counts for 60
+seconds. Until Station first answers, a host that no session decides shows no
+status.
+
+**Agent statuses.** Each agent on a Connected host shows what Atem reports it
+doing, with the same words on all three apps:
+
+- **Ready**: its turn is done and it waits for your next message (Atem's `ready`).
+- **Working**: it is in a turn.
+- **Waiting**: it needs you, usually an approval.
+- **Unknown**: Atem has no reliable report; the agent may still be running.
+- **Stopped**: its process isn't running.
+
+The phones also show **Reconnecting** while their link to the host is down. A
+host's status and an agent's status are separate: an agent's status shows only
+once its host is Connected. On the phones, a saved chat whose host isn't open
+shows the host's status instead, and none while it's unknown.
 
 On the Mac, each listed host also reads "Paired on" and the name Station's device
 list gives the Astation that last paired it (the signer of its newest `add_host`).

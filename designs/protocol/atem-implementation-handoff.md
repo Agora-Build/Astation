@@ -28,7 +28,7 @@ The protocol, host handoff and all shared fixtures pin the published contract at
   process, workspace, capability and activity data. Refresh sends session list,
   never agentListRequest or terminal list.
 - The process-state dot is green for running sessions, including Codex with
-  unknown activity. Idle / Working / Waiting / Unknown describe activity
+  unknown activity. Ready / Working / Waiting / Unknown describe activity
   separately. Stopped processes remain unavailable; legacy activity alone
   never claims the process is running.
 - Each new attachment resets sequence, registry, removals, terminal queues,
