@@ -42,6 +42,9 @@ public enum RemoteKeyRotation {
         return Array(([new] + kept.filter { $0 != new }).prefix(maximumKids))
     }
 
+    /// The listed kids a `k_backup` of `kids` leaves out on purpose: the trailing ones `kids(new:listed:on:)` retired.
+    public static func pruned(listed: [String], kids: [String]) -> [String] { listed.filter { !kids.contains($0) } }
+
     /// The owner saw the encryption recovery key for `shown`; it is out of date once the current kid differs. A key
     /// never shown is never out of date.
     public static func recoveryKeyStale(shown: String?, current: String?) -> Bool {

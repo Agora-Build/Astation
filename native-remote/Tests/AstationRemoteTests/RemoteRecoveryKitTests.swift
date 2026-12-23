@@ -117,7 +117,7 @@ final class RemoteRecoveryBackupTests: XCTestCase {
         let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
         var saved: Data?
         var backup: RemoteRecoveryBackup? = try RemoteRecoveryBackup(log: log, kids: [key.kid], signer: "manager-a", persist: { saved = $0 })
-        XCTAssertEqual(backup?.step, .seal(blobVersion: 1))
+        XCTAssertEqual(backup?.step, .seal(blobVersion: 1, kids: [key.kid]))
         guard case .sign(let body) = try backup?.seal(keys: [key], signedAt: f.now.wallMs) else { return XCTFail("missing signature step") }
         let request = try RemoteConfirmedSigner.membershipRequest(bodyJSON: body, keyID: "key-a")
         let approved = try RemoteConfirmedSigner(provider: f.keys, request: request, confirmedAt: 100, now: { 101 })
@@ -153,7 +153,7 @@ final class RemoteRecoveryBackupTests: XCTestCase {
         let backup = try RemoteRecoveryBackup(log: log, kids: [key.kid], signer: "manager-a", persist: { _ in })
         _ = try backup.seal(keys: [key], signedAt: f.now.wallMs)
         _ = try backup.sign(provider: f.keys, keyID: "key-a")
-        XCTAssertEqual(try backup.uploadReply(maxOccupied: 8), .seal(blobVersion: 9))
+        XCTAssertEqual(try backup.uploadReply(maxOccupied: 8), .seal(blobVersion: 9, kids: [key.kid]))
         _ = try backup.seal(keys: [key], signedAt: f.now.wallMs)
         guard case .put(_, let envelope) = try backup.sign(provider: f.keys, keyID: "key-a") else { return XCTFail("missing upload") }
         _ = try backup.uploadReply(maxOccupied: nil)
@@ -173,6 +173,83 @@ final class RemoteRecoveryBackupTests: XCTestCase {
         let record = try XCTUnwrap(fields["k_backup"] as? [String: Any])
         XCTAssertEqual(record["backup_hash"] as? String, try parseKBackup(envelopeJson: envelope).backupHash)
         XCTAssertEqual(retried.expected, log.head())
+    }
+
+    /// Commits a `k_backup` of `keys` (the first current) after `log`'s, and returns the list with it.
+    @MainActor
+    private func commit(_ keys: [AccountKey], pruned: [String] = [], log: MembershipLog, f: RecoveryFixture) throws -> MembershipLog {
+        let backup = try RemoteRecoveryBackup(log: log, kids: keys.map(\.kid), pruned: pruned, signer: "manager-a", persist: { _ in })
+        _ = try backup.seal(keys: keys, signedAt: f.now.wallMs)
+        _ = try backup.sign(provider: f.keys, keyID: "key-a")
+        _ = try backup.uploadReply(maxOccupied: nil)
+        guard case .done = try backup.relayStored(now: f.now, signedAt: f.now.wallMs) else { throw RemoteRecoveryError.notCommitted }
+        return try backup.committedLog()
+    }
+
+    @MainActor
+    func testARotationSealsExactlyTheWritersKidsInItsOrder() throws {
+        let f = try RecoveryFixture()
+        let kit = try f.commit()
+        let old = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
+        let new = AccountKey(kid: "4567cdef", k: Data(repeating: 0x66, count: 32))
+        let stray = AccountKey(kid: "89abcdef", k: Data(repeating: 0x77, count: 32))
+        let log = try commit([old], log: f.bootstrap.committedLog(now: f.now), f: f)
+        let backup = try RemoteRecoveryBackup(log: log, kids: [new.kid, old.kid], signer: "manager-a", persist: { _ in })
+        XCTAssertEqual(backup.step, .seal(blobVersion: 2, kids: [new.kid, old.kid]))
+        _ = try backup.seal(keys: [stray, old, new], signedAt: f.now.wallMs)
+        guard case .put(_, let bytes) = try backup.sign(provider: f.keys, keyID: "key-a") else { return XCTFail("missing upload") }
+        XCTAssertEqual(try openKBackup(envelopeJson: bytes, kit: kit.handle), [new, old])
+        XCTAssertThrowsError(try RemoteRecoveryBackup(log: log, kids: [new.kid, old.kid], signer: "manager-a", persist: { _ in })
+            .seal(keys: [new], signedAt: f.now.wallMs)) { XCTAssertEqual($0 as? RemoteKeyRotationError, .keysMissing) }
+    }
+
+    @MainActor
+    func testARotationDropsAListedKidOnlyWhenItIsPruned() throws {
+        let f = try RecoveryFixture()
+        _ = try f.commit()
+        let first = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
+        let second = AccountKey(kid: "4567cdef", k: Data(repeating: 0x66, count: 32))
+        let third = AccountKey(kid: "89abcdef", k: Data(repeating: 0x77, count: 32))
+        var log = try commit([first], log: f.bootstrap.committedLog(now: f.now), f: f)
+        log = try commit([second, first], log: log, f: f)
+        let kids = RemoteKeyRotation.kids(new: third.kid, listed: [second.kid, first.kid], on: [second.kid])
+        XCTAssertEqual(kids, [third.kid, second.kid])
+        XCTAssertEqual(RemoteKeyRotation.pruned(listed: [second.kid, first.kid], kids: kids), [first.kid])
+        // Without the prune the writer keeps the listed kid, which this job doesn't hold: nothing is sealed.
+        XCTAssertEqual(try RemoteRecoveryBackup(log: log, kids: kids, signer: "manager-a", persist: { _ in }).step,
+            .failed(code: "k_backup_missing_key", detail: first.kid))
+        log = try commit([third, second], pruned: [first.kid], log: log, f: f)
+        XCTAssertEqual(log.kBackup()?.kids, [third.kid, second.kid])
+    }
+
+    @MainActor
+    func testASavedWriterStateResumeRefusesEndsAsFailedWithoutResending() throws {
+        let f = try RecoveryFixture()
+        let kit = try f.commit()
+        let log = try f.bootstrap.committedLog(now: f.now)
+        let key = AccountKey(kid: "0123abcd", k: Data(repeating: 0x55, count: 32))
+        var saved: Data?
+        let backup = try RemoteRecoveryBackup(log: log, kids: [key.kid], signer: "manager-a", persist: { saved = $0 })
+        _ = try backup.seal(keys: [key], signedAt: f.now.wallMs)
+        guard case .put = try backup.sign(provider: f.keys, keyID: "key-a") else { return XCTFail("missing upload") }
+        var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: XCTUnwrap(saved), format: nil) as? [String: Any])
+        var prepared = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(plist["prepared"] as? String).utf8)) as? [String: Any])
+        var writer = try XCTUnwrap(prepared["writer"] as? [String: Any])
+        XCTAssertEqual(writer["v"] as? Int, 2)
+        writer["v"] = 1
+        prepared["writer"] = writer
+        plist["prepared"] = String(decoding: try JSONSerialization.data(withJSONObject: prepared), as: UTF8.self)
+        let earlier = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        var rewritten: Data?
+        let refused = try RemoteRecoveryBackup(checkpoint: earlier, accountID: kit.accountID, genesisHash: kit.genesisHash,
+            now: f.now, persist: { rewritten = $0 })
+        guard case .failed(let code, _) = refused.step else { return XCTFail("an earlier build's state resumed") }
+        XCTAssertEqual(code, "k_backup_saved_state_refused")
+        XCTAssertThrowsError(try refused.uploadEntryJSON())
+        XCTAssertThrowsError(try refused.uploadReply(maxOccupied: nil))
+        let stored = try XCTUnwrap(PropertyListSerialization.propertyList(from: XCTUnwrap(rewritten), format: nil) as? [String: Any])
+        XCTAssertNil(stored["prepared"])
+        XCTAssertEqual(stored["failure"] as? String, code)
     }
 
     @MainActor

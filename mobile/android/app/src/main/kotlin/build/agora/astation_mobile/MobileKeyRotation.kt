@@ -74,6 +74,9 @@ internal object MobileKeyRotation {
         return (listOf(new) + kept.filter { it != new }).take(MAXIMUM_KIDS)
     }
 
+    /** The listed kids a `k_backup` of [kids] leaves out on purpose: the trailing ones [kids] retired. */
+    fun pruned(listed: List<String>, kids: List<String>): List<String> = listed.filter { it !in kids }
+
     /**
      * The owner saw the encryption recovery key for [shown]; it is out of date once the current kid differs. A key
      * never shown is never out of date.

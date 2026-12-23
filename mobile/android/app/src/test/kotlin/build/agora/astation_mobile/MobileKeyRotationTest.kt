@@ -82,6 +82,13 @@ class MobileKeyRotationTest {
         assertEquals("the new kid once", listOf("n", kid2), MobileKeyRotation.kids("n", listOf("n", kid2), emptySet()))
     }
 
+    @Test fun theKidsTheNextKBackupLeavesOutArePrunedTrailingOnes() {
+        assertEquals(listOf(kid1), MobileKeyRotation.pruned(listOf(kid2, kid1), MobileKeyRotation.kids("n", listOf(kid2, kid1), setOf(kid2))))
+        assertEquals(emptyList<String>(), MobileKeyRotation.pruned(listOf(kid2, kid1), listOf("n", kid2, kid1)))
+        val many = (0 until 12).map { "%08x".format(it) }
+        assertEquals(many.drop(7), MobileKeyRotation.pruned(many, MobileKeyRotation.kids("n", many, emptySet())))
+    }
+
     @Test fun onlyAShownRecoveryKeyForAnOlderKidIsOutOfDate() {
         assertFalse("never shown, so nothing was saved", MobileKeyRotation.recoveryKeyStale(null, kid2))
         assertFalse(MobileKeyRotation.recoveryKeyStale(kid2, kid2))

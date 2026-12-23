@@ -585,7 +585,8 @@ public final class RemotePhoneEnrollment {
         }
         let writer = try pending.publication.map {
             try RemoteRecoveryBackup(checkpoint: $0, accountID: log.accountId(), genesisHash: genesis, now: now(), persist: persist)
-        } ?? RemoteRecoveryBackup(log: log, kids: kids, signer: deviceID, persist: persist)
+        } ?? RemoteRecoveryBackup(log: log, kids: kids, pruned: RemoteKeyRotation.pruned(listed: pending.replaces, kids: kids),
+            signer: deviceID, persist: persist)
         if case .failed = writer.step {
             try settle()
             throw RemoteRecoveryError.requiresReview
@@ -601,7 +602,13 @@ public final class RemotePhoneEnrollment {
                 }
         } catch {
             if error as? RemoteKeyRotationError == .superseded { try settle() }
-            else if case .failed = writer.step { try settle() }
+            else if case .failed = writer.step {
+                try settle()
+                // The writer re-bases on another manager's newer k_backup and stops when it lacks that one's key.
+                if let newest = try? writer.committedLog().kBackup()?.kids, newest != pending.replaces {
+                    throw RemoteKeyRotationError.superseded
+                }
+            }
             throw error
         }
         guard committed.kBackup()?.kids == kids else { throw RemoteRecoveryError.requiresReview }
