@@ -698,19 +698,19 @@ void main() {
           id: 'Genie-c6ed4e4-af571944',
           name: 'Genie-c6ed4e4-af571944',
           platform: 'Atem host',
-          online: null,
+          status: HostStatus.available,
         ),
         HostSummary(
           id: 'Brents-Stati-491a943f',
           name: 'Brents-Stati-491a943f',
           platform: 'Atem host',
-          online: null,
+          status: HostStatus.available,
         ),
         HostSummary(
           id: 'Genie-0fed436-b744b8c3',
           name: 'Genie-0fed436-b744b8c3',
           platform: 'Atem host',
-          online: true,
+          status: HostStatus.connected,
         ),
       ];
     await tester.pumpWidget(AstationApp(gateway: gateway));
@@ -765,10 +765,14 @@ void main() {
     final detail = find.byKey(
       const ValueKey('host-detail-Genie-0fed436-b744b8c3'),
     );
-    expect(tester.widget<Text>(detail).data, endsWith(' agents'));
+    expect(tester.widget<Text>(detail).data, 'Connected · 0 agents');
     expect(
-      find.byKey(const ValueKey('host-detail-Genie-c6ed4e4-af571944')),
-      findsNothing,
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('host-detail-Genie-c6ed4e4-af571944')),
+          )
+          .data,
+      'Available',
     );
     expect(find.textContaining('Not connected'), findsNothing);
     final card = tester.getRect(genie);
@@ -787,8 +791,8 @@ void main() {
       tester.getSemantics(genie).label,
       allOf(
         contains('Genie, connected'),
-        contains('Genie-0fed436-b744b8c3, connected'),
-        contains('Genie-c6ed4e4-af571944, not connected'),
+        contains('Genie-0fed436-b744b8c3, Connected'),
+        contains('Genie-c6ed4e4-af571944, Available'),
       ),
     );
 
@@ -843,7 +847,7 @@ void main() {
           id: 'Brents-Worki-14021bef',
           name: 'Brents-Worki-14021bef',
           platform: 'Atem host',
-          online: false,
+          status: HostStatus.offline,
           hostName: 'Brents-Working-Truck',
         ),
       ];
@@ -941,7 +945,7 @@ void main() {
           id: 'build-1a2b3c4d',
           name: 'Build box',
           platform: 'Atem host',
-          online: null,
+          status: HostStatus.available,
         ),
       ];
     await tester.pumpWidget(AstationApp(gateway: gateway));

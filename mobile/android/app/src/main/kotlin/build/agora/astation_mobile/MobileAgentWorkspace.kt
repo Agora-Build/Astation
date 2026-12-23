@@ -59,6 +59,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         private set
     var notice: String? = "Connecting to host..."
         private set
+    /** The attempt failed or its session ended with an error; not when the owner didn't confirm or this app closed it. */
+    var failed = false
+        private set
     private var core: ClientConnection? = null
     private var socket: MobileMemberRelay? = null
     private var welcome: WelcomeInfo? = null
@@ -168,8 +171,9 @@ internal class MobileAgentWorkspace(val owner: String, val host: String, val tru
         }
     }
 
-    fun disconnected(description: String) {
+    fun disconnected(description: String, failed: Boolean) {
         finished = true; ready = false; welcome = null; chat = null; sessions = emptyMap(); notice = description
+        this.failed = failed
     }
 
     fun refreshHostDetails() {

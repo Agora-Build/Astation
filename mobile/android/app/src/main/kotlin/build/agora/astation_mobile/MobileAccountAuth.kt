@@ -668,6 +668,15 @@ internal class MobileAccountAuth(private val context: Context, val config: Mobil
         }
     }
 
+    /** The atem_device_ids on [owner]'s list [genesis] that a channel opened now would reach. Any other reply throws. */
+    suspend fun hostPresence(owner: String, genesis: String, current: () -> Boolean): Set<String> {
+        require(MobileDeviceEnrollment.hash(genesis))
+        val reply = stationJSON(owner, "/api/remote/v1/hosts/presence?genesis=$genesis", null, current) { status, _ ->
+            if (status != 200) throw MobileLoginFailure("unavailable")
+        }
+        return MobileHostPresence.parse(reply)
+    }
+
     suspend fun requireHostMessagingEnrollment(owner: String, current: () -> Boolean) {
         val reply = stationJSON(owner, "/api/remote/v1/capabilities", null, current)
         if (reply.opt("api") != "atem-remote" || reply.opt("host_messaging_enrollment") != true)

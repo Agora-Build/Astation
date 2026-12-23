@@ -270,6 +270,17 @@ public final class MobileAccountLogin: NSObject, ASWebAuthenticationPresentation
             }, custodyPortal: portal)
     }
 
+    /// Station's host presence for the signed-in owner's `genesis` list, read with this sign-in.
+    public func hostPresence(genesis: String, changed: @escaping @MainActor () -> Void) throws -> RemoteHostPresence {
+        guard let owner = subject else { throw AccountLoginError.signInRequired }
+        let epoch = generation
+        let http = try RemoteRecoveryHTTP(relayURL: configuration.resource) { [weak self] in
+            guard let self else { throw AccountLoginError.changed }
+            return try await self.enrollmentToken(owner: owner, epoch: epoch)
+        }
+        return RemoteHostPresence(read: { try await http.hostPresence(genesisHash: genesis) }, changed: changed)
+    }
+
     public func integrationPortal(for owner: String) throws -> PortalIntegrationHTTP? {
         guard subject == owner else { throw AccountLoginError.changed }
         let epoch = generation

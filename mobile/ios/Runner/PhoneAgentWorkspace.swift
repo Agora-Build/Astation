@@ -99,6 +99,8 @@ final class PhoneAgentWorkspace {
   private var authentication: LAContext?
   private(set) var welcome: WelcomeInfo?
   private(set) var notice: String? = "Connecting to host..."
+  /// The attempt failed or its session ended with an error. Not when the owner didn't confirm, or this app closed it.
+  private(set) var failed = false
   private var closed = false
   private var sessionClient: AtemSessionClient?
   private var lastInterrupt: (target: AtemSessionTarget, review: String, request: String)?
@@ -175,6 +177,7 @@ final class PhoneAgentWorkspace {
   var connecting: Bool { isCurrent && !online }
 
   func connect() {
+    failed = false
     operation = Task { [weak self] in
       guard let self else { return }
       do {
@@ -191,7 +194,7 @@ final class PhoneAgentWorkspace {
         relay = link
         try startSessionClientIfReady()
       } catch {
-        if isCurrent { fail(error.localizedDescription) }
+        if isCurrent { fail(error.localizedDescription, failed: !(error is RemoteOwnerAuthenticationError)) }
       }
     }
   }
@@ -222,9 +225,10 @@ final class PhoneAgentWorkspace {
     earlierPage = nil
   }
 
-  private func fail(_ description: String) {
+  private func fail(_ description: String, failed: Bool = true) {
     close()
     notice = description
+    self.failed = failed
     changed()
   }
 

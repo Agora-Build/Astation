@@ -121,6 +121,11 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     private var resumed = false
     private val managerRequests = MobileManagerRequestPoller(::managerRequestInbox) { revision++; events?.success(snapshot()) }
     private var managerRequestJob: Job? = null
+    /** Flutter shows a host list, for this context. */
+    private var hostListShown = false
+    private data class PresenceScope(val account: MobileAccountAuth, val owner: String, val genesis: String)
+    private var presence: Pair<PresenceScope, MobileHostPresence>? = null
+    private var presenceJob: Job? = null
 
     private val managerSetupAvailable get() = developmentBuild && environment == "development"
 
@@ -188,53 +193,99 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         result.success(null)
     }
 
-    private fun snapshot(): Map<String, Any?> = mapOf(
-        "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
-        "canChangeEnvironment" to developmentBuild,
-        "station" to (account?.config?.station ?: savedStation(environment)),
-        "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
-        "access" to (agentWorkspace?.access ?: managerAccess),
-        "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
-        "deviceListHead" to deviceListHead,
-        "loginAvailable" to (account != null),
-        "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
-        "hostPairingAvailable" to hostPairingAvailable,
-        "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
-        "deviceInvitationAvailable" to deviceInvitationAvailable,
-        "recoveryKitAvailable" to recoveryKitAvailable,
-        "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
-        "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
-        "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
-            (managerRequestAvailable || managerOfferAvailable)),
-        "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
-        "managerOffer" to managerOfferMade?.takeIf { managesList }?.let {
-            mapOf("device" to it.target, "expires" to it.offer.body.expires, "accepted" to it.accepted)
-        },
-        "managerOfferReceived" to (managerSetupAvailable && managerAccess == "enrolled" && managerOfferAvailable && managerOfferReceived),
-        "integrationReviewAvailable" to managesList,
-        "hosts" to hostDirectory.map { (id, trust) ->
-            val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
-            if (workspace?.welcomed == true) hostNames.put(id, workspace.hostName)
-            mapOf("id" to id, "name" to id, "hostName" to hostNames.get(id), "platform" to "Atem host", "trustGeneration" to trust,
-                "connecting" to (workspace?.connecting == true), "online" to true.takeIf { workspace?.online == true },
-                "attachment" to workspace?.attachment,
-                "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
-                "lastLaunch" to workspace?.lastLaunch,
-                "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
-                "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
-        },
-        "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
-        "savedChats" to account?.subject?.takeIf { managerAccess == "enrolled" && foreground }?.let { owner ->
-            recentChats.filter { hostDirectory[it.target.host] == it.target.trust }.map { it.presentation(owner) }
-        }.orEmpty(),
-        "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
-        "managerRequests" to if (managesList && managerAccess == "enrolled") managerRequests.due.map { it.presentation() } else emptyList(),
-        "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
-        "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
-    ) + custody.presentation()
+    private fun snapshot(): Map<String, Any?> {
+        val present = hostPresence()
+        return mapOf(
+            "bridgeVersion" to 1, "context" to contextId, "revision" to revision,
+            "canChangeEnvironment" to developmentBuild,
+            "station" to (account?.config?.station ?: savedStation(environment)),
+            "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
+            "access" to (agentWorkspace?.access ?: managerAccess),
+            "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
+            "deviceListHead" to deviceListHead,
+            "loginAvailable" to (account != null),
+            "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
+            "hostPairingAvailable" to hostPairingAvailable,
+            "keyStatus" to keyStatus()?.presentation, "recoveryKeyStale" to recoveryKeyStale(),
+            "deviceInvitationAvailable" to deviceInvitationAvailable,
+            "recoveryKitAvailable" to recoveryKitAvailable,
+            "hostSendingManagementAvailable" to (managerSetupAvailable && managesList),
+            "managesDeviceList" to managesList, "trustedDevices" to trustedDevices.map { it.presentation() },
+            "managerRequestAvailable" to (managerSetupAvailable && managerAccess == "enrolled" &&
+                (managerRequestAvailable || managerOfferAvailable)),
+            "managerRequestApproved" to managerRequestApproved, "managerSetup" to managerSetup?.wire,
+            "managerOffer" to managerOfferMade?.takeIf { managesList }?.let {
+                mapOf("device" to it.target, "expires" to it.offer.body.expires, "accepted" to it.accepted)
+            },
+            "managerOfferReceived" to (managerSetupAvailable && managerAccess == "enrolled" && managerOfferAvailable && managerOfferReceived),
+            "integrationReviewAvailable" to managesList,
+            "hosts" to hostDirectory.map { (id, trust) ->
+                val workspace = agentWorkspace?.takeIf { it.host == id && it.trust == trust }
+                if (workspace?.welcomed == true) hostNames.put(id, workspace.hostName)
+                mapOf("id" to id, "name" to id, "hostName" to hostNames.get(id), "platform" to "Atem host", "trustGeneration" to trust,
+                    // No status until Station first answers; with no poller, no host is present.
+                    "status" to MobileHostStatus.of(open = workspace?.online == true, opening = workspace?.connecting == true,
+                        failed = workspace?.failed == true, present = if (present == null) false else present.present(id))?.wire,
+                    "attachment" to workspace?.attachment,
+                    "workspaceLaunchAvailable" to (workspace?.supportsWorkspaces == true),
+                    "lastLaunch" to workspace?.lastLaunch,
+                    "connectionNotice" to workspace?.notice, "profileNotice" to workspace?.profileNotice,
+                    "profileReconnectRequired" to (workspace?.profileReconnectRequired == true))
+            },
+            "agents" to agentWorkspace?.agents().orEmpty(), "profiles" to agentWorkspace?.profiles.orEmpty(),
+            "savedChats" to account?.subject?.takeIf { managerAccess == "enrolled" && foreground }?.let { owner ->
+                recentChats.filter { hostDirectory[it.target.host] == it.target.trust }.map { it.presentation(owner) }
+            }.orEmpty(),
+            "approvals" to agentWorkspace?.approvals().orEmpty(), "recoveryRequests" to recoveryRequests.map { it.presentation() },
+            "managerRequests" to if (managesList && managerAccess == "enrolled") managerRequests.due.map { it.presentation() } else emptyList(),
+            "conversations" to agentWorkspace?.conversations().orEmpty(), "rules" to agentWorkspace?.rules().orEmpty(),
+            "notice" to (notice ?: if (managerAccess == "notEnrolled") "Verify this device before connecting to your agents." else null)
+        ) + custody.presentation()
+    }
+
+    /** Station's host presence for the signed-in list, kept while the list stays the same. */
+    private fun hostPresence(): MobileHostPresence? {
+        val active = account
+        val owner = active?.subject
+        val genesis = deviceListGenesis
+        if (active == null || owner == null || genesis == null || managerAccess != "enrolled") {
+            presenceJob?.cancel()
+            presenceJob = null
+            presence = null
+            return null
+        }
+        val scope = PresenceScope(active, owner, genesis)
+        if (presence?.first != scope) {
+            presenceJob?.cancel()
+            presenceJob = null
+            presence = scope to MobileHostPresence(read = {
+                active.hostPresence(owner, genesis) {
+                    foreground && account === active && active.subject == owner && deviceListGenesis == genesis
+                }
+            }, now = android.os.SystemClock::elapsedRealtime, changed = { revision++; events?.success(snapshot()) })
+        }
+        updatePresencePolling()
+        return presence?.second
+    }
+
+    /** Polls only while Flutter shows a host list and Astation is in front. */
+    private fun updatePresencePolling() {
+        val polled = presence?.second
+        if (polled == null || !hostListShown || !foreground || account?.authorizing == true) {
+            presenceJob?.cancel()
+            presenceJob = null
+            return
+        }
+        if (presenceJob?.isActive == true) return
+        // Dispatched, not immediate: a poll that announces at once would re-enter snapshot() before presenceJob is set.
+        presenceJob = accountScope.launch(Dispatchers.Main) { while (isActive) delay(polled.poll()) }
+    }
 
     private fun publish(reset: Boolean = false) {
-        if (reset) contextId = UUID.randomUUID().toString()
+        if (reset) {
+            contextId = UUID.randomUUID().toString()
+            hostListShown = false
+        }
         val active = account
         val owner = active?.subject
         val changed = reset || managerContext != (active to owner)
@@ -469,6 +520,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "takeOpenTarget") { result.success(openTarget); openTarget = null; return }
+        if (call.method == "watchHostPresence") {
+            if (call.argument<String>("context") == contextId) {
+                hostListShown = call.argument<Boolean>("visible") == true
+                updatePresencePolling()
+            }
+            result.success(null)
+            return
+        }
         if (account?.authorizing == true) {
             if (call.method == "refresh" || call.method == "setForeground") { result.success(null); return }
             if (call.method !in listOf("readState", "signOut", "selectEnvironment", "selectStation")) {
@@ -1126,12 +1185,14 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         agentJob = accountScope.launch {
             var failure = "The host disconnected. Select the host to reconnect."
             var recheck = false
+            var confirmed = false
             try {
                 previous?.join()
                 agentConfirming = true
                 val approved = try { channelApproval.confirm { confirmOwner("Connect to agents", "Allow this phone to connect to $host.") } }
                     finally { if (agentWorkspace === workspace) agentConfirming = false }
                 if (!approved || !current()) { failure = "Connection cancelled. Select the host to try again."; return@launch }
+                confirmed = true
                 val (device, log, journal) = identityLock.withLock {
                     MobileDeviceIdentity.open(this@MainActivity, active.config.issuer, owner, existingOnly = true).use { identity ->
                         val membership = MobileHomeManager(this@MainActivity, active, owner, identity).agentMembership(host, trust, ::current)
@@ -1170,7 +1231,8 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 recheck = waiting == null
             }
             finally {
-                if (agentWorkspace === workspace) { workspace.disconnected(failure); publish() }
+                // Not a failure: the owner didn't confirm, or the app left the front, locked or changed account.
+                if (agentWorkspace === workspace) { workspace.disconnected(failure, failed = confirmed && current()); publish() }
                 // A host fence or a refused list may mean this phone was removed; the refreshed list says so.
                 if (recheck) refreshHosts()
             }
@@ -2328,6 +2390,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
     override fun onStart() {
         super.onStart()
         foreground = true
+        updatePresencePolling()
         refreshHosts()
     }
 
@@ -2368,6 +2431,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             tasksJob?.cancel(); disconnectAgents(); publish()
         }
         directoryJob?.cancel()
+        updatePresencePolling()
         if (credential == null) {
             homeJob?.cancel()
             custody.stopPolling()

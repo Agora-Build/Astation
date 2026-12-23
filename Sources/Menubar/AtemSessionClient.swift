@@ -26,6 +26,8 @@ struct AtemSessionContext: Equatable {
 /// This adapter never opens a plaintext session or negotiates an older protocol.
 final class AtemSessionClient {
     enum Phase: Equatable { case offline, connecting, reconnecting, ready, failed }
+    /// Why a channel ended: the owner's confirmation never completing leaves the host as it was.
+    enum ChannelFailure: Equatable { case error, unsupported, confirmation }
     private enum WelcomeFailure: Error {
         enum Field: String {
             case account = "account_id", device = "atem_device_id", clientKind = "client_kind"
@@ -61,6 +63,7 @@ final class AtemSessionClient {
         let hasRegistrySnapshot: Bool
         let canReconnect: Bool
         let unsupportedVersion: Bool
+        var confirmationIncomplete = false
     }
     private(set) var phase: Phase = .offline
     private(set) var status = "Connect a verified Atem to use sessions."
@@ -68,6 +71,7 @@ final class AtemSessionClient {
     private(set) var welcome: AtemSessionMessage?
     private(set) var features: Set<String> = []
     private(set) var unsupportedVersion = false
+    private var confirmationFailed = false
     private(set) var registry: [String: AtemSessionDescriptor] = [:]
     private(set) var latestReceipt: AtemSessionReceipt?
     private(set) var approvals: [String: AtemApprovalRequest] = [:]
@@ -128,7 +132,7 @@ final class AtemSessionClient {
     var connectionStatus: ConnectionStatus {
         ConnectionStatus(phase: phase, message: status, hasRegistrySnapshot: hasRegistrySnapshot,
             canReconnect: phase == .failed && context != nil && context == currentContext() && !journal.loadFailed,
-            unsupportedVersion: unsupportedVersion)
+            unsupportedVersion: unsupportedVersion, confirmationIncomplete: phase == .failed && confirmationFailed)
     }
     var canReviewApprovals: Bool {
         hasRegistrySnapshot && context == currentContext() && now() < authorizationDeadline
@@ -190,9 +194,12 @@ final class AtemSessionClient {
         openChannel(verified)
     }
 
-    func channelFailed(_ text: String, unsupported: Bool = false) {
+    func channelFailed(_ text: String, kind: ChannelFailure = .error) {
         guard context == currentContext() else { return }
-        if unsupported { failUnsupportedVersion() } else { fail(text); changed() }
+        if kind == .unsupported { failUnsupportedVersion(); return }
+        fail(text)
+        confirmationFailed = kind == .confirmation
+        changed()
     }
 
     func channelAuthorizationStarted(context preparing: AtemSessionContext, waitingForForeground: Bool = false) {
@@ -1047,6 +1054,8 @@ final class AtemSessionClient {
         return sendMessage(message, context.route)
     }
     private func fail(_ text: String) {
+        onDiagnostic?("[Sessions] Session to \(context?.device ?? "Atem") failed: \(text)")
+        confirmationFailed = false
         awaitingChannelAuthorization = false
         chat.reset()
         approvalRules = [:]

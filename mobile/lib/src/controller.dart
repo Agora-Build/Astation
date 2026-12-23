@@ -79,6 +79,8 @@ class WorkspaceController extends ChangeNotifier {
   bool _owesReconnect = true;
   StreamSubscription<WorkspaceSnapshot>? _subscription;
   Timer? _expiry;
+  int _hostLists = 0;
+  (String, bool)? _presenceWatch;
 
   List<AgentSummary> get recentAgents => [...?snapshot?.agents]
     ..sort((a, b) {
@@ -109,7 +111,7 @@ class WorkspaceController extends ChangeNotifier {
     if (state == null) return [];
     final attached = {
       for (final host in state.hosts)
-        if (host.online == true) host.id,
+        if (host.status == HostStatus.connected) host.id,
     };
     final listed = {for (final agent in state.agents) agent.target};
     return [
@@ -230,13 +232,14 @@ class WorkspaceController extends ChangeNotifier {
     _showOpenTarget();
     if (host(selectedHost) == null) selectedHost = null;
     for (final machine in next.hosts) {
-      if (machine.online == true) _lastOnline = machine.id;
+      if (machine.status == HostStatus.connected) _lastOnline = machine.id;
     }
     final targets = next.agents.map((item) => item.target).toSet();
     // Only a connected host supplies an authoritative session list.
     final offlineHosts = {
       for (final machine in next.hosts)
-        if (machine.online != true) (machine.id, machine.trustGeneration),
+        if (machine.status != HostStatus.connected)
+          (machine.id, machine.trustGeneration),
     };
     bool awaitingRegistry(AgentTarget target) =>
         next.enrolled &&
@@ -254,7 +257,7 @@ class WorkspaceController extends ChangeNotifier {
       } else if (!next.enrolled ||
           row?.canOpenChat != true ||
           machine?.trustGeneration != target.trustGeneration) {
-        if (_reopenChat && machine?.online == true) {
+        if (_reopenChat && machine?.status == HostStatus.connected) {
           error = 'The original agent session is no longer available.';
         }
         _reopenChat = false;
@@ -273,6 +276,7 @@ class WorkspaceController extends ChangeNotifier {
     // The host comes back once the native screen that closed it goes.
     if (next.nativeScreen) _owesReconnect = true;
     if (_owesReconnect && !loading) unawaited(_reconnect());
+    _watchHostPresence();
     for (final chat in next.conversations) {
       final line = latestLine(chat.messages);
       if (line.isNotEmpty) _previews[chat.target] = line;
@@ -904,7 +908,9 @@ class WorkspaceController extends ChangeNotifier {
     _leaveSelected();
     notifyListeners();
     final trust = machine.trustGeneration;
-    if (trust == null || !state.enrolled) return;
+    if (trust == null || !state.enrolled || !current.status.reachable) {
+      return;
+    }
     try {
       await gateway.connectHost(state.context, id, trust);
     } catch (failure) {
@@ -952,9 +958,9 @@ class WorkspaceController extends ChangeNotifier {
         selected != target ||
         !_reopenChat ||
         machine == null ||
-        machine.connecting ||
+        machine.status == HostStatus.connecting ||
         machine.trustGeneration != target.trustGeneration ||
-        machine.online == true) {
+        machine.status == HostStatus.connected) {
       return;
     }
     await _perform(
@@ -979,7 +985,7 @@ class WorkspaceController extends ChangeNotifier {
         machine?.trustGeneration != target.trustGeneration) {
       return;
     }
-    if (machine!.online == true) {
+    if (machine!.status == HostStatus.connected) {
       await selectConversation(target);
       return;
     }
@@ -1397,7 +1403,7 @@ class WorkspaceController extends ChangeNotifier {
         state == null ||
         state.account == null ||
         state.access != DeviceAccess.control ||
-        machine?.online != true ||
+        machine?.status != HostStatus.connected ||
         machine?.workspaceLaunchAvailable != true ||
         attachment == null ||
         trust == null ||
@@ -1692,7 +1698,7 @@ class WorkspaceController extends ChangeNotifier {
         snapshot?.enrolled != true ||
         (control && snapshot?.access != DeviceAccess.control) ||
         host(hostId)?.trustGeneration != trust ||
-        host(hostId)?.online != true ||
+        host(hostId)?.status != HostStatus.connected ||
         !original.pending) {
       return null;
     }
@@ -1762,6 +1768,7 @@ class WorkspaceController extends ChangeNotifier {
     foreground = value;
     _owesReconnect = value;
     if (!value) _generation++;
+    _watchHostPresence();
     notifyListeners();
     try {
       await gateway.setForeground(value);
@@ -1797,14 +1804,10 @@ class WorkspaceController extends ChangeNotifier {
     }
     _owesReconnect = false;
     // One host connects at a time: never displace one that is up.
-    if (machine.online == true ||
-        machine.connecting ||
-        (chosen == null &&
-            state.hosts.any(
-              (item) => item.online == true || item.connecting,
-            ))) {
-      return;
-    }
+    bool up(HostSummary item) =>
+        item.status == HostStatus.connected ||
+        item.status == HostStatus.connecting;
+    if (up(machine) || (chosen == null && state.hosts.any(up))) return;
     try {
       await gateway.connectHost(state.context, id, trust);
     } catch (failure) {
@@ -1821,6 +1824,29 @@ class WorkspaceController extends ChangeNotifier {
   void clearError() {
     error = null;
     notifyListeners();
+  }
+
+  /// A host list came on screen or left it. Station is asked which hosts it
+  /// reaches only while one shows, in front.
+  void showHostList(bool shown) {
+    _hostLists += shown ? 1 : -1;
+    _watchHostPresence();
+  }
+
+  void _watchHostPresence() {
+    final state = snapshot;
+    if (_disposed || state == null) return;
+    final watch = (
+      state.context,
+      _hostLists > 0 && foreground && state.enrolled && !state.nativeScreen,
+    );
+    final previous = _presenceWatch;
+    _presenceWatch = watch;
+    // A new native context starts unwatched.
+    if (watch == previous || (!watch.$2 && previous?.$1 != watch.$1)) return;
+    unawaited(
+      gateway.watchHostPresence(watch.$1, watch.$2).catchError((Object _) {}),
+    );
   }
 
   Future<T?> _result<T>(Future<T> Function() operation) async {

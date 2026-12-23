@@ -15,7 +15,12 @@ Map<String, Object?> workspace() => {
   'deviceId': 'member-a',
   'loginAvailable': true,
   'hosts': [
-    {'id': 'host-a', 'name': 'Genie', 'platform': 'Linux', 'online': true},
+    {
+      'id': 'host-a',
+      'name': 'Genie',
+      'platform': 'Linux',
+      'status': 'connected',
+    },
   ],
   'agents': [
     {
@@ -72,7 +77,7 @@ void main() {
           id: id,
           name: id,
           platform: 'Atem host',
-          online: null,
+          status: HostStatus.available,
         ).machine,
         machine,
         reason: id,
@@ -87,6 +92,7 @@ void main() {
         'id': 'Genie-0fed43X-b744b8c3',
         'name': 'Genie-0fed43X-b744b8c3',
         'platform': 'Atem host',
+        'status': 'available',
         'hostName': name,
       });
       expect(
@@ -103,6 +109,7 @@ void main() {
           'id': 'Genie-0fed43X-b744b8c3',
           'name': 'Genie-0fed43X-b744b8c3',
           'platform': 'Atem host',
+          'status': 'available',
         }).displayName,
         'Genie-0fed43X-b744b8c3',
       );

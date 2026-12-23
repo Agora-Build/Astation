@@ -104,6 +104,73 @@ final class RemoteRecoveryHTTPTests: XCTestCase {
         do { _ = try await http.listBinding(genesisHash: genesis.uppercased()); XCTFail("accepted an invalid list") }
         catch { XCTAssertEqual(error as? RemoteChannelError, .invalidInput) }
     }
+
+    func testHostPresenceReadsTheListsConnectedHostsWithTheAccountSession() async throws {
+        let replies: [(String, Set<String>)] = [
+            (#"{"connected":[]}"#, []),
+            (#"{"connected":["Genie-0fed436-b744b8c3"]}"#, ["Genie-0fed436-b744b8c3"]),
+            (#"{"connected":["Brents-Stati-491a943f","Genie-0fed436-b744b8c3","genie-preview"]}"#,
+             ["Brents-Stati-491a943f", "Genie-0fed436-b744b8c3", "genie-preview"]),
+            (#"{"connected":["A","B","a"]}"#, ["A", "B", "a"])
+        ]
+        for (body, expected) in replies {
+            let (http, host) = try transport { [genesis] request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/remote/v1/hosts/presence")
+                XCTAssertEqual(request.url?.query, "genesis=\(genesis)")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-account-token")
+                XCTAssertNil(request.httpBody)
+                return (200, Data(body.utf8))
+            }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            let connected = try await http.hostPresence(genesisHash: genesis)
+            XCTAssertEqual(connected, expected, body)
+        }
+    }
+
+    func testHostPresenceRefusesAnyOtherBody() async throws {
+        let long = String(repeating: "a", count: 129)
+        let malformed = [
+            #"{"connected":["b","a"]}"#, #"{"connected":["a","a"]}"#, #"{"connected":["B","a","A"]}"#,
+            #"{"connected":["a",1]}"#, #"{"connected":[null]}"#, #"{"connected":[""]}"#, #"{"connected":[["a"]]}"#,
+            #"{"connected":"a"}"#, #"{"connected":null}"#, #"{"connected":{}}"#, #"{"connected":[],"live":[]}"#,
+            #"{"connected":["a"],"connected":["b"]}"#, #"{}"#, #"[]"#, #"["a"]"#, "",
+            "{\"connected\":[\"\(long)\"]}"
+        ]
+        for body in malformed {
+            let (http, host) = try transport { _ in (200, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.hostPresence(genesisHash: genesis); XCTFail("accepted " + body) } catch {}
+        }
+    }
+
+    func testHostPresenceThrowsOnEveryRefusal() async throws {
+        let cases: [(Int, String, RemoteRecoveryTransportError)] = [
+            (404, #"{"error":{"code":"recovery_record_not_found"}}"#, .recordNotFound),
+            (404, #"{"error":{"code":"not_found"}}"#, .unavailable),
+            (401, #"{"error":{"code":"account_login_required"}}"#, .authenticationRequired),
+            (403, #"{"error":{"code":"wrong_account"}}"#, .accessDenied),
+            (403, #"{"error":{"code":"insufficient_scope"}}"#, .permissionRequired),
+            (429, #"{"error":{"code":"rate_limited"}}"#, .unavailable),
+            (503, #"{"error":{"code":"draining"}}"#, .unavailable),
+            (500, "{}", .unavailable),
+            (204, "", .unavailable),
+            (302, #"{"connected":[]}"#, .unavailable)
+        ]
+        for (status, body, expected) in cases {
+            let (http, host) = try transport { _ in (status, Data(body.utf8)) }
+            defer { RecoveryHTTPStub.remove(host: host) }
+            do { _ = try await http.hostPresence(genesisHash: genesis); XCTFail("accepted HTTP \(status)") }
+            catch { XCTAssertEqual(error as? RemoteRecoveryTransportError, expected, "HTTP \(status)") }
+        }
+        let (http, host) = try transport { _ in XCTFail("an invalid list reached the Station"); return (500, Data()) }
+        defer { RecoveryHTTPStub.remove(host: host) }
+        for invalid in [genesis.uppercased(), "", String(genesis.dropLast())] {
+            do { _ = try await http.hostPresence(genesisHash: invalid); XCTFail("accepted an invalid list") }
+            catch { XCTAssertEqual(error as? RemoteChannelError, .invalidInput) }
+        }
+    }
+
     private func transport(handler: @escaping RecoveryHTTPStub.Handler) throws -> (RemoteRecoveryHTTP, String) {
         let host = "recovery-" + UUID().uuidString.lowercased() + ".example"
         RecoveryHTTPStub.install(host: host, handler: handler)

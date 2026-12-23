@@ -639,6 +639,70 @@ class StatusDot extends StatelessWidget {
   );
 }
 
+/// A host's status mark: green connected, a spinner while connecting, orange
+/// disconnected, white with a green outline available, grey offline, and none
+/// while unknown.
+class HostStatusDot extends StatelessWidget {
+  const HostStatusDot({super.key, required this.status});
+  final HostStatus? status;
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 8,
+    child: switch (status) {
+      null => null,
+      HostStatus.connecting => const CircularProgressIndicator(
+        strokeWidth: 1.5,
+        color: AppColors.muted,
+      ),
+      final HostStatus known => DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: switch (known) {
+            HostStatus.connected => AppColors.live,
+            HostStatus.disconnected => AppColors.amber,
+            HostStatus.available => Colors.white,
+            HostStatus.offline || HostStatus.connecting => AppColors.muted,
+          },
+          // On the near-white cards, the outline is what shows.
+          border: known == HostStatus.available
+              ? Border.all(color: AppColors.live, width: 1.5)
+              : null,
+        ),
+      ),
+    },
+  );
+}
+
+/// Asks Station which hosts it reaches while [child], a host list, shows.
+class HostListWatch extends StatefulWidget {
+  const HostListWatch({
+    super.key,
+    required this.controller,
+    required this.child,
+  });
+  final WorkspaceController controller;
+  final Widget child;
+  @override
+  State<HostListWatch> createState() => _HostListWatchState();
+}
+
+class _HostListWatchState extends State<HostListWatch> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.showHostList(true);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.showHostList(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class AgentListTile extends StatelessWidget {
   const AgentListTile({
     super.key,
@@ -767,7 +831,8 @@ class _ChatTile extends StatelessWidget {
                   else
                     StatusDot(
                       label:
-                          controller.host(chat.target.host)?.connecting == true
+                          controller.host(chat.target.host)?.status ==
+                              HostStatus.connecting
                           ? 'Connecting…'
                           : 'Not connected',
                       color: AppColors.muted,
@@ -819,182 +884,209 @@ class _AgentsHomeState extends State<AgentsHome> {
     final controller = widget.controller;
     final selectedHost = controller.host(controller.selectedHost);
     final state = controller.snapshot!;
-    return RefreshIndicator(
-      onRefresh: controller.refresh,
-      child: RevealNewContent(
-        child: ListView(
-          padding: const EdgeInsets.all(22),
-          children: [
-            if (selectedHost != null) ...[
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  key: const ValueKey('all-machines'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsetsDirectional.only(end: 12),
-                  ),
-                  onPressed: () => controller.selectTab(WorkspaceTab.agents),
-                  icon: const Icon(Icons.chevron_left),
-                  label: const Text('All machines'),
-                ),
-              ),
-              // Atem names a host by its machine, so the name usually
-              // repeats the start of the ID shown below.
-              if (selectedHost.displayName != selectedHost.id) ...[
-                Text(
-                  selectedHost.name,
-                  style: const TextStyle(fontFamily: 'PlexSerif', fontSize: 30),
-                ),
-                const SizedBox(height: 8),
-              ],
-              SelectableText(
-                selectedHost.id,
-                style: const TextStyle(
-                  fontFamily: 'PlexMono',
-                  fontSize: 10,
-                  color: AppColors.muted,
-                ),
-              ),
-              const SectionLabel('Agents'),
-              if (selectedHost.connectionNotice case final String notice)
-                Text(notice, style: const TextStyle(color: AppColors.muted)),
-              if (selectedHost.trustGeneration != null &&
-                  selectedHost.online != true &&
-                  !selectedHost.connecting)
-                TextButton(
-                  onPressed: () => controller.selectHost(selectedHost),
-                  child: const Text('Connect to host'),
-                ),
-              if (selectedHost.online == true &&
-                  !controller.recentAgents.any(
-                    (agent) => agent.target.host == selectedHost.id,
-                  ))
-                const Text(
-                  'No running agents.',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-              for (final agent in controller.recentAgents.where(
-                (agent) => agent.target.host == selectedHost.id,
-              ))
-                AgentListTile(controller: controller, agent: agent),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: selectedHost.online != false && controller.foreground
-                    ? () => showLaunchAgent(context, controller, selectedHost)
-                    : null,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('New agent'),
-              ),
-            ] else ...[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Agents',
-                    style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
-                  ),
-                  if (state.enrolled &&
-                      (state.enrollmentAvailable || state.hostPairingAvailable))
-                    IconButton(
-                      key: const ValueKey('agents-pair'),
-                      tooltip: 'Pair an Atem',
-                      onPressed:
-                          !state.hostPairingAvailable ||
-                              controller.busy ||
-                              !controller.foreground
-                          ? null
-                          : controller.pairHost,
-                      icon: const Icon(Icons.add_link_rounded),
+    return HostListWatch(
+      controller: controller,
+      child: RefreshIndicator(
+        onRefresh: controller.refresh,
+        child: RevealNewContent(
+          child: ListView(
+            padding: const EdgeInsets.all(22),
+            children: [
+              if (selectedHost != null) ...[
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    key: const ValueKey('all-machines'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsetsDirectional.only(end: 12),
                     ),
-                ],
-              ),
-              if (state.hosts.isNotEmpty)
-                const Text(
-                  'Choose a machine to find your agents.',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-              if (state.enrolled &&
-                  (state.enrollmentAvailable ||
-                      state.hostPairingAvailable)) ...[
-                if (!state.hostPairingAvailable) ...[
-                  const SizedBox(height: 8),
-                  Text(switch (state) {
-                    WorkspaceSnapshot(
-                      managerSetup: 'waitingForHandoff' || 'staleHandoff',
-                    ) =>
-                      'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
-                    WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
-                    WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
-                    WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Manager Access in Account to pair an Atem from this phone.',
-                    _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
-                  }, style: const TextStyle(color: AppColors.muted)),
-                ],
-              ],
-              if (controller.snapshot?.notice case final String notice) ...[
-                const SizedBox(height: 12),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    notice,
-                    style: const TextStyle(color: AppColors.muted),
+                    onPressed: () => controller.selectTab(WorkspaceTab.agents),
+                    icon: const Icon(Icons.chevron_left),
+                    label: const Text('All machines'),
                   ),
                 ),
-              ],
-              const SizedBox(height: 20),
-              if (state.hosts.isNotEmpty)
-                TextField(
-                  onChanged: (value) => setState(() => _query = value),
-                  decoration: const InputDecoration(
-                    hintText: 'Find a machine or ID',
-                    prefixIcon: Icon(Icons.search, size: 19),
-                  ),
-                )
-              else if (state.access == DeviceAccess.notEnrolled ||
-                  state.access == DeviceAccess.pending)
-                _EnrollmentCard(controller: controller)
-              else if (state.access == DeviceAccess.revoked)
-                RemovedDeviceCard(controller: controller)
-              else
-                QuietCard(
-                  child: Text(switch (state.access) {
-                    DeviceAccess.unavailable =>
-                      'Device access status is unavailable.',
-                    _ when state.hostPairingAvailable =>
-                      'Pair the machine where you want to run your agent.',
-                    _ => 'No paired hosts on this device list.',
-                  }),
-                ),
-              if (_machines(state.hosts, _query) case final machines
-                  when machines.isNotEmpty) ...[
-                SectionLabel(
-                  'Machines',
-                  trailing: Text(
-                    '${machines.length}',
+                // Atem names a host by its machine, so the name usually
+                // repeats the start of the ID shown below.
+                if (selectedHost.displayName != selectedHost.id) ...[
+                  Text(
+                    selectedHost.name,
                     style: const TextStyle(
-                      fontFamily: 'PlexMono',
-                      fontSize: 10,
-                      color: AppColors.muted,
+                      fontFamily: 'PlexSerif',
+                      fontSize: 30,
                     ),
                   ),
-                ),
-                for (final (machine, hosts) in machines)
-                  _MachineCard(
-                    controller: controller,
-                    machine: machine,
-                    hosts: hosts,
+                  const SizedBox(height: 8),
+                ],
+                SelectableText(
+                  selectedHost.id,
+                  style: const TextStyle(
+                    fontFamily: 'PlexMono',
+                    fontSize: 10,
+                    color: AppColors.muted,
                   ),
-              ],
-              const SizedBox(height: 8),
-              const Text(
-                'Each device connects independently.',
-                style: TextStyle(
-                  color: AppColors.muted,
-                  fontSize: 11,
-                  height: 1.7,
                 ),
-              ),
+                const SizedBox(height: 10),
+                if (selectedHost.status case final HostStatus status)
+                  Row(
+                    key: const ValueKey('host-page-status'),
+                    children: [
+                      HostStatusDot(status: status),
+                      const SizedBox(width: 6),
+                      Text(
+                        status.label,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                const SectionLabel('Agents'),
+                if (selectedHost.connectionNotice case final String notice)
+                  Text(notice, style: const TextStyle(color: AppColors.muted)),
+                if (selectedHost.trustGeneration != null &&
+                    selectedHost.status?.canConnect == true)
+                  TextButton(
+                    onPressed: () => controller.selectHost(selectedHost),
+                    child: Text(
+                      selectedHost.status == HostStatus.disconnected
+                          ? 'Retry'
+                          : 'Connect to host',
+                    ),
+                  ),
+                if (selectedHost.status == HostStatus.connected &&
+                    !controller.recentAgents.any(
+                      (agent) => agent.target.host == selectedHost.id,
+                    ))
+                  const Text(
+                    'No running agents.',
+                    style: TextStyle(color: AppColors.muted),
+                  ),
+                for (final agent in controller.recentAgents.where(
+                  (agent) => agent.target.host == selectedHost.id,
+                ))
+                  AgentListTile(controller: controller, agent: agent),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed:
+                      selectedHost.status.reachable && controller.foreground
+                      ? () => showLaunchAgent(context, controller, selectedHost)
+                      : null,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('New agent'),
+                ),
+              ] else ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Agents',
+                      style: TextStyle(fontFamily: 'PlexSerif', fontSize: 32),
+                    ),
+                    if (state.enrolled &&
+                        (state.enrollmentAvailable ||
+                            state.hostPairingAvailable))
+                      IconButton(
+                        key: const ValueKey('agents-pair'),
+                        tooltip: 'Pair an Atem',
+                        onPressed:
+                            !state.hostPairingAvailable ||
+                                controller.busy ||
+                                !controller.foreground
+                            ? null
+                            : controller.pairHost,
+                        icon: const Icon(Icons.add_link_rounded),
+                      ),
+                  ],
+                ),
+                if (state.hosts.isNotEmpty)
+                  const Text(
+                    'Choose a machine to find your agents.',
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                  ),
+                if (state.enrolled &&
+                    (state.enrollmentAvailable ||
+                        state.hostPairingAvailable)) ...[
+                  if (!state.hostPairingAvailable) ...[
+                    const SizedBox(height: 8),
+                    Text(switch (state) {
+                      WorkspaceSnapshot(
+                        managerSetup: 'waitingForHandoff' || 'staleHandoff',
+                      ) =>
+                        'This phone has manager access. Open Account and tap Finish Manager Setup to pair an Atem.',
+                      WorkspaceSnapshot(managesDeviceList: true) => 'This phone has manager access. It needs the current account keys before it can pair a host.',
+                      WorkspaceSnapshot(managerRequestApproved: true) => 'Your manager approved this phone. Open Account and tap Manager Request Approved to finish setup.',
+                      WorkspaceSnapshot(managerRequestAvailable: true) => 'Open Manager Access in Account to pair an Atem from this phone.',
+                      _ => 'Pairing requires manager access on this device list. Use its home manager to pair a host.',
+                    }, style: const TextStyle(color: AppColors.muted)),
+                  ],
+                ],
+                if (controller.snapshot?.notice case final String notice) ...[
+                  const SizedBox(height: 12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      notice,
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                if (state.hosts.isNotEmpty)
+                  TextField(
+                    onChanged: (value) => setState(() => _query = value),
+                    decoration: const InputDecoration(
+                      hintText: 'Find a machine or ID',
+                      prefixIcon: Icon(Icons.search, size: 19),
+                    ),
+                  )
+                else if (state.access == DeviceAccess.notEnrolled ||
+                    state.access == DeviceAccess.pending)
+                  _EnrollmentCard(controller: controller)
+                else if (state.access == DeviceAccess.revoked)
+                  RemovedDeviceCard(controller: controller)
+                else
+                  QuietCard(
+                    child: Text(switch (state.access) {
+                      DeviceAccess.unavailable =>
+                        'Device access status is unavailable.',
+                      _ when state.hostPairingAvailable =>
+                        'Pair the machine where you want to run your agent.',
+                      _ => 'No paired hosts on this device list.',
+                    }),
+                  ),
+                if (_machines(state.hosts, _query) case final machines
+                    when machines.isNotEmpty) ...[
+                  SectionLabel(
+                    'Machines',
+                    trailing: Text(
+                      '${machines.length}',
+                      style: const TextStyle(
+                        fontFamily: 'PlexMono',
+                        fontSize: 10,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                  ),
+                  for (final (machine, hosts) in machines)
+                    _MachineCard(
+                      controller: controller,
+                      machine: machine,
+                      hosts: hosts,
+                    ),
+                ],
+                const SizedBox(height: 8),
+                const Text(
+                  'Each device connects independently.',
+                  style: TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 11,
+                    height: 1.7,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -1016,9 +1108,10 @@ List<(String, List<HostSummary>)> _machines(
       groups.putIfAbsent(machine, () => []).add(host);
     }
   }
-  int rank(List<HostSummary> group) => group.any((h) => h.online == true)
+  int rank(List<HostSummary> group) =>
+      group.any((h) => h.status == HostStatus.connected)
       ? 0
-      : group.any((h) => h.online == null)
+      : group.any((h) => h.status.reachable)
       ? 1
       : 2;
   return [
@@ -1043,7 +1136,7 @@ class _MachineCard extends StatelessWidget {
   final List<HostSummary> hosts;
   @override
   Widget build(BuildContext context) {
-    final live = hosts.any((host) => host.online == true);
+    final live = hosts.any((host) => host.status == HostStatus.connected);
     final color = live ? AppColors.live : AppColors.muted;
     // The ID keeps at most 12 characters of the hostname; a name all its
     // hosts report is the whole one.
@@ -1055,7 +1148,7 @@ class _MachineCard extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 14),
       child: QuietCard(
         key: ValueKey('machine-$machine'),
-        color: hosts.every((host) => host.online == false)
+        color: hosts.every((host) => host.status == HostStatus.offline)
             ? AppColors.sage
             : AppColors.surface,
         child: Column(
@@ -1113,58 +1206,62 @@ class _HostRow extends StatelessWidget {
   final HostSummary host;
   @override
   Widget build(BuildContext context) {
-    final online = host.online;
+    final connected = host.status == HostStatus.connected;
     final agents = controller.recentAgents
         .where((agent) => agent.target.host == host.id)
         .length;
-    final state = switch (online) {
-      true => 'connected',
-      false => 'offline',
-      null when host.connecting => 'connecting',
-      null => 'not connected',
-    };
     final detail = [
-      switch (online) {
-        true => agents == 1 ? '1 agent' : '$agents agents',
-        false => 'Offline',
-        null when host.connecting => 'Connecting…',
-        null => null,
-      },
+      if (host.status case final HostStatus status) status.label,
+      if (connected) agents == 1 ? '1 agent' : '$agents agents',
       if (host.platform != 'Atem host') host.platform,
-    ].nonNulls.join(' · ');
+    ].join(' · ');
     return Column(
       key: ValueKey('host-${host.id}'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: Semantics(
-                label: '${host.displayName}, $state',
-                excludeSemantics: true,
-                child: Text(
-                  host.displayName,
-                  key: ValueKey('host-name-${host.id}'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'PlexMono',
-                    fontSize: 12,
-                    color: online == true ? AppColors.live : AppColors.muted,
+        LayoutBuilder(
+          builder: (context, row) => Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  label: [
+                    host.displayName,
+                    if (host.status case final HostStatus status) status.label,
+                  ].join(', '),
+                  excludeSemantics: true,
+                  child: Text(
+                    host.displayName,
+                    key: ValueKey('host-name-${host.id}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'PlexMono',
+                      fontSize: 12,
+                      color: connected ? AppColors.live : AppColors.muted,
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (detail.isNotEmpty) ...[
               const SizedBox(width: 12),
-              Text(
-                detail,
-                key: ValueKey('host-detail-${host.id}'),
-                style: const TextStyle(fontSize: 11, color: AppColors.muted),
+              HostStatusDot(
+                key: ValueKey('host-dot-${host.id}'),
+                status: host.status,
+              ),
+              const SizedBox(width: 6),
+              // The name keeps at least about half the row.
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: row.maxWidth * .55),
+                child: Text(
+                  detail,
+                  key: ValueKey('host-detail-${host.id}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
+                ),
               ),
             ],
-          ],
+          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -1176,7 +1273,7 @@ class _HostRow extends StatelessWidget {
               child: const Text('View agents'),
             ),
             OutlinedButton(
-              onPressed: host.online != false && controller.foreground
+              onPressed: host.status.reachable && controller.foreground
                   ? () => showLaunchAgent(context, controller, host)
                   : null,
               child: const Text('New agent'),
@@ -1219,16 +1316,14 @@ Future<void> showLaunchAgent(
     final agent = controller.agent(target);
     return sameManager() &&
         controller.foreground &&
-        controller.host(host.id)?.online == true &&
+        controller.host(host.id)?.status == HostStatus.connected &&
         target.account == reviewed.account?.id &&
         target.host == host.id &&
         target.trustGeneration == host.trustGeneration &&
         agent?.canOpenChat == true;
   }
 
-  if (host.online != true && !host.connecting) {
-    unawaited(controller.selectHost(host));
-  }
+  if (host.status?.canConnect == true) unawaited(controller.selectHost(host));
   LaunchReceipt? receipt;
   String? launchBeforeSubmit;
   bool submitted = false;
@@ -1253,7 +1348,9 @@ Future<void> showLaunchAgent(
           final state = controller.snapshot;
           final machine = controller.host(host.id);
           final connected =
-              state != null && sameManager() && machine?.online == true;
+              state != null &&
+              sameManager() &&
+              machine?.status == HostStatus.connected;
           final previousLaunch =
               connected && state.access == DeviceAccess.control
               ? machine?.lastLaunch
@@ -1591,8 +1688,8 @@ Future<void> showLaunchAgent(
                   if (sameManager() &&
                       machine != null &&
                       machine.trustGeneration == host.trustGeneration &&
-                      !machine.connecting &&
-                      (!connected || machine.profileReconnectRequired))
+                      (machine.status?.canConnect == true ||
+                          (connected && machine.profileReconnectRequired)))
                     TextButton(
                       onPressed: controller.busy || !controller.foreground
                           ? null
@@ -2366,19 +2463,24 @@ class _AccountHomeState extends State<AccountHome> {
                   leading: const Icon(Icons.dns_outlined),
                   title: const Text('Paired hosts'),
                   children: [
+                    // Children build only while the tile is open.
+                    HostListWatch(
+                      controller: controller,
+                      child: const SizedBox.shrink(),
+                    ),
                     for (final host in state.hosts)
                       ListTile(
                         title: Text(host.displayName),
-                        subtitle: Text(
-                          host.online == true
-                              ? 'Connected'
-                              : host.connecting
-                              ? 'Connecting…'
-                              : 'Not connected',
+                        subtitle: Row(
+                          key: ValueKey('paired-host-status-${host.id}'),
+                          children: [
+                            HostStatusDot(status: host.status),
+                            const SizedBox(width: 6),
+                            Text(host.status?.label ?? ''),
+                          ],
                         ),
                         onTap:
-                            host.online == true ||
-                                host.connecting ||
+                            host.status?.canConnect != true ||
                                 controller.busy ||
                                 !controller.foreground ||
                                 host.trustGeneration == null

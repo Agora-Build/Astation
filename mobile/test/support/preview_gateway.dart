@@ -237,6 +237,9 @@ class PreviewGateway implements AstationGateway {
   List<RecentChat> savedChats = const [];
   bool genieConnecting = false;
 
+  /// Genie's status while neither connected nor connecting.
+  HostStatus genieAway = HostStatus.available;
+
   /// Offers Pair an Atem, and counts the requests.
   bool hostPairing = false;
 
@@ -288,8 +291,11 @@ class PreviewGateway implements AstationGateway {
               id: 'genie-preview',
               name: 'Genie',
               platform: 'Linux',
-              online: genieOnline,
-              connecting: genieConnecting,
+              status: genieConnecting
+                  ? HostStatus.connecting
+                  : genieOnline
+                  ? HostStatus.connected
+                  : genieAway,
               trustGeneration: 1,
               workspaceLaunchAvailable: true,
               attachment: 'preview-attachment',
@@ -301,7 +307,7 @@ class PreviewGateway implements AstationGateway {
               id: 'studio-preview',
               name: 'Studio',
               platform: 'macOS',
-              online: false,
+              status: HostStatus.offline,
             ),
             ...extraHosts,
           ],
@@ -835,6 +841,12 @@ class PreviewGateway implements AstationGateway {
   }
 
   final connects = <String>[];
+
+  /// Each watchHostPresence call, as (context, visible).
+  final presenceWatches = <(String, bool)>[];
+  @override
+  Future<void> watchHostPresence(String context, bool visible) async =>
+      presenceWatches.add((context, visible));
   @override
   Future<void> watchConversation(String context, AgentTarget target) async {}
   @override

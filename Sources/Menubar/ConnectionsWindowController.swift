@@ -5,6 +5,7 @@ import SwiftUI
 /// Opens as a separate panel from the menubar, stays on screen until closed.
 class ConnectionsWindowController: NSWindowController {
     private var remoteControlWindowController: RemoteControlWindowController?
+    private weak var hubManager: AstationHubManager?
 
     convenience init(hubManager: AstationHubManager, androidDeviceManager: AndroidDeviceManager) {
         let remoteControl = RemoteControlWindowController(hubManager: hubManager)
@@ -31,9 +32,14 @@ class ConnectionsWindowController: NSWindowController {
 
         self.init(window: window)
         remoteControlWindowController = remoteControl
+        self.hubManager = hubManager
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+            [weak hubManager] _ in MainActor.assumeIsolated { hubManager?.hostListVisible(false) }
+        }
     }
 
     func showAndFocus() {
+        MainActor.assumeIsolated { hubManager?.hostListVisible(true) }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

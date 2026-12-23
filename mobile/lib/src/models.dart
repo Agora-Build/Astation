@@ -38,6 +38,36 @@ enum DeviceAccess {
 
 enum AgentActivity { ready, working, waiting, unknown }
 
+/// A host row's status, the same five on every Astation app.
+enum HostStatus {
+  /// This phone has the host's session open.
+  connected('Connected'),
+
+  /// Opening it, including the owner's confirmation.
+  connecting('Connecting…'),
+
+  /// Station reaches the host, but the last attempt failed or its session
+  /// ended with an error.
+  disconnected('Disconnected'),
+
+  /// Station reaches the host; not open here.
+  available('Available'),
+
+  /// Station doesn't reach the host.
+  offline('Offline');
+
+  const HostStatus(this.label);
+  final String label;
+
+  /// Connecting could work: Retry or tap to connect.
+  bool get canConnect => this == disconnected || this == available;
+}
+
+extension HostReach on HostStatus? {
+  /// Station or this phone reaches the host. Not while its status is unknown.
+  bool get reachable => this != null && this != HostStatus.offline;
+}
+
 enum TrustedDeviceRole { control, manage }
 
 enum StationOwnershipAction { bind, transfer, unbind, retry }
@@ -171,10 +201,9 @@ class HostSummary {
     required this.id,
     required this.name,
     required this.platform,
-    required this.online,
+    required this.status,
     this.lastSeen,
     this.trustGeneration,
-    this.connecting = false,
     this.connectionNotice,
     this.profileNotice,
     this.profileReconnectRequired = false,
@@ -186,10 +215,12 @@ class HostSummary {
   final String id;
   final String name;
   final String platform;
-  final bool? online;
+
+  /// Null until Station first answers: the host shows no status rather than
+  /// Offline.
+  final HostStatus? status;
   final DateTime? lastSeen;
   final int? trustGeneration;
-  final bool connecting;
   final String? connectionNotice;
   final String? profileNotice;
   final bool profileReconnectRequired;
@@ -228,7 +259,9 @@ class HostSummary {
     id: _string(json, 'id'),
     name: _string(json, 'name'),
     platform: _string(json, 'platform'),
-    online: json['online'] == null ? null : _bool(json, 'online'),
+    status: json['status'] == null
+        ? null
+        : _enum(json, 'status', HostStatus.values),
     lastSeen: _optionalDate(json['lastSeen']),
     trustGeneration: json['trustGeneration'] == null
         ? null
@@ -241,7 +274,6 @@ class HostSummary {
         ? null
         : LaunchReceipt.fromJson(_object(json['lastLaunch'])),
     attachment: json['attachment'] == null ? null : _string(json, 'attachment'),
-    connecting: json['connecting'] == true,
     hostName: json['hostName'] as String?,
   );
 }
@@ -2015,7 +2047,7 @@ class WorkspaceSnapshot {
       final target = host.lastLaunch!.target;
       if (result.access != DeviceAccess.control ||
           result.account == null ||
-          host.online != true ||
+          host.status != HostStatus.connected ||
           host.trustGeneration == null ||
           (target != null &&
               (target.account != account ||

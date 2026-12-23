@@ -1,0 +1,55 @@
+import AtemClient
+import AstationRemote
+import XCTest
+@testable import Menubar
+
+@MainActor
+final class HostStatusTests: XCTestCase {
+    private func status(_ phase: AtemSessionClient.Phase, confirmation: Bool = false) -> AtemSessionClient.ConnectionStatus {
+        AtemSessionClient.ConnectionStatus(phase: phase, message: "", hasRegistrySnapshot: false, canReconnect: false,
+            unsupportedVersion: false, confirmationIncomplete: confirmation)
+    }
+
+    func testTheSessionDecidesOnceItIsOpenOrOpening() {
+        XCTAssertEqual(RemoteHostStatus(session: status(.ready), present: false), .connected)
+        XCTAssertEqual(RemoteHostStatus(session: status(.connecting), present: false), .connecting)
+        XCTAssertEqual(RemoteHostStatus(session: status(.reconnecting), present: true), .connecting)
+    }
+
+    func testPresenceDecidesOtherwise() {
+        XCTAssertEqual(RemoteHostStatus(session: nil, present: true), .available)
+        XCTAssertEqual(RemoteHostStatus(session: status(.offline), present: true), .available)
+        XCTAssertEqual(RemoteHostStatus(session: nil, present: false), .offline)
+        XCTAssertEqual(RemoteHostStatus(session: status(.failed), present: false), .offline)
+    }
+
+    func testNoStatusUntilStationAnswersUnlessASessionDecides() {
+        XCTAssertNil(RemoteHostStatus(session: nil, present: nil))
+        XCTAssertNil(RemoteHostStatus(session: status(.failed), present: nil))
+        XCTAssertEqual(RemoteHostStatus(session: status(.ready), present: nil), .connected)
+        XCTAssertEqual(RemoteHostStatus(session: status(.connecting), present: nil), .connecting)
+    }
+
+    func testAFailureMarksAPresentHostDisconnectedUnlessTheOwnerDidNotConfirm() {
+        XCTAssertEqual(RemoteHostStatus(session: status(.failed), present: true), .disconnected)
+        XCTAssertEqual(RemoteHostStatus(session: status(.failed, confirmation: true), present: true), .available)
+    }
+
+    func testLabelsAndOrderAreTheOwnersFive() {
+        XCTAssertEqual(RemoteHostStatus.allCases.map(\.label), ["Connected", "Connecting…", "Disconnected", "Available", "Offline"])
+        XCTAssertEqual(RemoteHostStatus.allCases.map(\.rank), [0, 1, 2, 3, 4])
+        XCTAssertEqual(HostRoute.of(clientID: StationHostSessions.clientID("host-a")), .station)
+        XCTAssertEqual(HostRoute.of(clientID: "relay-host-a"), .relay)
+        XCTAssertEqual(HostRoute.of(clientID: "socket-1"), .thisMac)
+    }
+
+    func testFailureKindsAndTheMismatchText() {
+        XCTAssertEqual(AstationR9Connection.failureKind(RemoteOwnerAuthenticationError.denied), .confirmation)
+        XCTAssertEqual(AstationR9Connection.failureKind(RemoteRecoveryError.confirmationRequired), .confirmation)
+        XCTAssertEqual(AstationR9Connection.failureKind(nil), .error)
+        let invalid = AtemError.Invalid(code: "malformed", detail: "migration")
+        XCTAssertEqual(AstationR9Connection.failureKind(invalid), .error)
+        XCTAssertEqual(AstationR9Connection.connectionFailureMessage(invalid),
+            "Atem sent a message this Astation can't read (migration). Update Astation and Atem to matching versions, then retry.")
+    }
+}
