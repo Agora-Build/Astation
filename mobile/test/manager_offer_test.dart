@@ -321,6 +321,56 @@ void main() {
     await gateway.dispose();
   });
 
+  // Review fix (#384, Codex): the background settle cleared the ended offer
+  // first, so the open page's next check read "No open offer".
+  testWidgets('an open offer page alone checks an offer past its deadline', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..steps.addAll([
+        ManagerOfferProgress(
+          ManagerOfferState.waiting,
+          device: device,
+          expires: DateTime.utc(2026),
+        ),
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device']);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'check']);
+    expect(find.text('Offer expired'), findsOneWidget);
+    await gateway.dispose();
+  });
+
+  testWidgets('an ended offer is settled once its page closes', (
+    tester,
+  ) async {
+    final gateway = OfferGateway()
+      ..steps.addAll([
+        ManagerOfferProgress(
+          ManagerOfferState.waiting,
+          device: device,
+          expires: DateTime.utc(2026),
+        ),
+        const ManagerOfferProgress(ManagerOfferState.expired, device: device),
+      ]);
+    await launch(tester, gateway, 'account');
+    await openTrustedDevices(tester);
+    await tester.tap(switchFor('Manage devices and account access'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device']);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['offer $device', 'check']);
+    expect(find.text('Manager offer to $device'), findsNothing);
+    await gateway.dispose();
+  });
+
   testWidgets('a failed settle of an ended offer tries again later', (
     tester,
   ) async {
