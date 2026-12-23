@@ -849,10 +849,17 @@ public final class RemotePhoneEnrollment {
     private func handedOff(_ status: RemotePhoneManagerOfferStatus, current: () -> Bool) async throws
         -> RemotePhoneManagerOfferStatus {
         guard case .added(let device) = status else { return status }
+        // Sent, already at Station, or only another manager can send it: the offer is done. A failed send keeps it, so
+        // checking the offer again, also after a restart, sends the keys; so does Review Manager Requests.
+        func finish() throws { try managerOffers(for: localMembership()).finish(device) }
         do { _ = try await handOffMissing(to: [device], current: current) }
-        catch RemotePhoneManagerHandoffError.keysNotHeld { throw RemoteManagerReviewError.keysNotHeld(name: device) }
+        catch RemotePhoneManagerHandoffError.keysNotHeld {
+            try finish()
+            throw RemoteManagerReviewError.keysNotHeld(name: device)
+        }
         catch let error where error is CancellationError || error as? AccountLoginError == .changed { throw error }
         catch { throw RemoteManagerReviewError.keysNotSent(name: device) }
+        try finish()
         return status
     }
 

@@ -488,8 +488,22 @@ class MobileManagerOffersTest {
         run.station.answer("accept")
         assertEquals(progress(MobileManagerOfferProgress.State.ADDED), run.settle())
         assertEquals(listOf(made.copy(accepted = true)), run.appended)
-        assertNull(run.journal)
+        assertEquals("kept until the new manager's handoff is answered", made.copy(accepted = true), run.journal)
         assertEquals(mapOf("state" to "added", "device" to "tablet"), progress(MobileManagerOfferProgress.State.ADDED).presentation())
+    }
+
+    /** Review fix (#384, Codex): an app killed before the handoff still has the offer, so checking it sends the keys. */
+    @Test fun anAddedManagersOfferStaysUntilItsHandoffIsAnswered() = runBlocking {
+        val run = Settling(made.copy(accepted = true))
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), run.settle(list = promoted))
+        assertEquals(progress(MobileManagerOfferProgress.State.ADDED), run.settle(list = promoted))
+        assertTrue("nothing is sent again", run.appended.isEmpty())
+        assertTrue(run.station.calls.isEmpty())
+        assertEquals(made.copy(accepted = true), run.journal)
+        assertTrue(MobileManagerOfferMaking.finishes(run.journal, "tablet"))
+        assertFalse("another device's offer", MobileManagerOfferMaking.finishes(run.journal, "laptop"))
+        assertFalse("an open offer isn't finished by a handoff", MobileManagerOfferMaking.finishes(made, "tablet"))
+        assertFalse(MobileManagerOfferMaking.finishes(null, "tablet"))
     }
 
     @Test fun anAcceptedOfferFinishesAfterARestartWithoutStationOrAMovedListDiscardsIt() = runBlocking {

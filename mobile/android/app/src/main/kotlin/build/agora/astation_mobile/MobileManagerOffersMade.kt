@@ -106,9 +106,13 @@ internal object MobileManagerOfferMaking {
         }
         var latest = list
         if (!latest.isManager(target) && journal.blocks(latest.head)) latest = append(journal)
+        // The added manager's offer stays until its handoff is answered ([finishes]), so a restart still sends its keys.
+        if (latest.isManager(target)) return MobileManagerOfferProgress(MobileManagerOfferProgress.State.ADDED, target)
         save(null)
         // Another list change took the offer's place before the role was added; its entry can't apply now.
-        return MobileManagerOfferProgress(if (latest.isManager(target)) MobileManagerOfferProgress.State.ADDED
-            else MobileManagerOfferProgress.State.CHANGED, target)
+        return MobileManagerOfferProgress(MobileManagerOfferProgress.State.CHANGED, target)
     }
+
+    /** [saved] is the accepted offer that added [target]: its handoff answered, it is done. */
+    fun finishes(saved: MobileManagerOfferMade?, target: String) = saved?.accepted == true && saved.target == target
 }

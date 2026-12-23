@@ -170,8 +170,16 @@ struct RemotePhoneManagerOffers {
             latest = try await membership()
             try check()
         }
+        // The added manager's offer stays until its handoff is answered (`finish`), so a restart still sends its keys.
+        if Self.holdsManage(target, in: latest) { return .added(target) }
         try clear()
         // Another list change took the offer's place before the role was added; its entry can't apply now.
-        return Self.holdsManage(target, in: latest) ? .added(target) : .changed(target)
+        return .changed(target)
+    }
+
+    /// The accepted offer that added `target` is done once its handoff is answered.
+    func finish(_ target: String) throws {
+        guard let journal = try saved(), journal.accepted, journal.offer.target == target else { return }
+        try clear()
     }
 }

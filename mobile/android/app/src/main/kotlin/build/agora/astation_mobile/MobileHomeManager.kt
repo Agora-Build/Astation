@@ -1262,6 +1262,12 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
         val outcome = try { handOffManager(device, current) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { null }
+        // Sent, already at Station, or only another manager can send it: the offer is done. A failed send keeps it, so
+        // checking the offer again, also after a restart, sends the keys; so does Review Manager Requests.
+        if (outcome != null) withList(current, refresh = false) { state, _ ->
+            if (MobileManagerOfferMaking.finishes(MobileManagerOfferMade.saved(state, identity.deviceId, station), device))
+                identity.homeCheckpoint(station, state.apply { remove(MobileManagerOfferMade.KEY) })
+        }
         return when (outcome) {
             MobileHandoffOutcome.SENT, MobileHandoffOutcome.PRESENT -> progress
             MobileHandoffOutcome.NO_KEYS -> progress.copy(notice = "$device is now a manager, but this phone doesn't hold the " +
