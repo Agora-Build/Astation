@@ -398,6 +398,20 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  /// Names this phone; an empty [name] restores the phone's own. Answers
+  /// the reason when the name was refused, for the rename dialog alone.
+  Future<String?> renameDevice(String name) async {
+    final state = snapshot;
+    if (!foreground || busy || state == null) return 'Try again in a moment.';
+    try {
+      await gateway.renameDevice(state.context, name);
+      _accept(await gateway.readState());
+      return null;
+    } catch (failure) {
+      return _message(failure);
+    }
+  }
+
   Future<void> pairHost() async {
     final state = snapshot;
     if (!foreground ||

@@ -201,7 +201,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
             "station" to (account?.config?.station ?: savedStation(environment)),
             "environment" to environment, "account" to account?.subject?.let { mapOf("id" to it) },
             "access" to (agentWorkspace?.access ?: managerAccess),
-            "deviceName" to Build.MODEL, "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
+            "deviceName" to MobilePhoneName.current(this), "deviceId" to localDeviceID, "deviceListGenesis" to deviceListGenesis,
             "deviceListHead" to deviceListHead,
             "loginAvailable" to (account != null),
             "enrollmentAvailable" to managerSetupAvailable, "deviceTasksAvailable" to (managerSetupAvailable && managerAccess == "enrolled"),
@@ -485,8 +485,9 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    private fun startHome(active: MobileAccountAuth, owner: String, hosts: Set<String>, paired: MobileHomeRelay.Connection? = null) {
-        if (paired == null && homeHosts == hosts && homeJob?.isActive == true) return
+    private fun startHome(active: MobileAccountAuth, owner: String, hosts: Set<String>, paired: MobileHomeRelay.Connection? = null,
+        relink: Boolean = false) {
+        if (!relink && paired == null && homeHosts == hosts && homeJob?.isActive == true) return
         val previous = homeJob
         previous?.cancel()
         homeHosts = hosts
@@ -617,6 +618,22 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
                 }
             }
             "enrollDevice" -> startManagerSetup(result)
+            "renameDevice" -> {
+                val name = call.argument<String>("name")
+                if (call.argument<String>("context") != contextId || name == null) {
+                    result.error("context_changed", "Open This device again.", null); return
+                }
+                if (!MobilePhoneName.save(this, name)) {
+                    result.error("invalid_name", "Use up to 64 characters, without tabs, line breaks or other control characters.", null)
+                    return
+                }
+                // The home link registers again, so Station shows the new name.
+                val active = account
+                val owner = active?.subject
+                if (active != null && owner != null && homeJob?.isActive == true) startHome(active, owner, homeHosts, relink = true)
+                publish()
+                result.success(null)
+            }
             "forgetRemovedDevice" -> {
                 val active = account
                 val owner = active?.subject
@@ -1514,12 +1531,7 @@ class MainActivity : FlutterActivity(), EventChannel.StreamHandler {
         }
     }
 
-    /** The name a manager request shows: the device name the owner set, else the model. */
-    private fun managerRequestName(): String {
-        val named = if (Build.VERSION.SDK_INT >= 25)
-            android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME) else null
-        return listOfNotNull(named, Build.MODEL).map { it.trim() }.firstOrNull(MobileManagerReview::validName) ?: "Android phone"
-    }
+    private fun managerRequestName(): String = MobilePhoneName.current(this)
 
     /**
      * Account > Manager Access on a phone that doesn't manage, or a promoted one finishing setup. A saved answer or an

@@ -2,7 +2,6 @@ package build.agora.astation_mobile
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.os.Build
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -26,8 +25,7 @@ internal class MobileDeviceJoinScreen(private val activity: Activity, private va
             if (!cameraPermission()) throw MobileDeviceIdentityFailure("camera_permission")
             if (!current()) throw MobileDeviceIdentityFailure("context_changed")
             val qr = scan() ?: return null
-            val name = Build.MODEL.trim().takeIf { it.isNotEmpty() && it.toByteArray().size <= 80 &&
-                it.none { ch -> Character.getType(ch) in setOf(Character.CONTROL.toInt(), Character.FORMAT.toInt()) } } ?: "Android"
+            val name = MobilePhoneName.current(activity)
             applicant.apply(qr, name) { roles ->
                 current() && confirm("Join this device list", "Request " + roles.joinToString(" and ") + " access for this phone?")
             }

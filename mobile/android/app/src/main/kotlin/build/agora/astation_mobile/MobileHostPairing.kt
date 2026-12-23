@@ -1,6 +1,5 @@
 package build.agora.astation_mobile
 
-import android.os.Build
 import com.squareup.moshi.JsonReader
 import java.io.IOException
 import java.security.SecureRandom
@@ -45,7 +44,7 @@ internal class MobileHostPairing(private val auth: MobileAccountAuth, private va
         val room = MobileStationRoom(auth.config.station, identity.deviceId, knownHosts = knownHosts)
         try {
             return withTimeout(600_000) {
-                val account = auth.registerManager(identity, owner, Build.MODEL, current, room)
+                val account = auth.registerManager(identity, owner, manager.deviceName, current, room)
                 val checkpoint = requireNotNull(identity.homeCheckpoint(auth.config.station))
                 require((checkpoint.optBoolean("kit_saved") || checkpoint.optBoolean("joined")) && checkpoint.getString("account") == account)
                 MobileStationRoom(auth.config.station, code, introduction = true).use { shortRoom ->

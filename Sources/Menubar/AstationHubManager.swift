@@ -3024,6 +3024,8 @@ class AstationHubManager: ObservableObject {
 
     /// Station is asked which listed hosts it reaches only while a host list is on screen.
     @MainActor func hostListVisible(_ visible: Bool) {
+        // Phones can rename themselves on Station, so reread the device names each time the list opens.
+        if visible, !hostListShown { requestRelayAccountState() }
         hostListShown = visible
         updateStationPresence()
     }

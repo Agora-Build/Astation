@@ -1,7 +1,6 @@
 package build.agora.astation_mobile
 
 import android.content.Context
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import java.security.MessageDigest
@@ -40,6 +39,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
     private val owner: String, private val identity: MobileDeviceIdentity) {
     private val station = auth.config.station
     private val enrollmentTestStation = context.getString(R.string.astation_enrollment_test_station)
+    internal val deviceName = MobilePhoneName.current(context)
     private var reviewedMembership: String? = null
     private val boot = Settings.Global.getString(context.contentResolver, Settings.Global.BOOT_COUNT)
         ?.let { "boot-$it" } ?: UUID.randomUUID().toString()
@@ -64,7 +64,7 @@ internal class MobileHomeManager(context: Context, private val auth: MobileAccou
             previous = withList(current) { state, _ -> state }
         }
         val requiresInitialOff = previous?.optJSONObject("off_backup")?.has("verified_hash") != true
-        val account = auth.registerManager(identity, owner, Build.MODEL, current, requireInitialEncryptionOff = requiresInitialOff)
+        val account = auth.registerManager(identity, owner, deviceName, current, requireInitialEncryptionOff = requiresInitialOff)
         check()
         val state = identity.firstManagerGenesis(station, account, ::now, current, confirm)
         check()

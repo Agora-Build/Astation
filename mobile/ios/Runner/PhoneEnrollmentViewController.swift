@@ -231,7 +231,7 @@ final class PhoneEnrollmentViewController: UIViewController {
         guard let self else { return }
         defer { if generation == id { task = nil; auth = nil } }
         do {
-          let kit = try await applicant.prepareHomeManager(name: UIDevice.current.model, current: { self.valid(id) }) { approval in
+          let kit = try await applicant.prepareHomeManager(name: PhoneDeviceName.current, current: { self.valid(id) }) { approval in
             let context = LAContext()
             self.auth = context
             let reason = approval == .backup ? "Back up this account's data key to your Recovery Kit." :
@@ -339,7 +339,7 @@ final class PhoneEnrollmentViewController: UIViewController {
       task = Task { [weak self] in
         guard let self else { return }
         do {
-          _ = try await applicant.apply(invitation, name: UIDevice.current.name,
+          _ = try await applicant.apply(invitation, name: PhoneDeviceName.current,
             current: { self.valid(id) }, confirm: {
               let context = LAContext()
               self.auth = context
